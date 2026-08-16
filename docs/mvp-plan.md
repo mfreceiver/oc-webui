@@ -185,9 +185,9 @@ resync / server.connected / 进程重启 → 复用 0-6（幂等）
 - 切换目录不改变既有资源的绑定；在途请求捕获发起时的 directory。
 - 契约依据：§2 questions/permissions envelope 的 item 级 `directory` 字段、§3 digest 与六种 q/p SSE 帧均携带来源目录。
 
-### 6.2 v3-first 双模接入（v1.5，对照 v3 契约草案 35d017c）
+### 6.2 v3-first 双模接入（v1.5；契约定稿 rev11 = oc-slimapi 9b09274，**sidecar 2.0.0 已上线**）
 
-**目标**：oc-webui 按 v3 语义实现（用户指示），但当前生产 sidecar v1.6.0 尚无 v3 批次1（实测 `GET /slimapi/versions` → 404 thin_route_not_found）——客户端必须**v3-first + v2 兜底**，服务端 v3 上线后零改动切换。
+**目标**：oc-webui 按 v3 语义实现（用户指示）。**2026-08-16 生产已切 sidecar 2.0.0**（实测 `GET /slimapi/versions` → `{"current":3,"available":[2,3],"capabilities":{...},"sidecarVersion":"2.0.0"}`，versions 端点豁免版本门禁）——v3 已是生产行为主路径；v2 兜底保留（可编程降级面，未来 sidecar 3.0.0 删 v2 时纯 v3 客户端零影响）。
 
 **模式判定**（启动一次，缓存于 client 层）：
 
@@ -266,6 +266,8 @@ pnpm create vite . --template vue-ts    # 在当前目录脚手架（目录已�
 4. ~~旧草案目录~~ **已删除（2026-08-16）**：`~/personal_projects/oc-slimweb/` 已 `rm -rf` 并复查不存在；关联旧会话 ses_ff99b546fffeL8dBKT5MPOP0F4 亦经 opencode API `DELETE /session/:id` 删除并复查 404。
 
 ## 11. 评审记录
+
+- [x] **生产切换记录（2026-08-16，slimapi 会话通知）**：sidecar **2.0.0 上线**，v3 契约定稿 rev11（oc-slimapi commit 9b09274）。生产实测：`GET /slimapi/versions` 裸 GET 豁免门禁 → `{"current":3,"available":[2,3],"capabilities":{2:{etag,...},3:{envelope:["messages","sessions"],directoryQuery:true,versionHeaderOptional:true,writeRoutes:true,readRoutes:[...]},"sidecarVersion":"2.0.0"}`；health `?v=3` 免头；sessions `?v=3` envelope 冻结形状确认。**oc-webui v3-first 路径与定稿零偏差，代码零返工**；v2 兜底保留。M3 前瞻：sidecar 3.0.0 将删 v2/自定义头/catch-all——纯 v3 客户端零影响，勿依赖 catch-all 盲转。
 
 - [x] **rev-sgpt 一审（2026-08-16，session ses_ff83f0ae1ffef4V2O0Y7yNNx36，针对 v1.0/v1.1）：PASS_WITH_CONDITIONS**。4 条件已全部并入：
   - C1→§6 能力门闩（F1：版本头 ≠ 端点存在性，无旗标加性端点逐一探测，放弃旧 sidecar 回退需显式声明）；
