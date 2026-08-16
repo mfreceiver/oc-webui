@@ -157,6 +157,9 @@ const bannerError = computed(() =>
   messages.value.length > 0 && recoveryError.value === null ? error.value : null,
 )
 
+/** 权威加载在途（F1：与翻页按钮同公式）——展开按钮同步禁用，防死态交错。 */
+const authorityBusy = computed(() => loading.value || refreshing.value || recovering.value)
+
 function expand(mid: string): void {
   void expandMessage(mid)
 }
@@ -243,7 +246,7 @@ function expand(mid: string): void {
                   type="button"
                   class="message-view__expand"
                   data-testid="message-expand"
-                  :disabled="row.expanding"
+                  :disabled="row.expanding || authorityBusy"
                   @click="row.id && expand(row.id)"
                 >
                   {{ row.expanding ? '加载中…' : '加载全文' }}

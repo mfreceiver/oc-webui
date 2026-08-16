@@ -22,7 +22,10 @@
  *  - digest 的首页刷新只替换首页数据：更深页的旧消息按「锚点合并」保留，
  *    已展开的 full 消息按 id 保留旧对象（**不回退**——digest 只表示增量追加，
  *    删除走 resync 重验证）；resync 则整体以权威数据为准（见 resyncRecovery）；
- *  - 初始加载在途/未完成时帧到达 → pendingDigest，权威加载成功后补偿调度一次。
+ *  - 初始/刷新/恢复加载在途时帧到达 → pendingDigest，权威加载结算后补偿调度
+ *    一次（合并语义——慢刷新期间连续 digest 不反复作废在途者，防刷新饥饿；
+ *    resync 升级仍可有意接管在途 refresh——权威优先）；用户展开在权威加载
+ *    在途期间被守卫拒绝（防 expanded+placeholder 死态，见 expandMessage）。
  *
  * 竞态防护——统一「代次-闸门所有权」策略（rev 第五轮系统性收敛）：
  *  - epoch（会话世代）：切换会话作废一切在途响应；
@@ -329,7 +332,10 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
   }
 
   async function refresh(): Promise<void> {
-    if (loading.value || recovering.value) return
+    // F2（rev 第六轮）：在途 refresh 自查直接拒绝——防帧调度/直调并发双 refresh
+    // 互相作废（无 AbortSignal 请求堆积→刷新饥饿）。补偿语义：在途期间到达的
+    // digest 由调度器挂 pendingDigest，本 refresh 结算后 consumePending 合并执行。
+    if (loading.value || refreshing.value || recovering.value) return
     const dir = dirOrFail('refresh')
     if (dir === null) {
       error.value = DIR_MISSING_LIST_MSG // F3：零请求 fail-closed
@@ -351,13 +357,16 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       }
       loaded = true
       error.value = null
-      // 被本刷新作废的恢复/加载的在途帧 → 补偿调度（H5：否则补偿丢失）。
-      consumePending()
+      // 补偿消费在 finally 单点执行（成功/失败两路统一，合并语义）。
     } catch (err) {
       if (gen !== epoch || seq !== refreshSeq) return
       error.value = errMsg(err) // 刷新失败不动列表（stale-but-valid）
     } finally {
-      if (gen === epoch && seq === refreshSeq) refreshing.value = false
+      if (gen === epoch && seq === refreshSeq) {
+        refreshing.value = false
+        // F2：结算后消费在途期间挂起的帧（合并语义——多个 digest 只补一次）。
+        consumePending()
+      }
     }
   }
 
@@ -408,6 +417,12 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
   }
 
   async function expandMessage(mid: string, directory?: string): Promise<void> {
+    // F1（rev 第六轮）：权威加载在途（首页加载/刷新/恢复）期间拒绝用户展开——
+    // 否则「新 /full 先落地写 expanded+旧列表 → 恢复首页后到覆盖为 skeleton →
+    // prevExpanded 早于该展开捕获不重验证它」终态 = expanded+placeholder 死态
+    // （模板跳过 placeholder 分支、防重闸永久拒绝）。恢复内部重验证直接调
+    // fetchAndSwapFull 不走本入口，不受此守卫影响。
+    if (loading.value || refreshing.value || recovering.value) return
     if (mid === '' || expanded.value.has(mid) || expanding.value.has(mid)) return // 防重
     const dir = resolveDirectory(directory)
     if (dir === '') {
@@ -533,7 +548,9 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     const wait = Math.max(0, REFRESH_THROTTLE_MS - (Date.now() - lastFetchAt))
     digestTimer = setTimeout(() => {
       digestTimer = null
-      if (loading.value || recovering.value) {
+      // F2（rev 第六轮）：闸门补 refreshing——慢刷新（>5s）期间 digest 连续到达
+      // 不反复起新 refresh 作废在途者（饥饿）；挂 pendingDigest 由结算统一补偿。
+      if (loading.value || refreshing.value || recovering.value) {
         pendingDigest = true // 权威加载在途：完成后补偿（保留 pendingAction）
         return
       }

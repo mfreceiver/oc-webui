@@ -284,4 +284,24 @@ describe('MessageView', () => {
     expect(wrapper.text()).toContain('一新')
     expect(getMessages).toHaveBeenCalledTimes(3) // 初始+失败刷新+重试刷新：无 drain（非冷启动）
   })
+
+  it('disables the expand button while an authority load is in flight (F1)', async () => {
+    vi.useFakeTimers()
+    let release!: (p: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([placeholderMsg('m2')]))
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((resolve) => (release = resolve)))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.get('[data-testid="message-expand"]').attributes('disabled')).toBeUndefined()
+
+    ;(wrapper.vm as unknown as { onResync(): void }).onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // 恢复在途
+    expect(wrapper.get('[data-testid="message-expand"]').attributes('disabled')).toBeDefined()
+
+    release(pageOf([placeholderMsg('m2')], null)) // 恢复完成
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.get('[data-testid="message-expand"]').attributes('disabled')).toBeUndefined()
+  })
 })
