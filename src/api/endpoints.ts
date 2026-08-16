@@ -4,8 +4,10 @@
  * 模式判定 detectApiMode()（启动一次，模块级缓存；失败不缓存，可重试）：
  * 裸 GET /slimapi/versions，**无任何头**（契约 §2/§3：该端点无条件豁免选择器
  * 与版本头门禁——否则鸡生蛋）：
- * - 200 + available 数组含 3 → v3（ModeInfo 携带完整 versions 体）
- * - 200 + available 数组不含 3 → v2（v3-aware sidecar 明示未公告 v3，§0.3 原子上线）
+ * - 200 + 形状严格校验（rev4 §3：current 整数、available 唯一升序 number 整数数组；
+ *   '3' 字符串/3.5/null/重复/乱序一律 reject，畸形 200 不得误判 v3）后 available 含 3
+ *   → v3（ModeInfo 携带完整 versions 体）
+ * - 200 + 校验通过但 available 不含 3 → v2（v3-aware sidecar 明示未公告 v3，§0.3 原子上线）
  * - 404（thin_route_not_found 或 FastAPI 默认体）→ v2
  * - 400 code=version_required → v2（生产实测：v1.6.0 门禁中间件先于路由拒裸请求）
  * - 其余（网络错/5xx/其它 4xx/畸形 200）→ reject fail-closed
@@ -16,11 +18,15 @@
  * 头，故 v3 请求走内部裸 fetch + 导入常量自组头）。
  * v2 请求形态：复用 client.ts apiRequest（X-Slimapi-Version: 2 + X-Opencode-Directory）。
  *
- * envelope 形状按契约 rev3 §4 [冻结]（与任务简报所引旧草案不同，防御性兼容两者）：
- * - messages v3：{items, nextCursor}（无 complete → complete = nextCursor===null）
- * - sessions v3：{items, complete}（无 nextCursor → nextCursor=null）
+ * envelope 形状按契约 rev4 §4 [冻结]（与任务简报所引旧草案不同，防御性兼容两者）：
+ * - messages v3：{items, nextCursor}——nextCursor 须显式 string|null（缺失/空串/其它
+ *   类型 → reject）；complete 仅类型检查（出现须为布尔），值不采用，
+ *   complete ≡ nextCursor===null（推导为准）
+ * - sessions v3：{items, complete}——complete 须显式布尔（缺失/非布尔 → reject）；
+ *   旧草案 nextCursor 字段宽容（仅类型检查 string|null，值不采用）
  * - sessions/status v3：**不 envelope 化**（裸 Record）；兼容旧草案 envelope 及
- *   items 歧义形态（Record / [{sid,…}] / [{sessionID,…}]）防御性归一
+ *   items 歧义形态（Record / [{sid,…}] / [{sessionID,…}]）防御性归一；归一后逐条目
+ *   type ∈ {busy,idle,retry} 强校验（F3）
  * - directories：两模式同形 {items, discoveryComplete}（v2 冻结契约，非 v3 草案端点）
  *
  * 不做 ETag/If-None-Match/304（M1 范围外）。
@@ -86,12 +92,26 @@ async function probeApiMode(): Promise<ModeInfo> {
     if (!isRecord(body)) {
       throw malformed('versions 响应非对象')
     }
-    const available = body[VERSIONS_FIELDS.available]
-    if (!Array.isArray(available)) {
-      throw malformed('versions.available 非数组')
+    // rev4 §3 严格校验（rev-gpt F1）：current 整数；available 为唯一升序 number
+    // 整数数组——'3' 字符串 / 3.5 / null / 重复 / 乱序一律畸形，禁止 Number()
+    // 宽容转换（畸形 200 不得误判 v3）。
+    const current = body[VERSIONS_FIELDS.current]
+    if (typeof current !== 'number' || !Number.isInteger(current)) {
+      throw malformed('versions.current 缺失或非整数')
     }
-    // 契约 §3：available 为整数数组；Number() 宽容字符串形态（消费者须忽略未知差异）。
-    if (available.some((v) => Number(v) === 3)) {
+    const available = body[VERSIONS_FIELDS.available]
+    if (
+      !Array.isArray(available) ||
+      !available.every((v) => typeof v === 'number' && Number.isInteger(v))
+    ) {
+      throw malformed('versions.available 缺失或非整数数组')
+    }
+    for (let i = 1; i < available.length; i += 1) {
+      if (!(available[i - 1] < available[i])) {
+        throw malformed('versions.available 非唯一升序')
+      }
+    }
+    if (available.includes(3)) {
       return { mode: 'v3', versions: body as unknown as VersionsResponse }
     }
     return { mode: 'v2' }
@@ -226,22 +246,35 @@ export async function getSessions(q: SessionsQuery): Promise<Page<SessionSkeleto
       complete: response.headers.get(V2_HEADERS.complete) === 'true',
     }
   }
-  // v3（rev3 §4.2）：{items, complete}；无 nextCursor → null。宽容旧草案携带的 nextCursor。
+  // v3（rev4 §4.2）：{items, complete}——complete 须显式布尔（rev-gpt F2：缺失/非
+  // 布尔 → reject，不再静默 false）；旧草案 nextCursor 字段宽容（仅类型检查，值不采用）。
   if (!isRecord(body) || !Array.isArray(body[V3_ENVELOPE.items])) {
     throw malformed('sessions（v3）响应缺 items 数组')
   }
+  const complete = body[V3_ENVELOPE.complete]
+  if (typeof complete !== 'boolean') {
+    throw malformed('sessions（v3）complete 缺失或非布尔')
+  }
+  const draftCursor = body[V3_ENVELOPE.nextCursor]
+  if (
+    draftCursor !== undefined &&
+    !(draftCursor === null || (typeof draftCursor === 'string' && draftCursor !== ''))
+  ) {
+    throw malformed('sessions（v3）nextCursor 类型非法')
+  }
   return {
     items: body[V3_ENVELOPE.items] as SessionSkeleton[],
-    nextCursor: readCursor(body[V3_ENVELOPE.nextCursor]),
-    complete: body[V3_ENVELOPE.complete] === true,
+    nextCursor: null,
+    complete,
   }
 }
 
 /**
  * 会话 busy/idle/retry 状态表。
  * v2: 裸 Record<SessionID, {type, turnIncarnation?, turn?}>；
- * v3（rev3 §4.3）: **不 envelope 化**，同为裸 Record——防御性归一兼容旧草案
- * envelope 及 items 歧义形态（Record / [{sid,…}] / [{sessionID,…}]）。
+ * v3（rev4 §4.3）: **不 envelope 化**，同为裸 Record——防御性归一兼容旧草案
+ * envelope 及 items 歧义形态（Record / [{sid,…}] / [{sessionID,…}]）；
+ * 归一后逐条目 type 强校验（F3：∈ {busy,idle,retry}，非法/缺失 reject）。
  */
 export async function getSessionStatus(
   directory?: string,
@@ -282,16 +315,21 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
     const nextCursor = readCursor(response.headers.get(V2_HEADERS.nextCursor))
     return { items: body as MessageSkeleton[], nextCursor, complete: nextCursor === null }
   }
-  // v3（rev3 §4.1）：{items, nextCursor}，无 complete → complete = nextCursor===null。
+  // v3（rev4 §4.1）：{items, nextCursor}——nextCursor 须显式 string|null（rev-gpt F2：
+  // 缺失/空串/其它类型 → reject）；complete 仅类型检查（出现须为布尔），值不采用，
+  // complete ≡ nextCursor===null（推导为准，与显式 complete 矛盾不报错）。
   if (!isRecord(body) || !Array.isArray(body[V3_ENVELOPE.items])) {
     throw malformed('messages（v3）响应缺 items 数组')
   }
-  const nextCursor = readCursor(body[V3_ENVELOPE.nextCursor])
+  const nextCursor = requireV3Cursor(body[V3_ENVELOPE.nextCursor], 'messages（v3）nextCursor')
   const rawComplete = body[V3_ENVELOPE.complete]
+  if (rawComplete !== undefined && typeof rawComplete !== 'boolean') {
+    throw malformed('messages（v3）complete 非布尔')
+  }
   return {
     items: body[V3_ENVELOPE.items] as MessageSkeleton[],
     nextCursor,
-    complete: typeof rawComplete === 'boolean' ? rawComplete : nextCursor === null,
+    complete: nextCursor === null,
   }
 }
 
@@ -317,36 +355,63 @@ export async function getMessageFull(
  * 归一 helpers
  * ------------------------------------------------------------------------- */
 
-/** cursor 归一：非空字符串 → 值；否则 null。 */
+/** cursor 归一（v2 响应头）：非空字符串 → 值；否则 null（缺头/空串 = 无游标）。 */
 function readCursor(raw: unknown): string | null {
   return typeof raw === 'string' && raw !== '' ? raw : null
 }
 
+/** v3 envelope cursor 严格解析（rev-gpt F2）：显式非空 string 或显式 null；
+ *  缺失/空串/其它类型 → reject fail-closed（空串游标会导致 before= 空翻页死循环）。 */
+function requireV3Cursor(raw: unknown, what: string): string | null {
+  if (raw === null) return null
+  if (typeof raw === 'string' && raw !== '') return raw
+  throw malformed(`${what} 缺失或类型非法（须 string|null）`)
+}
+
+/** status entry 合法 type 集（rev-gpt F3）。 */
+const STATUS_ENTRY_TYPES: ReadonlySet<string> = new Set(['busy', 'idle', 'retry'])
+
 /**
  * sessions/status 形态归一：
- * 裸 Record（v2 / v3 rev3）→ 直通；顶层数组 / envelope.items 数组（旧草案歧义）
+ * 裸 Record（v2 / v3 rev4）→ 直通；顶层数组 / envelope.items 数组（旧草案歧义）
  * → 折叠为 Record；envelope.items 为 Record → 直通；其余 → reject fail-closed。
- * entry.type 非法值保留原样（宽容——上层自行防御渲染）。
+ * 归一后逐条目强校验（F3）：entry 须为对象且 type ∈ {busy,idle,retry}，
+ * 缺失/非法 → reject fail-closed（裸 Record 与数组折叠同规）。
  */
 function normalizeStatusMap(body: unknown): Record<string, SessionStatusEntry> {
+  let map: Record<string, SessionStatusEntry>
   if (Array.isArray(body)) {
-    return foldStatusEntries(body)
-  }
-  if (!isRecord(body)) {
+    map = foldStatusEntries(body)
+  } else if (!isRecord(body)) {
     throw malformed('sessions/status 响应非对象')
-  }
-  // 旧草案 envelope 形态防御（rev3 已不 envelope 化）；JSON 无 undefined 值。
-  if (body[V3_ENVELOPE.items] !== undefined) {
+  } else if (body[V3_ENVELOPE.items] !== undefined) {
+    // 旧草案 envelope 形态防御（rev4 §4.3 已不 envelope 化）；JSON 无 undefined 值。
     const items = body[V3_ENVELOPE.items]
     if (Array.isArray(items)) {
-      return foldStatusEntries(items)
+      map = foldStatusEntries(items)
+    } else if (isRecord(items)) {
+      map = items as Record<string, SessionStatusEntry>
+    } else {
+      throw malformed('sessions/status envelope.items 形态不可识别')
     }
-    if (isRecord(items)) {
-      return items as Record<string, SessionStatusEntry>
-    }
-    throw malformed('sessions/status envelope.items 形态不可识别')
+  } else {
+    map = body as Record<string, SessionStatusEntry>
   }
-  return body as Record<string, SessionStatusEntry>
+  assertStatusEntries(map)
+  return map
+}
+
+/** F3：逐条目校验 type ∈ {busy,idle,retry}（SessionStatusEntry.type 合法值域）。 */
+function assertStatusEntries(map: Record<string, SessionStatusEntry>): void {
+  for (const [sid, entry] of Object.entries(map)) {
+    if (
+      !isRecord(entry) ||
+      typeof entry['type'] !== 'string' ||
+      !STATUS_ENTRY_TYPES.has(entry['type'])
+    ) {
+      throw malformed(`sessions/status 条目 ${sid} 的 type 缺失或非法`)
+    }
+  }
 }
 
 /** [{sid,…}] / [{sessionID,…}] → Record<SessionID, entry>（剥离 id 键，保留其余字段）。 */
@@ -368,7 +433,7 @@ function foldStatusEntries(items: unknown[]): Record<string, SessionStatusEntry>
     const entry: Record<string, unknown> = { ...item }
     delete entry['sid']
     delete entry['sessionID']
-    // type 字段未强校验（宽容保留原样），故经 unknown 转换
+    // 未知字段保留（type 由 assertStatusEntries 强校验），故经 unknown 转换
     out[id] = entry as unknown as SessionStatusEntry
   }
   return out

@@ -92,10 +92,46 @@ describe('detectApiMode', () => {
     expect(Object.keys(calls[0].headers).length).toBe(0)
   })
 
-  it('v3：available 含字符串 "3" 亦容忍（契约整数形态之外的防御）', async () => {
+  it('fail-closed：available 含字符串 "3" → reject（元素须为 number 整数，禁止宽容转换）', async () => {
     installFetch(route(() => jsonResponse({ current: 3, available: ['3'] }), () => jsonResponse({})))
     const { detectApiMode } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3' })
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('fail-closed：available 重复 [3,3] → reject（唯一升序）', async () => {
+    installFetch(route(() => jsonResponse({ current: 3, available: [3, 3] }), () => jsonResponse({})))
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('fail-closed：available 乱序 [3,2] → reject（唯一升序）', async () => {
+    installFetch(route(() => jsonResponse({ current: 3, available: [3, 2] }), () => jsonResponse({})))
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('fail-closed：available 含非整数 2.5 → reject', async () => {
+    installFetch(route(() => jsonResponse({ current: 3, available: [2.5, 3] }), () => jsonResponse({})))
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('fail-closed：available 含 null 元素 → reject', async () => {
+    installFetch(route(() => jsonResponse({ current: 2, available: [2, null] }), () => jsonResponse({})))
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('fail-closed：current 非整数（字符串 "3"）→ reject', async () => {
+    installFetch(route(() => jsonResponse({ current: '3', available: [2, 3] }), () => jsonResponse({})))
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('fail-closed：current 缺失 → reject', async () => {
+    installFetch(route(() => jsonResponse({ available: [2, 3] }), () => jsonResponse({})))
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('v2：404 thin_route_not_found → v2（versions 未上线）', async () => {
@@ -449,6 +485,119 @@ describe('v2 模式', () => {
     const { getDirectories } = await loadEndpoints()
     await expect(getDirectories()).resolves.toEqual(items)
     expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBe('2')
+  })
+})
+
+/* --------------------------- v3 envelope 严格校验（F2） --------------------------- */
+
+describe('v3 envelope 严格校验', () => {
+  it('messages：nextCursor=123 → reject', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ items: [], nextCursor: 123 })))
+    const { getMessages } = await loadEndpoints()
+    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('messages：缺 nextCursor → reject', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ items: [] })))
+    const { getMessages } = await loadEndpoints()
+    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('messages：nextCursor 空串 → reject（退化游标 fail-closed，防 before= 空翻页死循环）', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ items: [], nextCursor: '' })))
+    const { getMessages } = await loadEndpoints()
+    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('messages：complete 非布尔 → reject', async () => {
+    installFetch(
+      route(versionsV3, () => jsonResponse({ items: [], nextCursor: null, complete: 'yes' })),
+    )
+    const { getMessages } = await loadEndpoints()
+    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('messages：complete=true 与 nextCursor 非 null 矛盾 → 推导为准 complete=false，不报错', async () => {
+    installFetch(
+      route(versionsV3, () => jsonResponse({ items: [], nextCursor: 'c1', complete: true })),
+    )
+    const { getMessages } = await loadEndpoints()
+    const page = await getMessages('ses_1')
+    expect(page.nextCursor).toBe('c1')
+    expect(page.complete).toBe(false)
+  })
+
+  it('messages：complete=false 且 nextCursor=null → complete=true（推导）', async () => {
+    installFetch(
+      route(versionsV3, () => jsonResponse({ items: [], nextCursor: null, complete: false })),
+    )
+    const { getMessages } = await loadEndpoints()
+    const page = await getMessages('ses_1')
+    expect(page.complete).toBe(true)
+  })
+
+  it('sessions：缺 complete → reject（不再静默 false）', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ items: [] })))
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('sessions：complete 非布尔 → reject', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ items: [], complete: 'true' })))
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('sessions：旧草案 nextCursor 显式 string → 宽容通过，nextCursor 归 null', async () => {
+    installFetch(
+      route(versionsV3, () => jsonResponse({ items: [], complete: true, nextCursor: 'c1' })),
+    )
+    const { getSessions } = await loadEndpoints()
+    const page = await getSessions({})
+    expect(page.nextCursor).toBeNull()
+    expect(page.complete).toBe(true)
+  })
+
+  it('sessions：旧草案 nextCursor=123 → reject（类型非法）', async () => {
+    installFetch(
+      route(versionsV3, () => jsonResponse({ items: [], complete: true, nextCursor: 123 })),
+    )
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+})
+
+/* --------------------------- status entry 严格校验（F3） --------------------------- */
+
+describe('sessions/status entry 校验', () => {
+  it('数组折叠条目缺 type → reject', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ items: [{ sid: 'ses_1', turn: 2 }] })))
+    const { getSessionStatus } = await loadEndpoints()
+    await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('数组折叠条目 type 非法 → reject', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ items: [{ sid: 'ses_1', type: 'x' }] })))
+    const { getSessionStatus } = await loadEndpoints()
+    await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('裸 Record 条目 type 非法 → reject（v3）', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ ses_1: { type: 'zombie' } })))
+    const { getSessionStatus } = await loadEndpoints()
+    await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('裸 Record 条目非对象 → reject（v2）', async () => {
+    installFetch(route(versions404Thin, () => jsonResponse({ ses_1: 'busy' })))
+    const { getSessionStatus } = await loadEndpoints()
+    await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('v2 裸 Record 条目缺 type → reject', async () => {
+    installFetch(route(versions404Thin, () => jsonResponse({ ses_1: { turnIncarnation: 2 } })))
+    const { getSessionStatus } = await loadEndpoints()
+    await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 })
 
