@@ -23,7 +23,14 @@ export interface SseFrameSummary {
   event: string
   /** Epoch-ms timestamp at which the frame was parsed. */
   at: number
-  /** Short data preview (≤ 80 chars) for diagnostics. */
+  /**
+   * FULL data payload, untruncated — consumers that need to JSON.parse
+   * business events (e.g. session.digest) MUST read this, never `preview`
+   * (rev-gpt F1: preview is truncated at 80 chars and would silently break
+   * every long digest).
+   */
+  data: string
+  /** Short data preview (≤ 80 chars) for display/diagnostics only. */
   preview: string
 }
 
@@ -95,10 +102,15 @@ export function useControlSse(url = '/slimapi/events') {
     }
     const preview =
       frame.data.length > PREVIEW_MAX ? `${frame.data.slice(0, PREVIEW_MAX)}…` : frame.data
-    s.frames.push({ event: frame.event, at: now, preview })
-    if (s.frames.length > MAX_FRAMES) {
-      s.frames.splice(0, s.frames.length - MAX_FRAMES)
-    }
+    // F2 (rev-gpt): replacement update — assign a NEW array reference every
+    // frame instead of push/splice on the existing one. Otherwise consumers
+    // watching anything derived from the array (e.g. frames.length) stop
+    // being notified once the buffer saturates at MAX_FRAMES (length stays
+    // 50 forever). Shallow watchers on the array reference keep firing, and
+    // the old array is never mutated (stable object identity for dedup).
+    const kept =
+      s.frames.length >= MAX_FRAMES ? s.frames.slice(s.frames.length - MAX_FRAMES + 1) : s.frames
+    s.frames = [...kept, { event: frame.event, at: now, data: frame.data, preview }]
   }
 
   /** Abortable sleep — resolves early when the connection is torn down. */

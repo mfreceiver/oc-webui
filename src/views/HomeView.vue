@@ -45,29 +45,40 @@ const STRIP_LABELS: Record<SseState['status'], string> = {
 const ReadyShell = defineComponent({
   name: 'ReadyShell',
   setup() {
-    const sse = useControlSse()
+    // F3（rev-gpt）：列表先于 SSE 创建——冷启动请求先行，SSE 帧若早到由
+    // useSessionList 的 pendingDigest 补偿路径兜住（onDigest/onResync 内部处理）。
     const list = useSessionList()
+    const sse = useControlSse()
 
-    // digest 接线：frames 摘要缓冲（≤50，头部截断）→ WeakSet 按帧对象去重扫新帧 →
-    // session.digest → JSON.parse(preview) → list.onDigest（幂等/节流在 composable 内）。
+    // digest/控制事件接线：frames 摘要缓冲（≤50，替换式数组更新）→
+    // WeakSet 按帧对象去重扫新帧 →
+    //   session.digest → JSON.parse(f.data)（F1：完整 data，绝非 80 字截断的
+    //     preview）→ list.onDigest；解析失败静默忽略（截断/异常帧）；
+    //   server.connected（建连/重连欢迎帧）/ resync → list.onResync（节流恢复）；
+    //   其余（server.heartbeat 等）不触发重拉。
     const seen = new WeakSet<object>()
     function scanFrames(): void {
       for (const f of sse.value.frames) {
         if (seen.has(f)) continue
         seen.add(f)
-        if (f.event !== SSE_EVENTS.digest) continue
-        try {
-          list.onDigest(JSON.parse(f.preview) as DigestPayload)
-        } catch {
-          // preview 非合法 JSON（截断/异常帧）→ 忽略，等权威 status 刷新纠正。
+        if (f.event === SSE_EVENTS.digest) {
+          try {
+            list.onDigest(JSON.parse(f.data) as DigestPayload)
+          } catch {
+            // data 非合法 JSON → 忽略该帧，等权威 status 刷新纠正。
+          }
+        } else if (f.event === SSE_EVENTS.connected || f.event === SSE_EVENTS.resync) {
+          list.onResync()
         }
       }
     }
+    // F2（rev-gpt）：watch 数组引用而非 frames.length——缓冲饱和在 50 后
+    // length 恒定不再变化，connect.ts 每帧替换数组引用保证此处持续触发。
     watch(
-      () => sse.value.frames.length,
+      () => sse.value.frames,
       () => scanFrames(),
     )
-    scanFrames()
+    scanFrames() // watcher 建立前已到达的帧（防御性）
 
     function fmtTime(at: number | null): string {
       return at === null ? '—' : new Date(at).toLocaleTimeString()

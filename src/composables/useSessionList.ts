@@ -1,17 +1,30 @@
 /**
- * 会话列表 composable（M1，mvp-plan §4 屏 1 + §6 步骤 3-4）。
+ * 会话列表 composable（M1，mvp-plan §4 屏 1 + §6 步骤 3-4 + :169-176 控制事件）。
  *
  * 持有：directory（null = sidecar 默认目录）、search（300ms 去抖）、
  * sessions Page 状态、statuses（busy/idle/retry 表）、loading/error。
  *
- * SSE 驱动（由上层接线）：暴露 onDigest(payload)。收到 session.digest 帧——
- *  - sessionID 不在当前列表 → 不处理（列表本身已按当前 directory 拉取，
- *    异目录 digest 天然不在其中；列表新增走用户刷新或后续迭代，任务规格）；
- *  - digest 帧不含 type；出现 turnIncarnation/turn ⇒ 会话正在跑 turn →
- *    乐观标 busy，随后节流重拉的权威 status 表覆盖；
- *  - status 重拉节流 ≤1/5s（trailing 合并：窗口内的多次 digest 只触发一次）。
+ * SSE 驱动（由上层接线，HomeView）：
+ *  - onDigest(payload)：session.digest 帧。
+ *      · F6：帧携带 directory 且与显式选中的目录不同 → 忽略（选中为 null =
+ *        sidecar 默认目录时无法在客户端比对路径，交由列表成员守卫兜底）；
+ *      · F4（R5 watermark）：按 sessionID 维护 (updatedAt, messageID) 水位，
+ *        仅严格前进的 digest 触发乐观 busy + 节流重拉；重复/回退/相等抑制；
+ *      · digest 不含 type：出现 turnIncarnation/turn ⇒ 会话在跑 turn →
+ *        乐观标 busy，权威 status 表随后覆盖；
+ *      · 列表里不存在的 sessionID → 不处理（列表刷新走用户操作或 resync）；
+ *      · F3：列表未 loaded 时收到 digest → 置 pendingDigest，load() 完成后
+ *        立刻补偿 refreshStatuses 一次（SSE 早于冷启动完成的场景）。
+ *  - onResync()：server.connected（SSE 建连/重连）与 resync 帧 → 恢复流程
+ *    重拉 directories + sessions + statuses，与 digest 的 status 重拉共用
+ *    同一个 ≤1/5s 节流窗口（trailing 合并，'full' 升级覆盖 'status'）。
+ *    心跳帧不触发重拉（连接活性由心跳超时判定，见 connect.ts）。
  *
- * 竞态防护：load/refreshStatuses 各带自增 seq，目录切换后旧响应丢弃。
+ * F5：refreshStatuses 失败时清除全部乐观 busy（回退未知——无徽标），
+ * 下次成功拉取的权威表覆盖。
+ *
+ * 竞态防护：load/refreshStatuses/loadDirectories 各带自增 seq，条件变更后
+ * 旧响应丢弃。
  */
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import {
@@ -26,10 +39,13 @@ import type {
   SessionSkeleton,
   SessionStatusEntry,
 } from '../api/protocol'
+import { advanceWatermark, type Watermark } from '../sse/watermark'
 
 const SEARCH_DEBOUNCE_MS = 300
 const STATUS_THROTTLE_MS = 5_000
 const SESSION_LIMIT = 100
+
+type RecoveryLevel = 'status' | 'full'
 
 export interface UseSessionListReturn {
   directories: Ref<DirectoryEntry[]>
@@ -47,8 +63,10 @@ export interface UseSessionListReturn {
   load(): Promise<void>
   loadDirectories(): Promise<void>
   selectDirectory(d: string | null): void
-  /** SSE session.digest 帧入口（上层负责 JSON.parse）。 */
+  /** SSE session.digest 帧入口（上层负责 JSON.parse frame.data）。 */
   onDigest(payload: DigestPayload): void
+  /** SSE server.connected / resync 帧入口：节流恢复流程（重拉全部）。 */
+  onResync(): void
 }
 
 export function useSessionList(): UseSessionListReturn {
@@ -63,18 +81,30 @@ export function useSessionList(): UseSessionListReturn {
 
   let loadSeq = 0
   let statusSeq = 0
+  let dirsSeq = 0
+  /** F3：冷启动 load 尚未成功完成（SSE 帧可能早于列表就绪）。 */
+  let loaded = false
+  /** F3：早到 digest/resync 的补偿标记；load() 成功后立刻 refreshStatuses 一次。 */
+  let pendingDigest = false
+  /** F4：sessionID → watermark（严格前进才消费）。 */
+  const watermarks = new Map<string, Watermark>()
+  /** F5：乐观 busy 的 sid 集合（status 拉取失败时清除）。 */
+  const optimisticBusy = new Set<string>()
+  /** 节流窗口内待执行的恢复级别；null = 无待执行动作。 */
+  let pendingRecovery: RecoveryLevel | null = null
+  let recoveryTimer: ReturnType<typeof setTimeout> | null = null
   let lastStatusFetchAt = 0
-  let statusTimer: ReturnType<typeof setTimeout> | null = null
   let searchTimer: ReturnType<typeof setTimeout> | null = null
 
-  function cancelStatusTimer(): void {
-    if (statusTimer !== null) {
-      clearTimeout(statusTimer)
-      statusTimer = null
+  function cancelRecoveryTimer(): void {
+    if (recoveryTimer !== null) {
+      clearTimeout(recoveryTimer)
+      recoveryTimer = null
     }
+    pendingRecovery = null
   }
 
-  /** 拉取 status 表（独立 seq：节流刷新与 load 并发时旧响应丢弃）。失败静默保持旧表。 */
+  /** F5：失败时剥除乐观 busy（未知态=无徽标）；成功时权威表整体覆盖。 */
   async function refreshStatuses(): Promise<void> {
     const dir = directory.value ?? undefined
     const seq = ++statusSeq
@@ -83,14 +113,22 @@ export function useSessionList(): UseSessionListReturn {
       const st = await getSessionStatus(dir)
       if (seq !== statusSeq) return
       statuses.value = st
+      optimisticBusy.clear()
     } catch {
-      // 状态刷新失败不打断列表主流程；下一次 digest / load 会再试。
+      if (seq !== statusSeq) return
+      if (optimisticBusy.size > 0) {
+        const next = { ...statuses.value }
+        for (const sid of optimisticBusy) delete next[sid]
+        statuses.value = next
+        optimisticBusy.clear()
+      }
+      // 状态刷新失败不打断列表主流程；下一次 digest / resync / load 会再试。
     }
   }
 
   async function load(): Promise<void> {
     const seq = ++loadSeq
-    cancelStatusTimer() // 丢弃悬挂的节流刷新（目录/过滤条件已变，避免旧竞态）
+    cancelRecoveryTimer() // 丢弃悬挂的节流恢复（目录/过滤条件已变，避免旧竞态）
     loading.value = true
     error.value = null
     const q: SessionsQuery = {
@@ -104,6 +142,12 @@ export function useSessionList(): UseSessionListReturn {
       if (seq !== loadSeq) return
       sessions.value = page.items
       truncated.value = !page.complete
+      loaded = true
+      // F3：load 期间有 digest/resync 早到 → 立刻补偿一次 status 拉取。
+      if (pendingDigest) {
+        pendingDigest = false
+        void refreshStatuses()
+      }
     } catch (err) {
       if (seq !== loadSeq) return
       error.value = err instanceof Error ? err.message : String(err)
@@ -113,8 +157,12 @@ export function useSessionList(): UseSessionListReturn {
   }
 
   async function loadDirectories(): Promise<void> {
+    // F7：独立 seq——快速连续刷新时旧响应不得覆盖新结果。
+    const seq = ++dirsSeq
     try {
-      directories.value = await getDirectories()
+      const dirs = await getDirectories()
+      if (seq !== dirsSeq) return
+      directories.value = dirs
     } catch {
       // 目录数据失败不阻塞会话列表；切换器呈现空态，刷新按钮可重试。
     }
@@ -127,25 +175,59 @@ export function useSessionList(): UseSessionListReturn {
       clearTimeout(searchTimer)
       searchTimer = null
     }
-    cancelStatusTimer()
+    cancelRecoveryTimer()
+    watermarks.clear() // watermark 随目录视图切换重置（会话空间已变）
+    optimisticBusy.clear()
     void load()
   }
 
-  /** digest → status 重拉节流（≤1/5s，trailing 合并）。 */
-  function scheduleStatusRefresh(): void {
-    if (statusTimer !== null) return // 已有 trailing 刷新在途 → 合并
+  /**
+   * 节流恢复调度（digest 与 server.connected/resync 共用同一 5s 窗口）：
+   * trailing 合并——窗口内多次触发只执行一次，'full' 升级覆盖 'status'。
+   */
+  function scheduleRecovery(level: RecoveryLevel): void {
+    if (level === 'full') pendingRecovery = 'full'
+    else if (pendingRecovery === null) pendingRecovery = 'status'
+    if (recoveryTimer !== null) return // 已在窗口内 → 合并
     const wait = Math.max(0, STATUS_THROTTLE_MS - (Date.now() - lastStatusFetchAt))
-    statusTimer = setTimeout(() => {
-      statusTimer = null
-      void refreshStatuses()
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = null
+      const action = pendingRecovery
+      pendingRecovery = null
+      if (action === 'full') {
+        void loadDirectories()
+        void load() // sessions + statuses（幂等恢复，plan :169-176「复用冷启动」）
+      } else if (action === 'status') {
+        void refreshStatuses()
+      }
     }, wait)
   }
 
   function onDigest(payload: DigestPayload): void {
+    // F6：显式选中目录时，异目录 digest 直接忽略（null=默认目录无法比对，
+    // 由下方列表成员守卫兜底——异目录会话本就不在当前列表里）。
+    if (
+      typeof payload.directory === 'string' &&
+      typeof directory.value === 'string' &&
+      payload.directory !== directory.value
+    ) {
+      return
+    }
     const sid = payload.sessionID
+    if (!sid) return
+    // F4（R5）：watermark 幂等——重复/回退/相等 payload 一律抑制。
+    const wm = advanceWatermark(watermarks.get(sid) ?? null, payload)
+    if (wm === null) return
+    watermarks.set(sid, wm)
+    // F3：SSE 早于冷启动完成 → 只记标记，load() 成功后补偿刷新。
+    if (!loaded) {
+      pendingDigest = true
+      return
+    }
     if (!sessions.value.some((s) => s.id === sid)) return
     if (payload.turnIncarnation !== undefined || payload.turn !== undefined) {
       const prev = statuses.value[sid]
+      optimisticBusy.add(sid)
       statuses.value = {
         ...statuses.value,
         [sid]: {
@@ -155,7 +237,17 @@ export function useSessionList(): UseSessionListReturn {
         },
       }
     }
-    scheduleStatusRefresh()
+    scheduleRecovery('status')
+  }
+
+  function onResync(): void {
+    if (!loaded) {
+      // 冷启动已在途：标记补偿，load() 完成后补一次 status 拉取即可
+      // （directories/sessions 本就在冷启动范围内）。
+      pendingDigest = true
+      return
+    }
+    scheduleRecovery('full')
   }
 
   watch(search, () => {
@@ -168,7 +260,7 @@ export function useSessionList(): UseSessionListReturn {
 
   onScopeDispose(() => {
     if (searchTimer !== null) clearTimeout(searchTimer)
-    cancelStatusTimer()
+    cancelRecoveryTimer()
   })
 
   // 创建即冷启动拉取（本 composable 只在 ready 门控内创建，见 HomeView）。
@@ -188,5 +280,6 @@ export function useSessionList(): UseSessionListReturn {
     loadDirectories,
     selectDirectory,
     onDigest,
+    onResync,
   }
 }

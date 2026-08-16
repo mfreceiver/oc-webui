@@ -1,5 +1,9 @@
 /**
  * useSessionList 数据流测试：mock @/api/endpoints 全套 + fake timers。
+ * 覆盖：冷启动 load、目录切换、search 去抖、digest watermark（F4）、
+ * 节流恢复（digest/server.connected/resync 共用 5s 窗口，F3）、
+ * 早到帧补偿（F3）、乐观 busy 失败清除（F5）、异目录过滤（F6）、
+ * 目录 stale 防护（F7）、错误态与 load 竞态。
  */
 import { effectScope, type EffectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,8 +13,7 @@ import {
   getSessions,
   type SessionsQuery,
 } from '../api/endpoints'
-import type { Page } from '../api/protocol'
-import type { SessionSkeleton } from '../api/protocol'
+import type { Page, SessionSkeleton } from '../api/protocol'
 import { useSessionList, type UseSessionListReturn } from './useSessionList'
 
 vi.mock('../api/endpoints', () => ({
@@ -69,7 +72,8 @@ describe('useSessionList', () => {
   it('selectDirectory(d) refetches with the new directory', async () => {
     const list = setup()
     await vi.advanceTimersByTimeAsync(0)
-    await list.selectDirectory('/p2')
+    list.selectDirectory('/p2')
+    await vi.advanceTimersByTimeAsync(0)
     expect(getSessions).toHaveBeenCalledTimes(2)
     const q = vi.mocked(getSessions).mock.calls[1][0] as SessionsQuery
     expect(q.directory).toBe('/p2')
@@ -135,6 +139,113 @@ describe('useSessionList', () => {
     expect(list.statuses.value.ghost).toBeUndefined()
   })
 
+  it('F4: identical digest payload twice (e.g. replayed after reconnect) → watermark suppresses the second', async () => {
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.onDigest({ sessionID: 's1', updatedAt: 42, turn: 1 })
+    list.onDigest({ sessionID: 's1', updatedAt: 42, turn: 1 }) // 新帧对象、相同 payload
+    expect(list.statuses.value.s1?.turn).toBe(1) // 无重复副作用
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessionStatus).toHaveBeenCalledTimes(2) // 仅一次节流刷新
+  })
+
+  it('F4: out-of-order digest (older updatedAt arriving late) is suppressed', async () => {
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.onDigest({ sessionID: 's1', updatedAt: 10, turn: 1 })
+    list.onDigest({ sessionID: 's1', updatedAt: 5, turn: 3 }) // 回退 → 抑制
+    expect(list.statuses.value.s1?.turn).toBe(1) // 旧值不覆盖
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessionStatus).toHaveBeenCalledTimes(2) // 单次刷新
+  })
+
+  it('F4: equal updatedAt with strictly greater messageID advances (watermark tie-break not over-suppressed)', async () => {
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.onDigest({ sessionID: 's1', updatedAt: 7, messageID: 'm1' })
+    list.onDigest({ sessionID: 's1', updatedAt: 7, messageID: 'm2' }) // 前进 → 消费
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessionStatus).toHaveBeenCalledTimes(2) // 合并为单次刷新，非零次
+  })
+
+  it('F5: optimistic busy is dropped when the throttled status refetch fails (badge falls back to unknown)', async () => {
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.onDigest({ sessionID: 's1', updatedAt: 1, turn: 1 })
+    expect(list.statuses.value.s1?.type).toBe('busy')
+    vi.mocked(getSessionStatus).mockRejectedValueOnce(new Error('status 500'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessionStatus).toHaveBeenCalledTimes(2)
+    expect(list.statuses.value.s1).toBeUndefined() // 乐观 busy 被清除 → 无徽标
+  })
+
+  it('F6: digest carrying a different directory than the explicit selection is ignored', async () => {
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.selectDirectory('/p1')
+    await vi.advanceTimersByTimeAsync(0)
+    const statusCalls = vi.mocked(getSessionStatus).mock.calls.length
+    list.onDigest({ sessionID: 's1', directory: '/p2', updatedAt: 9, turn: 9 })
+    expect(list.statuses.value.s1).toEqual({ type: 'idle' }) // 未标 busy
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(vi.mocked(getSessionStatus).mock.calls.length).toBe(statusCalls) // 无重拉
+  })
+
+  it('F6: digest without directory (or matching) is processed normally', async () => {
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.selectDirectory('/p1')
+    await vi.advanceTimersByTimeAsync(0)
+    list.onDigest({ sessionID: 's1', updatedAt: 3, turn: 1 }) // 无 directory 字段
+    expect(list.statuses.value.s1?.type).toBe('busy')
+  })
+
+  it('F3: server.connected → throttled full recovery (directories + sessions + statuses) after the 5s window', async () => {
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getDirectories).toHaveBeenCalledTimes(1)
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    list.onResync() // server.connected 欢迎帧
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(getSessions).toHaveBeenCalledTimes(1) // 窗口内合并
+    await vi.advanceTimersByTimeAsync(1)
+    expect(getDirectories).toHaveBeenCalledTimes(2)
+    expect(getSessions).toHaveBeenCalledTimes(2)
+    expect(getSessionStatus).toHaveBeenCalledTimes(2)
+    expect(list.sessions.value).toEqual(PAGE.items) // 幂等恢复
+  })
+
+  it('F3: resync upgrades a pending digest recovery to full within the same window (single execution)', async () => {
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.onDigest({ sessionID: 's1', updatedAt: 1, turn: 1 }) // schedules 'status'
+    list.onResync() // upgrades to 'full'
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessions).toHaveBeenCalledTimes(2) // 单次执行（非 3 次）
+    expect(getDirectories).toHaveBeenCalledTimes(2)
+    expect(getSessionStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('F3: digest arriving before the initial load completes → compensating status refresh after load', async () => {
+    let resolveSessions!: (p: Page<SessionSkeleton>) => void
+    vi.mocked(getSessions)
+      .mockReset()
+      .mockImplementationOnce(() => new Promise<Page<SessionSkeleton>>((r) => { resolveSessions = r }))
+      .mockResolvedValue(PAGE)
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0) // 冷启动 load 挂起（getSessions 未决）
+    expect(getSessionStatus).toHaveBeenCalledTimes(1) // Promise.all 内的一次在途
+    list.onDigest({ sessionID: 's1', updatedAt: 1, turn: 1 }) // 早到：loaded=false → pendingDigest
+    expect(list.statuses.value.s1?.type).toBe('idle') // 无乐观标记（列表未就绪）
+    resolveSessions(PAGE)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessionStatus).toHaveBeenCalledTimes(2) // load 完成后的补偿刷新
+    // 早到 digest 已推进 watermark：同 payload 重放被抑制
+    list.onDigest({ sessionID: 's1', updatedAt: 1, turn: 1 })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getSessionStatus).toHaveBeenCalledTimes(2)
+  })
+
   it('load error surfaces in error state and clears loading', async () => {
     vi.mocked(getSessions).mockReset().mockRejectedValueOnce(new Error('sidecar 不可达'))
     const list = setup()
@@ -167,5 +278,24 @@ describe('useSessionList', () => {
     resolveFirst({ ...PAGE, items: [{ id: 'stale' }] }) // 旧响应晚到
     await vi.advanceTimersByTimeAsync(0)
     expect(list.sessions.value.map((s) => s.id)).toEqual(['new']) // 被 seq 丢弃
+  })
+
+  it('F7: stale loadDirectories response (older call resolving late) does not overwrite the newer one', async () => {
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(list.directories.value).toEqual([]) // beforeEach 默认空
+    let resolveSlow!: (d: { directory: string }[]) => void
+    vi.mocked(getDirectories)
+      .mockReset()
+      .mockImplementationOnce(
+        () => new Promise<{ directory: string }[]>((r) => { resolveSlow = r }),
+      )
+      .mockResolvedValueOnce([{ directory: '/fast' }])
+    void list.loadDirectories() // 慢调用（挂起）
+    await list.loadDirectories() // 快调用立即完成
+    expect(list.directories.value).toEqual([{ directory: '/fast' }])
+    resolveSlow([{ directory: '/slow-stale' }]) // 旧响应晚到
+    await vi.advanceTimersByTimeAsync(0)
+    expect(list.directories.value).toEqual([{ directory: '/fast' }]) // 未被旧响应覆盖
   })
 })

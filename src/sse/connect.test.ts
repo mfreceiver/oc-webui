@@ -39,6 +39,29 @@ function openBody(): ReadableStream<Uint8Array> {
   } as unknown as ReadableStream<Uint8Array>
 }
 
+/**
+ * Live body：read() 空队列时挂起，push() 唤醒——可在连接建立后向同一条流
+ * 追加帧（connect 的读循环同一时刻只有一个挂起的 read，单 waiter 足够）。
+ */
+function liveBody(): { body: ReadableStream<Uint8Array>; push(chunk: string): void } {
+  const queue: string[] = []
+  const wake: Array<() => void> = []
+  return {
+    body: {
+      getReader: () => ({
+        read: async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+          if (queue.length === 0) await new Promise<void>((r) => wake.push(r))
+          return { done: false as const, value: enc.encode(queue.shift()!) }
+        },
+      }),
+    } as unknown as ReadableStream<Uint8Array>,
+    push(chunk: string): void {
+      queue.push(chunk)
+      for (const r of wake.splice(0)) r()
+    },
+  }
+}
+
 function sseResponse(chunks: string[], status = 200, holdOpen = false): Response {
   return {
     ok: status >= 200 && status < 300,
@@ -165,6 +188,50 @@ describe('useControlSse', () => {
     expect(gaps[0]).toBe(1_000)
     expect(gaps[1]).toBe(2_000)
     expect(gaps[2]).toBe(1_000)
+    scope.stop()
+  })
+
+  it('keeps the FULL data payload in frames while preview is truncated (>80 chars, F1)', async () => {
+    const longData = `{"sessionID":"sess-1","messageID":"${'x'.repeat(100)}","updatedAt":123}`
+    expect(longData.length).toBeGreaterThan(80)
+    respond = () => sseResponse([`event: session.digest\ndata: ${longData}\n\n`], 200, true)
+    const { scope, state } = start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.value.frames).toHaveLength(1)
+    const f = state.value.frames[0]
+    expect(f.data).toBe(longData) // 完整 data，供 JSON.parse 消费
+    expect(f.preview).toBe(`${longData.slice(0, 80)}…`) // preview 仅展示用
+    expect(JSON.parse(f.data)).toMatchObject({ sessionID: 'sess-1', updatedAt: 123 })
+    scope.stop()
+  })
+
+  it('replaces the frames array by reference each frame (old ref immutable, F2)', async () => {
+    const live = liveBody()
+    respond = () => ({ ok: true, status: 200, statusText: '', body: live.body } as unknown as Response)
+    const { scope, state } = start()
+    await vi.advanceTimersByTimeAsync(0)
+    live.push('data: f1\n\ndata: f2\n\n')
+    await vi.advanceTimersByTimeAsync(0)
+    const arr1 = state.value.frames
+    expect(arr1.map((f) => f.data)).toEqual(['f1', 'f2'])
+    live.push('data: f3\n\n')
+    await vi.advanceTimersByTimeAsync(0)
+    // 旧数组引用未被突变（identity 稳定，供消费方 WeakSet 去重）
+    expect(arr1.map((f) => f.data)).toEqual(['f1', 'f2'])
+    // 每帧替换数组引用：浅 watch(frames) 持续可触发
+    expect(state.value.frames).not.toBe(arr1)
+    expect(state.value.frames.map((f) => f.data)).toEqual(['f1', 'f2', 'f3'])
+    scope.stop()
+  })
+
+  it('caps the frame buffer at 50, evicting the oldest (newest retained)', async () => {
+    const chunks = Array.from({ length: 60 }, (_, i) => `data: f${i}\n\n`)
+    respond = () => sseResponse(chunks, 200, true)
+    const { scope, state } = start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.value.frames).toHaveLength(50)
+    expect(state.value.frames[0].data).toBe('f10') // 最旧 10 条被逐出
+    expect(state.value.frames[49].data).toBe('f59') // 最新保留
     scope.stop()
   })
 
