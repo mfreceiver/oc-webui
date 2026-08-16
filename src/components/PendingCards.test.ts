@@ -100,4 +100,23 @@ describe('PendingCards 壳（纯展示 + 事件转发）', () => {
     await w.get('[data-testid="p-reject-confirm"]').trigger('click')
     expect(w.emitted('permissionReply')).toEqual([[PERMISSION, 'reject', '危险操作']])
   })
+
+  it('F4 pendingKeys：命中键的卡片按钮/输入禁用，未命中卡片不受限；点击禁用按钮不 emit', async () => {
+    // QUESTION 在 /p/alpha（键命中），PERMISSION 在 /p/beta（未命中）
+    const w = mountCards({ pendingKeys: ['/p/alpha\u0000q-1'] })
+    expect(w.get('[data-testid="q-submit"]').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid="q-reject"]').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid="q-custom-0"]').attributes('disabled')).toBeDefined()
+    // 命中卡片标记 data-pending
+    expect(w.get('[data-testid="question-card"]').attributes('data-pending')).toBe('true')
+    // 未命中卡片的按钮保持可用且无标记
+    expect(w.get('[data-testid="p-once"]').attributes('disabled')).toBeUndefined()
+    expect(w.get('[data-testid="p-reject"]').attributes('disabled')).toBeUndefined()
+    expect(w.get('[data-testid="permission-card"]').attributes('data-pending')).toBeUndefined()
+    // 禁用按钮点击不触发转发（组件入口亦有 disabled 守卫双保险）
+    await w.get('[data-testid="q-reject"]').trigger('click')
+    expect(w.emitted('questionReject')).toBeUndefined()
+    await w.get('[data-testid="p-once"]').trigger('click')
+    expect(w.emitted('permissionReply')).toEqual([[PERMISSION, 'once', undefined]])
+  })
 })

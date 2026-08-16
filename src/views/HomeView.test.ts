@@ -837,6 +837,78 @@ describe('HomeView q/p 待办卡片集成（Wave3）', () => {
     expect(getQuestions).toHaveBeenCalledTimes(1) // 无 refresh
   })
 
+  it('F4 in-flight 门闩：在途卡片禁用（pendingKeys 下发），双击仅发一次请求；第一笔成功移除、无迟到错误', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getQuestions)
+      .mockReset()
+      .mockResolvedValueOnce({
+        items: [Q_CARD],
+        errors: [],
+        authoritativeDirectories: null,
+        discoveryComplete: true,
+      })
+      .mockResolvedValue({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true })
+    // 受控 promise：请求悬挂期间制造「在途」窗口
+    let resolveReply!: (v: unknown) => void
+    vi.mocked(questionReply)
+      .mockReset()
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveReply = resolve }))
+    const w = await mountHomeFake()
+    await w.get('input[type="radio"]').setValue(true)
+
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    // 门闩即时生效：命中键卡片 data-pending + 按钮禁用
+    expect(w.get('[data-testid="question-card"]').attributes('data-pending')).toBe('true')
+    expect(w.get('[data-testid="q-submit"]').attributes('disabled')).toBeDefined()
+    await w.get('[data-testid="q-submit"]').trigger('click') // 双击：被门闩丢弃（禁用属性 + onSubmit 守卫双保险）
+    await vi.advanceTimersByTimeAsync(0)
+    expect(questionReply).toHaveBeenCalledTimes(1) // 仅一次写请求
+
+    resolveReply(undefined) // 第一笔成功
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(questionReply).toHaveBeenCalledTimes(1) // 被丢弃的第二击从未补发
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(false) // 乐观移除
+    expect(w.find('[data-testid="pending-action-error"]').exists()).toBe(false) // 无迟到错误写入
+    expect(getQuestions).toHaveBeenCalledTimes(2) // refresh 兜底
+  })
+
+  it('F4 失败释放键后可重试：首击失败错误可见卡片保留；再击成功移除且错误清除', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getQuestions)
+      .mockReset()
+      .mockResolvedValueOnce({
+        items: [Q_CARD],
+        errors: [],
+        authoritativeDirectories: null,
+        discoveryComplete: true,
+      })
+      .mockResolvedValue({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true })
+    vi.mocked(questionReply)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('HTTP 503'))
+      .mockResolvedValueOnce({})
+    const w = await mountHomeFake()
+    await w.get('input[type="radio"]').setValue(true)
+
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.get('[data-testid="pending-action-error"]').text()).toContain('HTTP 503')
+    expect(w.findAll('[data-testid="question-card"]')).toHaveLength(1) // 失败不移除
+
+    // 键已在 finally 释放：卡片脱离 pending 态、按钮恢复可用
+    expect(w.get('[data-testid="question-card"]').attributes('data-pending')).toBeUndefined()
+    expect(w.get('[data-testid="q-submit"]').attributes('disabled')).toBeUndefined()
+
+    await w.get('[data-testid="q-submit"]').trigger('click') // 重试
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(questionReply).toHaveBeenCalledTimes(2)
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(false)
+    expect(w.find('[data-testid="pending-action-error"]').exists()).toBe(false) // 错误清除
+  })
+
   it('directoryErrors（per-dir isolated 失败）渲染可见', async () => {
     vi.mocked(getQuestions).mockReset().mockResolvedValue({
       items: [],

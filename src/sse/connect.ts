@@ -13,7 +13,16 @@
  *   frame is sent on subscribe (global_hub.py:306).
  *
  * M0 scope: connection status + heartbeat count + recent frame summaries.
- * No business-event semantics (digest etc.) yet.
+ * Business-event semantics live in the consumer via `onFrame`.
+ *
+ * F1 (rev-sgpt M2 stage): business events MUST be delivered via the optional
+ * `onFrame` callback — invoked synchronously, exactly once per frame at the
+ * parser dispatch site. The `frames` array is a DIAGNOSTIC buffer only
+ * (bounded at MAX_FRAMES=50 with oldest-first eviction): a single chunk
+ * parsing to >50 frames would silently evict early business frames if
+ * consumers scanned the buffer. `onFrame` is lossless and unaffected by
+ * eviction; consumer throws are isolated (try/catch) so a buggy callback can
+ * never break the read loop.
  */
 
 import { onScopeDispose, ref } from 'vue'
@@ -73,8 +82,16 @@ const V2_HEADERS: Record<string, string> = { ...CLIENT_HEADERS, 'X-Slimapi-Versi
 /**
  * rev-sgpt F2 模式参数化：v2（缺省）→ `/slimapi/events` + X-Slimapi-Version 头；
  * v3 → `/slimapi/events?v=3`，零版本头（X-Client-* / Accept / Last-Event-ID 照发）。
+ *
+ * F1（rev-sgpt M2 终审）onFrame：业务事件直递回调——在 handleFrame（解析器
+ * 派发处）同步逐帧调用，每帧恰一次、不受 frames 诊断缓冲淘汰影响；回调抛错
+ * 被 try/catch 隔离，绝不打断读循环/重连。
  */
-export function useControlSse(mode: ApiMode = 'v2', urlOverride?: string) {
+export function useControlSse(
+  mode: ApiMode = 'v2',
+  urlOverride?: string,
+  onFrame?: (frame: SseFrame) => void,
+) {
   const url = urlOverride ?? (mode === 'v3' ? `${EVENTS_PATH}?v=3` : EVENTS_PATH)
   const baseHeaders = mode === 'v3' ? CLIENT_HEADERS : V2_HEADERS
   const state = ref<SseState>({
@@ -123,6 +140,15 @@ export function useControlSse(mode: ApiMode = 'v2', urlOverride?: string) {
     const kept =
       s.frames.length >= MAX_FRAMES ? s.frames.slice(s.frames.length - MAX_FRAMES + 1) : s.frames
     s.frames = [...kept, { event: frame.event, at: now, data: frame.data, preview }]
+    // F1（rev-sgpt M2 终审）：业务事件直递——每帧恰一次同步回调，不受上方
+    // 诊断缓冲淘汰影响；消费方抛错隔离（断流风险为零，读循环继续）。
+    if (onFrame !== undefined) {
+      try {
+        onFrame(frame)
+      } catch {
+        // Consumer callback error is isolated on purpose — never break the stream.
+      }
+    }
   }
 
   /** Abortable sleep — resolves early when the connection is torn down. */

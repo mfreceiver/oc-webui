@@ -8,7 +8,7 @@
 import { effectScope, ref, type EffectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getPermissions, getQuestions } from '../api/endpoints'
-import type { PermissionEntry, QpControlFrame, QuestionEntry } from '../api/protocol'
+import type { PermissionEntry, QpControlFrame, QpDirectoryError, QuestionEntry } from '../api/protocol'
 import { usePendingCards, type PendingCardsState } from './usePendingCards'
 
 vi.mock('../api/endpoints', () => ({
@@ -130,6 +130,36 @@ describe('usePendingCards', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(cards.directoryErrors.value).toEqual([{ directory: '/x', code: 'dir_offline' }])
     await cards.refresh() // 全部成功 → 清空
+    expect(cards.directoryErrors.value).toEqual([])
+  })
+
+  it('F8 per-lane：questions rejected 保留该 lane 旧错；permissions fulfilled 用本轮替换；双成功全清', async () => {
+    function envelopeWith(errors: QpDirectoryError[]) {
+      return { items: [], errors, authoritativeDirectories: null, discoveryComplete: true }
+    }
+    const QX: QpDirectoryError = { directory: '/qx', code: 'dir_offline' }
+    const PA: QpDirectoryError = { directory: '/pa', code: 'dir_offline' }
+    const PB: QpDirectoryError = { directory: '/pb', code: 'dir_offline' }
+
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0) // 冷启动双成功无错
+    expect(cards.directoryErrors.value).toEqual([])
+
+    // 轮 1：双 fulfilled，各带 1 条 isolated 错误
+    vi.mocked(getQuestions).mockResolvedValueOnce(envelopeWith([QX]))
+    vi.mocked(getPermissions).mockResolvedValueOnce(envelopeWith([PA]))
+    await cards.refresh()
+    expect(cards.directoryErrors.value).toEqual([QX, PA])
+
+    // 轮 2：questions rejected（/qx 侧必须保留旧值，不被另一 lane 成功清空）
+    //        + permissions fulfilled（/pa → /pb 替换）
+    vi.mocked(getQuestions).mockRejectedValueOnce(new Error('lane down'))
+    vi.mocked(getPermissions).mockResolvedValueOnce(envelopeWith([PB]))
+    await cards.refresh()
+    expect(cards.directoryErrors.value).toEqual([QX, PB])
+
+    // 轮 3：双 fulfilled 无错 → 两侧都清
+    await cards.refresh()
     expect(cards.directoryErrors.value).toEqual([])
   })
 

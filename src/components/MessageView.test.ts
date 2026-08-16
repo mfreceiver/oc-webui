@@ -424,7 +424,7 @@ function stubTokenStream(): { push: (event: string, data: unknown) => void; url:
 }
 
 describe('MessageView M2：发送与 token 流', () => {
-  it('发送链路：sendPrompt 携带 sessionId/text parts/directory/mode，输入清空；失败显示横幅', async () => {
+  it('发送链路：sendPrompt 携带 sessionId/text parts/directory/mode；成功乐观清空；失败横幅+草稿恢复', async () => {
     const wrapper = mountView({ mode: 'v3' })
     await flushPromises()
 
@@ -436,15 +436,41 @@ describe('MessageView M2：发送与 token 流', () => {
       '/work',
       'v3',
     )
+    // F6：成功路径乐观清空（父级所有权）。
     expect((wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value).toBe('')
 
-    // 发送失败 → 独立横幅（MessageInput 纯展示：emit 后即清空，成败由横幅反馈）。
+    // 发送失败 → 独立横幅 + F6：草稿恢复到输入框（仅当框为空）。
     vi.mocked(sendPrompt).mockReset().mockRejectedValue(new Error('连接不可用'))
     await wrapper.get('[data-testid="message-input-text"]').setValue('再试一次')
     await wrapper.get('[data-testid="message-input-send"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="message-send-error"]').text()).toContain('连接不可用')
     expect(sendPrompt).toHaveBeenCalledTimes(1)
+    expect((wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value).toBe('再试一次')
+  })
+
+  it('F6：发送失败但发送期间已重新输入 → 不覆盖用户新草稿', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    let rejectSend!: (e: Error) => void
+    vi.mocked(sendPrompt).mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectSend = reject
+      }) as ReturnType<typeof sendPrompt>,
+    )
+
+    await wrapper.get('[data-testid="message-input-text"]').setValue('第一次发送')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    // 发送在途：乐观清空后用户重新输入了新草稿（textarea 在 sending 期间可编辑）。
+    await wrapper.get('[data-testid="message-input-text"]').setValue('发送期间的新草稿')
+    rejectSend(new Error('网络断开'))
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="message-send-error"]').text()).toContain('网络断开')
+    // 旧稿不回填——当前框非空（用户新输入优先，merge 策略）。
+    expect((wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value).toBe(
+      '发送期间的新草稿',
+    )
   })
 
   it('token 流渲染与 abort：v3 URL 带 ?v=3；live 区块 markdown 渲染「生成中…」；abort 按钮触发 abortSession', async () => {
@@ -481,7 +507,7 @@ describe('MessageView M2：发送与 token 流', () => {
     expect(abortSession).toHaveBeenCalledWith('sess-abcdef123456', '/work', 'v3')
   })
 
-  it('权威落地清 live：digest → 节流窗后 refresh，权威列表含 liveMessageID → live 区块消失', async () => {
+  it('权威落地清 live：流终态（done:true）+ digest → 节流窗后 refresh 权威列表含 liveMessageID → 交接清理', async () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
     const wrapper = mountView()
@@ -496,8 +522,17 @@ describe('MessageView M2：发送与 token 流', () => {
     })
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
-    // F1（rev-2）：流式形态下发送框处于 abort；权威落地后必须恢复发送形态。
+    // F1/F2：流式形态下发送框处于 abort；权威+终态接管后必须恢复发送形态。
     expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(true)
+
+    // 流终态标记（frames.py lever 1：无 text 的 snapshot 携 done:true）。
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: true,
+    })
+    await vi.advanceTimersByTimeAsync(0)
 
     // 权威首页落地 lm1 的 full 形态（digest → 5s 窗口 → refresh）。
     vi.mocked(getMessages).mockResolvedValue(
@@ -511,11 +546,66 @@ describe('MessageView M2：发送与 token 流', () => {
 
     expect(getMessages).toHaveBeenCalledTimes(2) // loadInitial + refresh
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    // F1（rev-2）：digest 落地 → live 清理（token.active 归 false）→ 发送按钮恢复。
+    // F1/F2：交接成立 → live 清理（token.active 归 false）→ 发送按钮恢复。
     expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="message-input-send"]').exists()).toBe(true)
     // 权威覆盖后消息以列表形态出现（不再重复）。
     expect(wrapper.findAll('[data-testid="message-item"]').length).toBe(2)
+  })
+
+  it('F2：生成中途 digest 刷新含 liveMessageID → live 保留且 delta 继续追加；done:true 后交接（无需新 digest）', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0) // #1 loadInitial
+
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: '生成中',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // 生成中途的 digest：消息已有一版被持久化（refresh 后权威列表含 lm1）。
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([textMsg('m1', '你好，世界'), textMsg('lm1', '生成中', 'assistant')]),
+    )
+    ;(wrapper.vm as unknown as { onDigest: (p: { sessionID: string }) => void }).onDigest({
+      sessionID: 'sess-abcdef123456',
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+
+    // F2 核心：done 未收全 → 交接不成立，live 保留（仍在流式形态）。
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(true)
+
+    // 后续 delta 继续追加（若提前 clearLive，delta 会被丢弃）。
+    stream.push('message.part.delta', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      text: ' 尾巴',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.get('[data-testid="message-live-body"]').text()).toContain('生成中 尾巴')
+
+    // 终态标记到达 → 与已落地的权威合成交接：live 清理 + 发送恢复（无需再次 digest）。
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: true,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2) // 无新权威拉取
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="message-input-send"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(false)
   })
 
   it('token resync 帧 → useMessages.onResync 冷启动（5s 窗口后重拉首页）', async () => {

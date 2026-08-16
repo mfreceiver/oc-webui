@@ -3,6 +3,8 @@
 // 不调 API、不持有业务状态——数据/动作全部经 props/emits 与父层
 // （HomeView ReadyShell：usePendingCards + question*/permission* 端点）交互。
 // §6.1 红线在父层执行：directory 一律取 card.directory，壳原样上抛整张卡片。
+// F4（rev-sgpt M2 终审）：pendingKeys（`${directory}\u0000${id}` 列表）→ 命中
+// 卡片 disabled 下传（写动作在途，禁用全部按钮防双击重复写）。
 import type {
   PermissionEntry,
   PermissionReplyValue,
@@ -12,7 +14,7 @@ import type {
 import QuestionCard from './QuestionCard.vue'
 import PermissionCard from './PermissionCard.vue'
 
-defineProps<{
+const props = defineProps<{
   questions: QuestionEntry[]
   permissions: PermissionEntry[]
   loading?: boolean
@@ -22,6 +24,8 @@ defineProps<{
   directoryErrors?: QpDirectoryError[]
   /** 动作（应答/拒绝）失败描述——失败不乐观移除，卡片保留可重试。 */
   actionError?: string | null
+  /** F4：写动作在途的卡片键（`${directory}\u0000${id}`）——命中卡片禁用。 */
+  pendingKeys?: string[]
 }>()
 
 const emit = defineEmits<{
@@ -29,6 +33,14 @@ const emit = defineEmits<{
   questionReject: [card: QuestionEntry]
   permissionReply: [card: PermissionEntry, value: PermissionReplyValue, message?: string]
 }>()
+
+function cardKey(directory: string, id: string): string {
+  return `${directory}\u0000${id}`
+}
+
+function isPending(directory: string, id: string): boolean {
+  return (props.pendingKeys ?? []).includes(cardKey(directory, id))
+}
 </script>
 
 <template>
@@ -60,6 +72,8 @@ const emit = defineEmits<{
       v-for="card in questions"
       :key="`q-${card.directory}-${card.id}`"
       :card="card"
+      :disabled="isPending(card.directory, card.id)"
+      :data-pending="isPending(card.directory, card.id) ? 'true' : undefined"
       @reply="(answers) => emit('questionReply', card, answers)"
       @reject="emit('questionReject', card)"
     />
@@ -67,6 +81,8 @@ const emit = defineEmits<{
       v-for="card in permissions"
       :key="`p-${card.directory}-${card.id}`"
       :card="card"
+      :disabled="isPending(card.directory, card.id)"
+      :data-pending="isPending(card.directory, card.id) ? 'true' : undefined"
       @reply="(value, message) => emit('permissionReply', card, value, message)"
     />
   </section>

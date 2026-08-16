@@ -207,12 +207,19 @@ function expand(mid: string): void {
 /** 发送链路（§6.1 红线：directory 用 props 传入的资源目录，mode 同 props）。 */
 const sending = ref(false)
 const sendError = ref<string | null>(null)
+/**
+ * F6（rev-3）草稿所有权在父级：MessageInput 受控（v-model）。发送乐观清空；
+ * 失败恢复 merge 策略——仅当用户未在发送期间重新输入（当前框为空）才回填，
+ * 用户已重新输入则不打扰（新草稿优先，失败原因仍可见于横幅）。
+ */
+const draft = ref('')
 
 async function send(text: string): Promise<void> {
   const trimmed = text.trim()
   if (trimmed === '' || sending.value) return
   sending.value = true
   sendError.value = null
+  draft.value = '' // 乐观清空：成功路径即时爽快（F6）
   try {
     await sendPrompt(
       props.sessionId,
@@ -223,6 +230,8 @@ async function send(text: string): Promise<void> {
     // 终态不在此处落地：流式渲染由 token 流驱动，权威列表由 digest → refresh 覆盖。
   } catch (err) {
     sendError.value = err instanceof Error ? err.message : String(err)
+    // 失败恢复：仅当框为空（用户未在发送期间重新输入）才回填旧稿。
+    if (draft.value.trim() === '') draft.value = trimmed
   } finally {
     sending.value = false
   }
@@ -243,8 +252,7 @@ async function abort(): Promise<void> {
   }
 }
 
-/** 输入区禁用：请求在途（发送/中止）。流式期间输入仍可编辑，仅切换按钮形态。 */
-const composerBusy = computed(() => sending.value || aborting.value)
+/** 输入区禁用 = 仅权威加载/恢复在途（发送中不禁输入——F6：用户可在发送期间继续编辑下一稿；send() 内 sending 防重入）。 */
 
 /**
  * 终态权威覆盖判定：live 消息已出现在权威列表（digest → refresh 落地）→
@@ -257,22 +265,30 @@ const liveInList = computed(() => {
 })
 
 /**
- * F1（rev-2）：digest 落地（liveInList 翻 true）→ 权威列表已接管该消息，
- * token 流的 live 态即刻清理（clearLive 幂等）——否则 token.active 永真，
- * MessageInput 停在 abort 形态、live 区块残留。
+ * F2（rev-3）live→权威交接终态判据 = 权威列表已含该消息（digest 落地）
+ * **且** 该消息全部已见 part 收到 done:true（token.liveDone）。仅凭列表
+ * 出现同 ID 会在生成中途的 digest 刷新时提前清 live（后续 delta 被丢、
+ * 发送按钮错误恢复）。message.removed 路径仍在 useTokenStream 内即时清理。
  */
-watch(liveInList, (covered) => {
-  if (covered) token.clearLive()
+const liveHandover = computed(() => liveInList.value && token.liveDone.value)
+
+/**
+ * F1/F2：交接成立 → token 流 live 态即刻清理（clearLive 幂等）——否则
+ * token.active 永真，MessageInput 停在 abort 形态、live 区块残留。watch
+ * 合成值使 done 与 digest 的任意先后顺序都能触发一次交接。
+ */
+watch(liveHandover, (settled) => {
+  if (settled) token.clearLive()
 })
 
 /**
- * F1（rev-2）：流式形态 = token 在追踪 live 消息 **且** 权威列表尚未覆盖。
- * 仅 token.active 不够——消息已被权威列表接管后必须回到发送形态。
+ * F1/F2（rev-3）：流式形态 = token 在追踪 live 消息 **且** 交接未成立。
+ * 仅 token.active 不够——权威+终态接管后必须回到发送形态。
  */
-const tokenStreaming = computed(() => token.active.value && !liveInList.value)
+const tokenStreaming = computed(() => token.active.value && !liveHandover.value)
 
-/** live 区块可见：token 流在流式中 且 权威列表尚未覆盖该消息。 */
-const showLive = computed(() => token.active.value && !liveInList.value)
+/** live 区块可见：token 流在流式中 且 交接（权威覆盖 + 终态）未成立。 */
+const showLive = computed(() => token.active.value && !liveHandover.value)
 
 /** 累积文本经 markdown 渲染（renderer 输出已 sanitize——R8/R10 评审）。 */
 const liveHtml = computed(() => renderMarkdown(token.liveText.value))
@@ -423,12 +439,13 @@ const liveHtml = computed(() => renderMarkdown(token.liveText.value))
         <!-- eslint-disable-next-line vue/no-v-html -->
         <div class="message-view__live-body" data-testid="message-live-body" v-html="liveHtml"></div>
       </div>
-      <!-- M2：发送失败横幅（保留输入内容语义由 MessageInput 自管，此处仅提示）。 -->
+      <!-- M2：发送失败横幅（F6 rev-3：草稿由父级恢复——见 send() merge 策略）。 -->
       <p v-if="sendError" class="message-view__banner" data-testid="message-send-error">
         发送失败：{{ sendError }}
       </p>
       <MessageInput
-        :disabled="composerBusy"
+        v-model="draft"
+        :disabled="authorityBusy"
         :streaming="tokenStreaming"
         @send="send"
         @abort="abort"

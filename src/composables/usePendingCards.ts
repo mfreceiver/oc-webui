@@ -17,6 +17,10 @@
  * F1 partial envelope：authoritativeDirectories === null 才允许全量替换；
  * 数组（partial）→ 只移除+替换所列目录的卡片，其它目录旧卡片保留；
  * envelope.errors（per-dir isolated 失败）暴露为 directoryErrors ref，不吞。
+ * F8（rev-sgpt M2 终审）per-lane 错误缓存：questions/permissions 两 lane 的
+ * isolated 错误分别保存——某 lane 本轮 rejected 时该 lane 旧 directoryErrors
+ * 原样保留（不因另一 lane 成功而清空），fulfilled 才用本轮 envelope.errors
+ * 替换该 lane；对外 ref 始终为两 lane 拼接（questions → permissions 稳定序）。
  * F2 刷新代次：refresh() 自增 seq，响应提交前校验仍是最新代次才写状态/清
  * loading（旧代次丢弃）；onScopeDispose 清 timer + 失活（晚到响应不写状态）；
  * 手动刷新与 SSE 节流刷新共用同一 refresh 路径（天然合并）。
@@ -70,6 +74,9 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
   let seq = 0
   /** scope 失活标记（dispose 后晚到响应不再写状态）。 */
   let disposed = false
+  /** F8：per-lane isolated 错误缓存（rejected 侧本轮保留旧值）。 */
+  let qDirErrors: QpDirectoryError[] = []
+  let pDirErrors: QpDirectoryError[] = []
 
   /**
    * F1 partial 应用：null → 全量替换；数组 → 仅所列目录移除+替换，其它目录旧卡片保留。
@@ -99,11 +106,11 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
     if (p.status === 'fulfilled') {
       permissions.value = applyEnvelope(permissions.value, p.value)
     }
-    // F1：per-dir isolated 失败聚合展示（成功侧的 errors 覆盖旧值，失败侧保留）
-    const isolated: QpDirectoryError[] = []
-    if (q.status === 'fulfilled') isolated.push(...q.value.errors)
-    if (p.status === 'fulfilled') isolated.push(...p.value.errors)
-    directoryErrors.value = isolated
+    // F8：per-dir isolated 失败 per-lane 维护——fulfilled 用本轮 envelope.errors
+    // 替换该 lane；rejected 保留该 lane 旧值（另一 lane 的成败互不影响）。
+    if (q.status === 'fulfilled') qDirErrors = [...q.value.errors]
+    if (p.status === 'fulfilled') pDirErrors = [...p.value.errors]
+    directoryErrors.value = [...qDirErrors, ...pDirErrors]
     const failures: string[] = []
     if (q.status === 'rejected') failures.push(describe(q.reason, 'questions'))
     if (p.status === 'rejected') failures.push(describe(p.reason, 'permissions'))

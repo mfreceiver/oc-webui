@@ -206,15 +206,13 @@ describe('R10：markdown 图片零 <img>', () => {
     assertZeroNetwork(html)
   })
 
-  it('![x](/file/secret.png) 不产生 img（/file 绕过向量，D9）', () => {
+  it('![x](/file/secret.png) 不产生 img 也不产生 /file 链接（/file 绕过向量，D9+M2 stage F7）', () => {
     const html = renderMarkdown('![x](/file/secret.png)')
     expect(html).not.toMatch(/<img[\s>]/i)
     assertZeroNetwork(html)
-    // 降级为普通相对链接（点击才会导航，不产生加载请求），且无外链属性
-    const list = anchors(html)
-    expect(list).toHaveLength(1)
-    expect(list[0]?.href).toBe('/file/secret.png')
-    expect(list[0]?.target).toBeNull()
+    // /file 前缀被 L3 拒绝：validateLink false → markdown-it 渲染为纯文本，无 <a>
+    // （URL 字面出现在纯文本中安全——不可点击）
+    expect(html).not.toMatch(/<a[\s>]/i)
   })
 
   it('引用式图片 ![x][ref] 不产生 img', () => {
@@ -227,6 +225,31 @@ describe('R10：markdown 图片零 <img>', () => {
     const html = renderMarkdown('![x]\n\n[x]: /file/secret.png')
     expect(html).not.toMatch(/<img[\s>]/i)
     assertZeroNetwork(html)
+  })
+
+  it('M2 stage F7：/file 相对链接变体全部拒绝（validateLink 层，大小写+编码混淆）', () => {
+    for (const sample of [
+      '[下载](/file/x.txt)',
+      '[下载](/file)',
+      '[下载](/FILE/x)', // 大写前缀（实现按小写化比较，保守拒绝）
+      '[下载](//file/x)', // 剥前导斜杠后命中 /file 前缀（host=file 的协议相对形态，保守拒绝）
+      '[下载](/%66ile/x)', // 百分号编码 f
+      '[下载](/file%2Fx)',
+      '[下载]( /file/x )', // 空白包裹
+    ]) {
+      const html = renderMarkdown(sample)
+      expect(html, sample).not.toMatch(/href\s*=\s*["'][^"']*\/?file/i)
+    }
+  })
+
+  it('M2 stage F7：正常相对链接/锚点/协议相对不回归', () => {
+    const keep = renderMarkdown('[docs](/docs/intro) [top](#top) [cdn](//cdn.example.com/x)')
+    const list = anchors(keep)
+    expect(list).toHaveLength(3)
+    expect(list[0]?.href).toBe('/docs/intro')
+    expect(list[1]?.href).toBe('#top')
+    expect(list[2]?.href).toBe('//cdn.example.com/x')
+    expect(list[2]?.target).toBe('_blank') // 协议相对按外链处理
   })
 
   it('带 title/尖括号形式的图片不产生 img', () => {

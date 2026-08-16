@@ -23,8 +23,11 @@
  *      未知事件（如契约中的 slimapi.meta；sidecar 现网零实现）→ 安全跳过。
  *  - partEventRevision 每帧严格递增，客户端可顺序信任，无需去重。
  *
- * 终态不在本层判定：流无明确 end 帧——live 区块的消失由 digest 驱动的
- * 权威列表覆盖（MessageView 检测 liveMessageID 出现在权威列表）。
+ * 终态判据（rev-3 F2）：live→权威交接 = 该消息全部已见 part 收到 done:true
+ * （snapshot 帧恒带 done；终态标记 = 无 text 的 snapshot 携 done:true——
+ * frames.py "lever 1"）。本层暴露 liveDone（seenParts 非空且 ⊆ doneParts），
+ * 与 MessageView 的「权威列表已含该消息」合成交接条件；live 区块的消失
+ * 仍由 digest 驱动的权威覆盖触发（避免生成中途的 digest 刷新提前清 live）。
  *
  * v2：URL 无 query + X-Slimapi-Version: 2 头；v3：?v=3 零版本头。
  */
@@ -99,8 +102,18 @@ export function useTokenStream(
 
   /** 当前流式消息：liveMessageID 非空即流式进行中（active）。 */
   const liveMessageID = ref<string | null>(null)
-  /** 累积文本（snapshot 重置 / delta 追加）。 */
+  /**
+   * 累积文本（F3 rev-3：按 part 维护）。liveParts: partID → 该 part 的累积
+   * 文本；Map 迭代序 = 首次到达序（同消息多 part 按首次 snapshot 到达顺序拼接，
+   * snapshot 重置该 part、delta 追加该 part）。liveText 为拼接结果的 ref 镜像。
+   */
   const liveText = ref('')
+  const liveParts = new Map<string, string>()
+  /** F2（rev-3）终态簿记：已见 part / 已完成 part。 */
+  const seenParts = new Set<string>()
+  const doneParts = new Set<string>()
+  /** F2（rev-3）：seenParts 非空且全部 done（live→权威交接的终态判据）。 */
+  const liveDone = ref(false)
 
   /**
    * F5（rev-2）：open() 表达「意图常开」——sid 未到位也记住意图，watch 只跟随
@@ -125,6 +138,32 @@ export function useTokenStream(
   function clearLive(): void {
     liveMessageID.value = null
     liveText.value = ''
+    liveParts.clear()
+    seenParts.clear()
+    doneParts.clear()
+    liveDone.value = false
+  }
+
+  /** F3（rev-3）：liveText = 各 part 按 Map 迭代序（首次到达序）拼接。 */
+  function syncLiveText(): void {
+    let joined = ''
+    for (const part of liveParts.values()) joined += part
+    liveText.value = joined
+  }
+
+  /** F2（rev-3）：seenParts 非空且 ⊆ doneParts 才算终态。 */
+  function syncLiveDone(): void {
+    if (seenParts.size === 0) {
+      liveDone.value = false
+      return
+    }
+    for (const part of seenParts) {
+      if (!doneParts.has(part)) {
+        liveDone.value = false
+        return
+      }
+    }
+    liveDone.value = true
   }
 
   function noteFrame(event: string, data: string): void {
@@ -163,12 +202,23 @@ export function useTokenStream(
           if (!frameSessionMatches(payload)) return // F3
           const mid = str(payload.messageID)
           if (mid === null) return
-          const text = typeof payload.text === 'string' ? payload.text : null
-          // truncated 变体（无 text）仅截断标记，不动 liveText。
-          if (text === null) return
-          // 新消息开始（snapshot 的 messageID 变化）→ 重置追踪；同消息 → 重置覆盖。
-          liveMessageID.value = mid
-          liveText.value = text
+          // F3（rev-3）：缺 partID（非字符串）→ fail-closed 整帧丢弃。
+          const pid = str(payload.partID)
+          if (pid === null) return
+          if (mid !== liveMessageID.value) {
+            // 新消息开始（messageID 变化）→ 重置追踪（parts/簿记一并作废）。
+            liveMessageID.value = mid
+            liveParts.clear()
+            seenParts.clear()
+            doneParts.clear()
+          }
+          seenParts.add(pid)
+          if (payload.done === true) doneParts.add(pid)
+          // 有 text = 完整快照（重置该 part 文本）；truncated/终态标记（无
+          // text）不动文本，只进 F2 簿记。
+          if (typeof payload.text === 'string') liveParts.set(pid, payload.text)
+          syncLiveText()
+          syncLiveDone()
           return
         }
         case 'message.part.delta': {
@@ -176,7 +226,18 @@ export function useTokenStream(
           // 只追加当前追踪消息的增量（跨消息 delta 无重置语义，不可安全切换）。
           const mid = str(payload.messageID)
           if (mid === null || mid !== liveMessageID.value) return
-          if (typeof payload.text === 'string') liveText.value += payload.text
+          // F3（rev-3）：缺 partID → fail-closed 整帧丢弃；delta 只进自己的 part。
+          const pid = str(payload.partID)
+          if (pid === null) return
+          seenParts.add(pid)
+          // delta 意味着该 part 仍在流式（revision 严格递增下终态后无 delta；
+          // 防御性回退簿记，避免 liveDone 提前为真）。
+          doneParts.delete(pid)
+          if (typeof payload.text === 'string') {
+            liveParts.set(pid, (liveParts.get(pid) ?? '') + payload.text)
+          }
+          syncLiveText()
+          syncLiveDone()
           return
         }
         case 'message.removed': {
@@ -280,8 +341,13 @@ export function useTokenStream(
     }
   }
 
-  /** 启动新连接：代次自增 + 连接局部 controller（共享引用仅供 stop 用）。 */
+  /**
+   * 启动新连接：代次自增 + 连接局部 controller（共享引用仅供 stop 用）。
+   * F5（rev-3）：后台挂载不开流——hidden 时只保持意图（open()/session watch
+   * 均经此入口），等 visibilitychange → visible 的受控重开路径再建立连接。
+   */
   function startConnection(): void {
+    if (document.visibilityState === 'hidden') return
     generation += 1
     const controller = new AbortController()
     activeController = controller
@@ -353,6 +419,7 @@ export function useTokenStream(
     status,
     liveText,
     liveMessageID,
+    liveDone,
     heartbeatCount,
     lastEventAt,
     lastError,

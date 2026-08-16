@@ -11,6 +11,7 @@
 import { effectScope, type EffectScope, type Ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useControlSse, type SseState } from './connect'
+import type { SseFrame } from './parse'
 
 const enc = new TextEncoder()
 
@@ -96,9 +97,12 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function start(mode: 'v2' | 'v3' = 'v2'): { scope: EffectScope; state: Ref<SseState> } {
+function start(
+  mode: 'v2' | 'v3' = 'v2',
+  onFrame?: (frame: SseFrame) => void,
+): { scope: EffectScope; state: Ref<SseState> } {
   const scope = effectScope()
-  const state = scope.run(() => useControlSse(mode))!
+  const state = scope.run(() => useControlSse(mode, undefined, onFrame))!
   return { scope, state }
 }
 
@@ -223,6 +227,59 @@ describe('useControlSse', () => {
     expect(state.value.frames).toHaveLength(50)
     expect(state.value.frames[0].data).toBe('f10') // 最旧 10 条被逐出
     expect(state.value.frames[49].data).toBe('f59') // 最新保留
+    scope.stop()
+  })
+
+  it('onFrame (F1): >50 frames parsed from a single chunk — every frame delivered losslessly', async () => {
+    const qp = JSON.stringify({ directory: '/w', type: 'question.asked', properties: { id: 'q_1' } })
+    const seen: SseFrame[] = []
+    // 第 1 帧是唯一的 q/p 业务帧，后跟 59 个填充帧——同一 chunk 一次 push。
+    // 诊断缓冲（50 环形）会把它淘汰（下方断言），onFrame 回调必须无损收到。
+    const single = `data: ${qp}\n\n` + Array.from({ length: 59 }, (_, i) => `data: filler-${i}\n\n`).join('')
+    respond = () => sseResponse([single], 200, true)
+    const { scope, state } = start('v2', (f) => seen.push(f))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toHaveLength(60) // 每帧恰一次、无丢失
+    expect(seen[0].event).toBe('message') // q/p IMMEDIATE 帧无 event: 字段 → 缺省名
+    expect(JSON.parse(seen[0].data)).toMatchObject({ type: 'question.asked' })
+    // 同一时刻诊断缓冲已把它逐出——回调是唯一无损通道
+    expect(state.value.frames).toHaveLength(50)
+    expect(state.value.frames.map((f) => f.data)).not.toContain(qp)
+    scope.stop()
+  })
+
+  it('onFrame (F1): digest/resync-class events also go through the callback in order', async () => {
+    const seen: string[] = []
+    const chunks = [
+      'event: server.connected\ndata: {}\n\n',
+      'event: session.digest\ndata: {"sessionID":"s1"}\n\n',
+      'event: resync\ndata: {}\n\n',
+    ]
+    respond = () => sseResponse(chunks, 200, true)
+    const { scope } = start('v2', (f) => seen.push(f.event))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toEqual(['server.connected', 'session.digest', 'resync'])
+    scope.stop()
+  })
+
+  it('onFrame (F1): callback throw is isolated — the stream keeps consuming', async () => {
+    const seen: string[] = []
+    const onFrame = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error('consumer callback bug')
+      })
+      .mockImplementation((f: SseFrame) => {
+        seen.push(f.data)
+      })
+    respond = () => sseResponse(['data: a\n\ndata: b\n\n'], 200, true)
+    const { scope, state } = start('v2', onFrame)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onFrame).toHaveBeenCalledTimes(2) // 第一帧抛错后第二帧仍被调用
+    expect(seen).toEqual(['b'])
+    // 消费者异常不影响连接状态与诊断缓冲
+    expect(state.value.status).toBe('connected')
+    expect(state.value.frames.map((f) => f.data)).toEqual(['a', 'b'])
     scope.stop()
   })
 

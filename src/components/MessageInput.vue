@@ -2,10 +2,16 @@
 /**
  * 消息输入框（mvp-plan §4 屏 2，M2）：textarea + 发送（Enter）/换行（Shift+Enter）
  * + abort（流式进行时显示）。纯展示组件——发送/中止语义全部上抛父级。
+ *
+ * F6（rev-3）受控组件：文本所有权在父级（modelValue + update:modelValue）。
+ * 发送只 emit('send', 当前文本)，不自清空——乐观清空/失败恢复由父级决定
+ * （发送失败不丢稿）。
  */
-import { ref } from 'vue'
+import { computed } from 'vue'
 
 const props = defineProps<{
+  /** 受控草稿（F6：所有权在父级；缺省视为空串）。 */
+  modelValue?: string
   /** 禁用输入与发送（如初始加载中/权威恢复中）。 */
   disabled?: boolean
   /** 流式进行中：显示 abort 按钮、隐藏发送按钮。 */
@@ -13,21 +19,26 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  'update:modelValue': [value: string]
   send: [text: string]
   abort: []
 }>()
 
-const text = ref('')
+/** 受控代理：textarea 的 v-model 直连父级草稿。 */
+const text = computed({
+  get: () => props.modelValue ?? '',
+  set: (v: string) => emit('update:modelValue', v),
+})
 
 /** 空白输入不可发送。 */
 function canSend(): boolean {
   return !props.disabled && !props.streaming && text.value.trim() !== ''
 }
 
+/** F6（rev-3）：受控——发送不清空（清空/恢复由父级所有权决定）。 */
 function send(): void {
   if (!canSend()) return
   emit('send', text.value)
-  text.value = '' // 发送后清空
 }
 
 /** Enter 发送 / Shift+Enter 换行（默认行为，仅拦截裸 Enter）。 */

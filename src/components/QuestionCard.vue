@@ -3,10 +3,12 @@
 // 纯展示 + 本地选择状态；应答/拒绝由父层经 emits 调 API（§6.1：directory 由
 // 父层取 card.directory，本组件不涉及）。文本一律纯文本插值（Vue 模板转义），
 // 不做 markdown——安全第一。
+// F4（rev-sgpt M2 终审）：disabled prop——该卡写动作在途（父层 pendingActions
+// 门闩命中）时禁用全部输入/按钮，防双击重复写。
 import { computed, ref, watch } from 'vue'
 import type { QuestionEntry } from '../api/protocol'
 
-const props = defineProps<{ card: QuestionEntry }>()
+const props = defineProps<{ card: QuestionEntry; disabled?: boolean }>()
 
 const emit = defineEmits<{
   reply: [answers: string[][]]
@@ -69,6 +71,7 @@ const canSubmit = computed(() => {
 })
 
 function onSubmit(): void {
+  if (props.disabled) return // F4：在途写动作——丢弃（双保险，防绕过 disabled 属性的程序化触发）
   if (!canSubmit.value) return
   // answers[i] = 该子问题选中 label 数组；custom 文本作为数组内追加条目
   // （question.ts:41-46 Reply.answers "each answer is an array of selected labels"）。
@@ -81,6 +84,7 @@ function onSubmit(): void {
 }
 
 function onReject(): void {
+  if (props.disabled) return // F4：同上
   emit('reject')
 }
 </script>
@@ -106,6 +110,7 @@ function onReject(): void {
           :name="`${card.id}-${qi}`"
           :value="opt.label"
           :checked="isSelected(qi, opt.label)"
+          :disabled="props.disabled"
           @change="toggle(qi, opt.label, info.multiple === true)"
         />
         <span class="qcard-opt-label">{{ opt.label }}</span>
@@ -118,14 +123,29 @@ function onReject(): void {
         type="text"
         :data-testid="`q-custom-${qi}`"
         placeholder="自定义回答"
+        :disabled="props.disabled"
       />
     </fieldset>
 
     <footer class="qcard-actions">
-      <button type="button" class="btn-primary" :disabled="!canSubmit" data-testid="q-submit" @click="onSubmit">
+      <button
+        type="button"
+        class="btn-primary"
+        :disabled="!canSubmit || props.disabled"
+        data-testid="q-submit"
+        @click="onSubmit"
+      >
         提交回答
       </button>
-      <button type="button" class="btn-danger" data-testid="q-reject" @click="onReject">拒绝</button>
+      <button
+        type="button"
+        class="btn-danger"
+        :disabled="props.disabled"
+        data-testid="q-reject"
+        @click="onReject"
+      >
+        拒绝
+      </button>
     </footer>
   </article>
 </template>
@@ -216,5 +236,10 @@ function onReject(): void {
   border-radius: 4px;
   padding: 0.3rem 0.8rem;
   cursor: pointer;
+}
+.btn-danger:disabled,
+.qcard-custom:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 </style>

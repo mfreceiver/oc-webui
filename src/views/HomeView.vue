@@ -19,7 +19,7 @@
 // 经 ReadyShell 上抛（@digest）双投递：useSessionList（侧栏徽标/status 重拉）
 // + 选中会话的 MessageView.onDigest（消息节流刷新）。server.connected / resync
 // 同样双投递（@resync → MessageView.onResync，断网重连恢复消息流）。
-import { computed, defineComponent, h, onMounted, ref, toRef, watch, type PropType } from 'vue'
+import { computed, defineComponent, h, onMounted, reactive, ref, toRef, type PropType } from 'vue'
 import { ApiError } from '../api/client'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
 import type { HealthResponse, ProbeOutcome, VersionGateResult } from '../api/health'
@@ -41,6 +41,7 @@ import type {
 import { usePendingCards } from '../composables/usePendingCards'
 import { useSessionList } from '../composables/useSessionList'
 import { useControlSse, type SseState } from '../sse/connect'
+import type { SseFrame } from '../sse/parse'
 import HealthPanel from '../components/HealthPanel.vue'
 import MessageView from '../components/MessageView.vue'
 import PendingCards from '../components/PendingCards.vue'
@@ -87,13 +88,25 @@ const ReadyShell = defineComponent({
     // F3（rev-gpt）：列表先于 SSE 创建——冷启动请求先行，SSE 帧若早到由
     // useSessionList 的 pendingDigest 补偿路径兜住（onDigest/onResync 内部处理）。
     const list = useSessionList()
-    // rev-sgpt F2：SSE 连接随模式分叉（v2 头 / v3 ?v=3 零版本头）。
-    const sse = useControlSse(props.mode)
-
     // Wave3：q/p 待办卡片数据层（随 ready 门控创建/销毁；mode 注入每次读取）。
     const cards = usePendingCards(toRef(props, 'mode'))
     /** 动作（应答/拒绝）失败描述：壳层可见，失败不乐观移除（卡片保留可重试）。 */
     const actionError = ref<string | null>(null)
+
+    /**
+     * F4（rev-sgpt M2 终审）：per-card 写动作 in-flight 门闩。键 =
+     * `${directory}\u0000${id}`（directory 一律取 card.directory，§6.1 红线）。
+     * 动作入口键已存在 → 直接丢弃（双击/并发点击）；请求期间命中键的卡片
+     * 禁用（pendingKeys 下发 PendingCards → 卡片 disabled prop）；迟到响应
+     * 只许操作自己持有的键（结算写 actionError/移除卡片前校验键仍在集合）；
+     * finally 释放键 → 失败后可重试。
+     */
+    const pendingActions = reactive(new Set<string>())
+    const pendingKeys = computed(() => [...pendingActions])
+
+    function cardKey(directory: string, id: string): string {
+      return `${directory}\u0000${id}`
+    }
 
     function actionErrMsg(error: unknown, what: string): string {
       return error instanceof Error ? `${what}：${error.message}` : `${what}：失败`
@@ -104,8 +117,12 @@ const ReadyShell = defineComponent({
      * 资源目录），绝不读 UI 当前选中目录——跨目录卡片对错目录发请求会写错会话。
      */
     async function actQuestionReply(card: QuestionEntry, answers: string[][]): Promise<void> {
+      const key = cardKey(card.directory, card.id)
+      if (pendingActions.has(key)) return // F4：该卡已有在途写 → 丢弃重复提交
+      pendingActions.add(key)
       try {
         await questionReply(card.id, answers, card.directory, props.mode)
+        if (!pendingActions.has(key)) return // F4：迟到响应守卫——键已不属于本次动作
         actionError.value = null
         // question 无 resolved IMMEDIATE 帧 → 本地乐观移除 + refresh 兜底。
         cards.questions.value = cards.questions.value.filter(
@@ -113,20 +130,30 @@ const ReadyShell = defineComponent({
         )
         void cards.refresh()
       } catch (error) {
+        if (!pendingActions.has(key)) return
         actionError.value = actionErrMsg(error, '提交回答失败')
+      } finally {
+        pendingActions.delete(key)
       }
     }
 
     async function actQuestionReject(card: QuestionEntry): Promise<void> {
+      const key = cardKey(card.directory, card.id)
+      if (pendingActions.has(key)) return
+      pendingActions.add(key)
       try {
         await questionReject(card.id, card.directory, props.mode)
+        if (!pendingActions.has(key)) return
         actionError.value = null
         cards.questions.value = cards.questions.value.filter(
           (c) => !(c.directory === card.directory && c.id === card.id),
         )
         void cards.refresh()
       } catch (error) {
+        if (!pendingActions.has(key)) return
         actionError.value = actionErrMsg(error, '拒绝提问失败')
+      } finally {
+        pendingActions.delete(key)
       }
     }
 
@@ -135,8 +162,12 @@ const ReadyShell = defineComponent({
       value: PermissionReplyValue,
       message?: string,
     ): Promise<void> {
+      const key = cardKey(card.directory, card.id)
+      if (pendingActions.has(key)) return
+      pendingActions.add(key)
       try {
         await permissionReply(card.sessionID, card.id, value, card.directory, message, props.mode)
+        if (!pendingActions.has(key)) return
         actionError.value = null
         // resolved SSE 帧也会乐观移除；本地立即移除更稳（帧丢失不悬挂）。
         cards.permissions.value = cards.permissions.value.filter(
@@ -144,59 +175,54 @@ const ReadyShell = defineComponent({
         )
         void cards.refresh()
       } catch (error) {
+        if (!pendingActions.has(key)) return
         actionError.value = actionErrMsg(error, '权限应答失败')
+      } finally {
+        pendingActions.delete(key)
       }
     }
 
-    // digest/控制事件接线：frames 摘要缓冲（≤50，替换式数组更新）→
-    // WeakSet 按帧对象去重扫新帧 →
+    // F1（rev-sgpt M2 终审）：业务事件直递——useControlSse 的 onFrame 在解析器
+    // 派发处同步逐帧回调，每帧恰一次、不受 frames 50 帧诊断缓冲淘汰影响
+    // （单 chunk 解析 >50 帧时前部业务帧也不丢）；frames 缓冲仅作状态条诊断。
+    // WeakSet 扫描去重机制随之移除（回调天然恰一次）。分发：
     //   session.digest → JSON.parse(f.data)（完整 data，绝非 80 字截断的
     //     preview）→ list.onDigest（侧栏路径）+ 上抛 @digest（消息视图路径）；
     //     解析失败静默忽略（截断/异常帧）；
     //   server.connected（建连/重连欢迎帧）/ resync → list.onResync（侧栏节流
     //     恢复）+ 上抛 @resync（消息视图路径，HomeView 投给 MessageView.onResync）；
     //   message（缺省 event 名——q/p 六 IMMEDIATE 帧无 event: 字段，
-    //     hub_types.py:71-76 直推 {directory, type, properties}）→
+    //     hub_types.py:71-76 直推 {directory,type,properties}）→
     //     cards.onEvent（question/permission 前缀过滤；.v2 归一与节流重拉在
     //     usePendingCards 内）；其余（server.heartbeat 等）不触发重拉。
-    const seen = new WeakSet<object>()
-    function scanFrames(): void {
-      for (const f of sse.value.frames) {
-        if (seen.has(f)) continue
-        seen.add(f)
-        if (f.event === SSE_EVENTS.digest) {
-          try {
-            const payload = JSON.parse(f.data) as DigestPayload
-            list.onDigest(payload)
-            emit('digest', payload)
-          } catch {
-            // data 非合法 JSON → 忽略该帧，等权威 status 刷新纠正。
+    function handleSseFrame(frame: SseFrame): void {
+      if (frame.event === SSE_EVENTS.digest) {
+        try {
+          const payload = JSON.parse(frame.data) as DigestPayload
+          list.onDigest(payload)
+          emit('digest', payload)
+        } catch {
+          // data 非法 JSON → 忽略该帧，等权威 status 刷新纠正。
+        }
+      } else if (frame.event === SSE_EVENTS.connected || frame.event === SSE_EVENTS.resync) {
+        list.onResync()
+        emit('resync')
+      } else if (frame.event === 'message') {
+        try {
+          const qp = JSON.parse(frame.data) as QpControlFrame
+          if (
+            typeof qp?.type === 'string' &&
+            (qp.type.startsWith('question.') || qp.type.startsWith('permission.'))
+          ) {
+            cards.onEvent(qp)
           }
-        } else if (f.event === SSE_EVENTS.connected || f.event === SSE_EVENTS.resync) {
-          list.onResync()
-          emit('resync')
-        } else if (f.event === 'message') {
-          try {
-            const frame = JSON.parse(f.data) as QpControlFrame
-            if (
-              typeof frame?.type === 'string' &&
-              (frame.type.startsWith('question.') || frame.type.startsWith('permission.'))
-            ) {
-              cards.onEvent(frame)
-            }
-          } catch {
-            // 非法 JSON / 非对象 data → 忽略（未知事件类型由 onEvent 安全过滤）。
-          }
+        } catch {
+          // 非法 JSON / 非对象 data → 忽略（未知事件类型由 onEvent 安全过滤）。
         }
       }
     }
-    // F2（rev-gpt）：watch 数组引用而非 frames.length——缓冲饱和在 50 后
-    // length 恒定不再变化，connect.ts 每帧替换数组引用保证此处持续触发。
-    watch(
-      () => sse.value.frames,
-      () => scanFrames(),
-    )
-    scanFrames() // watcher 建立前已到达的帧（防御性）
+    // rev-sgpt F2：SSE 连接随模式分叉（v2 头 / v3 ?v=3 零版本头）。
+    const sse = useControlSse(props.mode, undefined, handleSseFrame)
 
     function fmtTime(at: number | null): string {
       return at === null ? '—' : new Date(at).toLocaleTimeString()
@@ -247,6 +273,7 @@ const ReadyShell = defineComponent({
           error: cards.error.value,
           directoryErrors: cards.directoryErrors.value,
           actionError: actionError.value,
+          pendingKeys: pendingKeys.value,
           onQuestionReply: (card: QuestionEntry, answers: string[][]) => {
             void actQuestionReply(card, answers)
           },

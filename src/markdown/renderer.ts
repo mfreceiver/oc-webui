@@ -66,9 +66,23 @@ md.disable(['image'])
 md.renderer.rules.image = (tokens, idx) => escapeHtml(tokens[idx].content)
 
 // L3：URL scheme 白名单（R8「链接仅 http/https」）
+// 无 scheme 的相对 URL：拒绝以 /file 开头（D9——/file mount 已屏蔽，UI 任何 /file 流量
+// 都视为异常（mvp-plan §9），可点击链接不得打开被屏蔽端点）；其余相对路径与协议相对
+// //host（network-path reference，host 由当前 origin 提供）放行。
+const FORBIDDEN_PATH_PREFIXES = ['/file']
+
 md.validateLink = (url: string): boolean => {
   const scheme = schemeAfterNormalization(url)
-  if (scheme === null) return true // 锚点 / 相对链接 / 协议相对
+  if (scheme === null) {
+    let path = url
+    try {
+      path = decodeURIComponent(url)
+    } catch {
+      // 畸形 % 序列按原样判定
+    }
+    const compact = `/${path.replace(WHITESPACE_OR_CONTROL, '').replace(/^\/+/, '')}`.toLowerCase()
+    return !FORBIDDEN_PATH_PREFIXES.some((p) => compact.startsWith(p))
+  }
   return scheme === 'http' || scheme === 'https'
 }
 

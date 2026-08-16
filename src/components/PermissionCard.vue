@@ -2,10 +2,12 @@
 // q/p 卡片之二：pending permission（mvp-plan §8 M2）。
 // 纯展示；应答经 emits 由父层调 permissionReply（§6.1：directory 取
 // card.directory）。拒绝支持可选补充说明（第一次点击展开输入框，再次点击提交）。
+// F4（rev-sgpt M2 终审）：disabled prop——该卡写动作在途（父层 pendingActions
+// 门闩命中）时禁用全部按钮/输入，防双击重复写。
 import { computed, ref } from 'vue'
 import type { PermissionEntry, PermissionReplyValue } from '../api/protocol'
 
-const props = defineProps<{ card: PermissionEntry }>()
+const props = defineProps<{ card: PermissionEntry; disabled?: boolean }>()
 
 const emit = defineEmits<{
   reply: [value: PermissionReplyValue, message?: string]
@@ -28,10 +30,12 @@ const metaEntries = computed<Array<[string, string]>>(() => {
 })
 
 function emitReply(value: PermissionReplyValue): void {
+  if (props.disabled) return // F4：在途写动作——丢弃
   emit('reply', value)
 }
 
 function onRejectClick(): void {
+  if (props.disabled) return // F4：同上
   if (!rejectDrafting.value) {
     rejectDrafting.value = true
     return
@@ -65,13 +69,31 @@ function onRejectClick(): void {
     </p>
 
     <footer class="pcard-actions">
-      <button type="button" class="btn-primary" data-testid="p-once" @click="emitReply('once')">
+      <button
+        type="button"
+        class="btn-primary"
+        :disabled="props.disabled"
+        data-testid="p-once"
+        @click="emitReply('once')"
+      >
         允许一次
       </button>
-      <button type="button" class="btn-primary" data-testid="p-always" @click="emitReply('always')">
+      <button
+        type="button"
+        class="btn-primary"
+        :disabled="props.disabled"
+        data-testid="p-always"
+        @click="emitReply('always')"
+      >
         总是允许
       </button>
-      <button type="button" class="btn-danger" data-testid="p-reject" @click="onRejectClick">
+      <button
+        type="button"
+        class="btn-danger"
+        :disabled="props.disabled"
+        data-testid="p-reject"
+        @click="onRejectClick"
+      >
         拒绝
       </button>
     </footer>
@@ -82,8 +104,15 @@ function onRejectClick(): void {
         rows="2"
         placeholder="拒绝说明（可选）"
         data-testid="p-message"
+        :disabled="props.disabled"
       />
-      <button type="button" class="btn-danger" data-testid="p-reject-confirm" @click="onRejectClick">
+      <button
+        type="button"
+        class="btn-danger"
+        :disabled="props.disabled"
+        data-testid="p-reject-confirm"
+        @click="onRejectClick"
+      >
         确认拒绝
       </button>
     </div>
@@ -158,6 +187,12 @@ function onRejectClick(): void {
   border-radius: 4px;
   padding: 0.3rem 0.8rem;
   cursor: pointer;
+}
+.btn-primary:disabled,
+.btn-danger:disabled,
+.pcard-reject textarea:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .pcard-reject {
   margin-top: 0.5rem;

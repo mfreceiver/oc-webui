@@ -129,14 +129,20 @@ describe('useTokenStream 帧语义矩阵', () => {
     expect(bundle.stream.liveText.value).toBe('新消息') // 非当前消息的 delta 忽略
   })
 
-  it('truncated snapshot（无 text）与 done 标记不动 liveText', async () => {
+  it('truncated snapshot（无 text）不动 liveText；done 进终态簿记（liveDone）', async () => {
     bundle = setup()
     const h = await openFirst(bundle)
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '文本' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(false) // seen={p1} 未 done
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true, truncated: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('文本') // 无 text 不动文本
+    expect(bundle.stream.liveDone.value).toBe(true)
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true, text: '终稿' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.liveText.value).toBe('终稿')
+    expect(bundle.stream.liveDone.value).toBe(true)
     expect(bundle.stream.active.value).toBe(true)
   })
 
@@ -415,5 +421,98 @@ describe('useTokenStream rev-2', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(handles.length).toBe(1)
     expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream')
+  })
+})
+
+/* =========================================================================
+ * rev-3：F2 终态簿记（liveDone）/ F3 partID 维度 / F5 后台守卫
+ * ======================================================================= */
+
+describe('useTokenStream rev-3', () => {
+  it('F3：同消息多 part 交错——snapshot 重置本 part、delta 追加本 part、拼接按首次到达序', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: false, text: 'A1' }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', done: false, text: 'B1' }))
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '+A2' }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: false, text: 'A重置' }))
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', text: '+B2' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveMessageID.value).toBe('m1')
+    expect(bundle.stream.liveText.value).toBe('A重置B1+B2') // p1 前 p2 后（首达序），互不串扰
+    expect(bundle.stream.liveDone.value).toBe(false)
+  })
+
+  it('F3：part 顺序稳定——后到的 part 与既有 part 的 delta 都不改首达序', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', done: false, text: 'Second' }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: false, text: 'First' }))
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '!' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('SecondFirst!') // p2 首达在前；p1 的 delta 追加到 p1 自身（First!），不改顺序
+  })
+
+  it('F3：缺 partID（非字符串/空串）的 snapshot/delta → fail-closed 整帧丢弃', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: 'A' }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', text: '污染' })) // 无 partID
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', text: '污染' })) // 无 partID
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: '', text: '污染' })) // 空串
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 7, text: '污染' })) // 非字符串
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('A')
+    expect(bundle.stream.liveDone.value).toBe(false) // 污染帧不进簿记
+
+    // 合法终态仍可翻真（丢弃不影响正常路径）。
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(true)
+  })
+
+  it('F2：liveDone = seenParts 非空且全部 done；新 part 开始 → 回落 false，全部完成 → 再翻真', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: false, text: 'A' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(false)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(true)
+    // 消息未结束：第二个 part 开始流式 → 终态判据回落。
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', done: false, text: 'B' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(false)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', done: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(true)
+  })
+
+  it('F2：resync/切会话/removed 重置簿记（liveDone 归 false）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true, text: 'A' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(true)
+    h.push(frame('resync', { reason: 'reconnect_no_replay', sessionID: 'sess-1' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(false)
+  })
+
+  it('F5：初始 hidden 时 open() 零 fetch（只记意图）；visible 后建立连接', async () => {
+    const visSpy = vi.spyOn(document, 'visibilityState', 'get')
+    visSpy.mockReturnValue('hidden')
+    bundle = setup('sess-1')
+    bundle.stream.open()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(handles.length).toBe(0) // 后台挂载不长期占 subscriber
+
+    visSpy.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(handles.length).toBe(1)
+    expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream')
+    visSpy.mockRestore()
   })
 })

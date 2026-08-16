@@ -180,7 +180,7 @@ resync / server.connected / 进程重启 → 复用 0-6（幂等）
 
 **资源操作永远使用资源自身的 directory，不得在执行时隐式读取"当前 UI 选中的目录"**：
 
-- session 操作（prompt_async / abort / messages / stream）：取该 session 的 `directory` 字段。
+- session 操作（prompt_async / abort / messages）：取该 session 的 `directory` 字段。**token stream 例外（rev11 定稿）**：`GET /slimapi/sessions/{sid}/stream` 是全局订阅端点，**不携带 directory**（sidecar `token_stream.py:53-56`：query/头双现即 400 `directory_not_allowed`，否则 NO-OP）。
 - q/p 卡片应答（`POST /question/{id}/reply|reject`、`POST /permission/{id}/reply`）：取卡片条目（envelope item 或 SSE 帧 payload）携带的 `directory` 字段。
 - 切换目录不改变既有资源的绑定；在途请求捕获发起时的 directory。
 - 契约依据：§2 questions/permissions envelope 的 item 级 `directory` 字段、§3 digest 与六种 q/p SSE 帧均携带来源目录。
@@ -213,7 +213,7 @@ GET /slimapi/versions（裸 GET，无任何头/参数——契约 §2：否则�
 **实现约束**：
 - v3 草案字段名（`current`/`available`/`capabilities`/`nextCursor`/`complete`/`v`/`directory`）**全部隔离到常量层**（`src/api/versions.ts` 或 client 层常量文件），服务端 design-v3 评审微调时只改一处。
 - envelope 三端点（messages/sessions/status）在 v3 模式下从 body 读分页；v2 模式从响应头读——统一由 client 层归一为同一返回形状（`{items, nextCursor, complete}`）再给上层。
-- 写路径（prompt_async/abort/q/p 应答）**两模式同形**（catch-all + `X-Opencode-Directory`，v3 契约未定义写路径改造）——照 v2 实现不变。
+- 写路径两模式 wire 形态（**rev11 定稿，v1.5 早期「两模式同形」表述作废**）：v2 = catch-all `POST /slimapi/session/{sid}/...` + `X-Opencode-Directory` 头；v3 = 同路径 `?v=3&directory=` query（零版本/目录头；v3 写路由已收编，不走 legacy catch-all）。q/p 应答 v2 侧**必带** `X-Opencode-Directory`（per-Location 路由，缺头打到默认目录实例）；v3 侧 permissionReply 含 sid 路径 `POST /slimapi/session/{sid}/permissions/{pid}`。
 - 门闩探测（§6 步骤 2）在 v3 模式下同样执行（`?v=3` 形态）；`server.api_version` 临时自检仅在 v2 模式（slimapi 会话建议）。
 - 切换为运行时单次判定，不做逐请求 re-probe；`resync`/重连不重判（版本能力在 sidecar 进程生命周期内不变；sidecar 升级 = 页面重载）。
 
