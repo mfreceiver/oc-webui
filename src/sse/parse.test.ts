@@ -86,15 +86,15 @@ describe('sse parser', () => {
 
   it('handles lone CR line endings', () => {
     // A CR as the very last character of the current input is held pending
-    // (WHATWG: it might be the first half of a CRLF), so the final frame only
-    // dispatches once more input or flush() resolves the ambiguity.
+    // (WHATWG: it might be the first half of a CRLF). The first frame —
+    // terminated by the lone-CR blank line — dispatches during push(); the
+    // second frame never gets its blank-line terminator, so flush() DISCARDS
+    // it per WHATWG EOF rules.
     const { frames, parser } = collect()
     parser.push(bytes('event: cr\rdata: v\r\revent: cr2\rdata: w\r'))
+    expect(frames).toEqual([{ event: 'cr', data: 'v' }])
     parser.flush()
-    expect(frames).toEqual([
-      { event: 'cr', data: 'v' },
-      { event: 'cr2', data: 'w' },
-    ])
+    expect(frames).toEqual([{ event: 'cr', data: 'v' }])
   })
 
   it('ignores comment lines and emits no empty frames', () => {
@@ -122,12 +122,41 @@ describe('sse parser', () => {
     expect(parser.lastEventId).toBe('2')
   })
 
-  it('flush() dispatches an unterminated final frame', () => {
+  it('flush() discards a final frame not terminated by a blank line (WHATWG: EOF discards incomplete events)', () => {
+    // Prevents surfacing truncated data (e.g. cut-off JSON) as a business
+    // frame. The sidecar terminates every frame with `\n\n`, so a legal
+    // stream never has an EOF-pending frame.
     const { frames, parser } = collect()
     parser.push(bytes('event: tail\ndata: no-newline'))
     expect(frames).toEqual([])
     parser.flush()
-    expect(frames).toEqual([{ event: 'tail', data: 'no-newline' }])
+    expect(frames).toEqual([])
+  })
+
+  it('dispatches only the complete frame when EOF follows an incomplete one', () => {
+    const { frames, parser } = collect()
+    parser.push(bytes('data: full\n\nevent: cut\ndata: {"trunc'))
+    parser.flush()
+    expect(frames).toEqual([{ event: 'message', data: 'full' }])
+  })
+
+  it('drops orphan bytes of a multi-byte UTF-8 char truncated at EOF (decoder flush → U+FFFD, frame discarded)', () => {
+    // 'data: 😀' — emoji is F0 9F 98 80 (4 bytes); cut before the last 2
+    // bytes. flush() finishes the decoder (→ U+FFFD), but the frame never
+    // got its blank-line terminator, so nothing is dispatched.
+    const raw = bytes('data: \u{1F600}')
+    const { frames, parser } = collect()
+    parser.push(raw.slice(0, raw.length - 2))
+    parser.flush()
+    expect(frames).toEqual([])
+  })
+
+  it('keeps lastEventId for an id line processed before EOF discards the frame', () => {
+    const { frames, parser } = collect()
+    parser.push(bytes('id: eof-1\ndata: partial'))
+    parser.flush()
+    expect(frames).toEqual([])
+    expect(parser.lastEventId).toBe('eof-1')
   })
 
   it('defaults the event name to message; a colonless data line is an empty value', () => {

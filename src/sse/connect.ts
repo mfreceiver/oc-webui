@@ -81,6 +81,11 @@ export function useControlSse(url = '/slimapi/events') {
   let lastEventId = ''
 
   function handleFrame(frame: SseFrame): void {
+    // Backoff resets only when the connection has actually DELIVERED a frame
+    // (e.g. the `server.connected` welcome or any event) — a bare HTTP 200
+    // that closes without a single frame must NOT reset, otherwise a
+    // broken-but-200 endpoint would retry forever at ~1s.
+    retryMs = INITIAL_RETRY_MS
     const now = Date.now()
     const s = state.value
     s.lastEventAt = now
@@ -132,7 +137,9 @@ export function useControlSse(url = '/slimapi/events') {
         state.value.status = 'connected'
         state.value.connected = true
         state.value.lastError = null
-        retryMs = INITIAL_RETRY_MS // reset backoff after a successful connect
+        // NOTE: retryMs is NOT reset here — see handleFrame(). Resetting on
+        // a bare 200 would reconnect every ~1s against an endpoint that
+        // accepts the request but closes the stream immediately.
 
         const parser = createSseParser(handleFrame)
         const reader = res.body.getReader()

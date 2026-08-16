@@ -33,9 +33,12 @@ export interface SseParser {
   /** Feed one byte chunk. Must not be called after `flush()`. */
   push(chunk: Uint8Array): void
   /**
-   * Signal end-of-stream: flushes the decoder (a trailing incomplete UTF-8
-   * sequence becomes U+FFFD), processes any unterminated final line, and
-   * dispatches a still-pending frame.
+   * Signal end-of-stream: flushes the decoder ONCE (a trailing incomplete
+   * UTF-8 sequence becomes U+FFFD) and processes complete lines one final
+   * time. WHATWG: an event not terminated by a blank line at EOF is
+   * DISCARDED — a truncated final frame (e.g. cut-off JSON data) must never
+   * be dispatched as a business frame. Side effects of already-processed
+   * lines (e.g. `id:` → lastEventId) are kept.
    */
   flush(): void
   /** Latest `id:` value seen on the stream (persists across frames; for Last-Event-ID reconnect). */
@@ -166,8 +169,17 @@ export function createSseParser(onFrame: (frame: SseFrame) => void): SseParser {
       // Flush the decoder ONCE here (never per-chunk): emits any pending
       // partial sequence (incomplete → U+FFFD) and resets internal state.
       buffer += decoder.decode()
+      // eof=true makes a trailing CR terminate its line and processes an
+      // unterminated final line (keeping side effects like `id:`), but NO
+      // synthetic blank line is emitted: WHATWG discards an event that
+      // reached EOF without a blank-line terminator — truncated data must
+      // not surface as a frame. Drop the pending accumulation.
       consumeLines(true)
-      processLine('') // dispatch a still-pending frame, if any
+      eventName = ''
+      dataBuf = ''
+      hasData = false
+      frameId = undefined
+      buffer = ''
     },
 
     get lastEventId(): string {

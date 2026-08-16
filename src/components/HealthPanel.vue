@@ -1,53 +1,31 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { ApiError } from '../api/client'
-import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
+// 自检展示面板：纯展示 + `recheck` 事件。
+// 冷启动编排（门闩 → 探测 → SSE）由 HomeView 状态机驱动——本组件不再自跑链路，
+// 门闩 fail 时由 HomeView 保证零下游请求（rev-sgpt F1）。
+import { computed } from 'vue'
 import type { HealthResponse, ProbeOutcome, VersionGateResult } from '../api/health'
 
-const loading = ref(false)
-const health = ref<HealthResponse | null>(null)
-const healthError = ref<string | null>(null)
-const versionGate = ref<VersionGateResult | null>(null)
-const probe = ref<ProbeOutcome | null>(null)
+const props = defineProps<{
+  health: HealthResponse | null
+  healthError: string | null
+  versionGate: VersionGateResult | null
+  probe: ProbeOutcome | null
+  busy?: boolean
+}>()
+
+const emit = defineEmits<{ recheck: [] }>()
 
 const healthJson = computed(() => {
-  if (health.value !== null) return JSON.stringify(health.value, null, 2)
-  if (healthError.value !== null) return `获取 /slimapi/health 失败：${healthError.value}`
+  if (props.health !== null) return JSON.stringify(props.health, null, 2)
+  if (props.healthError !== null) return `获取 /slimapi/health 失败：${props.healthError}`
   return '（尚未检测）'
 })
 
 const probeSummary = computed(() => {
-  if (probe.value === null) return '（尚未检测）'
-  return probe.value.ok
+  if (props.probe === null) return '（尚未检测）'
+  return props.probe.ok
     ? 'PASS：全部 5 个加性端点可用'
     : 'FAIL：存在 404 thin_route_not_found（sidecar 版本过旧）'
-})
-
-async function runChecks(): Promise<void> {
-  if (loading.value) return
-  loading.value = true
-  healthError.value = null
-  versionGate.value = null
-  try {
-    health.value = await getHealth()
-    versionGate.value = checkVersionGate(health.value)
-  } catch (error) {
-    health.value = null
-    if (error instanceof ApiError) {
-      healthError.value =
-        error.httpStatus > 0 ? `${error.message}（HTTP ${error.httpStatus}）` : error.message
-      versionGate.value = versionGateFromApiError(error)
-    } else {
-      healthError.value = error instanceof Error ? error.message : String(error)
-    }
-  }
-  // 能力探测内部逐端点容错（网络不通 → warn），不会 reject
-  probe.value = await probeEndpoints()
-  loading.value = false
-}
-
-onMounted(() => {
-  void runChecks()
 })
 </script>
 
@@ -55,8 +33,8 @@ onMounted(() => {
   <section class="health-panel">
     <header class="health-panel__header">
       <h2>启动自检</h2>
-      <button type="button" :disabled="loading" @click="runChecks">
-        {{ loading ? '检测中…' : '重新检测' }}
+      <button type="button" :disabled="busy" @click="emit('recheck')">
+        {{ busy ? '检测中…' : '重新检测' }}
       </button>
     </header>
 
@@ -82,7 +60,12 @@ onMounted(() => {
     <p v-else class="gate gate--unknown">未获得版本信息</p>
 
     <h3>能力门闩（5 个加性端点）</h3>
-    <p :class="['probe-summary', probe ? (probe.ok ? 'probe-summary--ok' : 'probe-summary--fail') : '']">
+    <p
+      :class="[
+        'probe-summary',
+        probe ? (probe.ok ? 'probe-summary--ok' : 'probe-summary--fail') : '',
+      ]"
+    >
       {{ probeSummary }}
     </p>
     <table v-if="probe" class="probe-table">
