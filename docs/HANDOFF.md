@@ -1,11 +1,11 @@
-# HANDOFF — oc-webui MVP 交接（M0 已完成，下一步 M1）
+# HANDOFF — oc-webui MVP 交接（M1 已完成，下一步 M2）
 
-> 交接时间：2026-08-16（同日完成 v1.2→v1.4 更新与 M0 执行）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
-> 新会话从本文件 + `docs/mvp-plan.md`（v1.4）即可冷启动，无需其它上下文。
+> 交接时间：2026-08-16（同日完成 v1.2→v1.5 更新与 M0/M1 执行）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
+> 新会话从本文件 + `docs/mvp-plan.md`（v1.5）即可冷启动，无需其它上下文。
 
 ## 0. 当前状态（一句话）
 
-**M0 完成且 rev-sgpt stage 复审 PASS（2026-08-16）：脚手架 + API client/门闩 + SSE 解析器/连接器 + HomeView 启动状态机已落地（79 tests / vue-tsc 0 错 / build 38.8KB gz）；tailscale serve 5 mount 配置并验收（静态可读、`/file/`→404 屏蔽、health 门闩 400/200 双向、SSE 心跳帧实收）；git 已推 vectory origin/main（HEAD 9d4d36e）。待用户：`sudo systemctl restart tailscaled` 持久性复核（§4 第 3 项残留）。下一步 = M1（dev 回路 R9 实证 + 会话列表 UI）。**
+**M1 完成且 rev-sgpt 第 11 轮终审 PASS（2026-08-16）：v3-first 双模 API 层（detectApiMode + `?v=3`/头双形态 + envelope 元素校验）+ 侧栏（目录切换/会话列表/digest 驱动刷新/watermark R5）+ 消息主视图（骨架/分页/placeholder 展开/断网重连冷启动恢复 resyncRecovery）全部落地（302 tests / vue-tsc 0 / build 47.18KB gz，HEAD b57c3ba 已推 vectory）。R9 dev 回路已实证、serve 持久性已复核。下一步 = M2（写路径 prompt_async/abort/q/p 应答 + markdown 渲染 R8/R10 + R1 压缩实测门）。**
 
 ## 1. 用户已拍板的决策（不得擅自更改）
 
@@ -57,6 +57,20 @@
 4. ✅ 连通验收：`/slimapi/health` 无版本头→400 `{"code":"version_required","accepted":[2,2]}`（服务端 fail-closed 实证）；带头→200 完整契约（蛇形字段+features 7 旗标）；SSE `/slimapi/events` 经 mount 实收 `server.connected`/`server.heartbeat`（10s）/`session.digest` 帧（R3 闭环）；LE 证书供应正常（首次 serve 成功即证，R7 闭环）。
 5. ✅ 代码落地（commit c174ee1 + 9d4d36e，已推 vectory origin/main）：`src/api/`（client+health+46 tests：常量头/保留头保护/平坦错误体/Retry-After 三源回退/withRetry/checkVersionGate 运行时校验 fail-closed/probeEndpoints）、`src/sse/`（parse 21 tests + connect 6 tests：WHATWG 流式解析器/EOF 丢未终结帧/Last-Event-ID/帧后退避重置/scope dispose abort）、HomeView 启动状态机（checking→gate-failed|probing→probe-failed|ready，SSE 仅 ready 挂载，6 tests）、HealthPanel 纯展示化。**79 tests / vue-tsc 0 错**。
 
+## 4a. M1 执行记录（已完成 2026-08-16，第 11 轮终审 PASS）
+
+1. ✅ **R9 dev 回路实证**（M1 前置）：vite proxy（/slimapi /session /question /permission → tailnet origin，无 /file）——带版本头 200 / 无头 400 version_required / SSE 帧离散到达无缓冲 / X-Next-Cursor 头回传，全绿。
+2. ✅ **serve 持久性**：tailscaled 重启后 `status --json` 仍恰好 5 mount——§2.4 全闭环。
+3. ✅ **v3-first 双模 API 层**（mvp-plan v1.5 §6.2）：`detectApiMode()`（GET /slimapi/versions；200+available 含 3→v3 / 200 不含→v2 / 404→v2 / 400 version_required→v2 / 其余 fail-closed；current∈available 不变量；成功缓存+并发共享单 probe）；`getHealth(mode)`/`probeEndpoints(mode)`（v3=`?v=3` 零版本头）；envelope 元素级校验（session/directory/message skeleton + getMessageFull 同规，`{items:[null]}` 类 reject malformed_response）；v3 envelope rev4 冻结形态（messages={items,nextCursor}、sessions={items,complete}、status 裸 Record）。
+4. ✅ **侧栏**：DirectorySwitcher（null=sidecar 默认目录）/SessionList（搜索+相对时间+busy/retry 徽标）/Sidebar（truncated 提示）；`useSessionList`（search 去抖 300ms、load/refreshStatuses 自增 seq 防竞态、**加载代次 ready/pendingDigests/pendingResync 缓冲重放**——目录切换/搜索重载窗口 digest 不丢、watermark R5 成员判定先于推进）。
+5. ✅ **消息主视图**：`useMessages`（骨架首页 limit 50 / before 游标向前翻页 / placeholder 展开 getMessageFull 原位替换 + expanded/expanding/expandErrors 三态 / **resyncRecovery 权威冷启动 reconciler**——anchor+pageCap 有界 drain+expanded 重验证；**统一代次-闸门所有权** bumpSeq 原子归还；**digest/resync 因果分立 gen 追踪** pendingRefreshGen/pendingResyncGen，吸收旧 resync 不丢新 digest；恢复在途展开守卫；慢刷新反饥饿合并补偿）+ MessageView（空会话恢复出口/常显强制重试/authorityBusy 禁用）。
+6. ✅ HomeView 启动链步骤 0 detectApiMode（mode-failed 相位零下游请求）+ ReadyShell（SSE digest 双投递：侧栏 onDigest + MessageView onDigest；selected 会话 directory 传递）+ SseStatus 收窄为状态条（单 SSE 连接）。
+7. ✅ **302 tests / vue-tsc 0 / build 47.18KB gz**（预算 300KB）。HEAD b57c3ba。
+- **评审链**：rev-gpt 分 lane（A/B 各 1 轮 FAIL→修复）→ rev-sgpt stage 11 轮（每轮挖出真实并发缺陷：resync 非权威恢复→directory fail-closed→代次污染→闸门泄漏→展开竞争→刷新饥饿→接管阻塞→时间吸收窗语义错误→digest 因果混并——最终轮全 NOTE，**终验 PASS**）。
+- **遗留（非阻塞，M2+ 待办）**：detectApiMode 模块级缓存——会话中途 sidecar 升 v3 需整页重载切换（mode-failed→recheck 重探可用）；catalog 300s TTL 陈旧窗口（上游重启感知缺失，属 sidecar 已知行为）。
+
+
+
 ## 5. 风险与红线（摘要，全表 plan §7 R1–R10）
 
 - **R7 证书供应**是 E3 唯一环境不确定项（停下再议，D5）；R3 SSE 缓冲源码级风险低但 M0 必实测；R9 vite dev proxy 行为 M1 实证（勿拿生产结论覆盖 dev 回路）；**R1 无客户端降级**（`Accept-Encoding` 是 fetch forbidden header，M2 强制实测门，失败停下再议）；R8 Markdown 安全（markdown-it `html:false` + **禁用 image 规则** + DOMPurify `FORBID_TAGS:['img','picture','source']` 终检 / `validateLink` http/https 白名单 / 外链 `noopener noreferrer`）；R10 = markdown 图片绕过 D9（渲染层双保险 + `/file` mount 屏蔽纵深防御）。
@@ -75,3 +89,4 @@
 - rev-sgpt **二审**（v1.2，session ses_ff7f1f5f0ffeJfAayOyGAcayE1）PASS_WITH_CONDITIONS：2 MAJOR（F1 markdown 图片绕过 D9→R10；F2 `Accept-Encoding` fetch 禁改头→R1 重写为实测门）+ 5 MINOR（F3 脚手架步骤→§8.1；F4 URL 白名单/测试矩阵→R8；F5 catalog 缓存措辞→§3.1；F6 `HashRouter` 术语清理；F7 SSE 解析器规格→R2/§5）+ 1 NOTE（F8 bundle 预算实测）——已全部并入 v1.3。
 - **M0 执行评审**（2026-08-16，同 session）：rev-gpt 分 lane 评审（Lane A 初判 FAIL：门闩未真 fail-closed/保留头可覆盖/withRetry 未实现/非结构化丢 Retry-After → fix 后闭环；Lane B PASS_WITH_CONDITIONS：Last-Event-ID/EOF 语义/BOM → fix 后闭环）；rev-sgpt stage 评审初判 FAIL（F1 BLOCKER 门闩未进控制流/F2 flush 派发未终结帧/F3 connect 无测试/F4 sudo 待用户）→ 修复后**复审 PASS**（残留：F4 待用户、F5 假流 abort 保真度记入 M1 测试待办）。
 - **v1.4**（2026-08-16，用户指示，非评审轮）：`/file` 端点先行屏蔽（6→5 mount）。本 handoff 是执行侧摘要，冲突时以 mvp-plan.md 为准。
+- **v1.5 + M1 执行评审**（2026-08-16，同 session）：v3-first 双模设计并入（slimapi v3 契约 rev4，`docs/specs/v3-contract.md`）。rev-gpt 分 lane 评审（Lane A/B 各 1 轮 FAIL→修复：versions 严格校验/envelope 显式字段/status entry 校验/SSE 帧消费竞态/watermark 接入/乐观 busy 清理）；rev-sgpt stage 评审 **11 轮迭代**——每轮挖出真实并发缺陷并修复（F1 消息主视图缺失/F2 双模孤岛 → resync 非权威恢复 → directory fail-closed → 代次污染/闸门泄漏 → 展开竞争死态/刷新饥饿 → resync 接管阻塞 → 时间吸收窗语义错误 → digest 因果混并），最终轮全 NOTE **终审 PASS**（302 tests / vue-tsc 0 / 47.18KB gz，HEAD b57c3ba）。
