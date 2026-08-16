@@ -195,7 +195,9 @@ resync / server.connected / 进程重启 → 复用 0-6（幂等）
 GET /slimapi/versions（裸 GET，无任何头/参数——契约 §2：否则鸡生蛋）
 ├─ 200 且 available 含 3 → v3 模式
 ├─ 404（thin_route_not_found 或 FastAPI 默认）→ v2 模式
-└─ 其余（网络错/5xx/畸形）→ 启动失败（fail-closed）
+├─ 400 version_required → v2 模式（当前生产实测：v1.6.0 版本门禁中间件先于路由拒绝
+│   未带头请求——versions 未上线 + 门禁拦截的双重表现，等价于"无 v3"）
+└─ 其余（网络错/5xx/200 畸形体）→ 启动失败（fail-closed）
 ```
 
 **两模式差异面（全部收敛到 client 层，上层调用方无感知）**：
