@@ -13,7 +13,7 @@ import { effectScope, ref, type Ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getMessageFull, getMessages } from '../api/endpoints'
 import type { DigestPayload, MessageSkeleton, Page } from '../api/protocol'
-import { useMessages, type UseMessagesReturn } from './useMessages'
+import { useMessages, type UseMessagesOptions, type UseMessagesReturn } from './useMessages'
 
 vi.mock('../api/endpoints', () => ({
   getMessages: vi.fn(),
@@ -203,27 +203,6 @@ describe('useMessages 展开（R4 + F2）', () => {
     expect(list.expandErrors.value['m2']).toBeUndefined()
     expect(firstText(list, 'm2')).toBe('重试后全文')
     expect(list.expanded.value.has('m2')).toBe(true)
-  })
-
-  it('F2：无可用 directory 时 fail-closed 拒绝请求（编程错误，绝不静默降级）', async () => {
-    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([placeholderMsg('m2')]))
-    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      scope = effectScope()
-      const sidRef = ref('sess-1')
-      const list = scope.run(() => useMessages(sidRef))! // 不提供 opts.directory
-      await vi.advanceTimersByTimeAsync(0)
-      await list.expandMessage('m2')
-      expect(getMessageFull).not.toHaveBeenCalled() // 不打默认目录
-      expect(list.expandErrors.value['m2']).toBeTruthy()
-      expect(list.expanded.value.size).toBe(0)
-      expect(errSpy).toHaveBeenCalled()
-      await list.expandMessage('m3', '') // 显式空串同样拒绝
-      expect(getMessageFull).not.toHaveBeenCalled()
-      expect(list.expandErrors.value['m3']).toBeTruthy()
-    } finally {
-      errSpy.mockRestore()
-    }
   })
 })
 
@@ -431,6 +410,176 @@ describe('useMessages resync（F1：权威冷启动恢复）', () => {
     expect(getMessages).toHaveBeenCalledTimes(2)
     expect(ids(list)).toEqual(['m1'])
     expect(list.error.value).toBeNull()
+  })
+
+  it('F1：在途 loadMore 响应晚于 resyncRecovery 到达 → 整包丢弃，权威快照未被改写', async () => {
+    let releaseOlder!: (p: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '二'), textMsg('m3', '三')], 'cur-old'))
+      .mockImplementationOnce(
+        () => new Promise<Page<MessageSkeleton>>((resolve) => (releaseOlder = resolve)),
+      )
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '二新'), textMsg('m3', '三新')], 'cur-auth'))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0) // 初始 [m2,m3]，游标 cur-old
+    const older = list.loadMore() // 旧游标翻页在途（期间服务端已重构）
+    list.onResync() // 恢复与在途翻页并发
+    await vi.advanceTimersByTimeAsync(5_000) // 冷启动完成：权威首页含锚点 m2 → 无 drain
+    expect(ids(list)).toEqual(['m2', 'm3'])
+    expect(firstText(list, 'm2')).toBe('二新')
+    expect(list.recovering.value).toBe(false)
+
+    releaseOlder(pageOf([textMsg('m1', '断连前已删的深页消息')], 'cur-stale')) // 旧响应晚到
+    await older
+    // 权威快照未被改写：messages（m1 未被前插）+ nextCursor（hasMore 仍真、下次
+    // 翻页用权威游标）+ pagesLoaded（无多余页预算）全部保持恢复后状态。
+    expect(ids(list)).toEqual(['m2', 'm3'])
+    expect(firstText(list, 'm2')).toBe('二新')
+    expect(list.hasMore.value).toBe(true) // cur-auth 未被 cur-stale 覆盖
+    expect(list.loadingMore.value).toBe(false) // 闸门释放
+    expect(list.error.value).toBeNull()
+    vi.mocked(getMessages).mockResolvedValue(pageOf([textMsg('m1', '一')], null))
+    await list.loadMore()
+    expect(getMessages).toHaveBeenLastCalledWith('sess-1', {
+      before: 'cur-auth', // 后续翻页以权威游标为准
+      limit: 50,
+      directory: '/work',
+    })
+  })
+
+  it('F1：在途 loadMore 响应晚于 loadInitial 到达 → 同样按代次丢弃', async () => {
+    let releaseOlder!: (p: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '二')], 'cur-old'))
+      .mockImplementationOnce(
+        () => new Promise<Page<MessageSkeleton>>((resolve) => (releaseOlder = resolve)),
+      )
+      .mockResolvedValueOnce(pageOf([textMsg('m9', '九')]))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const older = list.loadMore()
+    await list.loadInitial() // 翻页在途时整页重载（同世代内代次变化）
+    expect(ids(list)).toEqual(['m9'])
+    releaseOlder(pageOf([textMsg('m1', '旧深页')], null))
+    await older
+    expect(ids(list)).toEqual(['m9']) // 旧翻页被丢弃
+    expect(list.hasMore.value).toBe(false)
+  })
+
+  it('F2：resync 首页失败 → recoveryError（非普通 error）+ retryRecovery 后重删消息确实消失', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '将被删'), textMsg('m2', '二')]))
+      .mockRejectedValueOnce(new Error('recovery 503'))
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '二新')]))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(list.recoveryError.value).toBe('recovery 503')
+    expect(list.error.value).toBeNull() // 分立：恢复失败不占普通错误通道
+    expect(ids(list)).toEqual(['m1', 'm2']) // 过渡显示旧数据
+    expect(list.recovering.value).toBe(false)
+    await list.retryRecovery() // 横幅重试：完整冷启动（非 refresh 降级）
+    expect(list.recoveryError.value).toBeNull()
+    expect(ids(list)).toEqual(['m2']) // m1 已删 → 权威恢复后消失
+    expect(firstText(list, 'm2')).toBe('二新')
+  })
+
+  it('F2：drain 中途失败 → retryRecovery 复用原上下文完成 drain，权威数据落地', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m3', '三')], 'c1'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一'), textMsg('m2', '二')], null))
+      .mockResolvedValueOnce(pageOf([textMsg('m4', '四'), textMsg('m5', '五')], 'd1'))
+      .mockRejectedValueOnce(new Error('drain 500'))
+      .mockResolvedValueOnce(pageOf([textMsg('m4', '四'), textMsg('m5', '五')], 'd1')) // 重试首页
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一'), textMsg('m2', '二')], null)) // 重试 drain
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    await list.loadMore() // [m1,m2,m3]，锚点 m1，pagesLoaded=2
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000)
+    // 首页已落地（m3 已删）但 drain 失败 → recoveryError 等待重试
+    expect(ids(list)).toEqual(['m4', 'm5'])
+    expect(list.recoveryError.value).toBe('drain 500')
+    expect(list.hasMore.value).toBe(true) // d1 未尽
+    await list.retryRecovery() // 复用 {anchor: m1, pageCap: 2}：不被部分落地列表的锚点收缩
+    expect(list.recoveryError.value).toBeNull()
+    expect(ids(list)).toEqual(['m1', 'm2', 'm4', 'm5']) // 权威深页完整落地
+    expect(list.hasMore.value).toBe(false)
+  })
+
+  it('F2：普通刷新失败 → 重试仍走 refresh（不触发冷启动、不置 recoveryError）', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '二'), textMsg('m3', '三')], 'c1'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一')], null))
+      .mockRejectedValueOnce(new Error('refresh 500'))
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '二新'), textMsg('m3', '三')]))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    await list.loadMore() // 深页 [m1]
+    list.onDigest(digestOf('sess-1'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(list.error.value).toBe('refresh 500')
+    expect(list.recoveryError.value).toBeNull() // 分立：非恢复失败
+    expect(ids(list)).toEqual(['m1', 'm2', 'm3']) // stale-but-valid
+    await list.refresh() // 横幅重试（refresh 语义）
+    expect(list.error.value).toBeNull()
+    expect(ids(list)).toEqual(['m1', 'm2', 'm3']) // 深页保留（非冷启动清空）
+    expect(firstText(list, 'm2')).toBe('二新')
+    expect(getMessages).toHaveBeenCalledTimes(4) // 初始+翻页+失败刷新+重试刷新：无 drain 额外请求
+  })
+})
+
+describe('useMessages directory fail-closed（F3：列表与 full 请求全部零调用）', () => {
+  it('无 opts（运行时违约）→ 列表端点零请求 + 列表级错误', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      scope = effectScope()
+      const sidRef = ref('sess-1')
+      const list = scope.run(
+        () => useMessages(sidRef, undefined as unknown as UseMessagesOptions),
+      )!
+      await vi.advanceTimersByTimeAsync(0) // 创建即冷启动也被拦截
+      expect(getMessages).not.toHaveBeenCalled()
+      expect(getMessageFull).not.toHaveBeenCalled()
+      expect(list.error.value).toContain('缺少会话目录')
+      await list.loadMore()
+      await list.refresh()
+      await list.retryRecovery()
+      list.onResync()
+      await vi.advanceTimersByTimeAsync(5_000)
+      await list.expandMessage('m1')
+      expect(getMessages).not.toHaveBeenCalled() // 列表端点始终零调用
+      expect(getMessageFull).not.toHaveBeenCalled()
+      expect(list.error.value).toContain('缺少会话目录')
+      expect(list.expanded.value.size).toBe(0)
+      expect(errSpy).toHaveBeenCalled()
+    } finally {
+      errSpy.mockRestore()
+    }
+  })
+
+  it('空串 directory → 同样零请求（含冷启动与帧驱动重试）', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { list } = setup('sess-1', '')
+      await vi.advanceTimersByTimeAsync(0)
+      list.onDigest(digestOf('sess-1'))
+      await vi.advanceTimersByTimeAsync(5_000)
+      list.onResync()
+      await vi.advanceTimersByTimeAsync(5_000)
+      await list.expandMessage('m1')
+      expect(getMessages).not.toHaveBeenCalled()
+      expect(getMessageFull).not.toHaveBeenCalled()
+      expect(list.error.value).toContain('缺少会话目录')
+    } finally {
+      errSpy.mockRestore()
+    }
   })
 })
 

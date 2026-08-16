@@ -24,8 +24,21 @@
  *    删除走 resync 重验证）；resync 则整体以权威数据为准（见 resyncRecovery）；
  *  - 初始加载在途/未完成时帧到达 → pendingDigest，权威加载成功后补偿调度一次。
  *
- * 竞态防护：epoch（会话世代）——切换会话后在途旧响应全部丢弃；
- * refresh / resyncRecovery / loadInitial 共用自增 seq（晚启动者作废在途者结果）。
+ * 竞态防护：
+ *  - epoch（会话世代）：切换会话后在途旧响应全部丢弃；
+ *  - refreshSeq（代次）：loadInitial / refresh / resyncRecovery 启动即自增；
+ *    **loadMore 也捕获代次**（rev F1）——恢复开始前已发出的翻页请求返回时若
+ *    代次已变（任何 loadInitial/refresh/resyncRecovery 启动过），响应整包丢弃
+ *    零副作用，绝不改写权威 messages/nextCursor/pagesLoaded；
+ *  - 恢复失败与普通刷新失败分立（rev F2）：recoveryError 只由 resyncRecovery
+ *    失败置位，横幅重试必须走 retryRecovery()（完整冷启动，复用失败前的
+ *    drain 上下文），不得降级为 refresh（mergeFirstPage 会保留非权威深页）。
+ *
+ * directory fail-closed（rev F3）：
+ *  - UseMessagesOptions.directory: Ref<string> 类型层必填；
+ *  - 运行时防线：缺失/空串 → loadInitial/loadMore/refresh/resyncRecovery/
+ *    expandMessage 全部零请求 + 错误文案（编程错误绝不静默降级到 sidecar
+ *    默认目录——会打到错会话，契约 §6.1 资源目录绑定）。
  */
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import { getMessageFull, getMessages, type MessagesQuery } from '../api/endpoints'
@@ -33,11 +46,12 @@ import type { DigestPayload, MessageSkeleton, Page } from '../api/protocol'
 
 const PAGE_LIMIT = 50
 const REFRESH_THROTTLE_MS = 5_000
+const DIR_MISSING_LIST_MSG = '缺少会话目录，无法加载消息'
+const DIR_MISSING_FULL_MSG = '缺少会话目录，无法加载全文'
 
 export interface UseMessagesOptions {
-  /** 会话工作目录（F2 收窄：Ref<string> 非空；expandMessage 的 full 请求
-   *  fail-closed 依赖它——缺失属编程错误，绝不静默降级到 sidecar 默认目录）。 */
-  directory?: Ref<string>
+  /** 会话工作目录（F3：Ref<string> 类型必填；运行时空串/缺失由 dirOrFail 拦截）。 */
+  directory: Ref<string>
 }
 
 export interface UseMessagesReturn {
@@ -49,8 +63,11 @@ export interface UseMessagesReturn {
   loadingMore: Ref<boolean>
   /** resync 权威冷启动恢复进行中（旧数据仅作过渡显示，UI 可示「恢复中」）。 */
   recovering: Ref<boolean>
-  /** 列表级错误：列表为空时是初始加载错误，非空时是刷新/翻页横幅错误。 */
+  /** 列表级错误（普通加载/刷新/翻页失败）：列表空=初始错误，非空=横幅。 */
   error: Ref<string | null>
+  /** 权威恢复失败（F2 分立）：横幅重试必须走 retryRecovery（完整冷启动），
+   *  不得降级 refresh；成功后清除。 */
+  recoveryError: Ref<string | null>
   /** nextCursor !== null → 还有更旧的消息可翻。 */
   hasMore: Ref<boolean>
   /** 已成功展开为 full 的消息 id 集合（防重展开）。 */
@@ -63,7 +80,7 @@ export interface UseMessagesReturn {
   loadInitial(): Promise<void>
   /** 用 before 游标向旧翻页，前插列表。 */
   loadMore(): Promise<void>
-  /** 只刷新首页数据（digest 节流动作 / 横幅重试）；不动已展开消息与深层游标。 */
+  /** 只刷新首页数据（digest 节流动作 / 普通横幅重试）；不动已展开消息与深层游标。 */
   refresh(): Promise<void>
   /** 拉取 full 消息替换列表内 skeleton；directory 显式参数优先于 opts.directory。 */
   expandMessage(mid: string, directory?: string): Promise<void>
@@ -71,6 +88,8 @@ export interface UseMessagesReturn {
   onDigest(payload: DigestPayload): void
   /** SSE server.connected / resync 帧入口：节流后的权威冷启动恢复。 */
   onResync(): void
+  /** 恢复失败后的重试（F2）：复用失败前的 drain 上下文重跑完整 resyncRecovery。 */
+  retryRecovery(): Promise<void>
 }
 
 /** 消息 id（info.id；缺失返回 undefined，此类消息不参与去重/锚点）。 */
@@ -83,12 +102,13 @@ function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {}): UseMessagesReturn {
+export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): UseMessagesReturn {
   const messages = ref<MessageSkeleton[]>([])
   const loading = ref(false)
   const loadingMore = ref(false)
   const recovering = ref(false)
   const error = ref<string | null>(null)
+  const recoveryError = ref<string | null>(null)
   const hasMore = ref(false)
   const expanded = ref(new Set<string>())
   const expanding = ref(new Set<string>())
@@ -104,8 +124,14 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
   let loaded = false
   /** 会话世代：reset 自增，在途旧响应按代丢弃。 */
   let epoch = 0
-  /** refresh / resyncRecovery / loadInitial 共用的自增 seq。 */
+  /** 代次：loadInitial / refresh / resyncRecovery 启动即自增（loadMore 捕获校验）。 */
   let refreshSeq = 0
+  /**
+   * 上次（失败的）恢复的 drain 上下文：重试时复用，保证「drain 中途失败 → 重试」
+   * 仍以失败前的锚点/页数上限为准（部分落地的列表会让新锚点收缩、drain 提前
+   * 停止——rev F2 场景②）。恢复成功 / loadInitial 成功 / 会话切换时清除。
+   */
+  let pendingRecoveryCtx: { anchor: string | undefined; pageCap: number } | null = null
   /** 节流窗口内待执行的动作；resync 升级覆盖 refresh。 */
   let pendingAction: 'refresh' | 'resync' | null = null
   /** 权威加载在途时到达的帧 → 完成后补偿调度。 */
@@ -113,22 +139,24 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
   let digestTimer: ReturnType<typeof setTimeout> | null = null
   let lastFetchAt = 0
 
-  /** 页面请求（list 端点）的 directory：undefined = 不带（sidecar 默认目录）。 */
-  function dirValue(): string | undefined {
-    const d = opts.directory?.value
-    return typeof d === 'string' && d !== '' ? d : undefined
+  /**
+   * directory 运行时防线（F3）：无效（缺失/空串）→ console.error（编程错误）
+   * 并返回 null；调用方必须零请求 fail-closed，绝不静默省略。
+   */
+  function dirOrFail(context: string): string | null {
+    const d = opts?.directory?.value
+    if (typeof d !== 'string' || d === '') {
+      console.error(`[useMessages] ${context} 缺少非空 directory（编程错误），fail-closed 拒绝请求`)
+      return null
+    }
+    return d
   }
 
-  /**
-   * full 请求（getMessageFull）的 directory 解析（F2 fail-closed）：
-   * 显式参数 → opts.directory → ''（缺失 = 编程错误，调用方必须拒绝请求）。
-   * 契约 §6.1 资源目录绑定：缺失时静默省略会打到 sidecar 默认目录、读错会话。
-   */
+  /** full 请求（getMessageFull）的 directory：显式参数 → opts.directory → ''。 */
   function resolveDirectory(explicit?: string): string {
     if (typeof explicit === 'string' && explicit !== '') return explicit
-    const d = opts.directory?.value
-    if (typeof d === 'string' && d !== '') return d
-    return ''
+    const d = opts?.directory?.value
+    return typeof d === 'string' && d !== '' ? d : ''
   }
 
   function cancelDigestTimer(): void {
@@ -195,12 +223,17 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
 
   async function loadInitial(): Promise<void> {
     if (loading.value) return // 防重入
+    const dir = dirOrFail('loadInitial')
+    if (dir === null) {
+      error.value = DIR_MISSING_LIST_MSG // F3：零请求 fail-closed
+      return
+    }
     const gen = epoch
     const seq = ++refreshSeq // 与 refresh/resyncRecovery 互斥：晚启动者作废在途者
     loading.value = true
     error.value = null
     lastFetchAt = Date.now()
-    const q: MessagesQuery = { limit: PAGE_LIMIT, directory: dirValue() }
+    const q: MessagesQuery = { limit: PAGE_LIMIT, directory: dir }
     try {
       const page = await getMessages(sessionId.value, q)
       if (gen !== epoch || seq !== refreshSeq) return
@@ -210,6 +243,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
       pagesLoaded = 1
       pagedDeep = false
       loaded = true
+      pendingRecoveryCtx = null // 列表已整页替换：旧恢复上下文作废
       // 在途期间到达的帧：刚完成的快照可能早于服务端变更 → 补偿再刷一次。
       consumePending()
     } catch (err) {
@@ -223,16 +257,24 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
   async function loadMore(): Promise<void> {
     if (loadingMore.value || recovering.value) return // 防重入 + 恢复期间禁翻页
     if (!hasMore.value || nextCursor === null) return
+    const dir = dirOrFail('loadMore')
+    if (dir === null) {
+      error.value = DIR_MISSING_LIST_MSG // F3：零请求 fail-closed
+      return
+    }
     const gen = epoch
+    // F1（rev BLOCKER）：捕获代次——期间任何 loadInitial/refresh/resyncRecovery
+    // 启动（refreshSeq 自增）即作废本次响应，绝不改写权威快照。
+    const seq = refreshSeq
     loadingMore.value = true
-    const q: MessagesQuery = { before: nextCursor, limit: PAGE_LIMIT, directory: dirValue() }
+    const q: MessagesQuery = { before: nextCursor, limit: PAGE_LIMIT, directory: dir }
     try {
       const page = await getMessages(sessionId.value, q)
-      if (gen !== epoch) return
+      if (gen !== epoch || seq !== refreshSeq) return // 权威恢复已落地 → 丢弃旧翻页
       applyOlderPage(page)
       pagedDeep = true
     } catch (err) {
-      if (gen !== epoch) return
+      if (gen !== epoch || seq !== refreshSeq) return
       error.value = errMsg(err) // 列表保持旧数据；hasMore 不变 → 按钮仍在可重试
     } finally {
       if (gen === epoch) loadingMore.value = false
@@ -241,10 +283,15 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
 
   async function refresh(): Promise<void> {
     if (loading.value || recovering.value) return
+    const dir = dirOrFail('refresh')
+    if (dir === null) {
+      error.value = DIR_MISSING_LIST_MSG // F3：零请求 fail-closed
+      return
+    }
     const gen = epoch
     const seq = ++refreshSeq
     lastFetchAt = Date.now()
-    const q: MessagesQuery = { limit: PAGE_LIMIT, directory: dirValue() }
+    const q: MessagesQuery = { limit: PAGE_LIMIT, directory: dir }
     try {
       const page = await getMessages(sessionId.value, q)
       if (gen !== epoch || seq !== refreshSeq) return
@@ -302,10 +349,10 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
     if (mid === '' || expanded.value.has(mid) || expanding.value.has(mid)) return // 防重
     const dir = resolveDirectory(directory)
     if (dir === '') {
-      // F2（rev-sgpt 终审）：directory 缺失属编程错误——fail-closed 拒绝请求，
-      // 绝不静默省略（会打到 sidecar 默认目录、读错会话）。
+      // F3：directory 缺失属编程错误——fail-closed 拒绝请求，绝不静默省略
+      // （会打到 sidecar 默认目录、读错会话）。
       console.error('[useMessages] expandMessage 缺少非空 directory（编程错误），拒绝请求：', mid)
-      expandErrors.value = { ...expandErrors.value, [mid]: '缺少会话目录，无法加载全文' }
+      expandErrors.value = { ...expandErrors.value, [mid]: DIR_MISSING_FULL_MSG }
       return
     }
     await fetchAndSwapFull(mid, dir)
@@ -316,27 +363,37 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
    *
    * 流程：
    *  1. 记录恢复上下文：最旧已载消息 id（drain 锚点）/ 之前页数（drain 封顶，
-   *     防死循环）/ expanded 快照；
+   *     防死循环）/ expanded 快照。**重试复用**：上次失败的上下文保留在
+   *     pendingRecoveryCtx，retryRecovery 以原锚点/页数上限续跑（部分落地的
+   *     列表会让新锚点收缩、drain 提前停止）；
    *  2. 冷启动重拉首页（权威）——旧列表仅作过渡显示，随后整体替换；
    *  3. 有界 drain：按游标向旧翻页（loadMore 语义，去重前插）直至锚点 id 出现
    *     在权威结果、或达之前页数上限、或游标尽——深页消息以权威数据为准，
    *     断连期间被删的自然消失；
    *  4. expanded 重验证（:298 message.removed / part.removed 不产生 digest，
    *     full 内容可能已变）：仍在权威列表 → 重新 getMessageFull；已删 → 从
-   *     expanded / expandErrors 清除。
-   * loaded=false（初始曾失败）时不在此路径——schedule 层升级为 loadInitial。
+   *     expanded / expandErrors 清除；
+   *  5. 任一步失败 → recoveryError（与普通刷新失败分立，F2）：横幅重试必须走
+   *     retryRecovery（本函数）重跑完整恢复，不得降级 refresh；成功后清除。
    */
   async function resyncRecovery(): Promise<void> {
+    if (recovering.value) return
+    const dir = dirOrFail('resyncRecovery')
+    if (dir === null) {
+      error.value = DIR_MISSING_LIST_MSG // F3：零请求 fail-closed
+      return
+    }
     const gen = epoch
     const seq = ++refreshSeq
     const prevExpanded = new Set(expanded.value)
-    const anchor = midOf(messages.value[0]) // 最旧已载消息（drain 覆盖目标）
-    const pageCap = Math.max(1, pagesLoaded) // 之前页数 = drain 预算上限
+    const anchor = pendingRecoveryCtx?.anchor ?? midOf(messages.value[0]) // drain 覆盖目标
+    const pageCap = pendingRecoveryCtx?.pageCap ?? Math.max(1, pagesLoaded) // 之前页数 = 预算上限
+    pendingRecoveryCtx = { anchor, pageCap } // 失败后保留供重试复用
     recovering.value = true
+    recoveryError.value = null
     lastFetchAt = Date.now()
     try {
-      const q: MessagesQuery = { limit: PAGE_LIMIT, directory: dirValue() }
-      const first = await getMessages(sessionId.value, q)
+      const first = await getMessages(sessionId.value, { limit: PAGE_LIMIT, directory: dir })
       if (gen !== epoch || seq !== refreshSeq) return
       messages.value = first.items // 权威首页整体替换（无锚点合并）
       nextCursor = first.nextCursor
@@ -347,7 +404,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
         const page = await getMessages(sessionId.value, {
           before: nextCursor,
           limit: PAGE_LIMIT,
-          directory: dirValue(),
+          directory: dir,
         })
         if (gen !== epoch || seq !== refreshSeq) return
         applyOlderPage(page)
@@ -371,21 +428,29 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
         for (const id of dropped) delete errs[id]
         expandErrors.value = errs
       }
-      const dir = resolveDirectory()
+      const fullDir = resolveDirectory()
       for (const id of prevExpanded) {
-        if (!authoritative.has(id) || dir === '') continue
-        await fetchAndSwapFull(id, dir) // 内容可能已变（part.removed 无 digest）
+        if (!authoritative.has(id) || fullDir === '') continue
+        await fetchAndSwapFull(id, fullDir) // 内容可能已变（part.removed 无 digest）
         if (gen !== epoch || seq !== refreshSeq) return
       }
+      pendingRecoveryCtx = null // 成功：上下文消费完毕
     } catch (err) {
       if (gen !== epoch || seq !== refreshSeq) return
-      error.value = errMsg(err) // 部分权威数据保留（过渡显示）；横幅可重试
+      // F2 分立：恢复失败 → recoveryError（pendingRecoveryCtx 保留供重试）；
+      // 部分落地的权威数据继续过渡显示。
+      recoveryError.value = errMsg(err)
     } finally {
       if (gen === epoch) {
         recovering.value = false
         consumePending() // 恢复期间到达的帧 → 补偿调度
       }
     }
+  }
+
+  /** 恢复失败后的重试（F2）：直接重跑完整 resyncRecovery（复用失败前上下文）。 */
+  async function retryRecovery(): Promise<void> {
+    await resyncRecovery()
   }
 
   /**
@@ -435,6 +500,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
     cancelDigestTimer()
     pendingDigest = false
     pendingAction = null
+    pendingRecoveryCtx = null
     loaded = false
     pagedDeep = false
     pagesLoaded = 0
@@ -445,6 +511,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
     expandErrors.value = {}
     hasMore.value = false
     error.value = null
+    recoveryError.value = null
     loading.value = false
     loadingMore.value = false
     recovering.value = false
@@ -466,6 +533,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
     loadingMore,
     recovering,
     error,
+    recoveryError,
     hasMore,
     expanded,
     expanding,
@@ -476,5 +544,6 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
     expandMessage,
     onDigest,
     onResync,
+    retryRecovery,
   }
 }

@@ -27,6 +27,7 @@ const {
   loadingMore,
   recovering,
   error,
+  recoveryError,
   hasMore,
   expanded,
   expanding,
@@ -35,6 +36,7 @@ const {
   loadMore,
   refresh,
   expandMessage,
+  retryRecovery,
   onDigest,
   onResync,
 } = useMessages(toRef(props, 'sessionId'), { directory: directoryRef })
@@ -134,10 +136,25 @@ const rows = computed<MessageRow[]>(() =>
 
 /** 列表为空时的初始加载态（全屏态；loadMore/refresh 不置 loading）。 */
 const initialLoading = computed(() => loading.value)
-/** 列表为空时的错误态（含重试）。 */
-const initialError = computed(() => (messages.value.length === 0 ? error.value : null))
-/** 列表非空时的刷新/翻页失败横幅（列表保持旧数据）。 */
-const bannerError = computed(() => (messages.value.length > 0 ? error.value : null))
+/**
+ * 列表为空时的错误态（含重试）。恢复失败优先于普通错误展示，重试按钮按
+ * 状态分派（rev F2）：recoveryError → retryRecovery（完整冷启动），
+ * 普通 error → loadInitial。
+ */
+const initialIsRecovery = computed(
+  () => messages.value.length === 0 && recoveryError.value !== null,
+)
+const initialError = computed(() =>
+  messages.value.length === 0 ? (recoveryError.value ?? error.value) : null,
+)
+/** 恢复失败横幅（列表非空时；重试走 retryRecovery，不降级 refresh）。 */
+const bannerRecoveryError = computed(() =>
+  messages.value.length > 0 ? recoveryError.value : null,
+)
+/** 列表非空时的普通刷新/翻页失败横幅（列表保持旧数据；重试走 refresh）。 */
+const bannerError = computed(() =>
+  messages.value.length > 0 && recoveryError.value === null ? error.value : null,
+)
 
 function expand(mid: string): void {
   void expandMessage(mid)
@@ -163,7 +180,15 @@ function expand(mid: string): void {
     <p v-if="initialLoading" class="message-view__state" data-testid="message-loading">加载中…</p>
     <div v-else-if="initialError" class="message-view__state" data-testid="message-error">
       <span>{{ initialError }}</span>
-      <button type="button" data-testid="message-retry" @click="loadInitial()">重试</button>
+      <button
+        v-if="initialIsRecovery"
+        type="button"
+        data-testid="message-recovery-retry"
+        @click="retryRecovery()"
+      >
+        重试（重新同步）
+      </button>
+      <button v-else type="button" data-testid="message-retry" @click="loadInitial()">重试</button>
     </div>
     <p v-else-if="rows.length === 0" class="message-view__state" data-testid="message-empty">
       暂无消息
@@ -182,6 +207,12 @@ function expand(mid: string): void {
       >
         {{ loadingMore ? '加载中…' : '加载更早消息' }}
       </button>
+      <p v-if="bannerRecoveryError" class="message-view__banner" data-testid="message-recovery-error">
+        {{ bannerRecoveryError }}
+        <button type="button" data-testid="message-recovery-retry" @click="retryRecovery()">
+          重试（重新同步）
+        </button>
+      </p>
       <p v-if="bannerError" class="message-view__banner" data-testid="message-banner-error">
         {{ bannerError }}
         <button type="button" data-testid="message-banner-retry" @click="refresh()">重试</button>

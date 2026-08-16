@@ -235,4 +235,53 @@ describe('MessageView', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(false)
   })
+
+  it('recovery failure shows a recovery banner whose retry re-runs the full cold-start (F2)', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '将被删'), textMsg('m2', '二')]))
+      .mockRejectedValueOnce(new Error('恢复失败 503'))
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '二新')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.text()).toContain('将被删')
+
+    ;(wrapper.vm as unknown as { onResync(): void }).onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // 冷启动失败 → recoveryError
+    const banner = wrapper.get('[data-testid="message-recovery-error"]')
+    expect(banner.text()).toContain('恢复失败 503')
+    expect(wrapper.find('[data-testid="message-banner-error"]').exists()).toBe(false) // 分立
+    expect(wrapper.text()).toContain('将被删') // 过渡显示旧数据
+
+    await wrapper.get('[data-testid="message-recovery-retry"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-recovery-error"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('将被删') // 重删消息消失（完整恢复，非 refresh 降级）
+    expect(wrapper.text()).toContain('二新')
+  })
+
+  it('plain refresh failure keeps the normal banner retry path, no cold-start (F2)', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一')]))
+      .mockRejectedValueOnce(new Error('刷新失败 500'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一新')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+
+    ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({
+      sessionID: 'sess-abcdef123456',
+    })
+    await vi.advanceTimersByTimeAsync(5_000) // digest 刷新失败 → 普通 error
+    expect(wrapper.get('[data-testid="message-banner-error"]').text()).toContain('刷新失败 500')
+    expect(wrapper.find('[data-testid="message-recovery-error"]').exists()).toBe(false) // 分立
+
+    await wrapper.get('[data-testid="message-banner-retry"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-banner-error"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('一新')
+    expect(getMessages).toHaveBeenCalledTimes(3) // 初始+失败刷新+重试刷新：无 drain（非冷启动）
+  })
 })
