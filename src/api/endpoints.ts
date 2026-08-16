@@ -36,6 +36,9 @@ import type {
   DirectoryEntry,
   MessageSkeleton,
   Page,
+  PermissionReplyValue,
+  PromptAck,
+  TextPromptInput,
   SessionSkeleton,
   SessionStatusEntry,
   VersionsResponse,
@@ -51,6 +54,7 @@ import {
 } from './protocol'
 import {
   ApiError,
+  buildApiHeaders,
   CLIENT_NAME,
   CLIENT_VERSION,
   NETWORK_ERROR_CODE,
@@ -520,4 +524,214 @@ function malformed(what: string): ApiError {
     message: `${what}（fail-closed）`,
     httpStatus: 200,
   })
+}
+
+/* ---------------------------------------------------------------------------
+ * M2 写路径（v2 catch-all / v3 §10.b 收编路由，双模）。
+ *
+ * 契约事实（v3-contract.md rev11 §2/§8/§10.b [冻结] + v2-contract.md:60/:62
+ * + opencode-src v1.18.16 + proxy.py:107-165 + versioning.py:32-57）：
+ * - v3：写路径 = §10.b 收编路由（legacy 路径 + `/slimapi` 前缀），`?v=3` +
+ *   `?directory=` query（12 写端点 directory 全消费），零 X-Slimapi-Version /
+ *   X-Opencode-Directory 头（X-Client-* 照发）。「不存在 v3 形态 catch-all」。
+ * - v2：catch-all 盲转 legacy 路径（无 /slimapi 前缀）+ `X-Opencode-Directory`
+ *   头；版本门禁仅作用 /slimapi/**（versioning.py），catch-all 不查——常量头
+ *   照发（access log 归因一致）。**q/p 应答同带 directory 头**：上游 /question、
+ *   /permission 均 per-Location 路由（WorkspaceRoutingMiddleware），v2-contract
+ *   :60/:62「应答仍走 catch-all + X-Opencode-Directory」——directory 取卡片
+ *   条目携带值（mvp-plan §6.1 红线），不带会打到 sidecar 默认目录实例 → 404。
+ * - 错误两级制（§10）：2xx/4xx 状态码+body 逐字透传（ApiError 正常解析平坦
+ *   code）；上游 5xx/网络 → 503 upstream_unavailable；413 response_too_large；
+ *   写路径不占 transform 池（无 transform_busy）。Retry-After 头透传集合内。
+ * - permissionReply v3 路径含 sid：`/slimapi/session/{sid}/permissions/{pid}`
+ *   （§10.b #9 respondPermission；上游 session.ts:101/:395）；v2 走上游
+ *   permission 组 legacy `POST /permission/{pid}/reply`（permission.ts:31）。
+ * ------------------------------------------------------------------------- */
+
+interface ModePostRequest {
+  /** legacy 路径（v2 catch-all 形态，sid/qid/pid 已编码）；v3 自动加 /slimapi 前缀。 */
+  legacyPath: string
+  /** 工作目录（§6.1：session 写取会话 directory；q/p 写取卡片 directory）。 */
+  directory: string
+  /** JSON body（undefined = 无 body，如 questionReject）。 */
+  body?: unknown
+}
+
+/** v3 = §10.b 收编路由（legacy + /slimapi 前缀）；v2 = catch-all legacy 路径。 */
+function writePath(mode: ApiMode, legacyPath: string): string {
+  return mode === 'v3' ? `/slimapi${legacyPath}` : legacyPath
+}
+
+async function modePost(mode: ApiMode, req: ModePostRequest): Promise<Response> {
+  // rev-3 F2：空目录 fail-closed——v2 会静默退回无目录头（buildApiHeaders 跳过 ''）、
+  // v3 会显式发 directory=，同一参数双模路由语义不一致；§6.1 写路径必带资源目录。
+  if (typeof req.directory !== 'string' || req.directory === '') {
+    throw new TypeError(
+      `write path requires a non-empty directory (§6.1 resource directory binding), got: ${JSON.stringify(req.directory)}`,
+    )
+  }
+  let response: Response
+  const path = writePath(mode, req.legacyPath)
+  if (mode === 'v2') {
+    const headers: Record<string, string> = buildApiHeaders({ directory: req.directory })
+    if (req.body !== undefined) {
+      headers['Content-Type'] = 'application/json'
+    }
+    response = await postFetch(path, headers, req.body)
+  } else {
+    const params = new URLSearchParams()
+    params.set(V3_QUERY.version, V3_QUERY.versionValue)
+    params.set(V3_QUERY.directory, req.directory)
+    const headers: Record<string, string> = {
+      'X-Client-Name': CLIENT_NAME,
+      'X-Client-Version': CLIENT_VERSION,
+    }
+    if (req.body !== undefined) {
+      headers['Content-Type'] = 'application/json'
+    }
+    response = await postFetch(`${path}?${params.toString()}`, headers, req.body)
+  }
+  if (!response.ok) {
+    throw await apiErrorFromResponse(response)
+  }
+  return response
+}
+
+/** POST fetch：网络错误映射 ApiError network_error（与 client.ts 同款语义）。 */
+async function postFetch(
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+): Promise<Response> {
+  try {
+    return await fetch(url, {
+      method: 'POST',
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'AbortError') {
+      throw cause
+    }
+    const detail = cause instanceof Error ? `：${cause.message}` : ''
+    throw new ApiError({
+      code: NETWORK_ERROR_CODE,
+      message: `网络请求失败 ${url}${detail}`,
+      httpStatus: 0,
+    })
+  }
+}
+
+/** 2xx 宽松 JSON：空 body → {}；非空非 JSON → malformed_response（fail-closed）；
+ *  JSON 值形态不限（q/p 上游 success=boolean，prompt ack=对象——均原样返回）。 */
+async function readLooseJson(response: Response, what: string): Promise<unknown> {
+  const text = await response.text()
+  if (text.trim() === '') return {}
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw malformed(`${what} 响应 2xx 但 body 非 JSON`)
+  }
+}
+
+/**
+ * 发消息（新工作回合）。v2: POST /session/{sid}/prompt_async + directory 头；
+ * v3: POST /slimapi/session/{sid}/prompt_async?v=3&directory=（§10.b #4）。
+ * body = PromptPayload（PromptInput omit sessionID，上游 prompt.ts:1499）。
+ * ack 逐字透传（动态字段），解析为宽松 Record。
+ */
+export async function sendPrompt(
+  sid: string,
+  input: TextPromptInput,
+  directory: string,
+  mode: ApiMode = 'v2',
+): Promise<PromptAck> {
+  const response = await modePost(mode, {
+    legacyPath: `/session/${encodeURIComponent(sid)}/prompt_async`,
+    directory,
+    body: input,
+  })
+  return (await readLooseJson(response, 'prompt_async')) as PromptAck
+}
+
+/**
+ * 取消当前回合。v2: POST /session/{sid}/abort + directory 头；
+ * v3: POST /slimapi/session/{sid}/abort?v=3&directory=（§10.b #5）。
+ */
+export async function abortSession(
+  sid: string,
+  directory: string,
+  mode: ApiMode = 'v2',
+): Promise<unknown> {
+  const response = await modePost(mode, {
+    legacyPath: `/session/${encodeURIComponent(sid)}/abort`,
+    directory,
+  })
+  return readLooseJson(response, 'abort')
+}
+
+/**
+ * 应答 pending question（answers 按 question 顺序，每项 = 选中 label 数组——
+ * 上游 question.ts:12-16 `{answers: Array(Question.Answer)}`，Answer=Array(String)）。
+ * v2: POST /question/{qid}/reply **带 directory 头**（v2-contract :60——上游
+ * per-Location 路由，§6.1 取卡片 directory）；
+ * v3: POST /slimapi/question/{qid}/reply?v=3&directory=（§10.b #10）。
+ */
+export async function questionReply(
+  qid: string,
+  answers: string[][],
+  directory: string,
+  mode: ApiMode = 'v2',
+): Promise<unknown> {
+  const response = await modePost(mode, {
+    legacyPath: `/question/${encodeURIComponent(qid)}/reply`,
+    directory,
+    body: { answers },
+  })
+  return readLooseJson(response, 'question reply')
+}
+
+/**
+ * 拒绝 pending question（无 body）。v2: POST /question/{qid}/reject + directory 头；
+ * v3: POST /slimapi/question/{qid}/reject?v=3&directory=（§10.b #11）。
+ */
+export async function questionReject(
+  qid: string,
+  directory: string,
+  mode: ApiMode = 'v2',
+): Promise<unknown> {
+  const response = await modePost(mode, {
+    legacyPath: `/question/${encodeURIComponent(qid)}/reject`,
+    directory,
+  })
+  return readLooseJson(response, 'question reject')
+}
+
+/**
+ * 应答 pending permission（上游 permission-v1.ts:38 Reply ∈ {once,always,reject}；
+ * body `{reply, message?}`，permission.ts:11-14）。
+ * **v3 路径含 sid**：POST /slimapi/session/{sid}/permissions/{pid}?v=3&directory=
+ * （§10.b #9 respondPermission，上游 session.ts:101/:395）——签名因此比任务
+ * 简报多 sid 参数；v2: POST /permission/{pid}/reply + directory 头（legacy
+ * permission.ts:31，sid 不进路径但保留参数统一双模签名）。
+ */
+export async function permissionReply(
+  sid: string,
+  pid: string,
+  reply: PermissionReplyValue,
+  directory: string,
+  message?: string,
+  mode: ApiMode = 'v2',
+): Promise<unknown> {
+  const body: Record<string, unknown> = { reply }
+  // rev-3 F1：上游 schema message 为可选 string，合法空串 "" 不得静默丢弃
+  if (message !== undefined) {
+    body['message'] = message
+  }
+  const legacyPath =
+    mode === 'v3'
+      ? `/session/${encodeURIComponent(sid)}/permissions/${encodeURIComponent(pid)}`
+      : `/permission/${encodeURIComponent(pid)}/reply`
+  const response = await modePost(mode, { legacyPath, directory, body })
+  return readLooseJson(response, 'permission reply')
 }

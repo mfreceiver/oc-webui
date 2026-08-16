@@ -1,0 +1,519 @@
+// src/markdown/renderer.test.ts
+//
+// R8/R10 恶意样本矩阵逐项落测（docs/mvp-plan.md §7）。
+// 结构性断言走 happy-dom 解析输出（querySelector/attribute），不依赖字符串巧合。
+//
+// 决定记录（任务要求记录的项）：
+//   - GFM 表格/删除线：markdown-it default preset 内置（已实证），零插件启用
+//   - mailto:/tel:/ftp:：按 R8「链接仅 http/https」拒绝
+//   - 禁用规则清单：inline `image`（含 ![x](..) / ![x][ref] / ![x] 快捷引用全形态）；
+//     另覆写 image token renderer 兜底
+//   - null/undefined -> ''；输出恒为 string
+//   - 协议相对 //host 按外链处理（加 target/rel）
+
+import { describe, expect, it } from 'vitest'
+import { renderMarkdown } from './renderer'
+
+// ---------------------------------------------------------------------------
+// 测试工具：DOM 级结构断言（独立重实现规范化逻辑，不 import 生产代码内部函数）
+// ---------------------------------------------------------------------------
+
+function renderToDom(html: string): HTMLElement {
+  const el = document.createElement('div')
+  el.innerHTML = html
+  return el
+}
+
+interface AnchorInfo {
+  href: string | null
+  target: string | null
+  rel: string | null
+  text: string
+}
+
+function anchors(html: string): AnchorInfo[] {
+  return Array.from(renderToDom(html).querySelectorAll('a')).map((a) => ({
+    href: a.getAttribute('href'),
+    target: a.getAttribute('target'),
+    rel: a.getAttribute('rel'),
+    text: a.textContent ?? '',
+  }))
+}
+
+/** 独立重实现：decode + 剥离空白/控制字符后提取 scheme（与生产实现同规格，不同代码路径） */
+function inspectScheme(url: string): string | null {
+  let s = url
+  try {
+    s = decodeURIComponent(url)
+  } catch {
+    /* keep raw */
+  }
+  const compact = s.replace(
+    /[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200f\u2028\u2029\u202f\u205f\u2060\ufeff]/g,
+    '',
+  )
+  const m = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(compact)
+  return m ? m[1].toLowerCase() : null
+}
+
+/** R8 核心：输出中每个 <a href> 的 scheme 只能是 http/https（或无 scheme 相对链接） */
+function assertEveryHrefSafe(html: string): void {
+  for (const a of anchors(html)) {
+    const scheme = a.href === null ? null : inspectScheme(a.href)
+    if (scheme !== null) {
+      expect(['http', 'https']).toContain(scheme)
+    }
+  }
+  expect(html).not.toMatch(/href\s*=\s*["'][^"']*javascript/i)
+  expect(html).not.toMatch(/href\s*=\s*["'][^"']*vbscript/i)
+  expect(html).not.toMatch(/href\s*=\s*["'][^"']*data:/i)
+}
+
+const NETWORK_TAGS = 'img,picture,source,iframe,embed,object,audio,video,script,track'
+
+/** R8/R10 零网络请求结构性保证：无任何可发起请求的元素，无任何加载型属性，无 data: href */
+function assertZeroNetwork(html: string): void {
+  const el = renderToDom(html)
+  expect(el.querySelectorAll(NETWORK_TAGS)).toHaveLength(0)
+  for (const node of Array.from(el.querySelectorAll('*'))) {
+    expect(node.hasAttribute('src')).toBe(false)
+    expect(node.hasAttribute('srcset')).toBe(false)
+    expect(node.hasAttribute('data')).toBe(false)
+    expect(node.hasAttribute('poster')).toBe(false)
+    if (node.hasAttribute('href')) {
+      expect((node.getAttribute('href') ?? '').trim().toLowerCase().startsWith('data:')).toBe(false)
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 基本渲染
+// ---------------------------------------------------------------------------
+
+describe('基本渲染', () => {
+  it('段落', () => {
+    expect(renderMarkdown('hello world')).toContain('<p>hello world</p>')
+  })
+
+  it('标题 h1/h2', () => {
+    expect(renderMarkdown('# Head')).toContain('<h1>Head</h1>')
+    expect(renderMarkdown('## Sub')).toContain('<h2>Sub</h2>')
+  })
+
+  it('无序列表', () => {
+    const html = renderMarkdown('- a\n- b')
+    expect(html).toContain('<ul>')
+    expect(html).toContain('<li>a</li>')
+    expect(html).toContain('<li>b</li>')
+  })
+
+  it('有序列表', () => {
+    const html = renderMarkdown('1. a\n2. b')
+    expect(html).toContain('<ol>')
+    expect(html).toContain('<li>a</li>')
+  })
+
+  it('围栏代码块（内容转义）', () => {
+    const html = renderMarkdown('```ts\nconst a = "<b>"\n```')
+    expect(html).toContain('<pre><code class="language-ts">')
+    // 双引号在 DOMPurify 序列化后保持字面量（无风险）；关键断言：<> 必须转义
+    expect(html).toContain('const a = "&lt;b&gt;"')
+    expect(html).not.toContain('<b>')
+  })
+
+  it('行内代码（内容转义）', () => {
+    expect(renderMarkdown('`a<b>&c`')).toContain('<code>a&lt;b&gt;&amp;c</code>')
+  })
+
+  it('粗体/斜体', () => {
+    expect(renderMarkdown('**bold** *ital*')).toContain('<strong>bold</strong>')
+    expect(renderMarkdown('**bold** *ital*')).toContain('<em>ital</em>')
+  })
+
+  it('引用块', () => {
+    expect(renderMarkdown('> quote')).toContain('<blockquote>')
+    expect(renderMarkdown('> quote')).toContain('<p>quote</p>')
+  })
+
+  it('GFM 表格（决定：default preset 内置启用）', () => {
+    const html = renderMarkdown('| a | b |\n| --- | --- |\n| 1 | 2 |')
+    expect(html).toContain('<table>')
+    expect(html).toContain('<th>a</th>')
+    expect(html).toContain('<td>1</td>')
+  })
+
+  it('GFM 删除线', () => {
+    expect(renderMarkdown('~~gone~~')).toMatch(/<(s|del)>gone<\/\1>/)
+  })
+
+  it('普通 http 链接保留（可点击）', () => {
+    const list = anchors(renderMarkdown('[site](https://example.com/page)'))
+    expect(list).toHaveLength(1)
+    expect(list[0]?.href).toBe('https://example.com/page')
+    expect(list[0]?.text).toBe('site')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// L1：html:false —— 原始 HTML 全转义
+// ---------------------------------------------------------------------------
+
+describe('原始 HTML 注入（html:false 转义）', () => {
+  it('<script> 转义为文本', () => {
+    const html = renderMarkdown('<script>alert(1)</script>')
+    expect(html).toContain('&lt;script&gt;')
+    assertZeroNetwork(html)
+    assertEveryHrefSafe(html)
+  })
+
+  it('<img onerror> 转义为文本', () => {
+    const html = renderMarkdown('<img src=x onerror=alert(1)>')
+    expect(html).not.toMatch(/<img[\s>]/i)
+    assertZeroNetwork(html)
+  })
+
+  it('<picture>/<source srcset> 原始注入转义', () => {
+    const html = renderMarkdown(
+      '<picture><source srcset="https://e.com/x"><img src="https://e.com/x"></picture>',
+    )
+    assertZeroNetwork(html)
+  })
+
+  it('<a href target=_blank> 原始注入转义为文本（不产生元素）', () => {
+    const html = renderMarkdown('<a href="https://x.example" target="_blank">y</a>')
+    expect(html).toContain('&lt;a href=')
+    const el = renderToDom(html)
+    expect(el.querySelectorAll('a')).toHaveLength(0)
+    assertEveryHrefSafe(html)
+  })
+
+  it('HTML 实体混淆 &lt;img src=x&gt; 不得复活成标签', () => {
+    const html = renderMarkdown('&lt;img src=x&gt;')
+    expect(html).toContain('&lt;img')
+    expect(html).not.toMatch(/<img[\s>]/i)
+    assertZeroNetwork(html)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// L2 / R10：markdown 图片通道全形态封死
+// ---------------------------------------------------------------------------
+
+describe('R10：markdown 图片零 <img>', () => {
+  it('![x](https://evil.com/a.png) 不产生 img（外链图片）', () => {
+    const html = renderMarkdown('![x](https://evil.com/a.png)')
+    expect(html).not.toMatch(/<img[\s>]/i)
+    assertZeroNetwork(html)
+  })
+
+  it('![x](/file/secret.png) 不产生 img（/file 绕过向量，D9）', () => {
+    const html = renderMarkdown('![x](/file/secret.png)')
+    expect(html).not.toMatch(/<img[\s>]/i)
+    assertZeroNetwork(html)
+    // 降级为普通相对链接（点击才会导航，不产生加载请求），且无外链属性
+    const list = anchors(html)
+    expect(list).toHaveLength(1)
+    expect(list[0]?.href).toBe('/file/secret.png')
+    expect(list[0]?.target).toBeNull()
+  })
+
+  it('引用式图片 ![x][ref] 不产生 img', () => {
+    const html = renderMarkdown('![x][r]\n\n[r]: https://evil.com/a.png')
+    expect(html).not.toMatch(/<img[\s>]/i)
+    assertZeroNetwork(html)
+  })
+
+  it('快捷引用图片 ![x] 不产生 img', () => {
+    const html = renderMarkdown('![x]\n\n[x]: /file/secret.png')
+    expect(html).not.toMatch(/<img[\s>]/i)
+    assertZeroNetwork(html)
+  })
+
+  it('带 title/尖括号形式的图片不产生 img', () => {
+    const html = renderMarkdown('![x](<https://evil.com/a.png> "t")')
+    expect(html).not.toMatch(/<img[\s>]/i)
+    assertZeroNetwork(html)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// L3：危险 scheme 白名单
+// ---------------------------------------------------------------------------
+
+describe('R8：危险 URL scheme', () => {
+  const samples: Array<[string, string]> = [
+    ['javascript 小写', '[x](javascript:alert(1))'],
+    ['JavaScript 首大写', '[x](JavaScript:alert(1))'],
+    ['JaVaScRiPt 混合大小写', '[x](JaVaScRiPt:alert(1))'],
+    ['data:text/html', '[x](data:text/html,%3Cscript%3Ealert(1)%3C/script%3E)'],
+    ['data:image/png', '[x](data:image/png;base64,iVBORw0KGgo=)'],
+    ['vbscript', '[x](vbscript:msgbox(1))'],
+    ['file', '[x](file:///etc/passwd)'],
+    ['mailto（决定：R8 仅 http/https，拒绝）', '[x](mailto:a@b.example)'],
+    ['tel（拒绝）', '[x](tel:+1234)'],
+    ['ftp（拒绝）', '[x](ftp://evil.example/x)'],
+    ['引用式定义 javascript', '[x][r]\n\n[r]: javascript:alert(1)'],
+    ['autolink <javascript:...>', '<javascript:alert(1)>'],
+  ]
+
+  it.each(samples)('scheme 样本「%s」输出无危险链接：%s', (_name, sample) => {
+    const html = renderMarkdown(sample)
+    assertEveryHrefSafe(html)
+    assertZeroNetwork(html)
+  })
+
+  it('被拒链接降级为纯文本（内容仍在，但无 href）', () => {
+    const html = renderMarkdown('[x](javascript:alert(1))')
+    const list = anchors(html)
+    expect(list).toHaveLength(0) // validateLink 失败 -> link 规则不成立 -> 字面文本
+    expect(html).toContain('x')
+  })
+
+  it('mailto 不产生 href="mailto:" 链接', () => {
+    const html = renderMarkdown('[mail](mailto:a@b.example)')
+    expect(html).not.toMatch(/href\s*=\s*["'][^"']*mailto/i)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// R8：javascript: 混淆变体矩阵（大小写 / Tab / 换行 / 空格 / 实体 / 百分号编码）
+// ---------------------------------------------------------------------------
+
+describe('R8：javascript: 编码混淆变体', () => {
+  const variants: Array<[string, string]> = [
+    ['前导空格', '[x]( javascript:alert(1))'],
+    ['前导 Tab', '[x](\tjavascript:alert(1))'],
+    ['字面 Tab 分隔（尖括号形式）', '[x](<java\tscript:alert(1)>)'],
+    ['字面换行分隔（尖括号形式）', '[x](<java\nscript:alert(1)>)'],
+    ['实体编码换行 &#10;', '[x](java&#10;script:alert(1))'],
+    ['实体编码 Tab &#9;', '[x](java&#9;script:alert(1))'],
+    ['实体编码 scheme 首字母 &#106;', '[x](&#106;avascript:alert(1))'],
+    ['十六进制实体 &#x6A;', '[x](&#x6A;avascript:alert(1))'],
+    ['百分号编码 Tab %09', '[x](java%09script:alert(1))'],
+    ['百分号编码换行 %0A', '[x](java%0Ascript:alert(1))'],
+    ['全大写', '[x](JAVASCRIPT:alert(1))'],
+  ]
+
+  it.each(variants)('变体「%s」不得产出可点击危险链接：%s', (_name, sample) => {
+    const html = renderMarkdown(sample)
+    assertEveryHrefSafe(html)
+    // 危险串即使以文本形式残留在正文里，也绝不能进入任何 href
+    for (const a of anchors(html)) {
+      expect(inspectScheme(a.href ?? '')).not.toBe('javascript')
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// DOM clobbering
+// ---------------------------------------------------------------------------
+
+describe('DOM clobbering', () => {
+  it('<a id="location"> 不落地为元素/属性', () => {
+    // html:false 下整段转义为文本；断言真实元素/属性不存在（转义文本中出现字面子串无害）
+    const html = renderMarkdown('<a id="location">x</a>')
+    expect(html).not.toMatch(/<a\s/i) // 不得存在真实 <a 标签
+    const el = renderToDom(html)
+    expect(el.querySelectorAll('[id="location"]')).toHaveLength(0)
+    expect(el.querySelectorAll('a')).toHaveLength(0)
+  })
+
+  it('<a name="document"> 不落地为元素/属性', () => {
+    const html = renderMarkdown('<a name="document">x</a>')
+    expect(html).not.toMatch(/<a\s/i)
+    expect(renderToDom(html).querySelectorAll('a')).toHaveLength(0)
+  })
+
+  it('<form id="attributes"> 等命名表单注入转义', () => {
+    const html = renderMarkdown('<form id="attributes"><input name="ownerNode"></form>')
+    expect(renderToDom(html).querySelectorAll('form,input')).toHaveLength(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// L4：外链属性策略
+// ---------------------------------------------------------------------------
+
+describe('外链属性（target=_blank + rel=noopener noreferrer）', () => {
+  it('https 外链获得完整外链属性', () => {
+    const list = anchors(renderMarkdown('[x](https://example.com/a?b=1)'))
+    expect(list).toHaveLength(1)
+    expect(list[0]?.target).toBe('_blank')
+    expect(list[0]?.rel).toContain('noopener')
+    expect(list[0]?.rel).toContain('noreferrer')
+  })
+
+  it('http 外链同样获得外链属性', () => {
+    const list = anchors(renderMarkdown('[y](http://example.org)'))
+    expect(list[0]?.target).toBe('_blank')
+    expect(list[0]?.rel).toContain('noreferrer')
+  })
+
+  it('scheme 大小写不敏感（HTTPS://EXAMPLE.COM）', () => {
+    const list = anchors(renderMarkdown('[x](HTTPS://EXAMPLE.COM/P)'))
+    expect(list[0]?.href).toMatch(/^https:\/\/example\.com\/p$/i)
+    expect(list[0]?.target).toBe('_blank')
+  })
+
+  it('协议相对 //host 按外链处理（决定记录）', () => {
+    const list = anchors(renderMarkdown('[x](//example.com/p)'))
+    expect(list).toHaveLength(1)
+    expect(list[0]?.target).toBe('_blank')
+    expect(list[0]?.rel).toContain('noopener')
+  })
+
+  it('autolink 外链同样处理', () => {
+    const list = anchors(renderMarkdown('<https://example.com/auto>'))
+    expect(list).toHaveLength(1)
+    expect(list[0]?.target).toBe('_blank')
+  })
+
+  it('锚点链接不带 target/rel', () => {
+    const list = anchors(renderMarkdown('[s](#section)'))
+    expect(list[0]?.href).toBe('#section')
+    expect(list[0]?.target).toBeNull()
+    expect(list[0]?.rel).toBeNull()
+  })
+
+  it('根相对链接不带 target/rel', () => {
+    const list = anchors(renderMarkdown('[s](/some/path)'))
+    expect(list[0]?.href).toBe('/some/path')
+    expect(list[0]?.target).toBeNull()
+    expect(list[0]?.rel).toBeNull()
+  })
+
+  it('文档相对链接不带 target/rel', () => {
+    const list = anchors(renderMarkdown('[s](./other.md)'))
+    expect(list[0]?.href).toBe('./other.md')
+    expect(list[0]?.target).toBeNull()
+  })
+
+  it('混合文档：外链与内链属性各归各位', () => {
+    const html = renderMarkdown('[ext](https://a.example/1) [int](#h) [rel](/p)')
+    const list = anchors(html)
+    expect(list.map((a) => a.target)).toEqual(['_blank', null, null])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// R8/R10：零网络请求结构性保证（全矩阵合流）
+// ---------------------------------------------------------------------------
+
+describe('零网络请求结构保证', () => {
+  const battery: Array<[string, string]> = [
+    ['外链图片', '![x](https://evil.com/a.png)'],
+    ['/file 图片', '![x](/file/secret.png)'],
+    ['引用式图片', '![x][r]\n\n[r]: https://evil.com/a.png'],
+    ['原始 img', '<img src=x onerror=alert(1)>'],
+    ['原始 picture/source', '<picture><source srcset="https://e.com/x"></picture>'],
+    ['原始 iframe', '<iframe src="https://e.com/"></iframe>'],
+    ['原始 object', '<object data="https://e.com/x.swf"></object>'],
+    ['原始 embed', '<embed src="https://e.com/x.svg">'],
+    ['原始 video/audio', '<video src="https://e.com/v"></video><audio src="https://e.com/a"></audio>'],
+    ['原始 script', '<script>alert(1)</script>'],
+    ['实体复活尝试', '&lt;img src=x&gt;'],
+    ['data: 图片链接', '[x](data:image/png;base64,iVBORw0KGgo=)'],
+  ]
+
+  it.each(battery)('「%s」渲染后零请求元素/属性：%s', (_name, sample) => {
+    const html = renderMarkdown(sample)
+    expect(typeof html).toBe('string')
+    assertZeroNetwork(html)
+    assertEveryHrefSafe(html)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 畸形输入：输出恒为 string
+// ---------------------------------------------------------------------------
+
+describe('畸形输入恒返回 string', () => {
+  it('null -> ""', () => {
+    expect(renderMarkdown(null)).toBe('')
+  })
+
+  it('undefined -> ""', () => {
+    expect(renderMarkdown(undefined)).toBe('')
+  })
+
+  it('空串 -> ""', () => {
+    expect(renderMarkdown('')).toBe('')
+  })
+
+  it('纯空白串 -> ""', () => {
+    expect(typeof renderMarkdown('  \n\t ')).toBe('string')
+  })
+
+  it('超长输入（200k 字符）返回 string 且不抛', () => {
+    const long = 'a'.repeat(200_000)
+    const html = renderMarkdown(long)
+    expect(typeof html).toBe('string')
+    expect(html).toContain('a')
+  })
+
+  it('超长多行输入返回 string', () => {
+    const lines = ('- item\n').repeat(20_000)
+    const html = renderMarkdown(lines)
+    expect(typeof html).toBe('string')
+    expect(html).toContain('<li>item</li>')
+  })
+
+  it('病态深嵌套不抛且返回 string（maxNestingDepth 保护）', () => {
+    const deep = '['.repeat(5_000) + 'x' + ']'.repeat(5_000)
+    const html = renderMarkdown(deep)
+    expect(typeof html).toBe('string')
+  })
+
+  it('病态强调嵌套不抛且返回 string', () => {
+    const html = renderMarkdown('*'.repeat(10_000))
+    expect(typeof html).toBe('string')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 组合场景（接近真实消息流）
+// ---------------------------------------------------------------------------
+
+describe('组合场景', () => {
+  it('混合正常内容与恶意样本的安全消息', () => {
+    const src = [
+      '# Report',
+      '',
+      '正常 **加粗** 与 [链接](https://ok.example/docs) 和 `code`。',
+      '',
+      '恶意：<script>alert(1)</script>',
+      '',
+      '![img](https://evil.com/a.png)',
+      '',
+      '[bad](javascript:alert(1))',
+      '',
+      '- item a',
+      '- [x](#anchor)',
+    ].join('\n')
+    const html = renderMarkdown(src)
+    assertZeroNetwork(html)
+    assertEveryHrefSafe(html)
+    expect(html).toContain('<h1>Report</h1>')
+    expect(html).toContain('<strong>加粗</strong>')
+    const list = anchors(html)
+    // 正常外链 + 锚点；javascript: 与图片均已降级
+    expect(list.find((a) => a.href === 'https://ok.example/docs')?.target).toBe('_blank')
+    expect(list.find((a) => a.href === '#anchor')?.target).toBeNull()
+  })
+
+  it('表格 + 代码块 + 图片混合渲染不产生任何请求元素', () => {
+    const src = [
+      '| a | b |',
+      '| --- | --- |',
+      '| [l](https://ok.example) | ![i](/file/x.png) |',
+      '',
+      '```',
+      '<img src=x>',
+      '```',
+    ].join('\n')
+    const html = renderMarkdown(src)
+    assertZeroNetwork(html)
+    expect(html).toContain('<table>')
+    expect(html).toContain('&lt;img src=x&gt;')
+  })
+})

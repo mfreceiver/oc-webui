@@ -18,6 +18,8 @@ async function loadEndpoints(): Promise<Endpoints> {
 interface RecordedRequest {
   url: string
   headers: Record<string, string>
+  method?: string
+  body?: string
 }
 
 let calls: RecordedRequest[] = []
@@ -27,7 +29,12 @@ function installFetch(respond: (url: string) => Response | Promise<Response>): v
   calls = []
   fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
     const url = String(input)
-    calls.push({ url, headers: (init?.headers as Record<string, string> | undefined) ?? {} })
+    calls.push({
+      url,
+      headers: (init?.headers as Record<string, string> | undefined) ?? {},
+      method: init?.method,
+      body: typeof init?.body === 'string' ? init.body : undefined,
+    })
     return await respond(url)
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -807,5 +814,256 @@ describe('错误传播与 fail-closed', () => {
     )
     const { getSessions } = await loadEndpoints()
     await expect(getSessions({})).rejects.toMatchObject({ code: 'network_error', httpStatus: 0 })
+  })
+})
+
+/* ---------------------------------------------------------------------------
+ * M2 写路径（v2 catch-all / v3 §10.b 收编路由）
+ * ------------------------------------------------------------------------- */
+
+describe('写路径 v2 模式（catch-all：legacy 路径 + directory 头）', () => {
+  it('sendPrompt：POST /session/{sid}/prompt_async + 头 + body 透传', async () => {
+    installFetch(route(versions404Thin, () => jsonResponse({ messageID: 'msg_1', sequence: 7 })))
+    const { sendPrompt } = await loadEndpoints()
+    const ack = await sendPrompt(
+      'ses_1',
+      { parts: [{ type: 'text', text: 'hello' }], agent: 'build' },
+      '/work/dir',
+    )
+    expect(ack).toEqual({ messageID: 'msg_1', sequence: 7 })
+    expect(calls).toHaveLength(1) // 写端点不依赖 detectApiMode（mode 显式传参）
+    expect(calls[0].method).toBe('POST')
+    expect(calls[0].url).toBe('/session/ses_1/prompt_async')
+    const h = calls[0].headers
+    expect(headerGet(h, 'x-opencode-directory')).toBe('/work/dir')
+    expect(headerGet(h, 'x-slimapi-version')).toBe('2')
+    expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
+    expect(headerGet(h, 'content-type')).toBe('application/json')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({
+      parts: [{ type: 'text', text: 'hello' }],
+      agent: 'build',
+    })
+  })
+
+  it('abortSession：POST /session/{sid}/abort + directory 头，无 body 无 Content-Type', async () => {
+    installFetch(route(versions404Thin, () => new Response(null, { status: 200 })))
+    const { abortSession } = await loadEndpoints()
+    await expect(abortSession('ses_1', '/d')).resolves.toEqual({})
+    expect(calls[0].method).toBe('POST')
+    expect(calls[0].url).toBe('/session/ses_1/abort')
+    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe('/d')
+    expect(headerGet(calls[0].headers, 'content-type')).toBeUndefined()
+    expect(calls[0].body).toBeUndefined()
+  })
+
+  it('questionReply：POST /question/{qid}/reply 带目录头（v2-contract :60 per-Location）；body {answers}', async () => {
+    installFetch(route(versions404Thin, () => jsonResponse(true)))
+    const { questionReply } = await loadEndpoints()
+    await questionReply('q_1', [['optA'], ['b1', 'b2']], '/卡片目录')
+    expect(calls[0].method).toBe('POST')
+    expect(calls[0].url).toBe('/question/q_1/reply')
+    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe('/卡片目录')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ answers: [['optA'], ['b1', 'b2']] })
+  })
+
+  it('questionReject：POST /question/{qid}/reject 无 body', async () => {
+    installFetch(route(versions404Thin, () => jsonResponse(true)))
+    const { questionReject } = await loadEndpoints()
+    await questionReject('q_1', '/d')
+    expect(calls[0].url).toBe('/question/q_1/reject')
+    expect(calls[0].body).toBeUndefined()
+    expect(headerGet(calls[0].headers, 'content-type')).toBeUndefined()
+  })
+
+  it('permissionReply：POST /permission/{pid}/reply（legacy，无 sid 进路径）；body {reply,message?}', async () => {
+    installFetch(route(versions404Thin, () => jsonResponse(true)))
+    const { permissionReply } = await loadEndpoints()
+    await permissionReply('ses_1', 'perm_9', 'once', '/d', '可以')
+    expect(calls[0].url).toBe('/permission/perm_9/reply')
+    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe('/d')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ reply: 'once', message: '可以' })
+  })
+
+  it('permissionReply：message 缺省 → body 仅 {reply}', async () => {
+    installFetch(route(versions404Thin, () => jsonResponse(true)))
+    const { permissionReply } = await loadEndpoints()
+    await permissionReply('ses_1', 'perm_9', 'reject', '/d')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ reply: 'reject' })
+  })
+
+  it('sid 含路径字符 → URL 编码', async () => {
+    installFetch(route(versions404Thin, () => jsonResponse({})))
+    const { sendPrompt } = await loadEndpoints()
+    await sendPrompt('ses/needing enc', { parts: [{ type: 'text', text: 'x' }] }, '/d')
+    expect(calls[0].url).toBe('/session/ses%2Fneeding%20enc/prompt_async')
+  })
+})
+
+describe('写路径 v3 模式（§10.b 收编路由：/slimapi 前缀 + ?v=3&directory=，零目录/版本头）', () => {
+  it('sendPrompt：POST /slimapi/session/{sid}/prompt_async?v=3&directory=；头仅 X-Client-*+JSON', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ messageID: 'm1' })))
+    const { sendPrompt } = await loadEndpoints()
+    await sendPrompt('ses_1', { parts: [{ type: 'text', text: 'hi' }] }, '/work dir', 'v3')
+    expect(calls[0].method).toBe('POST')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/session/ses_1/prompt_async')
+    const q = queryOf(calls[0].url)
+    expect(q.get('v')).toBe('3')
+    expect(q.get('directory')).toBe('/work dir')
+    const h = calls[0].headers
+    expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
+    expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
+    expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
+    expect(headerGet(h, 'x-client-version')).toBe('0.1.0')
+    expect(headerGet(h, 'content-type')).toBe('application/json')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ parts: [{ type: 'text', text: 'hi' }] })
+  })
+
+  it('abortSession：POST /slimapi/session/{sid}/abort?v=3&directory=，无 body', async () => {
+    installFetch(route(versionsV3, () => new Response(null, { status: 200 })))
+    const { abortSession } = await loadEndpoints()
+    await abortSession('ses_1', '/d', 'v3')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/session/ses_1/abort')
+    expect(queryOf(calls[0].url).get('v')).toBe('3')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/d')
+    expect(calls[0].body).toBeUndefined()
+  })
+
+  it('questionReply：POST /slimapi/question/{qid}/reply?v=3&directory=（§10.b #10 全消费）', async () => {
+    installFetch(route(versionsV3, () => jsonResponse(true)))
+    const { questionReply } = await loadEndpoints()
+    await questionReply('q_1', [['a']], '/d', 'v3')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/question/q_1/reply')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/d')
+    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBeUndefined()
+  })
+
+  it('questionReject：POST /slimapi/question/{qid}/reject?v=3&directory=', async () => {
+    installFetch(route(versionsV3, () => jsonResponse(true)))
+    const { questionReject } = await loadEndpoints()
+    await questionReject('q_1', '/d', 'v3')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/question/q_1/reject')
+    expect(queryOf(calls[0].url).get('v')).toBe('3')
+  })
+
+  it('permissionReply：POST /slimapi/session/{sid}/permissions/{pid}?v=3&directory=（§10.b #9 路径含 sid）', async () => {
+    installFetch(route(versionsV3, () => jsonResponse(true)))
+    const { permissionReply } = await loadEndpoints()
+    await permissionReply('ses_7', 'perm_9', 'always', '/d', undefined, 'v3')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/session/ses_7/permissions/perm_9')
+    expect(queryOf(calls[0].url).get('v')).toBe('3')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/d')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ reply: 'always' })
+  })
+
+  it('sendPrompt：directory 特殊字符（空格/中文/&）URL 编码正确', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({})))
+    const { sendPrompt } = await loadEndpoints()
+    await sendPrompt('s', { parts: [{ type: 'text', text: 'x' }] }, '/my 目录/a&b=c', 'v3')
+    const q = queryOf(calls[0].url)
+    expect(q.get('directory')).toBe('/my 目录/a&b=c')
+    expect(calls[0].url).not.toContain('a&b=c&') // & 已被编码，不破坏 query 结构
+  })
+})
+
+describe('写路径错误语义（两级制：4xx body 逐字透传 / 5xx→503 / 网络错）', () => {
+  it('400 上游校验错（平坦 code body）→ ApiError{code,httpStatus}', async () => {
+    installFetch(
+      route(versions404Thin, () => jsonResponse({ code: 'BadRequest' }, { status: 400 })),
+    )
+    const { sendPrompt } = await loadEndpoints()
+    await expect(sendPrompt('s', { parts: [] }, '/d')).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'BadRequest',
+      httpStatus: 400,
+    })
+  })
+
+  it('422（上游 schema 校验错）→ ApiError', async () => {
+    installFetch(
+      route(versions404Thin, () => jsonResponse({ code: 'validation_error' }, { status: 422 })),
+    )
+    const { questionReply } = await loadEndpoints()
+    await expect(questionReply('q', [['a']], '/d')).rejects.toMatchObject({
+      code: 'validation_error',
+      httpStatus: 422,
+    })
+  })
+
+  it('503 upstream_unavailable + Retry-After 头透传 → retryAfterSeconds 解析', async () => {
+    installFetch(
+      route(
+        versions404Thin,
+        () => jsonResponse({ code: 'upstream_unavailable' }, { status: 503, headers: { 'Retry-After': '7' } }),
+      ),
+    )
+    const { sendPrompt } = await loadEndpoints()
+    await expect(sendPrompt('s', { parts: [{ type: 'text', text: 'x' }] }, '/d')).rejects.toMatchObject({
+      code: 'upstream_unavailable',
+      httpStatus: 503,
+      retryAfterSeconds: 7,
+    })
+  })
+
+  it('404 QuestionNotFoundError 形（per-Location miss）→ ApiError 404', async () => {
+    installFetch(
+      route(versions404Thin, () => jsonResponse({ code: 'question_not_found' }, { status: 404 })),
+    )
+    const { questionReject } = await loadEndpoints()
+    await expect(questionReject('q_x', '/d')).rejects.toMatchObject({
+      code: 'question_not_found',
+      httpStatus: 404,
+    })
+  })
+
+  it('网络错 → network_error（httpStatus 0）', async () => {
+    installFetch(() => Promise.reject(new TypeError('fetch failed')))
+    const { sendPrompt } = await loadEndpoints()
+    await expect(sendPrompt('s', { parts: [{ type: 'text', text: 'x' }] }, '/d')).rejects.toMatchObject({
+      code: 'network_error',
+      httpStatus: 0,
+    })
+  })
+
+  it('2xx 空 body → 宽松 {}；2xx 非 JSON 对象 body → malformed_response', async () => {
+    installFetch(route(versions404Thin, () => new Response(null, { status: 200 })))
+    const { sendPrompt } = await loadEndpoints()
+    await expect(sendPrompt('s', { parts: [{ type: 'text', text: 'x' }] }, '/d')).resolves.toEqual({})
+    installFetch(route(versions404Thin, () => new Response('plain text', { status: 200 })))
+    await expect(sendPrompt('s', { parts: [{ type: 'text', text: 'x' }] }, '/d')).rejects.toMatchObject({
+      code: 'malformed_response',
+    })
+  })
+})
+
+describe('写路径 rev-3 findings 回归（F1 空串 message / F2 空目录 fail-closed）', () => {
+  it('F1：permissionReply 合法空串 message="" 不被丢弃（body 含 message:""）', async () => {
+    installFetch(route(versionsV3, () => jsonResponse(true)))
+    const { permissionReply } = await loadEndpoints()
+    await permissionReply('ses_1', 'perm_1', 'once', '/d', '', 'v3')
+    const postV3 = calls.find((c) => c.body !== undefined)
+    expect(JSON.parse(postV3!.body ?? '')).toEqual({ reply: 'once', message: '' })
+    // v2 同规（重新装载模块，v2 探测 404→v2 后走 catch-all）
+    installFetch(route(versions404Thin, () => jsonResponse(true)))
+    const { permissionReply: pr2 } = await loadEndpoints()
+    await pr2('ses_1', 'perm_1', 'once', '/d', '')
+    const postV2 = calls.find((c) => c.body !== undefined)
+    expect(JSON.parse(postV2!.body ?? '')).toEqual({ reply: 'once', message: '' })
+  })
+
+  it('F1：message=undefined 仍不发 message 字段', async () => {
+    installFetch(route(versionsV3, () => jsonResponse(true)))
+    const { permissionReply } = await loadEndpoints()
+    await permissionReply('ses_1', 'perm_1', 'always', '/d', undefined, 'v3')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ reply: 'always' })
+  })
+
+  it('F2：空目录双模一律 fail-closed（TypeError，零 fetch）', async () => {
+    installFetch(route(versionsV3, () => jsonResponse(true)))
+    const { sendPrompt, abortSession, questionReply, permissionReply } = await loadEndpoints()
+    await expect(sendPrompt('s', { parts: [{ type: 'text', text: 'x' }] }, '')).rejects.toThrow(TypeError)
+    await expect(abortSession('s', '', 'v3')).rejects.toThrow(TypeError)
+    await expect(questionReply('q', [['a']], '')).rejects.toThrow(TypeError)
+    await expect(permissionReply('s', 'p', 'once', '')).rejects.toThrow(TypeError)
+    expect(calls.length).toBe(0) // 探测也未发生——fail 在 modePost 入口
   })
 })

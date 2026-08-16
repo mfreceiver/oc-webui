@@ -139,3 +139,39 @@ export interface DigestPayload {
   turnIncarnation?: number
   turn?: number
 }
+
+/* ---------------------------------------------------------------------------
+ * 写路径类型（M2，契约事实对照 opencode-src v1.18.16 源码）：
+ * ------------------------------------------------------------------------- */
+
+/**
+ * prompt 请求体（client 侧 PromptPayload = 上游 PromptInput omit sessionID，
+ * opencode session/prompt.ts:1499-1521）。**text-only 子集**（非上游完整
+ * discriminated union——上游 parts 支持更多 type；MVP UI 只发 text part，
+ * 见 rev-3 F3），可选字段照上游名透传。
+ */
+export interface TextPromptInput {
+  /** 必填：消息 parts（MVP 仅 text part；type 字段开放未来 part 类型）。 */
+  parts: Array<{ type: 'text'; text: string; [key: string]: unknown }>
+  messageID?: string
+  model?: { providerID: string; modelID: string; [key: string]: unknown }
+  agent?: string
+  noReply?: boolean
+  format?: string
+  system?: string
+  variant?: string
+  /** 上游 schema 的可选字段全集之外的键按原样透传（防御性开放）。 */
+  [key: string]: unknown
+}
+
+/** @deprecated 别名：上游完整类型名已让位 text-only 子集（rev-3 F3），新代码用 TextPromptInput。 */
+export type PromptInput = TextPromptInput
+
+/** prompt_async ack（catch-all/收编路由逐字透传上游动态字段，如 messageID/sequence）。 */
+export type PromptAck = Record<string, unknown>
+
+/**
+ * permission 应答值（opencode schema/src/v1/permission.ts:38
+ * `Reply = Schema.Literals(["once","always","reject"])` —— 封闭枚举，union 精确等宽）。
+ */
+export type PermissionReplyValue = 'once' | 'always' | 'reject'

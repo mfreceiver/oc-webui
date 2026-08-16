@@ -1,0 +1,177 @@
+// src/markdown/renderer.ts
+//
+// R8/R10 安全 markdown 渲染器（docs/mvp-plan.md §7，D9/D8 技术栈）。
+// renderMarkdown(src) 纯函数：markdown 文本 -> 安全 HTML 字符串。
+//
+// 分层防御（外 -> 内依次生效，R8 要求 DOMPurify 在全部自定义 renderer 之后终检）：
+//   L1  markdown-it html:false          原始 HTML 一律转义为文本（含 <script>/<img>/clobbering）
+//   L2  禁用 inline `image` 规则        `![x](..)`（inline/reference/shortcut 全形态）不产生 <img>，
+//                                       渲染为 `!` + 普通文本链接；另覆写 image token renderer 兜底
+//   L3  validateLink scheme 白名单      仅 http/https；锚点/相对/协议相对（无 scheme）放行；
+//                                       URL 规范化（decodeURIComponent + 剥离全部空白/控制字符 + scheme
+//                                       小写）后判定，拦 java\nscript: / \tjavascript: / java%09script: /
+//                                       &#106;avascript: 等混淆变体
+//   L4  DOMPurify 终检                  FORBID_TAGS(img/picture/source 等全部可请求元素) +
+//                                       FORBID_ATTR(src/srcset 等加载型属性) + afterSanitizeAttributes
+//                                       钩子统一外链 target=_blank rel=noopener noreferrer
+//
+// 决定记录（详见测试文件与任务报告）：
+//   - GFM 表格/删除线：markdown-it default preset 内置，零插件启用，保留
+//   - mailto:/tel:/ftp:：R8 条款「链接仅 http/https」—— 一律拒绝，渲染为纯文本
+//   - 协议相对 `//host/path`：无 scheme，随相对链接放行，但按外链加 target/rel（跨源导航）
+//   - linkify/typographer/breaks 均关闭（缩小 URL 与文本变换表面积）
+//   - null/undefined 输入返回 ''；输出恒为 string
+
+import MarkdownIt from 'markdown-it'
+import DOMPurify from 'dompurify'
+
+const escapeHtml = (s: string): string =>
+  s.replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c,
+  )
+
+/** 全部 Unicode 空白与 C0/C1 控制字符、BOM、零宽字符、行/段分隔符 */
+const WHITESPACE_OR_CONTROL =
+  /[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200f\u2028\u2029\u202f\u205f\u2060\ufeff]/g
+const SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):/
+
+/**
+ * 规范化后提取 URL scheme；无 scheme（锚点/相对/协议相对）返回 null。
+ * markdown-it 送检前已完成 HTML 实体解码（[x](&#106;avascript:) 到达时即 javascript:），
+ * 但字面 tab/换行会被其 normalizeLink 百分号编码为 %09/%0A —— 此处再解一层再剥离。
+ */
+function schemeAfterNormalization(url: string): string | null {
+  let s = url
+  try {
+    s = decodeURIComponent(url)
+  } catch {
+    // 畸形 % 序列：保留原串按原样判定
+  }
+  const compact = s.replace(WHITESPACE_OR_CONTROL, '')
+  const m = SCHEME_RE.exec(compact)
+  return m ? m[1].toLowerCase() : null
+}
+
+const md = new MarkdownIt({
+  html: false, // L1：原始 HTML 全转义
+  linkify: false,
+  typographer: false,
+  breaks: false,
+})
+
+// L2 第一层：禁用 inline image 规则（同时覆盖 ![x](..)、![x][ref]、![x] 快捷引用）
+md.disable(['image'])
+
+// L2 兜底：即使 image 规则被误重新启用，image token 也只渲染为转义 alt 文本，绝不产出 <img>
+md.renderer.rules.image = (tokens, idx) => escapeHtml(tokens[idx].content)
+
+// L3：URL scheme 白名单（R8「链接仅 http/https」）
+md.validateLink = (url: string): boolean => {
+  const scheme = schemeAfterNormalization(url)
+  if (scheme === null) return true // 锚点 / 相对链接 / 协议相对
+  return scheme === 'http' || scheme === 'https'
+}
+
+// ---------------------------------------------------------------------------
+// L4：DOMPurify 终检
+// ---------------------------------------------------------------------------
+
+/**
+ * happy-dom 兼容垫片（决定记录：dompurify 3.4.x 出于防 clobbering 加固，缓存了
+ * Node.prototype 层的 nodeName getter 直接调用。真浏览器中该 getter 按节点内部槽多态派发
+ * （元素 -> 标签名）；happy-dom 的 JS 类继承把它实现为基类桩 —— 元素上返回 ''，
+ * 导致 dompurify 把全部元素判为未知标签剥壳、文本节点判 '' 后移除（vitest 全局 happy-dom，
+ * 已实证：dompurify@3.4.13 + happy-dom@20.11.2）。
+ * 本垫片仅在侦测到该缺陷的环境（测试环境）把 Node.prototype.nodeName 替换为按 nodeType
+ * 的规范映射；真实浏览器特征侦测不中（元素上返回 'P'），不安装，零影响。必须在
+ * DOMPurify 工厂调用（其时缓存 getter）之前执行。
+ */
+function patchBrokenNodeNameGetterIfPresent(): void {
+  if (typeof window === 'undefined' || !window.Node || !window.document) return
+  const nodeProto = window.Node.prototype
+  const desc = Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')
+  if (!desc?.get) return
+  const probe = window.document.createElement('p')
+  try {
+    if (desc.get.call(probe) === 'P') return // 健全实现（真浏览器）：无需垫片
+  } catch {
+    return
+  }
+  const base = desc.get
+  Object.defineProperty(nodeProto, 'nodeName', {
+    configurable: true,
+    enumerable: desc.enumerable,
+    get(this: Node): string {
+      switch (this.nodeType) {
+        case 1: return (this as Element).tagName
+        case 3: return '#text'
+        case 8: return '#comment'
+        case 9: return '#document'
+        case 11: return '#document-fragment'
+        default: return base.call(this)
+      }
+    },
+  })
+}
+
+patchBrokenNodeNameGetterIfPresent()
+
+// 浏览器与 vitest(happy-dom) 均有全局 window；裸 Node（无 DOM）时得到 isSupported=false 的实例，
+// renderMarkdown 走 fail-closed 整体转义分支。
+const purify: ReturnType<typeof DOMPurify> = DOMPurify(
+  typeof window !== 'undefined' ? window : undefined,
+)
+
+/** 绝对 http/https 链接（含协议相对 //host），大小写不敏感 */
+const EXTERNAL_HREF_RE = /^(https?:)?\/\//i
+
+if (purify.isSupported) {
+  // 终检钩子：在 DOMPurify 自身 URI 过滤之后运行，此时 href 已保证安全；
+  // 外链统一加 target/rel，非外链显式移除（html:false 下本不会有，双保险）。
+  purify.addHook('afterSanitizeAttributes', (node) => {
+    if (node.tagName === 'A') {
+      const href = node.getAttribute('href') ?? ''
+      if (EXTERNAL_HREF_RE.test(href.trim())) {
+        node.setAttribute('target', '_blank')
+        node.setAttribute('rel', 'noopener noreferrer')
+      } else {
+        node.removeAttribute('target')
+        node.removeAttribute('rel')
+      }
+    }
+  })
+}
+
+const FORBID_TAGS = [
+  // R8/R10 点名的图片通道
+  'img', 'picture', 'source',
+  // 其余一切可发起网络请求或执行代码的元素（DOMPurify 默认白名单本就不含，显式列出留档）
+  'script', 'iframe', 'embed', 'object', 'audio', 'video', 'track', 'style',
+]
+
+const FORBID_ATTR = [
+  // 自查结论：img/source 已整标签封禁，srcset 理论上无处栖身；但加载型属性再按属性级
+  // 封禁一层，使「输出恒无任何会发起请求的属性」成为结构性保证（而非仅标签级推论）。
+  'src', 'srcset', 'srcdoc', 'background', 'poster', 'formaction', 'ping', 'xlink:href',
+]
+
+/**
+ * markdown 文本 -> 安全 HTML 字符串（纯函数）。
+ * - null / undefined / 空串 -> ''
+ * - 恒返回 string：markdown-it 或 DOMPurify 任何异常都不外抛
+ */
+export function renderMarkdown(src: string | null | undefined): string {
+  const text = src == null ? '' : String(src)
+  let rendered: string
+  try {
+    rendered = md.render(text) // markdown-it 内建 maxNestingDepth=100，畸形嵌套安全
+  } catch {
+    return ''
+  }
+  if (!purify.isSupported) {
+    // fail-closed：无 DOM 环境时整体转义，绝不经手未净化 HTML
+    return escapeHtml(rendered)
+  }
+  const clean = purify.sanitize(rendered, { FORBID_TAGS, FORBID_ATTR })
+  return typeof clean === 'string' ? clean : ''
+}
