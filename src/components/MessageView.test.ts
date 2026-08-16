@@ -330,4 +330,54 @@ describe('MessageView', () => {
     expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(false) // B 完成结算
     expect(wrapper.find('[data-testid="message-force-retry"]').exists()).toBe(false)
   })
+
+  it('empty session keeps a recovery outlet while a recovery hangs: banner visible, force-retry clickable, disappears after B lands (F2 rev9)', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([])) // 空会话
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((): void => {})) // 恢复 A 永挂
+      .mockResolvedValueOnce(pageOf([textMsg('m9', '断线期间到达')], null)) // 强制重试的恢复 B
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.get('[data-testid="message-empty"]').text()).toBe('暂无消息') // 空态正常
+
+    ;(wrapper.vm as unknown as { onResync(): void }).onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // 恢复 A 挂起
+    // F2：空列表不得吞掉恢复指示——横幅与强制重试必须可见（无 disabled）
+    expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(true)
+    const force = wrapper.get('[data-testid="message-force-retry"]')
+    expect(force.attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="message-error"]').exists()).toBe(false) // 无误导错误态
+
+    await force.trigger('click') // retryRecovery：bumpSeq 接管挂起的 A
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3) // 空首页 + 挂起 A + 接管 B
+    expect(wrapper.get('[data-testid="message-text"]').text()).toBe('断线期间到达') // B 权威落地
+    expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="message-force-retry"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="message-empty"]').exists()).toBe(false) // 已非空
+  })
+
+  it('empty session with a hung recovery hides the empty wording until it settles (F2 rev9)', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([]))
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((): void => {})) // 恢复永挂
+      .mockResolvedValueOnce(pageOf([])) // 强制重试后确认仍空
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+
+    ;(wrapper.vm as unknown as { onResync(): void }).onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // 恢复挂起中：列表内容不可信 → 空态文案暂不展示
+    expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-empty"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="message-force-retry"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-empty"]').text()).toBe('暂无消息') // B 确认仍空
+  })
 })

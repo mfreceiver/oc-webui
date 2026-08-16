@@ -153,13 +153,16 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
   const expandingSeq = new Map<string, number>()
   /** 节流窗口内待执行的动作；resync 升级覆盖 refresh。 */
   let pendingAction: 'refresh' | 'resync' | null = null
+  /** resync 帧到达时的代次快照（refreshSeq）：恢复结算时按 gen 判定帧是否
+   *  先于恢复启动（gen < 恢复 gen → 已被覆盖，吸收；>= → 新权威事件，
+   *  **必须** trailing 恢复——每个 server.connected/resync 帧都要求权威冷启动，
+   *  删除事件不产 digest，丢弃即永久保留已删消息。替代已删除的时间吸收窗：
+   *  时间窗无法区分帧与恢复的 happens-before，且失败恢复也会误吞帧）。 */
+  let pendingResyncGen = 0
   /** 权威加载在途时到达的帧 → 完成后补偿调度。 */
   let pendingDigest = false
   let digestTimer: ReturnType<typeof setTimeout> | null = null
   let lastFetchAt = 0
-  /** 上次恢复**结算**时刻：其后 ≤节流窗内到达的 resync 帧视为已被该权威恢复
-   *  满足（恢复 ⊇ resync）——直接吸收不重启（防冗余冷启动）。 */
-  let lastRecoveryAt = 0
 
   /**
    * 代次切换原子点（统一策略）：自增 refreshSeq 作废一切在途旧请求，并同步
@@ -529,8 +532,11 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       // finally 不得误清接管者的标志——其闸已在接管者的 bumpSeq 归还）。
       if (gen === epoch && seq === refreshSeq) {
         recovering.value = false
-        lastRecoveryAt = Date.now() // 吸收窗锚点：本恢复已满足窗口内的后续 resync 帧
-        consumePending('resync') // 恢复期间到达的帧 → 补偿（resync 语义被本恢复吸收）
+        // F1（rev 第九轮）：按 gen 判定挂起的 resync 帧——帧先于本恢复启动
+        //（gen < seq）→ 吸收（本恢复已覆盖）；帧在启动后/同代次到达（>=）→
+        // **必须** trailing 恢复（新权威事件；成功与失败同规——失败恢复没满足
+        // 任何事件）。
+        consumePending('resync', seq)
       }
     }
   }
@@ -547,10 +553,8 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
    */
   function scheduleRefresh(action: 'refresh' | 'resync'): void {
     if (action === 'resync') {
-      // 吸收窗（F1 rev 第八轮）：恢复刚结算（≤窗口内）→ 本帧已被该权威恢复
-      // 满足，直接丢弃（不升级 pendingAction、不重置既有 refresh 合并窗）。
-      if (Date.now() - lastRecoveryAt < REFRESH_THROTTLE_MS) return
       pendingAction = 'resync' // 升级
+      pendingResyncGen = refreshSeq // 帧到达时代的代次快照（恢复结算时判 happens-before）
     } else if (pendingAction === null) pendingAction = 'refresh'
     if (digestTimer !== null) return // 已在窗口内 → 合并
     const wait = Math.max(0, REFRESH_THROTTLE_MS - (Date.now() - lastFetchAt))
@@ -587,16 +591,23 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
   }
 
   /**
-   * 权威加载结算后的补偿调度。settled='resync' 表示结算者本身即恢复语义：
-   *  待执行动作若同为 resync 则**直接清空不重启**（恢复 ⊇ resync——本恢复已
-   *  满足其权威诉求，同「恢复 ⊇ 刷新」；防恢复正常完成后窗口内到达/挂起的
-   *  resync 帧引发冗余重启），并撤销其定时器。
+   * 权威加载结算后的补偿调度。
+   *  - settled='resync'（恢复结算，成功/失败同规）+ 挂起的 resync 帧：
+   *    pendingResyncGen < settledGen（帧先于本恢复启动——仅「帧挂起后直调恢复
+   *    接管」场景）→ 吸收（本恢复请求晚于帧发出，已覆盖其语义）；
+   *    >= settledGen（帧在本恢复启动后/同代次到达）→ **必须执行 trailing
+   *    恢复 B**（新权威事件——每个 resync 帧都要求权威冷启动，丢弃即可能
+   *    永久保留已删消息）。B 经 scheduleRefresh 重新快照 gen，无双触发
+   *    （接管分支/代次校验兜底）。
+   *  - 其余：pendingDigest 挂起 → 补偿一次（合并语义）。
    */
-  function consumePending(settled: 'resync' | 'list' = 'list'): void {
+  function consumePending(settled: 'resync' | 'list' = 'list', settledGen = 0): void {
     if (settled === 'resync' && pendingAction === 'resync') {
+      const absorbed = pendingResyncGen < settledGen
       pendingAction = null
       pendingDigest = false
-      cancelDigestTimer()
+      cancelDigestTimer() // 撤销帧的挂起定时器（trailing 分支由下方重设）
+      if (!absorbed) scheduleRefresh('resync') // trailing 恢复 B（重新快照 gen）
       return
     }
     if (!pendingDigest) return
@@ -620,8 +631,8 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     cancelDigestTimer()
     pendingDigest = false
     pendingAction = null
+    pendingResyncGen = 0
     pendingRecoveryCtx = null
-    lastRecoveryAt = 0
     loaded = false
     pagedDeep = false
     pagesLoaded = 0

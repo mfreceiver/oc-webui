@@ -182,7 +182,7 @@ function expand(mid: string): void {
     </header>
 
     <p v-if="initialLoading" class="message-view__state" data-testid="message-loading">加载中…</p>
-    <div v-else-if="initialError" class="message-view__state" data-testid="message-error">
+    <div v-else-if="initialError && !recovering" class="message-view__state" data-testid="message-error">
       <span>{{ initialError }}</span>
       <button
         v-if="initialIsRecovery"
@@ -194,10 +194,10 @@ function expand(mid: string): void {
       </button>
       <button v-else type="button" data-testid="message-retry" @click="loadInitial()">重试</button>
     </div>
-    <p v-else-if="rows.length === 0" class="message-view__state" data-testid="message-empty">
-      暂无消息
-    </p>
     <template v-else>
+      <!-- F2（rev 第九轮）：恢复指示与列表并存（非空时过渡显示），空会话时
+           「暂无消息」不得吞掉 recovering——横幅与强制重试出口始终可见；
+           恢复挂起期间列表内容不可信，空态文案暂不展示。 -->
       <p v-if="recovering" class="message-view__recovering" data-testid="message-recovering">
         重连恢复中…（正在同步最新会话数据）
         <!-- F1（rev 第八轮）兜底：病态挂起的恢复无 recoveryError——常显强制重试，
@@ -210,6 +210,7 @@ function expand(mid: string): void {
           强制重试
         </button>
       </p>
+      <template v-if="rows.length > 0">
       <button
         v-if="hasMore"
         type="button"
@@ -285,6 +286,10 @@ function expand(mid: string): void {
           </p>
         </li>
       </ol>
+      </template>
+      <p v-else-if="!recovering" class="message-view__state" data-testid="message-empty">
+        暂无消息
+      </p>
     </template>
   </section>
 </template>
