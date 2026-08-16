@@ -1,0 +1,176 @@
+/**
+ * Control-plane SSE connection composable (M0).
+ *
+ * Connects to `/slimapi/events` (oc-slimapi v2 sidecar) via `fetch` +
+ * `ReadableStream` — NOT `EventSource`, which cannot carry the
+ * `X-Slimapi-Version` header (docs/mvp-plan.md §5).
+ *
+ * Heartbeat frame shape (verified in sidecar source, NOT a `: ping` comment):
+ *   oc-slimapi/src/oc_slimapi/sse/global_hub.py:425-432 — heartbeat_loop()
+ *   builds sse_frame({}, event="server.heartbeat") every HEARTBEAT_SECONDS
+ *   (= 10.0, hub_types.py:91); sse_frame (hub_types.py:103-105) emits
+ *   `event: server.heartbeat\ndata: {}\n\n`. A `server.connected` welcome
+ *   frame is sent on subscribe (global_hub.py:306).
+ *
+ * M0 scope: connection status + heartbeat count + recent frame summaries.
+ * No business-event semantics (digest etc.) yet.
+ */
+
+import { onScopeDispose, ref } from 'vue'
+import { createSseParser, type SseFrame } from './parse'
+
+export interface SseFrameSummary {
+  event: string
+  /** Epoch-ms timestamp at which the frame was parsed. */
+  at: number
+  /** Short data preview (≤ 80 chars) for diagnostics. */
+  preview: string
+}
+
+export type SseConnectionStatus = 'connecting' | 'connected' | 'error'
+
+export interface SseState {
+  connected: boolean
+  status: SseConnectionStatus
+  heartbeatCount: number
+  /** Epoch-ms of the most recently received frame (any kind). */
+  lastEventAt: number | null
+  /** Epoch-ms of the most recently received `server.heartbeat` frame. */
+  lastHeartbeatAt: number | null
+  lastError: string | null
+  /** Most recent frames (bounded, newest last). */
+  frames: SseFrameSummary[]
+}
+
+/** Sidecar heartbeat frame event name (sse/global_hub.py:428). */
+const HEARTBEAT_EVENT = 'server.heartbeat'
+
+const MAX_FRAMES = 50
+const INITIAL_RETRY_MS = 1_000
+const MAX_RETRY_MS = 30_000
+const PREVIEW_MAX = 80
+
+const REQUEST_HEADERS: Record<string, string> = {
+  'X-Slimapi-Version': '2',
+  'X-Client-Name': 'oc-webui',
+  'X-Client-Version': '0.1.0',
+  Accept: 'text/event-stream',
+}
+
+export function useControlSse(url = '/slimapi/events') {
+  const state = ref<SseState>({
+    connected: false,
+    status: 'connecting',
+    heartbeatCount: 0,
+    lastEventAt: null,
+    lastHeartbeatAt: null,
+    lastError: null,
+    frames: [],
+  })
+
+  const controller = new AbortController()
+  let stopped = false
+  let retryMs = INITIAL_RETRY_MS
+  // Last `id:` seen on any connection so far (WHATWG Last-Event-ID reconnect
+  // semantics). Survives the per-connection parser: on reconnect a non-empty
+  // value is offered back via the `Last-Event-ID` request header so the server
+  // may resume the stream. NOTE: today's sidecar sse_frame never emits `id:`
+  // fields, so this stays empty in practice — implemented for future
+  // compatibility, semantics per spec. The fresh parser is NOT seeded with it
+  // (header injection is sufficient; parser accumulation stays untouched).
+  let lastEventId = ''
+
+  function handleFrame(frame: SseFrame): void {
+    const now = Date.now()
+    const s = state.value
+    s.lastEventAt = now
+    if (frame.event === HEARTBEAT_EVENT) {
+      s.heartbeatCount += 1
+      s.lastHeartbeatAt = now
+    }
+    const preview =
+      frame.data.length > PREVIEW_MAX ? `${frame.data.slice(0, PREVIEW_MAX)}…` : frame.data
+    s.frames.push({ event: frame.event, at: now, preview })
+    if (s.frames.length > MAX_FRAMES) {
+      s.frames.splice(0, s.frames.length - MAX_FRAMES)
+    }
+  }
+
+  /** Abortable sleep — resolves early when the connection is torn down. */
+  function wait(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      if (controller.signal.aborted) {
+        resolve()
+        return
+      }
+      function done(): void {
+        clearTimeout(timer)
+        controller.signal.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, ms)
+      controller.signal.addEventListener('abort', done, { once: true })
+    })
+  }
+
+  async function run(): Promise<void> {
+    while (!stopped) {
+      try {
+        state.value.status = 'connecting'
+        state.value.connected = false
+        // Offer the last seen id back to the server (empty on first connect).
+        const headers: Record<string, string> = lastEventId
+          ? { ...REQUEST_HEADERS, 'Last-Event-ID': lastEventId }
+          : REQUEST_HEADERS
+        const res = await fetch(url, {
+          headers,
+          signal: controller.signal,
+          cache: 'no-store',
+        })
+        if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`.trim())
+        if (!res.body) throw new Error('response has no readable body')
+        state.value.status = 'connected'
+        state.value.connected = true
+        state.value.lastError = null
+        retryMs = INITIAL_RETRY_MS // reset backoff after a successful connect
+
+        const parser = createSseParser(handleFrame)
+        const reader = res.body.getReader()
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (value) {
+            parser.push(value)
+            // Keep the cross-connection id fresh so a mid-stream drop still
+            // reconnects with the newest Last-Event-ID.
+            lastEventId = parser.lastEventId
+          }
+        }
+        parser.flush()
+        // A final unterminated `id:` line processed by flush also counts.
+        lastEventId = parser.lastEventId
+        // Clean server-side close → fall through and reconnect below.
+        state.value.connected = false
+        state.value.status = 'connecting'
+      } catch (err) {
+        if (stopped || controller.signal.aborted) return
+        state.value.connected = false
+        state.value.status = 'error'
+        state.value.lastError = err instanceof Error ? err.message : String(err)
+      }
+      if (stopped) return
+      await wait(retryMs)
+      retryMs = Math.min(retryMs * 2, MAX_RETRY_MS) // 1s → 2s → 4s … capped 30s
+    }
+  }
+
+  function stop(): void {
+    stopped = true
+    controller.abort()
+  }
+
+  onScopeDispose(stop)
+  void run()
+
+  return state
+}
