@@ -1,18 +1,29 @@
 <script setup lang="ts">
-// M0 启动编排：冷启动状态机（mvp-plan §6 + D7 fail-closed，rev-sgpt F1）。
+// M0 启动编排 + M1 ready 态工作区（侧栏 + 控制面状态条）。
 //
 //   checking（getHealth + checkVersionGate；零下游请求——不探测、不挂 SSE）
 //     ├─ 门闩 fail（版本不符 / health 结构异常 / 网络错误 / sidecar.ok!==true）
 //     │    → gate-failed：展示原因，零下游请求，「重新检测」从 checking 重来
 //     └─ pass → probing（probeEndpoints 5 GET）
 //          ├─ 含 fail（404+thin_route_not_found，D7）→ probe-failed：不挂 SSE，可重检
-//          └─ 全 ok / 含 warn → ready：此刻才挂 SseStatus（SSE 才真正启动），warn 持续展示
-import { computed, onMounted, ref } from 'vue'
+//          └─ 全 ok / 含 warn → ready：此刻才建 SSE 连接 + 会话列表，warn 持续展示
+//
+// M1：ready 态由内联 ReadyShell 组件承载（v-if 门控，卸载即断连清理——
+// 与 M0 的 SseStatus 挂载语义一致）。之所以内联 defineComponent + h()：
+// useControlSse / useSessionList 必须在组件 setup 生命周期内创建
+// （onScopeDispose 自动清理），且受 ready v-if 门控保证 fail-closed 期间
+// 零 SSE 连接、零列表请求。SseStatus 收窄为本文件内的状态条（sse-strip），
+// 避免出现第二条 SSE 连接。
+import { computed, defineComponent, h, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../api/client'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
 import type { HealthResponse, ProbeOutcome, VersionGateResult } from '../api/health'
+import { SSE_EVENTS } from '../api/protocol'
+import type { DigestPayload, SessionSkeleton } from '../api/protocol'
+import { useSessionList } from '../composables/useSessionList'
+import { useControlSse, type SseState } from '../sse/connect'
 import HealthPanel from '../components/HealthPanel.vue'
-import SseStatus from '../components/SseStatus.vue'
+import Sidebar from '../components/Sidebar.vue'
 
 type Phase = 'checking' | 'gate-failed' | 'probing' | 'probe-failed' | 'ready'
 
@@ -23,6 +34,88 @@ const PHASE_LABELS: Record<Phase, string> = {
   'probe-failed': '能力探测未通过（fail-closed，SSE 未启动）',
   ready: '就绪：门闩通过，SSE 已启动',
 }
+
+const STRIP_LABELS: Record<SseState['status'], string> = {
+  connected: '已连接',
+  connecting: '重连中',
+  error: '连接错误',
+}
+
+/** ready 态工作区：侧栏（目录/会话/busy 徽标）+ 控制面 SSE 状态条。 */
+const ReadyShell = defineComponent({
+  name: 'ReadyShell',
+  setup() {
+    const sse = useControlSse()
+    const list = useSessionList()
+
+    // digest 接线：frames 摘要缓冲（≤50，头部截断）→ WeakSet 按帧对象去重扫新帧 →
+    // session.digest → JSON.parse(preview) → list.onDigest（幂等/节流在 composable 内）。
+    const seen = new WeakSet<object>()
+    function scanFrames(): void {
+      for (const f of sse.value.frames) {
+        if (seen.has(f)) continue
+        seen.add(f)
+        if (f.event !== SSE_EVENTS.digest) continue
+        try {
+          list.onDigest(JSON.parse(f.preview) as DigestPayload)
+        } catch {
+          // preview 非合法 JSON（截断/异常帧）→ 忽略，等权威 status 刷新纠正。
+        }
+      }
+    }
+    watch(
+      () => sse.value.frames.length,
+      () => scanFrames(),
+    )
+    scanFrames()
+
+    function fmtTime(at: number | null): string {
+      return at === null ? '—' : new Date(at).toLocaleTimeString()
+    }
+
+    return () =>
+      h('div', { class: 'workspace' }, [
+        h(Sidebar, {
+          directories: list.directories.value,
+          directory: list.directory.value,
+          sessions: list.sessions.value,
+          statuses: list.statuses.value,
+          loading: list.loading.value,
+          error: list.error.value,
+          truncated: list.truncated.value,
+          search: list.search.value,
+          'onUpdate:directory': (d: string | null) => list.selectDirectory(d),
+          'onUpdate:search': (v: string) => {
+            list.search.value = v
+          },
+          onSelect: (_s: SessionSkeleton) => {
+            /* M2：会话主视图（消息流） */
+          },
+          onRefresh: () => {
+            void list.loadDirectories()
+            void list.load()
+          },
+        }),
+        h('div', { class: 'sse-strip', 'data-testid': 'sse-strip' }, [
+          h(
+            'span',
+            { class: ['sse-strip__badge', `sse-strip__badge--${sse.value.status}`] },
+            STRIP_LABELS[sse.value.status],
+          ),
+          h('span', { class: 'sse-strip__meta' }, `心跳 ${sse.value.heartbeatCount}`),
+          h('span', { class: 'sse-strip__meta' }, `最近帧 ${fmtTime(sse.value.lastEventAt)}`),
+          h(
+            'span',
+            { class: 'sse-strip__meta' },
+            `最近心跳 ${fmtTime(sse.value.lastHeartbeatAt)}`,
+          ),
+          sse.value.lastError === null
+            ? null
+            : h('span', { class: 'sse-strip__error' }, sse.value.lastError),
+        ]),
+      ])
+  },
+})
 
 const phase = ref<Phase>('checking')
 /** true while the startup chain is in flight (guards re-entry, disables button). */
@@ -76,9 +169,11 @@ onMounted(() => {
 
 <template>
   <main class="home">
-    <h1>oc-webui <span class="m0-tag">M0 自检</span></h1>
+    <h1>oc-webui <span class="m0-tag">M1 工作区</span></h1>
     <p class="phase" :data-phase="phase">{{ PHASE_LABELS[phase] }}</p>
     <div class="panels" :class="{ 'panels--single': phase !== 'ready' }">
+      <!-- SSE + 会话列表仅在 ready 挂载：门闩/探测 fail-closed 期间零连接零请求 -->
+      <ReadyShell v-if="phase === 'ready'" />
       <HealthPanel
         :health="health"
         :health-error="healthError"
@@ -87,8 +182,6 @@ onMounted(() => {
         :busy="isBusy"
         @recheck="runStartup"
       />
-      <!-- SSE 仅在 ready 才挂载：门闩/探测 fail-closed 期间零 SSE 连接 -->
-      <SseStatus v-if="phase === 'ready'" />
     </div>
   </main>
 </template>
@@ -123,18 +216,62 @@ h1 {
 
 .panels {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
   gap: 1rem;
   align-items: start;
 }
 
 .panels--single {
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 @media (max-width: 60rem) {
   .panels {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* ReadyShell 经 h() 渲染（无本 SFC scopeId），样式经 :deep() 穿透。 */
+:deep(.workspace) {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+:deep(.sse-strip) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-bg);
+}
+
+:deep(.sse-strip__badge) {
+  padding: 0.05rem 0.55rem;
+  border-radius: 999px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--warn);
+}
+
+:deep(.sse-strip__badge--connected) {
+  background: var(--ok);
+}
+
+:deep(.sse-strip__badge--error) {
+  background: var(--fail);
+}
+
+:deep(.sse-strip__meta) {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+:deep(.sse-strip__error) {
+  color: var(--fail);
 }
 </style>

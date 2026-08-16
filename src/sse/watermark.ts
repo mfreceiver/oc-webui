@@ -24,7 +24,7 @@ export function advanceWatermark(
   if (nu > cu) return { updatedAt: nu, messageID: next.messageID }
   if (nu < cu) return null
   // updatedAt 相等：messageID tie-break
-  const cm = current.messageID
+  const cm = current?.messageID
   const nm = next.messageID
   if (typeof nm === 'string' && nm.length > 0 && (typeof cm !== 'string' || nm > cm)) {
     return { updatedAt: nu, messageID: nm }

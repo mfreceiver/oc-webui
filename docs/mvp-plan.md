@@ -206,7 +206,7 @@ GET /slimapi/versions（裸 GET，无任何头/参数——契约 §2：否则�
 |---|---|---|
 | 版本标识 | `?v=3` query（每个请求） | `X-Slimapi-Version: 2` 头 |
 | directory | `?directory=` query（契约 §4 [稳定]） | `X-Opencode-Directory` 头 |
-| 分页/完成度 | body envelope `{items,nextCursor,complete}`（messages/sessions/status 三端点） | `X-Next-Cursor`/`X-Complete` 头 |
+| 分页/完成度 | v3 envelope **[冻结 rev3/rev4]**：`messages={items,nextCursor}`（无 complete，推导 `complete=nextCursor===null`）；`sessions={items,complete}`（无 nextCursor）；`sessions/status` **不 envelope 化**（裸 Record） | `X-Next-Cursor`（messages）/`X-Complete`（sessions）头 |
 | SSE | `GET /slimapi/events?v=3`（帧形/事件名/Last-Event-ID 不变） | `GET /slimapi/events` + 版本头 |
 | 身份归因 | `?v=3` 模式下 `X-Client-Name`/`X-Client-Version` 是否保留待服务端定（草案未列）——先照发（无害），常量层隔离 | 头照发（§7） |
 
