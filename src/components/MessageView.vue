@@ -17,6 +17,7 @@
 import { computed, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
 import { PLACEHOLDER_PART_PREFIX, type ApiMode, type MessageSkeleton } from '../api/protocol'
 import { abortSession, sendPrompt } from '../api/endpoints'
+import { errorCopy } from '../api/errorCopy'
 import { useMessages } from '../composables/useMessages'
 import { useTokenStream } from '../composables/useTokenStream'
 import { renderMarkdown } from '../markdown/renderer'
@@ -29,6 +30,9 @@ const props = defineProps<{
   directory: string
   /** 双模（v2/v3）：写端点与 token 流 URL/头分叉，由 HomeView 检测后下传。 */
   mode: ApiMode
+  /** M3 Wave2 Lane B：serverMerge 能力探测结果（health.features.serverMerge === true），
+   *  由 HomeView 检测后下传，本组件透传 useMessages（缺省 false 等价现状）。 */
+  serverMerge?: boolean
 }>()
 
 // 预留：返回会话列表（集成层接线）。
@@ -111,6 +115,9 @@ const {
 } = useMessages(toRef(props, 'sessionId'), {
   directory: directoryRef,
   onAuthoritySettled: () => onAuthoritySettled(),
+  // M3 Wave2：serverMerge 能力探测结果透传（Lane A 签名 opts.serverMerge?: boolean，
+  // 缺省 false 等价现状——skeleton 客户端展开）。
+  serverMerge: props.serverMerge === true,
 })
 
 // Token 流（M2）：挂载开流、卸载/切换关闭（composable 内 watch sid + scope dispose）。
@@ -298,7 +305,8 @@ async function send(text: string): Promise<void> {
     )
     // 终态不在此处落地：流式渲染由 token 流驱动，权威列表由 digest → refresh 覆盖。
   } catch (err) {
-    sendError.value = err instanceof Error ? err.message : String(err)
+    // M3 Wave2 Lane B：错误文案走 errorCopy（zh-CN 映射；Error 实例仍为 message）。
+    sendError.value = errorCopy(err)
     // 失败恢复：仅当框为空（用户未在发送期间重新输入）才回填旧稿。
     if (draft.value.trim() === '') draft.value = trimmed
   } finally {
@@ -330,9 +338,10 @@ async function abort(): Promise<void> {
     if (token.liveMessageID.value === generationID) abortError.value = null
   } catch (err) {
     // N3（rev-4）：abort 是尽力而为的取消信号，但失败要让用户可见可重试。
+    // M3 Wave2 Lane B：错误文案走 errorCopy（zh-CN 映射）。
     if (token.liveMessageID.value === generationID) {
       abortError.value = {
-        message: err instanceof Error ? err.message : String(err),
+        message: errorCopy(err),
         messageID: generationID,
       }
     }
@@ -561,6 +570,15 @@ const showLive = computed(() => token.active.value && !liveHandover.value)
 /** N1（rev-4）：live 消息存在被截断的 part（服务端 oversized/超限弃流）。 */
 const liveTruncated = computed(() => token.liveTruncated.value)
 
+/**
+ * M3 Wave2 Lane B（重连 UX）：token 流断开 = lastError 非空且 generation 未终态
+ * （session_idle 落定后不再提示）。重连策略不变（useTokenStream 既有指数退避 +
+ * Last-Event-ID 续连），此处仅补可见性。
+ */
+const streamReconnecting = computed(
+  () => token.lastError.value !== null && !token.liveDone.value,
+)
+
 /** 累积文本经 markdown 渲染（renderer 输出已 sanitize——R8/R10 评审）。 */
 const liveHtml = computed(() => renderMarkdown(token.liveText.value))
 
@@ -699,8 +717,18 @@ const liveHtml = computed(() => renderMarkdown(token.liveText.value))
       <p v-else-if="!recovering" class="message-view__state" data-testid="message-empty">
         暂无消息
       </p>
+      <!-- M3 Wave2 Lane B（重连 UX）：token 流断开可见提示——重连本身由
+           useTokenStream 指数退避处理，此处不新增重连策略，仅可见性。 -->
+      <p
+        v-if="streamReconnecting"
+        class="message-view__stream-reconnect"
+        data-testid="message-stream-reconnect"
+        role="status"
+      >
+        流式连接中断，重连中…
+      </p>
       <!-- M2：token 流式 live 区块（新消息在底部）——累积文本 markdown 渲染 +
-           「生成中…」；权威列表覆盖该消息且 session_idle 到达后消失。 -->
+            「生成中…」；权威列表覆盖该消息且 session_idle 到达后消失。 -->
       <div v-if="showLive" class="message-view__item message-view__live" data-testid="message-live">
         <div class="message-view__meta">
           <span class="message-view__role" data-testid="message-live-role">assistant</span>
@@ -952,6 +980,16 @@ const liveHtml = computed(() => renderMarkdown(token.liveText.value))
   margin: 0.5rem 0 0;
   font-size: 0.8rem;
   color: var(--warn);
+}
+
+/* M3 Wave2 Lane B：token 流断开重连提示（warn 细横幅，仅可见性）。 */
+.message-view__stream-reconnect {
+  margin: 0;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.8rem;
+  color: var(--warn);
+  border: 1px dashed var(--warn);
+  border-radius: 6px;
 }
 
 /* M2：assistant 展开态 markdown 与 live 区块共用排版。 */

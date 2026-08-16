@@ -49,7 +49,7 @@
  *    不得降级 refresh（mergeFirstPage 会保留非权威深页）。
  *
  * directory fail-closed（rev F3）：
- *  - UseMessagesOptions.directory: Ref<string> 类型层必填；
+ *  - UseMessagesOptions.directory: Ref<string> 可选（兼容运行时违约调用）；
  *  - 运行时防线：缺失/空串 → loadInitial/loadMore/refresh/resyncRecovery/
  *    expandMessage 全部零请求 + 错误文案（编程错误绝不静默降级到 sidecar
  *    默认目录——会打到错会话，契约 §6.1 资源目录绑定）。
@@ -64,8 +64,10 @@ const DIR_MISSING_LIST_MSG = '缺少会话目录，无法加载消息'
 const DIR_MISSING_FULL_MSG = '缺少会话目录，无法加载全文'
 
 export interface UseMessagesOptions {
-  /** 会话工作目录（F3：Ref<string> 类型必填；运行时空串/缺失由 dirOrFail 拦截）。 */
-  directory: Ref<string>
+  /** 会话工作目录（运行时空串/缺失由 dirOrFail 拦截）。 */
+  directory?: Ref<string>
+  /** 服务端在预算内展开首页/分页 placeholder；失败时首屏一次性回退 skeleton。 */
+  serverMerge?: boolean
   /** 权威首页/冷启动结算后的通知；不改变既有加载语义，仅供交接补偿。 */
   onAuthoritySettled?: () => void
 }
@@ -128,7 +130,7 @@ function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): UseMessagesReturn {
+export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): UseMessagesReturn {
   const messages = ref<MessageSkeleton[]>([])
   const loading = ref(false)
   const loadingMore = ref(false)
@@ -219,6 +221,14 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     return typeof d === 'string' && d !== '' ? d : ''
   }
 
+  /** getMessages 的统一 query；serverMerge=false 时刻意不写入 mode。 */
+  function messagesQuery(directory: string, before?: string, merged = opts?.serverMerge === true): MessagesQuery {
+    const query: MessagesQuery = { limit: PAGE_LIMIT, directory }
+    if (before !== undefined) query.before = before
+    if (merged) query.mode = 'merged'
+    return query
+  }
+
   function cancelDigestTimer(): void {
     if (digestTimer !== null) {
       clearTimeout(digestTimer)
@@ -306,9 +316,17 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     refreshing.value = true // 首页在途：阻断翻页（游标未定）
     error.value = null
     lastFetchAt = Date.now()
-    const q: MessagesQuery = { limit: PAGE_LIMIT, directory: dir }
+    const q = messagesQuery(dir)
     try {
-      const page = await getMessages(sessionId.value, q)
+      let page: Page<MessageSkeleton>
+      try {
+        page = await getMessages(sessionId.value, q)
+      } catch (err) {
+        // serverMerge 仅在首屏 loadInitial 的这一次请求失败时回退；
+        // 复用同一 (gen, seq)，且后续调用仍按 serverMerge=true 乐观重试。
+        if (opts?.serverMerge !== true || gen !== epoch || seq !== refreshSeq) throw err
+        page = await getMessages(sessionId.value, messagesQuery(dir, undefined, false))
+      }
       if (gen !== epoch || seq !== refreshSeq) return
       messages.value = page.items
       nextCursor = page.nextCursor
@@ -328,7 +346,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       if (gen === epoch && seq === refreshSeq) {
         loading.value = false
         refreshing.value = false
-        opts.onAuthoritySettled?.()
+        opts?.onAuthoritySettled?.()
       }
     }
   }
@@ -351,7 +369,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     // 启动（refreshSeq 自增）即作废本次响应，绝不改写权威快照。
     const seq = refreshSeq
     loadingMore.value = true
-    const q: MessagesQuery = { before: nextCursor, limit: PAGE_LIMIT, directory: dir }
+    const q = messagesQuery(dir, nextCursor)
     try {
       const page = await getMessages(sessionId.value, q)
       if (gen !== epoch || seq !== refreshSeq) return // 权威恢复已落地 → 丢弃旧翻页
@@ -381,7 +399,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     const seq = bumpSeq() // 代次切换：作废在途 loadMore/展开（响应按代次丢弃）
     refreshing.value = true // 首页刷新在途：阻断翻页（新游标未定）
     lastFetchAt = Date.now()
-    const q: MessagesQuery = { limit: PAGE_LIMIT, directory: dir }
+    const q = messagesQuery(dir)
     try {
       const page = await getMessages(sessionId.value, q)
       if (gen !== epoch || seq !== refreshSeq) return
@@ -439,7 +457,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     const seq = bumpSeq()
     refreshing.value = true
     lastFetchAt = Date.now()
-    const q: MessagesQuery = { limit: PAGE_LIMIT, directory: dir }
+    const q = messagesQuery(dir)
     try {
       const page = await getMessages(sessionId.value, q)
       if (gen !== epoch || seq !== refreshSeq) return { status: 'failed' }
@@ -472,7 +490,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       if (gen === epoch && seq === refreshSeq) {
         refreshing.value = false
         consumePending()
-        opts.onAuthoritySettled?.()
+        opts?.onAuthoritySettled?.()
       }
     }
   }
@@ -581,7 +599,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     recoveryError.value = null
     lastFetchAt = Date.now()
     try {
-      const first = await getMessages(sessionId.value, { limit: PAGE_LIMIT, directory: dir })
+      const first = await getMessages(sessionId.value, messagesQuery(dir))
       if (gen !== epoch || seq !== refreshSeq) return
       messages.value = first.items // 权威首页整体替换（无锚点合并）
       nextCursor = first.nextCursor
@@ -589,11 +607,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       pagesLoaded = 1
       let covered = anchor !== undefined && first.items.some((m) => midOf(m) === anchor)
       while (!covered && pagesLoaded < pageCap && nextCursor !== null) {
-        const page = await getMessages(sessionId.value, {
-          before: nextCursor,
-          limit: PAGE_LIMIT,
-          directory: dir,
-        })
+        const page = await getMessages(sessionId.value, messagesQuery(dir, nextCursor))
         if (gen !== epoch || seq !== refreshSeq) return
         applyOlderPage(page)
         if (anchor !== undefined && page.items.some((m) => midOf(m) === anchor)) covered = true
@@ -638,7 +652,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
         // **必须** trailing 恢复（新权威事件；成功与失败同规——失败恢复没满足
         // 任何事件）。
         consumePending('resync', seq)
-        opts.onAuthoritySettled?.()
+        opts?.onAuthoritySettled?.()
       }
     }
   }

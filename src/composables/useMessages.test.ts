@@ -55,11 +55,15 @@ function firstText(list: UseMessagesReturn, mid: string): string | undefined {
 
 let scope: ReturnType<typeof effectScope> | null = null
 
-function setup(sid = 'sess-1', directory = '/work'): { sidRef: Ref<string>; list: UseMessagesReturn } {
+function setup(
+  sid = 'sess-1',
+  directory = '/work',
+  serverMerge = false,
+): { sidRef: Ref<string>; list: UseMessagesReturn } {
   scope = effectScope()
   const sidRef = ref(sid)
   const dirRef = ref(directory)
-  const list = scope.run(() => useMessages(sidRef, { directory: dirRef }))!
+  const list = scope.run(() => useMessages(sidRef, { directory: dirRef, serverMerge }))!
   return { sidRef, list }
 }
 
@@ -77,6 +81,123 @@ afterEach(() => {
 })
 
 describe('useMessages 骨架与分页', () => {
+  it('serverMerge=true：首屏、翻页与刷新统一带 mode=merged', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '二')], 'cur-1'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一')], null))
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '二新')], null))
+    const { list } = setup('sess-1', '/work', true)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(getMessages).toHaveBeenNthCalledWith(1, 'sess-1', {
+      limit: 50,
+      directory: '/work',
+      mode: 'merged',
+    })
+    await list.loadMore()
+    expect(getMessages).toHaveBeenNthCalledWith(2, 'sess-1', {
+      before: 'cur-1',
+      limit: 50,
+      directory: '/work',
+      mode: 'merged',
+    })
+    await list.refresh()
+    expect(getMessages).toHaveBeenNthCalledWith(3, 'sess-1', {
+      limit: 50,
+      directory: '/work',
+      mode: 'merged',
+    })
+  })
+
+  it('serverMerge=false：请求 query 不带 mode', async () => {
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 50, directory: '/work' })
+    expect(getMessages.mock.calls[0]?.[1]).not.toHaveProperty('mode')
+  })
+
+  it('首屏 merged 失败后只回退一次 skeleton，成功结果正常落地', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('merged unavailable'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', 'skeleton fallback')]))
+    const { list } = setup('sess-1', '/work', true)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(getMessages).toHaveBeenNthCalledWith(1, 'sess-1', {
+      limit: 50,
+      directory: '/work',
+      mode: 'merged',
+    })
+    expect(getMessages).toHaveBeenNthCalledWith(2, 'sess-1', {
+      limit: 50,
+      directory: '/work',
+    })
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(ids(list)).toEqual(['m1'])
+    expect(list.error.value).toBeNull()
+  })
+
+  it('首屏 merged 与 skeleton 回退都失败时保持初始错误语义', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('merged unavailable'))
+      .mockRejectedValueOnce(new Error('skeleton unavailable'))
+    const { list } = setup('sess-1', '/work', true)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(list.error.value).toBe('skeleton unavailable')
+    expect(list.messages.value).toEqual([])
+  })
+
+  it('skeleton 回退成功后，后续 refresh 仍乐观重试 merged', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('merged unavailable'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', 'skeleton fallback')]))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', 'merged refresh')]))
+    const { list } = setup('sess-1', '/work', true)
+    await vi.advanceTimersByTimeAsync(0)
+
+    await list.refresh()
+    expect(getMessages).toHaveBeenLastCalledWith('sess-1', {
+      limit: 50,
+      directory: '/work',
+      mode: 'merged',
+    })
+    expect(firstText(list, 'm1')).toBe('merged refresh')
+  })
+
+  it('会话切换发生在 skeleton 回退窗口内时，旧回退响应按代次丢弃', async () => {
+    let releaseFallback!: (page: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('merged unavailable'))
+      .mockImplementationOnce(
+        () => new Promise<Page<MessageSkeleton>>((resolve) => (releaseFallback = resolve)),
+      )
+      .mockResolvedValueOnce(pageOf([textMsg('new', 'new session')]))
+    const { sidRef, list } = setup('sess-1', '/work', true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+
+    sidRef.value = 'sess-2'
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids(list)).toEqual(['new'])
+    expect(getMessages).toHaveBeenNthCalledWith(3, 'sess-2', {
+      limit: 50,
+      directory: '/work',
+      mode: 'merged',
+    })
+
+    releaseFallback(pageOf([textMsg('stale', 'stale fallback')]))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids(list)).toEqual(['new'])
+  })
+
   it('loadInitial 拉取最新一页（limit=50）并按游标推导 hasMore', async () => {
     vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '你好')], 'cur-1'))
     const { list } = setup()

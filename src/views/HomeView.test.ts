@@ -366,7 +366,9 @@ describe('HomeView startup state machine (rev-sgpt F1)', () => {
     expect(sseFetchCount()).toBe(0)
     expect(w.find('[data-testid="sse-strip"]').exists()).toBe(false)
     expect(w.text()).toContain('无法连接 sidecar')
-    expect(w.text()).toContain('网络请求失败')
+    // M3 Wave2 Lane B：gate-failed 文案走 errorCopy（network_error → 中文映射）
+    expect(w.text()).toContain('网络不可达，请检查 tailnet 连接')
+    expect(w.text()).not.toContain('网络请求失败 /slimapi/health')
     expect(w.text()).toContain('版本门闩未通过')
   })
 })
@@ -1204,5 +1206,98 @@ describe('HomeView 双模启动链 e2e（真实 api 模块 + fetch 分 URL 路�
     const sess = fetchMock.mock.calls.filter((c) => String(c[0]).startsWith('/slimapi/sessions?'))
     expect(String(sess[0][0])).toBe('/slimapi/sessions?roots=true&limit=100&v=3')
     w.unmount()
+  })
+})
+
+/* ------------------------------------------------------------------------- *
+ * M3 Wave2 Lane B：errorCopy 接线 / serverMerge 探测透传 / 重连 UX 补强。
+ * ------------------------------------------------------------------------- */
+describe('HomeView M3 Wave2 Lane B（errorCopy / serverMerge / 重连横幅）', () => {
+  it('卡片动作失败文案走 errorCopy：ApiError(network_error) → 中文映射（PendingCards q/p 动作错误展示点）', async () => {
+    vi.mocked(getQuestions).mockReset().mockResolvedValue({
+      items: [Q_CARD],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+    })
+    vi.mocked(questionReply)
+      .mockReset()
+      .mockRejectedValue(
+        new ApiError({ code: 'network_error', message: '网络请求失败 /slimapi/questions', httpStatus: 0 }),
+      )
+    const w = await mountHome()
+
+    await w.get('input[type="radio"]').setValue(true)
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    const err = w.get('[data-testid="question-card"] [data-testid="card-action-error"]').text()
+    expect(err).toContain('提交回答失败')
+    expect(err).toContain('网络不可达，请检查 tailnet 连接')
+    expect(err).not.toContain('网络请求失败 /slimapi/questions')
+  })
+
+  it('serverMerge 探测：health.features.serverMerge === true → MessageView prop 透传 true', async () => {
+    vi.mocked(getHealth)
+      .mockReset()
+      .mockResolvedValue({ ...health, features: { ...health.features, serverMerge: true } })
+    const w = await mountHome()
+
+    await w.findAll('[data-testid="session-item"]')[0].trigger('click')
+    await flushPromises()
+
+    expect(w.getComponent({ name: 'MessageView' }).props('serverMerge')).toBe(true)
+  })
+
+  it('serverMerge 探测：health 未声明该 feature → prop 缺省 false（等价现状）', async () => {
+    const w = await mountHome()
+    await w.findAll('[data-testid="session-item"]')[0].trigger('click')
+    await flushPromises()
+
+    expect(w.getComponent({ name: 'MessageView' }).props('serverMerge')).toBe(false)
+  })
+
+  it('重连 UX：控制面 SSE 断开（lastError 非空且未连接）→ 顶部细横幅可见；重连成功后消失', async () => {
+    vi.useFakeTimers()
+    let eventsCalls = 0
+    fetchMock.mockImplementation(async (): Promise<Response> => {
+      eventsCalls += 1
+      if (eventsCalls === 1) {
+        // 首连失败：connected=false + lastError='HTTP 503 …' → 横幅出现。
+        return { ok: false, status: 503, statusText: 'Service Unavailable' } as unknown as Response
+      }
+      // 重连成功（200 挂起流）→ connected 恢复、lastError 清空 → 横幅消失。
+      const queue: string[] = []
+      const wake: Array<() => void> = []
+      readers.push({
+        push(chunk: string): void {
+          queue.push(chunk)
+          for (const r of wake.splice(0)) r()
+        },
+      })
+      const read = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+        if (queue.length === 0) await new Promise<void>((r) => wake.push(r))
+        return { done: false as const, value: enc.encode(queue.shift()!) }
+      }
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        body: { getReader: () => ({ read }) },
+      } as unknown as Response
+    })
+    const w = await mountHomeFake()
+
+    expect(w.get('[data-testid="reconnect-banner"]').text()).toContain('连接已断开，正在重连')
+    // 退避 1s → 第二次连接成功（connected 恢复、lastError 清空）→ 横幅消失。
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.find('[data-testid="reconnect-banner"]').exists()).toBe(false)
+  })
+
+  it('重连 UX：正常已连接态无横幅', async () => {
+    const w = await mountHome()
+    expect(w.find('[data-testid="reconnect-banner"]').exists()).toBe(false)
   })
 })

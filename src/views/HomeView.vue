@@ -21,6 +21,7 @@
 // 同样双投递（@resync → MessageView.onResync，断网重连恢复消息流）。
 import { computed, defineComponent, h, onMounted, reactive, ref, toRef, watch, type PropType } from 'vue'
 import { ApiError } from '../api/client'
+import { errorCopy } from '../api/errorCopy'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
 import type { HealthResponse, ProbeOutcome, VersionGateResult } from '../api/health'
 import {
@@ -117,7 +118,8 @@ const ReadyShell = defineComponent({
     }
 
     function actionErrMsg(error: unknown, what: string): string {
-      return error instanceof Error ? `${what}：${error.message}` : `${what}：失败`
+      // M3 Wave2 Lane B：错误文案走 errorCopy（zh-CN 映射；Error 实例仍为 message）。
+      return `${what}：${errorCopy(error)}`
     }
 
     function cardIsAlive(key: string): boolean {
@@ -251,12 +253,29 @@ const ReadyShell = defineComponent({
     // rev-sgpt F2：SSE 连接随模式分叉（v2 头 / v3 ?v=3 零版本头）。
     const sse = useControlSse(props.mode, undefined, handleSseFrame)
 
+    /**
+     * M3 Wave2 Lane B（重连 UX）：控制面断开可见性——lastError 非空（至少失败
+     * 过一次）且当前未连接 → 顶部细横幅「连接已断开，正在重连…」；重连成功
+     * （connected 恢复、lastError 清空）即消失。重连策略不新增（useControlSse
+     * 既有指数退避）；退避秒数暂不展示（SseState 未暴露 retryMs/nextRetryAt）。
+     */
+    const sseDisconnected = computed(
+      () => sse.value.lastError !== null && !sse.value.connected,
+    )
+
     function fmtTime(at: number | null): string {
       return at === null ? '—' : new Date(at).toLocaleTimeString()
     }
 
     return () =>
       h('div', { class: 'workspace' }, [
+        sseDisconnected.value
+          ? h(
+              'div',
+              { class: 'reconnect-banner', 'data-testid': 'reconnect-banner', role: 'status' },
+              '连接已断开，正在重连…',
+            )
+          : null,
         h(Sidebar, {
           directories: list.directories.value,
           directory: list.directory.value,
@@ -327,6 +346,10 @@ const health = ref<HealthResponse | null>(null)
 const healthError = ref<string | null>(null)
 const versionGate = ref<VersionGateResult | null>(null)
 const probe = ref<ProbeOutcome | null>(null)
+/** M3 Wave2 Lane B：serverMerge 能力探测结果（health.features.serverMerge === true）。
+ *  启动链重跑先复位；health 成功落地后按 features 判定，经 prop 下传 MessageView
+ *  （Lane A useMessages opts.serverMerge 的数据源；缺省 false 等价现状）。 */
+const serverMerge = ref(false)
 
 /** 选中会话 + 消息视图实例（digest 双投递的目标之一）。 */
 const selected = ref<SelectedSession | null>(null)
@@ -364,6 +387,7 @@ async function runStartup(): Promise<void> {
   healthError.value = null
   versionGate.value = null
   probe.value = null
+  serverMerge.value = false
   let modeDetected = false
   try {
     // 步骤 0：模式判定（成功被 API 层缓存；失败不缓存，recheck 可重探）。
@@ -372,6 +396,8 @@ async function runStartup(): Promise<void> {
     mode.value = info.mode
     // 步骤 1：health + 版本门闩（wire 版本随模式：v3 → 3）。
     health.value = await getHealth(info.mode)
+    // M3 Wave2 Lane B：能力探测结果存档（Lane A useMessages 参数数据源）。
+    serverMerge.value = health.value.features.serverMerge === true
     const gate = checkVersionGate(
       health.value,
       info.mode === 'v3' ? V3_WIRE_VERSION : undefined,
@@ -387,15 +413,13 @@ async function runStartup(): Promise<void> {
     phase.value = probe.value.ok ? 'ready' : 'probe-failed'
   } catch (error) {
     // 网络 / HTTP 错误一律 fail-closed：模式未定 → mode-failed；其后 → gate-failed。
+    // M3 Wave2 Lane B：文案走 errorCopy（zh-CN 映射；Error 实例仍为 message）；
+    // HTTP 状态后缀保留为诊断信息。
     health.value = null
     const message =
-      error instanceof ApiError
-        ? error.httpStatus > 0
-          ? `${error.message}（HTTP ${error.httpStatus}）`
-          : error.message
-        : error instanceof Error
-          ? error.message
-          : String(error)
+      error instanceof ApiError && error.httpStatus > 0
+        ? `${errorCopy(error)}（HTTP ${error.httpStatus}）`
+        : errorCopy(error)
     if (!modeDetected) {
       healthError.value = `无法判定服务模式：${message}`
       phase.value = 'mode-failed'
@@ -438,6 +462,7 @@ onMounted(() => {
         :session-id="selected.id"
         :directory="selected.directory"
         :mode="mode"
+        :server-merge="serverMerge"
         @back="selected = null"
       />
       <HealthPanel
@@ -530,5 +555,15 @@ h1 {
 
 :deep(.sse-strip__error) {
   color: var(--fail);
+}
+
+/* M3 Wave2 Lane B（重连 UX）：控制面 SSE 断开细横幅（warn 虚线，恢复即消失）。 */
+:deep(.reconnect-banner) {
+  padding: 0.3rem 0.75rem;
+  font-size: 0.8rem;
+  color: var(--warn);
+  border: 1px dashed var(--warn);
+  border-radius: 8px;
+  background: var(--panel-bg);
 }
 </style>

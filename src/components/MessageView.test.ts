@@ -1464,3 +1464,126 @@ describe('MessageView M3：agent/command 选择器', () => {
     expect(wrapper.get('[data-testid="picker-agent-select"]').findAll('option')).toHaveLength(2)
   })
 })
+
+/* =========================================================================
+ * M3（Wave 2 Lane B）：errorCopy 接线 / serverMerge 透传 / token 流重连提示
+ * ======================================================================= */
+import { ApiError } from '../api/client'
+
+describe('MessageView M3 Wave2：errorCopy 接线', () => {
+  it('发送失败文案走 errorCopy：ApiError(network_error) → 中文映射', async () => {
+    vi.mocked(sendPrompt)
+      .mockReset()
+      .mockRejectedValue(
+        new ApiError({ code: 'network_error', message: '网络请求失败 /slimapi/prompt', httpStatus: 0 }),
+      )
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="message-input-text"]').setValue('帮我修一个 bug')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    await flushPromises()
+
+    const banner = wrapper.get('[data-testid="message-send-error"]').text()
+    expect(banner).toContain('发送失败')
+    expect(banner).toContain('网络不可达，请检查 tailnet 连接')
+    expect(banner).not.toContain('网络请求失败 /slimapi/prompt')
+  })
+
+  it('中止失败文案走 errorCopy：ApiError(network_error) → 中文映射', async () => {
+    const stream = stubTokenStream()
+    vi.mocked(abortSession)
+      .mockReset()
+      .mockRejectedValue(
+        new ApiError({ code: 'network_error', message: '网络请求失败 /slimapi/abort', httpStatus: 0 }),
+      )
+    const wrapper = mountView()
+    await flushPromises()
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      text: '生成中',
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    await flushPromises()
+
+    const banner = wrapper.get('[data-testid="message-abort-error"]').text()
+    expect(banner).toContain('中止失败')
+    expect(banner).toContain('网络不可达，请检查 tailnet 连接')
+  })
+})
+
+describe('MessageView M3 Wave2：token 流重连提示（重连 UX 补强）', () => {
+  it('流断开（lastError 非空 && generation 未终态）→ 「流式连接中断，重连中…」；重连成功后消失', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (): Promise<Response> => {
+        calls += 1
+        if (calls === 1) {
+          return { ok: false, status: 500, statusText: 'Internal Server Error' } as unknown as Response
+        }
+        return new Response(new ReadableStream<Uint8Array>({ start() {} }), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      }),
+    )
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 首连失败 → lastError 非空、liveDone=false → 提示可见。
+    expect(wrapper.find('[data-testid="message-stream-reconnect"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="message-stream-reconnect"]').text()).toContain('流式连接中断，重连中')
+
+    // 退避 1s → 重连成功（lastError 清空）→ 提示消失。
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-stream-reconnect"]').exists()).toBe(false)
+  })
+})
+
+describe('MessageView M3 Wave2：serverMerge 透传（doMock useMessages 契约锁定）', () => {
+  afterEach(() => {
+    vi.doUnmock('../composables/useMessages')
+    vi.resetModules()
+  })
+
+  /** 局部 doMock useMessages（真实实现包裹 spy），重导入 MessageView 后断言透传形状。 */
+  async function mountWithSpy(props: { serverMerge?: boolean }) {
+    vi.resetModules()
+    vi.doMock('../composables/useMessages', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('../composables/useMessages')>()
+      return { useMessages: vi.fn(actual.useMessages) }
+    })
+    const { default: MessageViewFresh } = await import('./MessageView.vue')
+    const { useMessages } = await import('../composables/useMessages')
+    const wrapper = mount(MessageViewFresh, {
+      props: { sessionId: 'sess-abcdef123456', directory: '/work', mode: 'v2', ...props },
+    })
+    await flushPromises()
+    return { wrapper, useMessages: vi.mocked(useMessages) }
+  }
+
+  it('serverMerge prop → useMessages opts.serverMerge === true', async () => {
+    const { wrapper, useMessages } = await mountWithSpy({ serverMerge: true })
+    expect(useMessages).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ serverMerge: true, directory: expect.anything() }),
+    )
+    wrapper.unmount()
+  })
+
+  it('缺省不传 serverMerge → opts.serverMerge === false（缺省等价现状）', async () => {
+    const { wrapper, useMessages } = await mountWithSpy({})
+    expect(useMessages).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ serverMerge: false, directory: expect.anything() }),
+    )
+    wrapper.unmount()
+  })
+})
