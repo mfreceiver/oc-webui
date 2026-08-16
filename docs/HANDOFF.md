@@ -1,0 +1,76 @@
+# HANDOFF — oc-webui MVP 交接（M0 起步执行用）
+
+> 交接时间：2026-08-16（同日完成 v1.2→v1.4 更新）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
+> 新会话从本文件 + `docs/mvp-plan.md`（v1.4）即可冷启动，无需其它上下文。
+
+## 0. 当前状态（一句话）
+
+**方案定稿，rev-sgpt 一审 + 二审均 PASS_WITH_CONDITIONS 且条件已全部并入（v1.3）；v1.4 按用户指示 `/file` 端点先行屏蔽（5 mount）；全部待确认项闭环（技术栈 Vue 3、图片不内联、oc-slimweb 旧目录已删除）。尚未写任何代码、未配置任何 serve mount、`dist/` 不存在。下一步 = M0。**
+
+## 1. 用户已拍板的决策（不得擅自更改）
+
+| # | 决策 | 原话/语义 |
+|---|---|---|
+| D1 | 接入方案 = **E3：tailscale serve** | 「姑且先按e3讨论吧」→ 后续确认「改 §2 并送 rev-sgpt（推荐）」 |
+| D2 | **通道加密、两侧 HTTP**：边界 = WireGuard + LE 真证书（tailnet），slimapi 侧纯 loopback HTTP，浏览器侧无 mTLS/无证书导入 | 「我计划只有通道部分是mtls，两侧都是http」 |
+| D3 | **客户端零本地安装**（不起 Caddy/stunnel client 等常驻进程）——aria2-webui 式「托管 SPA 直连」已被论证死锁（CORS/preflight/自签证书三重锁），不再考虑 | 「是否有不需要本地安装其他应用的方案完成该任务」 |
+| D4 | 命名全局统一 **oc-webui**：目录 `~/personal_projects/oc-webui`、`X-Client-Name: oc-webui`、文档、日志归因 | 「同意webui，请将方案资料创建在新的目录中，并确保全局统一该名称」 |
+| D5 | tailnet HTTPS 证书供应不可用 → **停下再议，不自动降级 E2**（Caddy @ tailnet IP 仅作已讨论的降级位） | 「只讨论方案」+ 确认问答回复 |
+| D6 | 评审通过前不动手（已满足：评审完成且条件已并入） | 「先禁止动手，要与我完全确认方案并通过rev-sgpt评审才行」 |
+| D7 | 放弃旧 sidecar 回退分支（当前部署即 v2 最新；能力探测 404 → fail-closed 提示，不做 catch-all 回退） | rev-sgpt F1 条件的采纳处置，见 plan §6 步骤 2 |
+| D8 | 技术栈 = **Vue 3 + TypeScript**（`create vite` vue-ts 模板）+ vue-router `createWebHashHistory()`；Markdown = markdown-it（`html:false`）+ DOMPurify | 2026-08-16 问答回复「确认 Vue 3（推荐）」 |
+| D9 | **图片消息不做内联渲染**；`/file` 端点**先行屏蔽**（v1.4：M0 不配置 mount，缩为 5 mount，`/file/**` 落静态 handler 404，结构上无法到达 sidecar；后续文件浏览器启用时再追加 mount） | 「消息里的图片不显示」+ mount 处置问答回复「保留，后续会希望浏览文件」+「可以先行屏蔽file端点」（2026-08-16） |
+
+## 2. 环境事实（已在 mar-ubuntu 核实，可直接采信）
+
+- 本机 **mar-ubuntu 就是服务器**。tailscale **1.98.4**（tailscaled 活跃，`stunnel.target` 与之无关）；tailnet `taild4b3b5.ts.net`，本节点 FQDN `mar-ubuntu.taild4b3b5.ts.net`；`tailscale serve status` = **No serve config**（干净基线）。
+- tailnet 设备：mar-hw（Windows，活跃）、mar-kpad（Android，在线）等多台——E3 的目标访问端。
+- 端口现状：slimapi `:4097` 监听 `0.0.0.0`（**用户已接受的稳态**，勿改）；opencode `:4096` loopback；stunnel `:14096`/`:14097` 公网 mTLS 入口**保持不变、与本方案零冲突**（serve 不监听 0.0.0.0:443）。
+- node v24.13.0 / npm 11.6.2 / pnpm 可用（`~/.nvm/versions/node/v24.13.0`）。服务器无 caddy（E2 才需要）。
+- 契约权威：`/home/mar/personal_projects/oc-slimapi/docs/specs/v2-contract.md`（plan 中 §N 引用均指它）；接口映射 `.../INTERFACE_MAP.md`。
+- opencode 上游源码（写路径 schema 对照）：`/home/mar/personal_projects/ocdroid/opencode-src/current/packages/opencode/src/server/routes/instance/httpapi/groups/{session,question,permission}.ts`。
+
+## 3. 源码级已核实事实（不要重复调研）
+
+**tailscale serve（tailscale/tailscale main，`ipn/ipnlocal/serve.go` + `cmd/tailscale/cli/serve_v2.go`，本机 1.98.4 CLI help 亦验证）：**
+- mount 前缀被 `StripPrefix` 剥离，**但 proxy target 可带路径并拼接回去**：`--set-path=/slimapi http://127.0.0.1:4097/slimapi` → `/slimapi/foo` 到后端仍是 `/slimapi/foo`（前缀保留，这是多 mount 反代方案的成立基础；v1.4 起 5 mount）。
+- 同一 host:443 多 mount 并存（`WebServerConfig.Handlers` map，最长前缀匹配），`/` 静态 + 其它前缀反代 OK。
+- 自定义请求/响应头（`X-Slimapi-Version`/`X-Opencode-Directory`/`X-Client-*`/`X-Next-Cursor`/`Retry-After`/`Link`）原样透传；仅追加 `X-Forwarded-{Host,Proto,For}`。
+- 标准 Go `ReverseProxy`，对 `text/event-stream` 立即 flush，无 Read/Write timeout，不碰 Accept-Encoding。
+- 内建静态 handler **无 SPA fallback** → **hash 模式路由是硬约束**（vue-router `createWebHashHistory()`）；无 ETag/自定义 404。
+- serve 仅 tailnet 内可达（WireGuard + tailnet ACL 门）；证书 Let's Encrypt 自动续期；HTTPS 供应需 admin console 开启（per-tailnet 一次，首次 serve 时 CLI 交互引导）。
+
+**写路径（rev-sgpt 已对照 opencode-src 核实）：**
+- `POST /session/{sid}/prompt_async`（发送）与 `POST /session/{sid}/abort`（中止）是**两个独立端点**（session.ts:253,329）。
+- 命令执行是独立端点 `POST /session/{sid}/command`，payload 为 `CommandPayload` ≠ `PromptPayload`——**MVP command 选择器降级为文本预填**，不执行该端点（M3 再议）。
+- q/p 应答真实形状：`POST /question/{id}/reply`、`POST /question/{id}/reject`、`POST /permission/{id}/reply`（**无 PUT**）；`/question`、`/permission` mount 覆盖。
+
+**版本门闩（已查 oc-slimapi 源码）：** `versioning.py:13` 只认 `X-Slimapi-Version` 头，无标准头替代、无 query 兜底（design-v2.md:228 明示「本版本不实现」）；同源反代下自定义头零成本，无需绕过。
+
+**sidecar catalog 缓存（已查 oc-slimapi 源码，2026-08-16；二审 F5 措辞收紧）：** `/slimapi/agent`、`/slimapi/command` 有 **300s TTL body 缓存**（`src/oc_slimapi/catalog_cache.py`；env `OC_SLIMAPI_CATALOG_CACHE_TTL_SECONDS` 可调，默认 300；single-flight 刷新；缓存接受 **`<400` 状态码、大小预算内且 JSON 为 list** 的响应体——正常上游契约下即 200）。浏览器侧 ETag/304 的指纹（`src/oc_slimapi/etag.py` `representation_version`）只含 slimapi 投影版本 + 自身配置，**不含上游 app 版本/启动信息**——即 sidecar **无上游重启感知**：上游 opencode 重启且 agent/command 目录变化后，webui 最长看到 **约 5 分钟陈旧窗口**。sessions/messages **无此 TTL 缓存**，但存在并发 single-flight 合并 + 约 1s 完成结果 grace（`leased_singleflight.py`）。属已知行为，UI 无需处理。
+
+## 4. M0 执行清单（按序，serve 命令在 plan §2.3/§2.4，脚手架精确步骤在 plan §8.1）
+
+1. 脚手架：`pnpm create vite . --template vue-ts`（**非空目录提示必选「Ignore files and continue」**，详见 plan §8.1）+ `pnpm add vue-router@4` + `createRouter({ history: createWebHashHistory(), ... })` 空壳页 → `pnpm build` 产出 `dist/index.html`（serve 静态 mount 的前置条件，F4），记录 gzip 体积（F8）。
+2. **五条** `tailscale serve --bg --set-path=...`（plan §2.3，注意 target 带路径；**`/file` 不配置——先行屏蔽，D9/v1.4**）。
+3. §2.4 精确核对：`status --json` 基线→恰好 **5 mount** 逐项一致；失败 → `tailscale serve reset` 重跑；`systemctl restart tailscaled` 后持久性；dist 可读性 curl；**`/file` 屏蔽验证**（curl `/file/` 期望 404，§2.4 第 6 项）。
+4. 空壳 SPA 连通：`/slimapi/health` JSON 上屏（含 §6 能力门闩探测 5 端点）；`/slimapi/events` SSE 心跳 10s 实时到达（R3）；R7 = 证书供应若引导失败 → **停下找用户**（D5）。
+5. 出口标准见 plan §8 M0 行。
+
+## 5. 风险与红线（摘要，全表 plan §7 R1–R10）
+
+- **R7 证书供应**是 E3 唯一环境不确定项（停下再议，D5）；R3 SSE 缓冲源码级风险低但 M0 必实测；R9 vite dev proxy 行为 M1 实证（勿拿生产结论覆盖 dev 回路）；**R1 无客户端降级**（`Accept-Encoding` 是 fetch forbidden header，M2 强制实测门，失败停下再议）；R8 Markdown 安全（markdown-it `html:false` + **禁用 image 规则** + DOMPurify `FORBID_TAGS:['img','picture','source']` 终检 / `validateLink` http/https 白名单 / 外链 `noopener noreferrer`）；R10 = markdown 图片绕过 D9（渲染层双保险 + `/file` mount 屏蔽纵深防御）。
+- **§6.1 资源目录绑定硬不变量**（F3）：session/q/p 操作永远取资源自身 `directory`（envelope item / SSE payload 携带），**不得**读 UI 当前选中目录——切目录误路由写入是评审抓出的最大正确性风险。
+- 流量验收（plan §9）：合法 passthrough = `prompt_async`/`abort`/q/p 应答；command 与 `/file` MVP 均不应出现（`/file` 无 mount 先行屏蔽——access log 出现 `/file` 记录即配置异常或 UI 失守，都须排查，D9/v1.4）。
+
+## 6. 余留待确认（已全部闭环，2026-08-16）
+
+1. ~~技术栈~~ → **Vue 3**（D8）。
+2. ~~M3 图片内联~~ → **不做**；`/file` 端点先行屏蔽（无 mount，后续文件浏览器启用时再追加，D9/v1.4）。
+3. ~~旧草案目录 `~/personal_projects/oc-slimweb/` 处置~~ → **已删除**（`rm -rf` 并复查不存在；关联旧会话 ses_ff99b546fffeL8dBKT5MPOP0F4 经 opencode API `DELETE /session/:id` 删除并复查 404）。
+
+## 7. 评审与本文档关系
+
+- rev-sgpt **一审**（v1.0/v1.1）PASS_WITH_CONDITIONS：4 条件 + 2 minor + NOTES 已全部并入 `docs/mvp-plan.md`（§11 有逐条映射）。
+- rev-sgpt **二审**（v1.2，session ses_ff7f1f5f0ffeJfAayOyGAcayE1）PASS_WITH_CONDITIONS：2 MAJOR（F1 markdown 图片绕过 D9→R10；F2 `Accept-Encoding` fetch 禁改头→R1 重写为实测门）+ 5 MINOR（F3 脚手架步骤→§8.1；F4 URL 白名单/测试矩阵→R8；F5 catalog 缓存措辞→§3.1；F6 `HashRouter` 术语清理；F7 SSE 解析器规格→R2/§5）+ 1 NOTE（F8 bundle 预算实测）——已全部并入 v1.3。
+- **v1.4**（2026-08-16，用户指示，非评审轮）：`/file` 端点先行屏蔽（6→5 mount）。本 handoff 是执行侧摘要，冲突时以 mvp-plan.md 为准。
