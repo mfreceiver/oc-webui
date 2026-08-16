@@ -256,7 +256,8 @@ onMounted(() => {
 
 <template>
   <main class="home">
-    <h1>oc-webui <span class="m0-tag">M2 工作区</span></h1>
+    <!-- F3：产品名标题，不绑阶段号（原「M2 工作区」标签移除） -->
+    <h1>oc-webui</h1>
     <p class="phase" :data-phase="phase">{{ PHASE_LABELS[phase] }}</p>
     <div class="panels" :class="{ 'panels--single': phase !== 'ready' }">
       <!-- SSE + 会话列表仅在 ready 挂载：门闩/探测 fail-closed 期间零连接零请求 -->
@@ -299,16 +300,6 @@ onMounted(() => {
 h1 {
   font-size: 1.25rem;
   margin: 0 0 0.5rem;
-}
-
-.m0-tag {
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: #888;
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  padding: 0.1rem 0.4rem;
-  vertical-align: middle;
 }
 
 .phase {

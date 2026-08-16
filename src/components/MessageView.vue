@@ -10,7 +10,7 @@ import { useMessages } from '../composables/useMessages'
 
 const props = defineProps<{
   sessionId: string
-  directory?: string | null
+  directory: string
 }>()
 
 // 预留：返回会话列表（集成层接线）。
@@ -18,12 +18,14 @@ const emit = defineEmits<{
   back: []
 }>()
 
-const directoryRef = computed<string | null | undefined>(() => props.directory ?? null)
+// F2（rev-sgpt 终审）：directory 必填非空——会话资源按目录绑定，缺失属编程错误。
+const directoryRef = computed<string>(() => props.directory)
 
 const {
   messages,
   loading,
   loadingMore,
+  recovering,
   error,
   hasMore,
   expanded,
@@ -167,12 +169,15 @@ function expand(mid: string): void {
       暂无消息
     </p>
     <template v-else>
+      <p v-if="recovering" class="message-view__recovering" data-testid="message-recovering">
+        重连恢复中…（正在同步最新会话数据）
+      </p>
       <button
         v-if="hasMore"
         type="button"
         class="message-view__more"
         data-testid="message-load-more"
-        :disabled="loadingMore"
+        :disabled="loadingMore || recovering"
         @click="loadMore()"
       >
         {{ loadingMore ? '加载中…' : '加载更早消息' }}
@@ -308,6 +313,15 @@ function expand(mid: string): void {
 
 .message-view__expand-error {
   margin-top: 0.35rem;
+}
+
+.message-view__recovering {
+  margin: 0;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.8rem;
+  color: var(--warn);
+  border: 1px solid var(--warn);
+  border-radius: 6px;
 }
 
 .message-view__more {

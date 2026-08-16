@@ -48,11 +48,11 @@ function pageOf(items: MessageSkeleton[], nextCursor: string | null = null): Pag
   return { items, nextCursor, complete: nextCursor === null }
 }
 
-function mountView(props: { sessionId?: string; directory?: string | null } = {}) {
+function mountView(props: { sessionId?: string; directory?: string } = {}) {
   return mount(MessageView, {
     props: {
       sessionId: props.sessionId ?? 'sess-abcdef123456',
-      directory: props.directory ?? null,
+      directory: props.directory ?? '/work', // F2：必填非空
     },
   })
 }
@@ -110,7 +110,7 @@ describe('MessageView', () => {
     const wrapper = mountView()
     await flushPromises()
     await wrapper.get('[data-testid="message-expand"]').trigger('click')
-    expect(getMessageFull).toHaveBeenCalledWith('sess-abcdef123456', 'm2', undefined)
+    expect(getMessageFull).toHaveBeenCalledWith('sess-abcdef123456', 'm2', '/work')
     await flushPromises()
     expect(wrapper.find('[data-testid="message-placeholder"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="message-text"]').text()).toBe('这是 m2 的完整全文')
@@ -154,7 +154,7 @@ describe('MessageView', () => {
     expect(getMessages).toHaveBeenLastCalledWith('sess-abcdef123456', {
       before: 'cur-1',
       limit: 50,
-      directory: undefined,
+      directory: '/work',
     })
     await flushPromises()
     const items = wrapper.findAll('[data-testid="message-item"]')
@@ -216,5 +216,23 @@ describe('MessageView', () => {
     await flushPromises()
     await wrapper.get('[data-testid="message-back"]').trigger('click')
     expect(wrapper.emitted('back')).toHaveLength(1)
+  })
+
+  it('shows the recovery indicator during an exposed onResync cold-start (F1)', async () => {
+    vi.useFakeTimers()
+    let release!: (p: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一')]))
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((resolve) => (release = resolve)))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(false)
+    ;(wrapper.vm as unknown as { onResync(): void }).onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // 节流窗口到期 → 冷启动在途
+    expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(true)
+    release(pageOf([textMsg('m1', '一')])) // 恢复完成（单页：无 drain、无展开）
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(false)
   })
 })

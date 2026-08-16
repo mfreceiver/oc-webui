@@ -505,15 +505,17 @@ describe('HomeView 消息视图集成（stage F1 收尾）', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(w.text()).toContain('展开后的完整全文')
 
-    // 重连欢迎帧 → 消息流恢复（与 digest 共用 ≤1/5s trailing 窗口）
+    // 重连欢迎帧 → 消息流权威冷启动恢复（与 digest 共用 ≤1/5s trailing 窗口）
     pushFrame('server.connected', '{}')
     await vi.advanceTimersByTimeAsync(4_999)
     expect(getMessages).toHaveBeenCalledTimes(1) // 窗口内合并
     await vi.advanceTimersByTimeAsync(1)
-    expect(getMessages).toHaveBeenCalledTimes(2) // 消息接口重调（断网重连恢复）
+    expect(getMessages).toHaveBeenCalledTimes(2) // 权威首页重拉（冷启动）
     expect(getMessages).toHaveBeenLastCalledWith('sess-1', { limit: 50, directory: '/p/alpha' })
-    // 首页重拉返回 skeleton，但已展开的 full 不回退
-    expect(w.text()).toContain('展开后的完整全文')
+    // F1 重验证：已展开消息仍在权威列表 → full 重取（part.removed 无 digest）
+    expect(getMessageFull).toHaveBeenCalledTimes(2) // 初次展开 + resync 重验证
+    expect(getMessageFull).toHaveBeenLastCalledWith('sess-1', 'msg-ph', '/p/alpha')
+    expect(w.text()).toContain('展开后的完整全文') // 重验证后显示新取的 full
     expect(w.text()).not.toContain('[未展开消息]')
   })
 
@@ -531,8 +533,10 @@ describe('HomeView 消息视图集成（stage F1 收尾）', () => {
 
     pushFrame('resync', '{}')
     await vi.advanceTimersByTimeAsync(5_000)
-    expect(getMessages).toHaveBeenCalledTimes(2) // 消息接口重调
-    expect(w.text()).toContain('展开后的完整全文') // 已展开不回退
+    expect(getMessages).toHaveBeenCalledTimes(2) // 权威首页重拉（冷启动）
+    expect(getMessageFull).toHaveBeenCalledTimes(2) // 已展开 → 重验证重取 full
+    expect(getMessageFull).toHaveBeenLastCalledWith('sess-1', 'msg-ph', '/p/alpha')
+    expect(w.text()).toContain('展开后的完整全文') // 重验证后显示新 full
     expect(w.text()).not.toContain('[未展开消息]')
   })
 
