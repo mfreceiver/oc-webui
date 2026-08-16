@@ -1,11 +1,11 @@
-# HANDOFF — oc-webui MVP 交接（M0 起步执行用）
+# HANDOFF — oc-webui MVP 交接（M0 已完成，下一步 M1）
 
-> 交接时间：2026-08-16（同日完成 v1.2→v1.4 更新）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
+> 交接时间：2026-08-16（同日完成 v1.2→v1.4 更新与 M0 执行）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
 > 新会话从本文件 + `docs/mvp-plan.md`（v1.4）即可冷启动，无需其它上下文。
 
 ## 0. 当前状态（一句话）
 
-**方案定稿，rev-sgpt 一审 + 二审均 PASS_WITH_CONDITIONS 且条件已全部并入（v1.3）；v1.4 按用户指示 `/file` 端点先行屏蔽（5 mount）；全部待确认项闭环（技术栈 Vue 3、图片不内联、oc-slimweb 旧目录已删除）。尚未写任何代码、未配置任何 serve mount、`dist/` 不存在。下一步 = M0。**
+**M0 完成且 rev-sgpt stage 复审 PASS（2026-08-16）：脚手架 + API client/门闩 + SSE 解析器/连接器 + HomeView 启动状态机已落地（79 tests / vue-tsc 0 错 / build 38.8KB gz）；tailscale serve 5 mount 配置并验收（静态可读、`/file/`→404 屏蔽、health 门闩 400/200 双向、SSE 心跳帧实收）；git 已推 vectory origin/main（HEAD 9d4d36e）。待用户：`sudo systemctl restart tailscaled` 持久性复核（§4 第 3 项残留）。下一步 = M1（dev 回路 R9 实证 + 会话列表 UI）。**
 
 ## 1. 用户已拍板的决策（不得擅自更改）
 
@@ -49,13 +49,13 @@
 
 **sidecar catalog 缓存（已查 oc-slimapi 源码，2026-08-16；二审 F5 措辞收紧）：** `/slimapi/agent`、`/slimapi/command` 有 **300s TTL body 缓存**（`src/oc_slimapi/catalog_cache.py`；env `OC_SLIMAPI_CATALOG_CACHE_TTL_SECONDS` 可调，默认 300；single-flight 刷新；缓存接受 **`<400` 状态码、大小预算内且 JSON 为 list** 的响应体——正常上游契约下即 200）。浏览器侧 ETag/304 的指纹（`src/oc_slimapi/etag.py` `representation_version`）只含 slimapi 投影版本 + 自身配置，**不含上游 app 版本/启动信息**——即 sidecar **无上游重启感知**：上游 opencode 重启且 agent/command 目录变化后，webui 最长看到 **约 5 分钟陈旧窗口**。sessions/messages **无此 TTL 缓存**，但存在并发 single-flight 合并 + 约 1s 完成结果 grace（`leased_singleflight.py`）。属已知行为，UI 无需处理。
 
-## 4. M0 执行清单（按序，serve 命令在 plan §2.3/§2.4，脚手架精确步骤在 plan §8.1）
+## 4. M0 执行记录（已完成 2026-08-16，复审 PASS）
 
-1. 脚手架：`pnpm create vite . --template vue-ts`（**非空目录提示必选「Ignore files and continue」**，详见 plan §8.1）+ `pnpm add vue-router@4` + `createRouter({ history: createWebHashHistory(), ... })` 空壳页 → `pnpm build` 产出 `dist/index.html`（serve 静态 mount 的前置条件，F4），记录 gzip 体积（F8）。
-2. **五条** `tailscale serve --bg --set-path=...`（plan §2.3，注意 target 带路径；**`/file` 不配置——先行屏蔽，D9/v1.4**）。
-3. §2.4 精确核对：`status --json` 基线→恰好 **5 mount** 逐项一致；失败 → `tailscale serve reset` 重跑；`systemctl restart tailscaled` 后持久性；dist 可读性 curl；**`/file` 屏蔽验证**（curl `/file/` 期望 404，§2.4 第 6 项）。
-4. 空壳 SPA 连通：`/slimapi/health` JSON 上屏（含 §6 能力门闩探测 5 端点）；`/slimapi/events` SSE 心跳 10s 实时到达（R3）；R7 = 证书供应若引导失败 → **停下找用户**（D5）。
-5. 出口标准见 plan §8 M0 行。
+1. ✅ 脚手架：vue-ts 模板 + vue-router@4（`createWebHashHistory()`）+ vitest（+happy-dom/@vue/test-utils 组件测试）；`pnpm build` 99.67KB JS / **38.77KB gz**（预算 300KB，F8 闭环）。
+2. ✅ 五条 `tailscale serve --bg --set-path=...`（`/`→dist、`/slimapi` `/session` `/question` `/permission`→127.0.0.1:4097；`/file` 未配置，D9/v1.4）。
+3. ✅ §2.4 核对：`status --json` 恰好 5 mount 逐项一致；`/` index 命中；`/file/`→404 屏蔽生效；**除第 4 项外全部完成**——`sudo systemctl restart tailscaled` 持久性复核因 sudo 需交互密码**待用户手动执行**（执行后重跑 `status --json` 应仍恰好 5 mount）。
+4. ✅ 连通验收：`/slimapi/health` 无版本头→400 `{"code":"version_required","accepted":[2,2]}`（服务端 fail-closed 实证）；带头→200 完整契约（蛇形字段+features 7 旗标）；SSE `/slimapi/events` 经 mount 实收 `server.connected`/`server.heartbeat`（10s）/`session.digest` 帧（R3 闭环）；LE 证书供应正常（首次 serve 成功即证，R7 闭环）。
+5. ✅ 代码落地（commit c174ee1 + 9d4d36e，已推 vectory origin/main）：`src/api/`（client+health+46 tests：常量头/保留头保护/平坦错误体/Retry-After 三源回退/withRetry/checkVersionGate 运行时校验 fail-closed/probeEndpoints）、`src/sse/`（parse 21 tests + connect 6 tests：WHATWG 流式解析器/EOF 丢未终结帧/Last-Event-ID/帧后退避重置/scope dispose abort）、HomeView 启动状态机（checking→gate-failed|probing→probe-failed|ready，SSE 仅 ready 挂载，6 tests）、HealthPanel 纯展示化。**79 tests / vue-tsc 0 错**。
 
 ## 5. 风险与红线（摘要，全表 plan §7 R1–R10）
 
@@ -73,4 +73,5 @@
 
 - rev-sgpt **一审**（v1.0/v1.1）PASS_WITH_CONDITIONS：4 条件 + 2 minor + NOTES 已全部并入 `docs/mvp-plan.md`（§11 有逐条映射）。
 - rev-sgpt **二审**（v1.2，session ses_ff7f1f5f0ffeJfAayOyGAcayE1）PASS_WITH_CONDITIONS：2 MAJOR（F1 markdown 图片绕过 D9→R10；F2 `Accept-Encoding` fetch 禁改头→R1 重写为实测门）+ 5 MINOR（F3 脚手架步骤→§8.1；F4 URL 白名单/测试矩阵→R8；F5 catalog 缓存措辞→§3.1；F6 `HashRouter` 术语清理；F7 SSE 解析器规格→R2/§5）+ 1 NOTE（F8 bundle 预算实测）——已全部并入 v1.3。
+- **M0 执行评审**（2026-08-16，同 session）：rev-gpt 分 lane 评审（Lane A 初判 FAIL：门闩未真 fail-closed/保留头可覆盖/withRetry 未实现/非结构化丢 Retry-After → fix 后闭环；Lane B PASS_WITH_CONDITIONS：Last-Event-ID/EOF 语义/BOM → fix 后闭环）；rev-sgpt stage 评审初判 FAIL（F1 BLOCKER 门闩未进控制流/F2 flush 派发未终结帧/F3 connect 无测试/F4 sudo 待用户）→ 修复后**复审 PASS**（残留：F4 待用户、F5 假流 abort 保真度记入 M1 测试待办）。
 - **v1.4**（2026-08-16，用户指示，非评审轮）：`/file` 端点先行屏蔽（6→5 mount）。本 handoff 是执行侧摘要，冲突时以 mvp-plan.md 为准。
