@@ -45,7 +45,7 @@ export interface SessionsQuery {
   /** epoch-ms 时间戳水位 time_updated >= start（非 offset）。 */
   start?: number
 }
-export function getSessions(q: SessionsQuery): Promise<Page<SessionSkeleton>> {
+export function getSessions(_q: SessionsQuery): Promise<Page<SessionSkeleton>> {
   return Promise.reject(new Error('stub: Lane A implements'))
 }
 
@@ -54,7 +54,7 @@ export function getSessions(q: SessionsQuery): Promise<Page<SessionSkeleton>> {
  * v2: 裸 Record<SessionID, {type, turnIncarnation?, turn?}>；
  * v3: envelope 化（[草案]歧义：items 可能仍是 Record 或 entries 数组）——实现须防御性归一为 Record。
  */
-export function getSessionStatus(directory?: string): Promise<Record<string, SessionStatusEntry>> {
+export function getSessionStatus(_directory?: string): Promise<Record<string, SessionStatusEntry>> {
   return Promise.reject(new Error('stub: Lane A implements'))
 }
 
@@ -65,7 +65,7 @@ export interface MessagesQuery {
   limit?: number
   directory?: string
 }
-export function getMessages(sid: string, q?: MessagesQuery): Promise<Page<MessageSkeleton>> {
+export function getMessages(_sid: string, _q?: MessagesQuery): Promise<Page<MessageSkeleton>> {
   return Promise.reject(new Error('stub: Lane A implements'))
 }
 
@@ -73,6 +73,6 @@ export function getMessages(sid: string, q?: MessagesQuery): Promise<Page<Messag
  * placeholder 展开为 full 投影（message-level 整体替换 parts；剥 LSP diagnostics 由服务端完成）。
  * directory 取该会话自身 directory（§6.1 资源目录绑定不变量）。
  */
-export function getMessageFull(sid: string, mid: string, directory?: string): Promise<MessageSkeleton> {
+export function getMessageFull(_sid: string, _mid: string, _directory?: string): Promise<MessageSkeleton> {
   return Promise.reject(new Error('stub: Lane A implements'))
 }
