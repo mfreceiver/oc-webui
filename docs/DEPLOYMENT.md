@@ -1,0 +1,128 @@
+# oc-webui 部署与运维
+
+生产形态：单机静态部署——`pnpm build` 产物 `dist/` 由 tailscale serve 直接挂载，无应用服务器、无 Node 常驻进程。
+
+- **服务器**：mar-ubuntu（tailnet 节点，tailscale 1.98.4）
+- **入口**：`https://mar-ubuntu.taild4b3b5.ts.net/`（仅 tailnet 内设备可达）
+- **上游**：oc-slimapi（`127.0.0.1:4097`，监听 0.0.0.0——稳态勿改）；opencode 本体 `127.0.0.1:4096`（loopback）
+
+## 1. 架构与路由（拓扑现状）
+
+```
+浏览器（tailnet 设备）
+  └─ https://mar-ubuntu.taild4b3b5.ts.net/（tailscale serve :443，LE 证书自动管理）
+       ├─ /            → dist/（静态文件）
+       ├─ /slimapi     → http://127.0.0.1:4097/slimapi
+       ├─ /session     → http://127.0.0.1:4097/session
+       ├─ /question    → http://127.0.0.1:4097/question
+       └─ /permission  → http://127.0.0.1:4097/permission
+```
+
+- 共 5 条 mount（M0 验收基线）。**`/file` 刻意不挂载**（D9 决策：文件端点屏蔽，落静态 handler 404）——`/file/` 返回 404 是预期行为，不是故障。
+- stunnel 14096/14097 端口与本部署无关（遗留）。
+
+## 2. 首次部署（从零复现）
+
+前提：已装 tailscale 并 `tailscale up` 加入 tailnet；Node ≥ 24 + pnpm ≥ 11；oc-slimapi 已在 4097 运行。
+
+```bash
+git clone https://git.vectory.cn:18443/mfreceiver/oc-webui.git ~/personal_projects/oc-webui
+cd ~/personal_projects/oc-webui
+pnpm install
+pnpm build          # vue-tsc -b + vite build → dist/
+
+# 配置 serve（5 条，增量写入，幂等可重复执行）
+tailscale serve --bg --set-path=/           ~/personal_projects/oc-webui/dist
+tailscale serve --bg --set-path=/slimapi    http://127.0.0.1:4097/slimapi
+tailscale serve --bg --set-path=/session    http://127.0.0.1:4097/session
+tailscale serve --bg --set-path=/question   http://127.0.0.1:4097/question
+tailscale serve --bg --set-path=/permission http://127.0.0.1:4097/permission
+```
+
+注意：
+
+- proxy target 自带路径前缀（`/slimapi` → `.../slimapi`）——tailscale 剥离 mount 前缀后由 target 路径拼回，**两条缺一不可**。
+- 证书由 tailscale 自动向 Let's Encrypt 申请（R7：若申请失败，停下排查，勿降级方案）。
+- serve 配置持久化于 tailscaled，重启服务不丢失（已验证）。
+
+## 3. 日常发布
+
+```bash
+cd ~/personal_projects/oc-webui
+git pull
+pnpm build
+```
+
+完成。serve 挂载的是 `dist/` **目录**而非快照，构建完成即生效，无需 reload/重启。资源文件名带 hash，浏览器刷新自动取新版本。
+
+**回滚**：`git checkout <旧提交> && pnpm build`，同样即时生效。
+
+## 4. 验收清单（每次发布后）
+
+```bash
+ORIGIN=https://mar-ubuntu.taild4b3b5.ts.net
+curl -s -o /dev/null -w "root:%{http_code} "  $ORIGIN/                       # 期望 200
+curl -s -o /dev/null -w "file:%{http_code} "  $ORIGIN/file/                  # 期望 404（屏蔽生效）
+curl -s -H "X-Slimapi-Version: 2" -o /dev/null -w "health:%{http_code}\n" \
+  $ORIGIN/slimapi/health                                                     # 期望 200
+curl -s $ORIGIN/ | rg -o 'index-[^"]+\.js'                                   # 与 dist/assets/ 一致
+```
+
+版本探测（UI 双模依据）：
+
+```bash
+curl -s -H "X-Slimapi-Version: 2" $ORIGIN/slimapi/versions
+# {"current":3,"available":[2,3],...} → UI 自动走 v3（?v=3 查询参数模式）
+```
+
+`tailscale serve status` 可看挂载概览；`--json` 的结构随版本变化，**以功能探测为准**。
+
+## 5. 监控与日志
+
+UI 自身无服务端日志。流量侧观测用 slimapi 访问日志：
+
+- **路径**：`~/.config/oc-slimapi/logs/access-YYYY-MM-DD.jsonl`（v2.0.0+；旧路径 `oc-slimapi/logs/` 为历史遗留）
+- **过滤**：每条请求带 `client`/`clientVer` 字段（UI 发送 `X-Client-Name: oc-webui`+`X-Client-Version`），按 `client=="oc-webui"` 过滤即得 UI 流量画像。
+
+```bash
+# 例：今日 UI 请求按 bucket 汇总
+python3 -c "
+import json
+from collections import Counter
+rows=[json.loads(l) for l in open('$HOME/.config/oc-slimapi/logs/access-$(date +%F).jsonl') if l.strip()]
+ui=[r for r in rows if r.get('client')=='oc-webui']
+print(Counter(r['bucket'] for r in ui), f'{sum(r[\"downOut\"] for r in ui)/1024:.1f}KB down')
+"
+```
+
+**异常信号**（见 mvp-plan §9 合法集）：UI 流量中出现 `/file` 或 `session/*/command` 写请求即为异常——正常流量只应包含 health/versions/directories/agent/command(仅 GET)/questions/permissions/sessions(+status)/messages(+full)/events(SSE)/stream(SSE)/prompt_async/abort/q·p 应答。
+
+## 6. 故障排查
+
+| 症状 | 排查 |
+|---|---|
+| 页面 200 但启动报「版本引导」类错误 | `curl -s -H "X-Slimapi-Version: 2" $ORIGIN/slimapi/health` 检查 slimapi 存活与 `accepted` 版本；UI 版本协议 2（v3 服务器需 `available` 含 2 或 3） |
+| 页面打不开（超时/DNS） | 设备是否 `tailscale up`；`tailscale status` 看 mar-ubuntu 在线状态 |
+| 证书错误 | `tailscale status`/`journalctl -u tailscaled`；证书由 tailscale 自动管理（R7：失败停下排查，勿降级） |
+| API 400 `version_required` | 正常协议行为（不带版本头才 400），若 UI 触发则升级 UI |
+| `/file/` 404 | 预期行为（D9 屏蔽），非故障 |
+| 改动 serve 后行为怪异 | `tailscale serve status` 核对 5 条 mount；必要时 `tailscale serve reset` 后按 §2 重配（reset 清空全部，谨慎） |
+| 需重启 tailscaled | 本机 sudo 需交互密码：`sudo systemctl restart tailscaled`（人工执行）；serve 配置持久，重启不丢 |
+
+## 7. 变更拓扑时的联动项
+
+- **启用 /file（未来）**：加 `tailscale serve --bg --set-path=/file http://127.0.0.1:4097/file` **之外**，还需：解除 renderer `/file` 前缀拒（src/markdown/renderer.ts L3）、mvp-plan §9 合法集修订、安全评审（见 HANDOFF §6 待确认项）。
+- **slimapi 端口变更**：5 条 proxy mount 全部重配；slimapi 监听 0.0.0.0:4097 为稳态约定，勿单方改动。
+- **UI 协议版本升级**：src/api/protocol.ts `SLIMAPI_PROTOCOL_VERSION` 常量+versions 探测逻辑（双模设计见 mvp-plan §6.2）。
+
+## 8. 环境事实速查
+
+| 项 | 值 |
+|---|---|
+| tailnet | taild4b3b5.ts.net |
+| tailscale | 1.98.4（tailscaled 系统 service） |
+| Node / pnpm | v24.13.0 / 11.21.0 |
+| slimapi | v2.0.0，`0.0.0.0:4097`（生产 current=3，accepted=[2,3]） |
+| opencode | `127.0.0.1:4096` loopback |
+| git remote | vectory `https://git.vectory.cn:18443/mfreceiver/oc-webui.git`（唯一 remote） |
+| bundle 体积 | ~226KB gzip（预算 300KB，mvp-plan §8） |
