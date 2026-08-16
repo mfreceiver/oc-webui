@@ -25,6 +25,7 @@ const {
   messages,
   loading,
   loadingMore,
+  refreshing,
   recovering,
   error,
   recoveryError,
@@ -202,7 +203,7 @@ function expand(mid: string): void {
         type="button"
         class="message-view__more"
         data-testid="message-load-more"
-        :disabled="loadingMore || recovering"
+        :disabled="loadingMore || refreshing || recovering"
         @click="loadMore()"
       >
         {{ loadingMore ? '加载中…' : '加载更早消息' }}

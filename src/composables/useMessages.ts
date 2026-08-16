@@ -24,18 +24,23 @@
  *    删除走 resync 重验证）；resync 则整体以权威数据为准（见 resyncRecovery）；
  *  - 初始加载在途/未完成时帧到达 → pendingDigest，权威加载成功后补偿调度一次。
  *
- * 竞态防护：
- *  - epoch（会话世代）：切换会话后在途旧响应全部丢弃；
- *  - refreshSeq（代次）：loadInitial / refresh / resyncRecovery 启动即自增
- *    （bumpSeq），**loadMore 与 fetchAndSwapFull 均捕获代次**——任何代次切换
- *    （整页加载/刷新/恢复启动）后，在途的翻页与 /full 展开响应落地时若代次
- *    已变，整包静默丢弃零副作用（rev F1：旧 full 不得写 expanded/messages/
- *    expandErrors——含失败分支；rev 上轮 F1：旧翻页不得改写权威游标）；
- *  - loadingMore 代次所有权（rev F2）：bumpSeq 同步归还翻页闸门（旧请求
- *    永不结算也不得永久占用）；loadMore 的 finally 仅在仍持有代次时释放，
- *    不得误清新代次已再次占用的闸；
- *  - expanding 槽位所有权：expandingSeq（mid→代次）——同 mid 的新代次请求
- *    接管槽位后，旧请求晚到结算不得误清；无接管者则自行释放；
+ * 竞态防护——统一「代次-闸门所有权」策略（rev 第五轮系统性收敛）：
+ *  - epoch（会话世代）：切换会话作废一切在途响应；
+ *  - refreshSeq（代次）：loadInitial / refresh / resyncRecovery 启动时经
+ *    bumpSeq() **原子切换**——自增代次 + 归还全部旧代次闸门（loading /
+ *    loadingMore / refreshing / expanding / expandingSeq / recovering；
+ *    调用方随后各自重新占用所需闸门）。此后任何在途旧请求：响应落地被
+ *    (gen, seq) 校验整包丢弃零副作用（含失败分支）；
+ *  - 代次跟随者（loadMore / fetchAndSwapFull）：入口捕获当前代次、不切换；
+ *    首页加载/刷新/恢复在途期间 loadMore 被守卫拒绝（loading / refreshing /
+ *    recovering 任一为真——游标未稳）；旧翻页/旧 full 晚到一律按代次丢弃；
+ *  - 所有权释放通则：每个异步操作的 finally 释放闸门前必须验证
+ *    gen===epoch && seq===refreshSeq（fetchAndSwapFull 用槽位所有权
+ *    expandingSeq.get(mid)===seq）——bumpSeq 清空后的 stale finally 直接
+ *    跳过，不抛错、不误清新代次的闸。永不结算的旧请求不再永久占闸；
+ *  - 恢复并发：resyncRecovery **不设重入闸**（代次接管语义——新恢复启动即
+ *    作废旧恢复并归还其闸，防永不结算的恢复锁死 retryRecovery）；
+ *    recovering 是当前代次的派生标志，UI 禁用语义不变；
  *  - 恢复失败与普通刷新失败分立：recoveryError 只由 resyncRecovery 失败置位，
  *    横幅重试走 retryRecovery()（完整冷启动，复用失败前的 drain 上下文），
  *    不得降级 refresh（mergeFirstPage 会保留非权威深页）。
@@ -67,6 +72,8 @@ export interface UseMessagesReturn {
   loading: Ref<boolean>
   /** loadMore 加载中（防重入闸）。 */
   loadingMore: Ref<boolean>
+  /** 首页加载/刷新在途（loadInitial / refresh）：阻断翻页，防游标竞态。 */
+  refreshing: Ref<boolean>
   /** resync 权威冷启动恢复进行中（旧数据仅作过渡显示，UI 可示「恢复中」）。 */
   recovering: Ref<boolean>
   /** 列表级错误（普通加载/刷新/翻页失败）：列表空=初始错误，非空=横幅。 */
@@ -112,6 +119,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
   const messages = ref<MessageSkeleton[]>([])
   const loading = ref(false)
   const loadingMore = ref(false)
+  const refreshing = ref(false)
   const recovering = ref(false)
   const error = ref<string | null>(null)
   const recoveryError = ref<string | null>(null)
@@ -148,13 +156,20 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
   let lastFetchAt = 0
 
   /**
-   * 代次切换（rev F1/F2）：loadInitial / refresh / resyncRecovery 启动时调用。
-   * 自增 refreshSeq 作废一切在途的 loadMore / fetchAndSwapFull 副作用，并
-   * **同步归还 loadingMore 闸门**（旧翻页请求永不结算也不得永久占用按钮）。
+   * 代次切换原子点（统一策略）：自增 refreshSeq 作废一切在途旧请求，并同步
+   * **归还全部旧代次闸门**——loading / loadingMore / refreshing / expanding /
+   * expandingSeq / recovering。调用方（代次切换者：loadInitial / refresh /
+   * resyncRecovery）随后各自重新占用所需闸门；旧请求的 finally 按所有权
+   * 校验跳过释放——永不结算的旧请求不再永久占用任何闸门。
    */
   function bumpSeq(): number {
     const seq = ++refreshSeq
-    loadingMore.value = false // 闸门归还新代次；旧请求晚到结算不得误清
+    loading.value = false
+    loadingMore.value = false
+    refreshing.value = false
+    recovering.value = false
+    expanding.value = new Set()
+    expandingSeq.clear()
     return seq
   }
 
@@ -241,15 +256,16 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
   }
 
   async function loadInitial(): Promise<void> {
-    if (loading.value) return // 防重入
+    if (loading.value) return // 防重入（当前代次的 loadInitial 在途）
     const dir = dirOrFail('loadInitial')
     if (dir === null) {
       error.value = DIR_MISSING_LIST_MSG // F3：零请求 fail-closed
       return
     }
     const gen = epoch
-    const seq = bumpSeq() // 与 refresh/resyncRecovery 互斥：晚启动者作废在途者
+    const seq = bumpSeq() // 代次切换：作废在途旧请求并归还其闸门
     loading.value = true
+    refreshing.value = true // 首页在途：阻断翻页（游标未定）
     error.value = null
     lastFetchAt = Date.now()
     const q: MessagesQuery = { limit: PAGE_LIMIT, directory: dir }
@@ -269,12 +285,22 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       if (gen !== epoch || seq !== refreshSeq) return
       error.value = errMsg(err)
     } finally {
-      if (gen === epoch) loading.value = false
+      // 所有权释放：仅当前代次持有时清闸（stale finally 不得误清新代次的闸；
+      // 若本请求已作废，其闸已在 bumpSeq 归还）。
+      if (gen === epoch && seq === refreshSeq) {
+        loading.value = false
+        refreshing.value = false
+      }
     }
   }
 
   async function loadMore(): Promise<void> {
-    if (loadingMore.value || recovering.value) return // 防重入 + 恢复期间禁翻页
+    // 防重入 + 首页加载/刷新/恢复在途期间禁翻页（nextCursor 未稳，捕获旧游标
+    // 会双落地/跳页）。loading 守卫为防御性闭合：现有公开路径下 loading=true
+    // 时 hasMore 必为 false（reset/失败后未翻页），但防未来调用序回归。
+    if (loadingMore.value || refreshing.value || recovering.value || loading.value) {
+      return
+    }
     if (!hasMore.value || nextCursor === null) return
     const dir = dirOrFail('loadMore')
     if (dir === null) {
@@ -310,7 +336,8 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       return
     }
     const gen = epoch
-    const seq = bumpSeq()
+    const seq = bumpSeq() // 代次切换：作废在途 loadMore/展开（响应按代次丢弃）
+    refreshing.value = true // 首页刷新在途：阻断翻页（新游标未定）
     lastFetchAt = Date.now()
     const q: MessagesQuery = { limit: PAGE_LIMIT, directory: dir }
     try {
@@ -324,9 +351,13 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       }
       loaded = true
       error.value = null
+      // 被本刷新作废的恢复/加载的在途帧 → 补偿调度（H5：否则补偿丢失）。
+      consumePending()
     } catch (err) {
       if (gen !== epoch || seq !== refreshSeq) return
       error.value = errMsg(err) // 刷新失败不动列表（stale-but-valid）
+    } finally {
+      if (gen === epoch && seq === refreshSeq) refreshing.value = false
     }
   }
 
@@ -406,9 +437,13 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
    *     expanded / expandErrors 清除；
    *  5. 任一步失败 → recoveryError（与普通刷新失败分立，F2）：横幅重试必须走
    *     retryRecovery（本函数）重跑完整恢复，不得降级 refresh；成功后清除。
+   *
+   * 并发语义（统一策略）：**不设重入闸**——新恢复（或任何代次切换者）启动即
+   * bumpSeq 作废本恢复并归还其闸门；本恢复的晚到响应被 (gen,seq) 校验整包
+   * 丢弃。防「永不结算的恢复」锁死 retryRecovery（recovering 是当前代次的
+   * 派生标志）。代价：并发期短暂重复请求（API 层无 AbortSignal，接受）。
    */
   async function resyncRecovery(): Promise<void> {
-    if (recovering.value) return
     const dir = dirOrFail('resyncRecovery')
     if (dir === null) {
       error.value = DIR_MISSING_LIST_MSG // F3：零请求 fail-closed
@@ -472,7 +507,9 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       // 部分落地的权威数据继续过渡显示。
       recoveryError.value = errMsg(err)
     } finally {
-      if (gen === epoch) {
+      // 所有权释放：仅当前代次持有时清 recovering 并补偿调度（stale 恢复的
+      // finally 不得误清接管者的标志——其闸已在接管者的 bumpSeq 归还）。
+      if (gen === epoch && seq === refreshSeq) {
         recovering.value = false
         consumePending() // 恢复期间到达的帧 → 补偿调度
       }
@@ -546,6 +583,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     recoveryError.value = null
     loading.value = false
     loadingMore.value = false
+    refreshing.value = false
     recovering.value = false
   }
 
@@ -563,6 +601,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     messages,
     loading,
     loadingMore,
+    refreshing,
     recovering,
     error,
     recoveryError,
