@@ -297,9 +297,9 @@ const FORBID_ATTR = [
 // declaration whitelist below adds a fail-closed second layer: any unrecognized
 // declaration strips the whole style attribute. <style> elements remain forbidden.
 
-/** F2：Shiki 声明白名单（双主题输出的实际形状：颜色/字重/字体样式 + --shiki-* 变量） */
+/** F2：Shiki 声明白名单（双主题输出的实际形状：颜色/字重/字体样式/下划线删除线 + --shiki-* 变量） */
 const STYLE_DECLARATION_RE =
-  /^(?:--shiki-[a-z0-9-]+|color|background-color|font-weight|font-style)\s*:\s*(?:#[0-9a-f]{3,8}|var\(--shiki-[a-z0-9-]+\)|rgba?\([\d ,.%]+\)|bold|bolder|normal|italic|oblique)$/i
+  /^(?:--shiki-[a-z0-9-]+|color|background-color|font-weight|font-style|text-decoration)\s*:\s*(?:#[0-9a-f]{3,8}|var\(--shiki-[a-z0-9-]+\)|rgba?\([\d ,.%]+\)|bold|bolder|normal|italic|oblique|underline|line-through)$/i
 
 /** fail-closed：任一声明不在白名单 → 整个 style 属性不可信 */
 export function isSafeShikiStyle(style: string): boolean {

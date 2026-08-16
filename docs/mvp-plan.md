@@ -128,7 +128,7 @@ tailscale serve --bg --set-path=/permission http://127.0.0.1:4097/permission
 | 发消息：catch-all `POST /session/{sid}/prompt_async`（+ `X-Opencode-Directory`）；**中止为独立端点 `POST /session/{sid}/abort`**（rev-sgpt 已核实 `opencode-src/current/packages/opencode/src/server/routes/instance/httpapi/groups/session.ts:253,329`）；**command 选择器 MVP 降级为文本预填**（`/slimapi/command` catalog 仅用于填充输入框，不执行独立端点 `POST /session/{sid}/command`——该端点 payload 为 `CommandPayload` 非 `PromptPayload`，留 M3 再议） | §2 写路径（B2）；schema 对照 opencode 源码 `groups/session.ts` |
 | token stream（opt-in）：当前打开会话前台 **1 条**；snapshot/delta/`done:true` marker（无 text）/`truncated`/`resync` 语义；切换会话/切后台即断开 | §3.x / §6.x |
 | agent / command 选择器 | `GET /slimapi/agent` / `GET /slimapi/command` skeleton（注：sidecar 对这两个 catalog 有 TTL body 缓存，默认 300s——`catalog_cache.py`，env `OC_SLIMAPI_CATALOG_CACHE_TTL_SECONDS` 可调，single-flight 刷新；缓存接受 `<400` 状态码、大小预算内且 JSON 为 list 的响应体（正常上游契约下即 200）；sidecar **无上游重启感知**——ETag 指纹只含 slimapi 投影版本+自身配置，上游 opencode 重启/目录变化后最长约 5 分钟陈旧窗口，属已知行为，UI 无需处理；sessions/messages 无此 TTL 缓存，仅并发 single-flight 合并 + 约 1s 完成结果 grace） |
-| 全部请求带 `X-Client-Name: oc-webui` + `X-Client-Version`（access log 流量归因，加性） | §7 客户端标识头 |
+| 全部请求带 `X-Client-Name: oc-webui` + `X-Client-Version`（access log 流量归因，加性；唯一例外：`/slimapi/versions` 探测按 §6.2 裸发——版本协商前无头可带，验收分母按业务请求计） | §7 客户端标识头 |
 
 ### 3.2 Out of scope（MVP 明确不做）
 
@@ -256,7 +256,7 @@ pnpm create vite . --template vue-ts    # 在当前目录脚手架（目录已�
 ## 9. 验收与流量画像
 
 - 功能验收：§8 客户端最小集逐项 checklist。
-- 流量验收：所有请求带 `X-Client-Name: oc-webui`，生产 access log 按 `client=="oc-webui"` 过滤，`bucket=="passthrough"` 合法集合 = 写路径（`prompt_async` / `abort` / q/p 应答）。**`/file` 端点先行屏蔽（v1.4，5 mount）**：该前缀无 mount，任何 `/file` 请求止步于 serve 静态 handler（404）——access log 中出现 `/file` 记录即配置异常（误加 mount）或 UI 层失守（R10 渲染层绕过），两者都须排查；后续文件浏览器启用时再加 mount 并加入合法集合。若 M3 启用 command 执行，`/session/{sid}/command` 一并加入合法集合（MVP 阶段 command 仅文本预填，不应出现该 passthrough）。
+- 流量验收：所有请求带 `X-Client-Name: oc-webui`（唯一例外：`/slimapi/versions` 探测按 §6.2 裸发，验收分母按业务请求计），生产 access log 按 `client=="oc-webui"` 过滤，`bucket=="passthrough"` 合法集合 = 写路径（`prompt_async` / `abort` / q/p 应答）。**`/file` 端点先行屏蔽（v1.4，5 mount）**：该前缀无 mount，任何 `/file` 请求止步于 serve 静态 handler（404）——access log 中出现 `/file` 记录即配置异常（误加 mount）或 UI 层失守（R10 渲染层绕过），两者都须排查；后续文件浏览器启用时再加 mount 并加入合法集合。若 M3 启用 command 执行，`/session/{sid}/command` 一并加入合法集合（MVP 阶段 command 仅文本预填，不应出现该 passthrough）。
 
 ## 10. 待确认项（已全部闭环，2026-08-16）
 

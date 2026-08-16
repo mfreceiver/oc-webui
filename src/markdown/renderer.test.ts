@@ -133,6 +133,21 @@ describe('基本渲染', () => {
     expect(html).toContain('--shiki-dark:')
   })
 
+  it('N1：markdown fence 的 link/strikethrough token 真实 Shiki 输出不被白名单误剥', async () => {
+    await ensureHighlighter()
+    // github-light/dark 双主题模式：underline/strikethrough token 以 CSS 变量输出——
+    // `--shiki-light-text-decoration:underline;--shiki-dark-text-decoration:underline`
+    // （rev 终审 N1：白名单值域曾缺 underline/line-through，变量值不识别 → 整属性剥离，
+    // 同时丢失颜色变量）。属性名本就匹配 --shiki-[a-z0-9-]+，缺的是值域。
+    const md = '[link](https://example.com) and ~~gone~~'
+    const html = renderMarkdown('```markdown\n' + md + '\n```')
+    // 变量形式存活（substring 同时匹配单主题字面 text-decoration:underline 形态）
+    expect(html).toContain('text-decoration:underline')
+    expect(html).toContain('text-decoration:line-through')
+    // 颜色变量不因组合声明被整剥
+    expect(html).toMatch(/--shiki-(?:light|dark):#/)
+  })
+
   it('高亮器就绪后支持语言别名，纯文本和未知语言安全降级', async () => {
     await ensureHighlighter()
 
@@ -168,6 +183,11 @@ describe('基本渲染', () => {
     expect(isSafeShikiStyle('--shiki-light: #24292e; --shiki-dark: #f6f8fa')).toBe(true)
     expect(isSafeShikiStyle('font-weight: bold; font-style: italic')).toBe(true)
     expect(isSafeShikiStyle('color: var(--shiki-light)')).toBe(true)
+    expect(isSafeShikiStyle('text-decoration: underline')).toBe(true)
+    expect(isSafeShikiStyle('text-decoration: line-through')).toBe(true)
+    // 组合值/其它装饰形态不在白名单（fail-closed）
+    expect(isSafeShikiStyle('text-decoration: underline overline')).toBe(false)
+    expect(isSafeShikiStyle('text-decoration: blink')).toBe(false)
     // 白名单外（DOMPurify 不解析 CSS——此白名单是唯一防线）
     expect(isSafeShikiStyle('position: fixed')).toBe(false)
     expect(isSafeShikiStyle('background: url(https://evil.example/x)')).toBe(false)
