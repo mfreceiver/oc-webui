@@ -5,6 +5,8 @@
 // §6.1 红线在父层执行：directory 一律取 card.directory，壳原样上抛整张卡片。
 // F4（rev-sgpt M2 终审）：pendingKeys（`${directory}\u0000${id}` 列表）→ 命中
 // 卡片 disabled 下传（写动作在途，禁用全部按钮防双击重复写）。
+// N2（rev-sgpt M2 复审）：actionErrors（同键 → 错误文案）per-card 下传——
+// 并发卡片操作互不清除/覆盖错误，展示紧贴各卡动作区。
 import type {
   PermissionEntry,
   PermissionReplyValue,
@@ -22,8 +24,8 @@ const props = defineProps<{
   error?: string | null
   /** per-directory isolated 失败（envelope.errors），逐条可见。 */
   directoryErrors?: QpDirectoryError[]
-  /** 动作（应答/拒绝）失败描述——失败不乐观移除，卡片保留可重试。 */
-  actionError?: string | null
+  /** N2：per-card 动作错误（键 `${directory}\u0000${id}` → 文案）。 */
+  actionErrors?: Record<string, string>
   /** F4：写动作在途的卡片键（`${directory}\u0000${id}`）——命中卡片禁用。 */
   pendingKeys?: string[]
 }>()
@@ -40,6 +42,10 @@ function cardKey(directory: string, id: string): string {
 
 function isPending(directory: string, id: string): boolean {
   return (props.pendingKeys ?? []).includes(cardKey(directory, id))
+}
+
+function cardError(directory: string, id: string): string | undefined {
+  return props.actionErrors?.[cardKey(directory, id)]
 }
 </script>
 
@@ -58,8 +64,6 @@ function isPending(directory: string, id: string): boolean {
       </li>
     </ul>
 
-    <p v-if="actionError" class="pending-cards__error" data-testid="pending-action-error">{{ actionError }}</p>
-
     <p
       v-if="!loading && questions.length + permissions.length === 0"
       class="pending-cards__empty"
@@ -73,6 +77,7 @@ function isPending(directory: string, id: string): boolean {
       :key="`q-${card.directory}-${card.id}`"
       :card="card"
       :disabled="isPending(card.directory, card.id)"
+      :error="cardError(card.directory, card.id)"
       :data-pending="isPending(card.directory, card.id) ? 'true' : undefined"
       @reply="(answers) => emit('questionReply', card, answers)"
       @reject="emit('questionReject', card)"
@@ -82,6 +87,7 @@ function isPending(directory: string, id: string): boolean {
       :key="`p-${card.directory}-${card.id}`"
       :card="card"
       :disabled="isPending(card.directory, card.id)"
+      :error="cardError(card.directory, card.id)"
       :data-pending="isPending(card.directory, card.id) ? 'true' : undefined"
       @reply="(value, message) => emit('permissionReply', card, value, message)"
     />

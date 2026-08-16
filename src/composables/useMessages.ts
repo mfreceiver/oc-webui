@@ -66,7 +66,14 @@ const DIR_MISSING_FULL_MSG = '缺少会话目录，无法加载全文'
 export interface UseMessagesOptions {
   /** 会话工作目录（F3：Ref<string> 类型必填；运行时空串/缺失由 dirOrFail 拦截）。 */
   directory: Ref<string>
+  /** 权威首页/冷启动结算后的通知；不改变既有加载语义，仅供交接补偿。 */
+  onAuthoritySettled?: () => void
 }
+
+export type ImmediateRefreshResult =
+  | { status: 'refreshed'; freshIds: Set<string> }
+  | { status: 'skipped-pending-resync' }
+  | { status: 'failed' }
 
 export interface UseMessagesReturn {
   /** 升序消息列表（旧→新）。 */
@@ -98,6 +105,9 @@ export interface UseMessagesReturn {
   loadMore(): Promise<void>
   /** 只刷新首页数据（digest 节流动作 / 普通横幅重试）；不动已展开消息与深层游标。 */
   refresh(): Promise<void>
+  /** F2：session_idle 直通权威刷新，绕过 digest 节流；返回是否成功落地。
+   * 终稿 liveMessageID 可选：该消息不复用旧 expanded/full。 */
+  refreshImmediate(liveMessageID?: string): Promise<ImmediateRefreshResult>
   /** 拉取 full 消息替换列表内 skeleton；directory 显式参数优先于 opts.directory。 */
   expandMessage(mid: string, directory?: string): Promise<void>
   /** SSE session.digest 帧入口（上层负责 JSON.parse frame.data）。 */
@@ -222,7 +232,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
    * fresh skeleton（digest = 增量追加语义，已展开内容不回退；删除走 resync）。
    * 无重叠（如一次性涌入 >50 条新消息）→ 全量保留旧列表在前（旧消息更旧）。
    */
-  function mergeFirstPage(fresh: MessageSkeleton[]): MessageSkeleton[] {
+  function mergeFirstPage(fresh: MessageSkeleton[], replaceExpandedID?: string): MessageSkeleton[] {
     const old = messages.value
     if (old.length === 0) return fresh
     const oldById = new Map<string, MessageSkeleton>()
@@ -247,9 +257,21 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       const id = midOf(m)
       return id === undefined || !freshIds.has(id)
     })
+    if (replaceExpandedID !== undefined && expanded.value.has(replaceExpandedID)) {
+      const nextExpanded = new Set(expanded.value)
+      nextExpanded.delete(replaceExpandedID)
+      expanded.value = nextExpanded
+      if (expandErrors.value[replaceExpandedID] !== undefined) {
+        const nextErrors = { ...expandErrors.value }
+        delete nextErrors[replaceExpandedID]
+        expandErrors.value = nextErrors
+      }
+    }
     const head = fresh.map((m) => {
       const id = midOf(m)
-      return id !== undefined && expanded.value.has(id) ? (oldById.get(id) ?? m) : m
+      return id !== undefined && id !== replaceExpandedID && expanded.value.has(id)
+        ? (oldById.get(id) ?? m)
+        : m
     })
     return [...older, ...head]
   }
@@ -306,6 +328,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       if (gen === epoch && seq === refreshSeq) {
         loading.value = false
         refreshing.value = false
+        opts.onAuthoritySettled?.()
       }
     }
   }
@@ -379,6 +402,77 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
         refreshing.value = false
         // F2：结算后消费在途期间挂起的帧（合并语义——多个 digest 只补一次）。
         consumePending()
+      }
+    }
+  }
+
+  /**
+   * F2 session_idle 直通刷新：正常 digest 仍走 5s trailing，但 upstream idle
+   * 已明确表示现在可以读到终稿，不能再等待窗口或复用中途快照。与 refresh
+   * 相同的代次/merge/错误语义，唯一差异是强制接管当前首页加载并返回成功态，
+   * 供 MessageView 作为 live→权威交接门槛。useMessages 的既有 onDigest/onResync
+   * 语义不变。
+   */
+  async function refreshImmediate(replaceExpandedID?: string): Promise<ImmediateRefreshResult> {
+    const dir = dirOrFail('refreshImmediate')
+    if (dir === null) {
+      error.value = DIR_MISSING_LIST_MSG
+      return { status: 'failed' }
+    }
+    // F10：resyncRecovery 已经发出请求时，不能用 session_idle 的首页刷新
+    // bumpSeq 作废它；冷启动恢复本身才是这次权威读。已排队的 resync 同理，
+    // 让它按既有 pendingAction/resyncRecovery 路径完成，不降级为 merge refresh。
+    if (recovering.value || pendingAction === 'resync') {
+      return { status: 'skipped-pending-resync' }
+    }
+    // session_idle supersedes a queued ordinary digest: its direct fetch is the
+    // authoritative read, so do not run the stale trailing refresh again. A
+    // queued resync is intentionally preserved because it represents a separate
+    // continuity break and still requires the full cold-start semantics.
+    if (pendingAction === 'refresh') {
+      cancelDigestTimer()
+      pendingAction = null
+      pendingDigest = false
+      pendingRefreshGen = 0
+    }
+    const gen = epoch
+    const seq = bumpSeq()
+    refreshing.value = true
+    lastFetchAt = Date.now()
+    const q: MessagesQuery = { limit: PAGE_LIMIT, directory: dir }
+    try {
+      const page = await getMessages(sessionId.value, q)
+      if (gen !== epoch || seq !== refreshSeq) return { status: 'failed' }
+      const freshIds = new Set<string>()
+      for (const item of page.items) {
+        const id = midOf(item)
+        if (id !== undefined) freshIds.add(id)
+      }
+      messages.value = mergeFirstPage(page.items, replaceExpandedID)
+      if (!pagedDeep) {
+        nextCursor = page.nextCursor
+        hasMore.value = page.nextCursor !== null
+      }
+      const firstSuccessfulPage = !loaded || pagesLoaded === 0
+      loaded = true
+      // F15：refreshImmediate 也可能是 loaded=false 时的首个成功首页。
+      // 无论入口是 loadInitial 还是直通刷新，pagesLoaded 都必须从一页开始，
+      // 让后续 loadMore 与 resyncRecovery 的 pageCap 语义一致。
+      if (firstSuccessfulPage) {
+        pagesLoaded = 1
+        pagedDeep = false
+      }
+      error.value = null
+      return { status: 'refreshed', freshIds }
+    } catch (err) {
+      if (gen !== epoch || seq !== refreshSeq) return { status: 'failed' }
+      error.value = errMsg(err)
+      return { status: 'failed' }
+    } finally {
+      if (gen === epoch && seq === refreshSeq) {
+        refreshing.value = false
+        consumePending()
+        opts.onAuthoritySettled?.()
       }
     }
   }
@@ -544,6 +638,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
         // **必须** trailing 恢复（新权威事件；成功与失败同规——失败恢复没满足
         // 任何事件）。
         consumePending('resync', seq)
+        opts.onAuthoritySettled?.()
       }
     }
   }
@@ -696,6 +791,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     loadInitial,
     loadMore,
     refresh,
+    refreshImmediate,
     expandMessage,
     onDigest,
     onResync,

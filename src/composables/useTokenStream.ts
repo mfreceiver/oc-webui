@@ -23,11 +23,14 @@
  *      未知事件（如契约中的 slimapi.meta；sidecar 现网零实现）→ 安全跳过。
  *  - partEventRevision 每帧严格递增，客户端可顺序信任，无需去重。
  *
- * 终态判据（rev-3 F2）：live→权威交接 = 该消息全部已见 part 收到 done:true
- * （snapshot 帧恒带 done；终态标记 = 无 text 的 snapshot 携 done:true——
- * frames.py "lever 1"）。本层暴露 liveDone（seenParts 非空且 ⊆ doneParts），
- * 与 MessageView 的「权威列表已含该消息」合成交接条件；live 区块的消失
- * 仍由 digest 驱动的权威覆盖触发（避免生成中途的 digest 刷新提前清 live）。
+ * 终态判据（rev-4 F2）：snapshot{done:true} 是 **part 级** 终态（hub.py:24-31
+ * 的顺序/终态不变量限定单个 (sid,mid,pid)）——p1 done 后新 part p2 仍可开始，
+ * 不能作 message/generation 终态。真正的 generation 终态 = resync
+ * {reason:'session_idle'}（hub.py:957-988：upstream idle → 清退 session 全部
+ * live parts 并 fanout 该帧）。本层暴露 liveDone（session_idle 置真、新内容
+ * 到达回落）；MessageView 另以该帧触发立即权威刷新，刷新成功并且列表含该消息
+ * 后才交接。session_idle 不上抛 onResync：它是正常完成回调；冷启动恢复（清列表/
+ * 翻页 drain/展开重验）留给真正的连续性断裂（reconnect_no_replay 等）。
  *
  * v2：URL 无 query + X-Slimapi-Version: 2 头；v3：?v=3 零版本头。
  */
@@ -48,6 +51,8 @@ export interface TokenFrameSummary {
 export interface UseTokenStreamOptions {
   /** resync 帧上抛（接 useMessages.onResync 权威冷启动）。 */
   onResync?: () => void
+  /** 正常 generation 完成（session_idle）——与连续性 resync 分开接线。 */
+  onSessionIdle?: () => void
   /** 测试注入（退避 sleep 走真实 setTimeout，默认）。 */
   urlOverride?: string
 }
@@ -109,11 +114,17 @@ export function useTokenStream(
    */
   const liveText = ref('')
   const liveParts = new Map<string, string>()
-  /** F2（rev-3）终态簿记：已见 part / 已完成 part。 */
-  const seenParts = new Set<string>()
-  const doneParts = new Set<string>()
-  /** F2（rev-3）：seenParts 非空且全部 done（live→权威交接的终态判据）。 */
+  /**
+   * F2（rev-4）generation 终态：resync{reason:'session_idle'} 置真；任何新
+   * 内容（snapshot 有 text / delta）到达回落 false。不参与文本累积。
+   */
   const liveDone = ref(false)
+  /**
+   * N1（rev-4）截断状态：truncated:true 的 part 清累积并 disabled（后续帧
+   * 全部丢弃）；liveTruncated 供 UI 显示截断标记。
+   */
+  const truncatedParts = new Set<string>()
+  const liveTruncated = ref(false)
 
   /**
    * F5（rev-2）：open() 表达「意图常开」——sid 未到位也记住意图，watch 只跟随
@@ -139,8 +150,8 @@ export function useTokenStream(
     liveMessageID.value = null
     liveText.value = ''
     liveParts.clear()
-    seenParts.clear()
-    doneParts.clear()
+    truncatedParts.clear()
+    liveTruncated.value = false
     liveDone.value = false
   }
 
@@ -151,19 +162,12 @@ export function useTokenStream(
     liveText.value = joined
   }
 
-  /** F2（rev-3）：seenParts 非空且 ⊆ doneParts 才算终态。 */
-  function syncLiveDone(): void {
-    if (seenParts.size === 0) {
-      liveDone.value = false
-      return
-    }
-    for (const part of seenParts) {
-      if (!doneParts.has(part)) {
-        liveDone.value = false
-        return
-      }
-    }
-    liveDone.value = true
+  /** 新消息开始（messageID 变化）→ parts/截断/终态一并作废。 */
+  function resetForNewMessage(): void {
+    liveParts.clear()
+    truncatedParts.clear()
+    liveTruncated.value = false
+    liveDone.value = false
   }
 
   function noteFrame(event: string, data: string): void {
@@ -206,19 +210,28 @@ export function useTokenStream(
           const pid = str(payload.partID)
           if (pid === null) return
           if (mid !== liveMessageID.value) {
-            // 新消息开始（messageID 变化）→ 重置追踪（parts/簿记一并作废）。
+            // 新消息开始（messageID 变化）→ 重置追踪。
             liveMessageID.value = mid
-            liveParts.clear()
-            seenParts.clear()
-            doneParts.clear()
+            resetForNewMessage()
           }
-          seenParts.add(pid)
-          if (payload.done === true) doneParts.add(pid)
-          // 有 text = 完整快照（重置该 part 文本）；truncated/终态标记（无
-          // text）不动文本，只进 F2 簿记。
-          if (typeof payload.text === 'string') liveParts.set(pid, payload.text)
+          // N1（rev-4，hub.py:1339-1345/1427-1450）：truncated:true（done 真假
+          // 同规）→ 清该 part 累积 + disabled；服务端 oversized 路径保留
+          // LivePart 会继续发 orphan delta——disabled 后全部丢弃。
+          if (payload.truncated === true) {
+            truncatedParts.add(pid)
+            liveTruncated.value = true
+            liveParts.delete(pid)
+            syncLiveText()
+            return
+          }
+          if (truncatedParts.has(pid)) return // disabled part：后续快照不再累计
+          // 有 text = 完整快照（重置该 part 文本）；无 text 的 done 标记
+          // （lever 1）是 part 级终态，不作 generation 判据（F2 rev-4）。
+          if (typeof payload.text === 'string') {
+            liveParts.set(pid, payload.text)
+            liveDone.value = false // 新内容开始 → generation 终态回落
+          }
           syncLiveText()
-          syncLiveDone()
           return
         }
         case 'message.part.delta': {
@@ -229,15 +242,12 @@ export function useTokenStream(
           // F3（rev-3）：缺 partID → fail-closed 整帧丢弃；delta 只进自己的 part。
           const pid = str(payload.partID)
           if (pid === null) return
-          seenParts.add(pid)
-          // delta 意味着该 part 仍在流式（revision 严格递增下终态后无 delta；
-          // 防御性回退簿记，避免 liveDone 提前为真）。
-          doneParts.delete(pid)
+          if (truncatedParts.has(pid)) return // N1：orphan delta 丢弃
           if (typeof payload.text === 'string') {
             liveParts.set(pid, (liveParts.get(pid) ?? '') + payload.text)
+            liveDone.value = false // 新内容到达 → generation 终态回落
           }
           syncLiveText()
-          syncLiveDone()
           return
         }
         case 'message.removed': {
@@ -248,7 +258,18 @@ export function useTokenStream(
         }
         case 'resync': {
           if (!frameSessionMatches(payload)) return // F3
-          // 重连/无 replay：本地流缓存不可信 → 清空 + 上抛权威恢复。
+          // F2（rev-4，hub.py:957-988）：session_idle = generation 终态（upstream
+          // idle 已清退全部 live parts）。置 liveDone 即可——不 clearLive（交接
+          // 由 liveInList && liveDone 合成，提前清会让消息在权威落地前消失）、
+          // 不上抛 onResync（权威终稿由控制面 digest 落地；冷启动恢复留给真正
+          // 的连续性断裂）。
+          if (str(payload.reason) === 'session_idle') {
+            liveDone.value = true
+            opts.onSessionIdle?.()
+            return
+          }
+          // 连续性断裂（reconnect_no_replay 等）：本地流缓存不可信 → 清空 +
+          // 上抛权威恢复。
           clearLive()
           opts.onResync?.()
           return
@@ -420,6 +441,7 @@ export function useTokenStream(
     liveText,
     liveMessageID,
     liveDone,
+    liveTruncated,
     heartbeatCount,
     lastEventAt,
     lastError,

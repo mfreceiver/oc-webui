@@ -22,6 +22,15 @@ function mountCard(c: QuestionEntry = card) {
 }
 
 describe('QuestionCard', () => {
+  it('N2 error prop：动作失败文案紧贴动作区渲染；未传入不渲染', () => {
+    const ok = mountCard()
+    expect(ok.find('[data-testid="card-action-error"]').exists()).toBe(false)
+    const w = mount(QuestionCard, {
+      props: { card, error: '提交回答失败：HTTP 500' },
+    })
+    expect(w.get('[data-testid="card-action-error"]').text()).toBe('提交回答失败：HTTP 500')
+  })
+
   it('渲染：header/问题文本/选项 label/description/目录；纯文本插值转义', () => {
     const wrapper = mountCard()
     const text = wrapper.text()

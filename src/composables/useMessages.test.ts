@@ -488,6 +488,115 @@ describe('useMessages resync（F1：权威冷启动恢复）', () => {
     expect(firstText(list, 'm2')).toBe('二新')
   })
 
+  it('F10：resync 恢复在途时 session_idle 直通刷新跳过，不作废完整恢复', async () => {
+    let releaseRecovery!: (p: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧列表')]))
+      .mockImplementationOnce(
+        () => new Promise<Page<MessageSkeleton>>((resolve) => (releaseRecovery = resolve)),
+      )
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(list.recovering.value).toBe(true)
+
+    const skipped = list.refreshImmediate('m1')
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(list.recovering.value).toBe(true)
+
+    releaseRecovery(pageOf([textMsg('m1', '恢复后的权威终稿')]))
+    expect(await skipped).toEqual({ status: 'skipped-pending-resync' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(list.recovering.value).toBe(false)
+    expect(firstText(list, 'm1')).toBe('恢复后的权威终稿')
+    expect(getMessages).toHaveBeenCalledTimes(2)
+  })
+
+  it('F11：session_idle 终稿刷新替换 live 的旧 full，但保留非 live 消息的 expanded', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('live', 'live 骨架'), textMsg('other', 'other 骨架')]))
+      .mockResolvedValueOnce(pageOf([textMsg('live', 'live 终稿骨架'), textMsg('other', 'other 新骨架')]))
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockResolvedValueOnce(textMsg('live', 'live 中途旧全文'))
+      .mockResolvedValueOnce(textMsg('other', 'other 保留全文'))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    await list.expandMessage('live')
+    await list.expandMessage('other')
+    expect(firstText(list, 'live')).toBe('live 中途旧全文')
+    expect(firstText(list, 'other')).toBe('other 保留全文')
+
+    const settled = await list.refreshImmediate('live')
+    expect(settled).toEqual({ status: 'refreshed', freshIds: new Set(['live', 'other']) })
+    expect(firstText(list, 'live')).toBe('live 终稿骨架')
+    expect(list.expanded.value.has('live')).toBe(false)
+    expect(firstText(list, 'other')).toBe('other 保留全文')
+    expect(list.expanded.value.has('other')).toBe(true)
+  })
+
+  it('F13：freshIds 不包含 merge 保留的旧 live 对象', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('live', '旧 live'), textMsg('old', '旧消息')]))
+      .mockResolvedValueOnce(pageOf([textMsg('new', '新消息')]))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    const settled = await list.refreshImmediate('live')
+    expect(settled).toEqual({ status: 'refreshed', freshIds: new Set(['new']) })
+    expect(ids(list)).toEqual(['live', 'old', 'new'])
+    expect(firstText(list, 'live')).toBe('旧 live')
+  })
+
+  it('F15：首次成功页来自 refreshImmediate 后，loadMore 与 resyncRecovery 保留完整深页预算', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('初始失败'))
+      .mockResolvedValueOnce(pageOf([textMsg('m3', '首页')], 'cur-1'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧一'), textMsg('m2', '旧二')], null))
+      .mockResolvedValueOnce(pageOf([textMsg('m4', '新首页')], 'cur-2'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '新旧一'), textMsg('m2', '新旧二')], null))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(list.error.value).toBe('初始失败')
+
+    await expect(list.refreshImmediate()).resolves.toEqual({
+      status: 'refreshed',
+      freshIds: new Set(['m3']),
+    })
+    await list.loadMore()
+    expect(ids(list)).toEqual(['m1', 'm2', 'm3'])
+
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(ids(list)).toEqual(['m1', 'm2', 'm4'])
+    expect(list.hasMore.value).toBe(false)
+    expect(getMessages).toHaveBeenCalledTimes(5)
+  })
+
+  it('F15：正常 loadInitial 路径仍以一页计数，resyncRecovery 深页预算不回归', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m3', '首页')], 'cur-1'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧一'), textMsg('m2', '旧二')], null))
+      .mockResolvedValueOnce(pageOf([textMsg('m4', '新首页')], 'cur-2'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '新旧一'), textMsg('m2', '新旧二')], null))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    await list.loadMore()
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(ids(list)).toEqual(['m1', 'm2', 'm4'])
+    expect(list.hasMore.value).toBe(false)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+  })
+
   it('F2：drain 中途失败 → retryRecovery 复用原上下文完成 drain，权威数据落地', async () => {
     vi.mocked(getMessages)
       .mockReset()

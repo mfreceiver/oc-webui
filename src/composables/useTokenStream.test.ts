@@ -70,6 +70,7 @@ interface Setup {
   sid: Ref<string | null>
   stream: ReturnType<typeof useTokenStream>
   onResync: ReturnType<typeof vi.fn>
+  onSessionIdle: ReturnType<typeof vi.fn>
   scope: ReturnType<typeof effectScope>
 }
 
@@ -78,8 +79,9 @@ function setup(sid: string | null = 'sess-1', mode: 'v2' | 'v3' = 'v2'): Setup {
   const sidRef = ref<string | null>(sid)
   const modeRef = ref<'v2' | 'v3'>(mode)
   const onResync = vi.fn()
-  const stream = scope.run(() => useTokenStream(sidRef, modeRef, { onResync }))!
-  return { sid: sidRef, stream, onResync, scope }
+  const onSessionIdle = vi.fn()
+  const stream = scope.run(() => useTokenStream(sidRef, modeRef, { onResync, onSessionIdle }))!
+  return { sid: sidRef, stream, onResync, onSessionIdle, scope }
 }
 
 let bundle: Setup | null = null
@@ -129,21 +131,51 @@ describe('useTokenStream 帧语义矩阵', () => {
     expect(bundle.stream.liveText.value).toBe('新消息') // 非当前消息的 delta 忽略
   })
 
-  it('truncated snapshot（无 text）不动 liveText；done 进终态簿记（liveDone）', async () => {
+  it('N1：truncated 清空并禁用该 part；done:false/done:true 后续帧丢弃且不影响其它 part', async () => {
     bundle = setup()
     const h = await openFirst(bundle)
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '文本' }))
     await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveDone.value).toBe(false) // seen={p1} 未 done
-    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true, truncated: true }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: false, truncated: true }))
     await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveText.value).toBe('文本') // 无 text 不动文本
-    expect(bundle.stream.liveDone.value).toBe(true)
-    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true, text: '终稿' }))
+    expect(bundle.stream.liveText.value).toBe('')
+    expect(bundle.stream.liveTruncated.value).toBe(true)
+    expect(bundle.stream.liveDone.value).toBe(false)
+
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '迟到增量' }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true, text: '迟到终稿' }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', text: '其它 part' }))
     await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveText.value).toBe('终稿')
-    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('其它 part')
+    expect(bundle.stream.liveDone.value).toBe(false)
+
+    // done:true 形式同样是截断标记；已 disabled 的 p1 继续丢弃。
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', done: true, truncated: true }))
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', text: 'p2 迟到' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('')
+    expect(bundle.stream.liveTruncated.value).toBe(true)
     expect(bundle.stream.active.value).toBe(true)
+  })
+
+  it('F2：session_idle 仅上抛 generation 完成回调，不冒充连续性 resync', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '正文' }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true }))
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'session_idle' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.onSessionIdle).toHaveBeenCalledTimes(1)
+    expect(bundle.onResync).not.toHaveBeenCalled()
+
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '后续正文' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(false)
+
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'reconnect_no_replay' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.onResync).toHaveBeenCalledTimes(1)
   })
 
   it('未知事件（slimapi.meta 等）安全跳过：进 frames 摘要、不动 live 态', async () => {
@@ -465,13 +497,16 @@ describe('useTokenStream rev-3', () => {
     expect(bundle.stream.liveText.value).toBe('A')
     expect(bundle.stream.liveDone.value).toBe(false) // 污染帧不进簿记
 
-    // 合法终态仍可翻真（丢弃不影响正常路径）。
+    // part done 不是 generation 终态；必须等待 session_idle。
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(false)
+    h.push(frame('resync', { reason: 'session_idle', sessionID: 'sess-1' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.liveDone.value).toBe(true)
   })
 
-  it('F2：liveDone = seenParts 非空且全部 done；新 part 开始 → 回落 false，全部完成 → 再翻真', async () => {
+  it('F2：p1 done 仍未终态；p2 后到继续流式；session_idle 才翻真，新内容再回落', async () => {
     bundle = setup()
     const h = await openFirst(bundle)
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: false, text: 'A' }))
@@ -479,20 +514,25 @@ describe('useTokenStream rev-3', () => {
     expect(bundle.stream.liveDone.value).toBe(false)
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true }))
     await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveDone.value).toBe(true)
-    // 消息未结束：第二个 part 开始流式 → 终态判据回落。
+    expect(bundle.stream.liveDone.value).toBe(false)
+    // 消息未结束：第二个 part 开始流式。
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', done: false, text: 'B' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.liveDone.value).toBe(false)
-    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', done: true }))
+    h.push(frame('resync', { reason: 'session_idle', sessionID: 'sess-1' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.liveDone.value).toBe(true)
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', text: ' C' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(false)
   })
 
-  it('F2：resync/切会话/removed 重置簿记（liveDone 归 false）', async () => {
+  it('F2：session_idle 置真；连续性 resync/切会话/removed 重置 liveDone', async () => {
     bundle = setup()
     const h = await openFirst(bundle)
-    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true, text: 'A' }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: 'A' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { reason: 'session_idle', sessionID: 'sess-1' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.liveDone.value).toBe(true)
     h.push(frame('resync', { reason: 'reconnect_no_replay', sessionID: 'sess-1' }))

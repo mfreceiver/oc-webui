@@ -4,10 +4,12 @@
 // card.directory）。拒绝支持可选补充说明（第一次点击展开输入框，再次点击提交）。
 // F4（rev-sgpt M2 终审）：disabled prop——该卡写动作在途（父层 pendingActions
 // 门闩命中）时禁用全部按钮/输入，防双击重复写。
+// N2（rev-sgpt M2 复审）：error prop——该卡动作失败文案，紧贴动作区展示
+// （warn 色，复用全局 --warn 变量）；成功或卡片消失即清除。
 import { computed, ref } from 'vue'
 import type { PermissionEntry, PermissionReplyValue } from '../api/protocol'
 
-const props = defineProps<{ card: PermissionEntry; disabled?: boolean }>()
+const props = defineProps<{ card: PermissionEntry; disabled?: boolean; error?: string }>()
 
 const emit = defineEmits<{
   reply: [value: PermissionReplyValue, message?: string]
@@ -67,6 +69,8 @@ function onRejectClick(): void {
     <p v-if="card.always.length > 0" class="pcard-always">
       已总是允许：{{ card.always.join('、') }}
     </p>
+
+    <p v-if="props.error" class="pcard-error" data-testid="card-action-error">{{ props.error }}</p>
 
     <footer class="pcard-actions">
       <button
@@ -171,6 +175,12 @@ function onRejectClick(): void {
   display: flex;
   gap: 0.5rem;
   margin-top: 0.5rem;
+}
+.pcard-error {
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+  color: var(--warn, #b8860b);
+  white-space: pre-wrap;
 }
 .btn-primary {
   background: var(--vp-accent, #369);

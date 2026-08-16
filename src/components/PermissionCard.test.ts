@@ -22,6 +22,15 @@ function mountCard(c: PermissionEntry = card) {
 }
 
 describe('PermissionCard', () => {
+  it('N2 error prop：动作失败文案紧贴动作区渲染；未传入不渲染', () => {
+    const ok = mountCard()
+    expect(ok.find('[data-testid="card-action-error"]').exists()).toBe(false)
+    const w = mount(PermissionCard, {
+      props: { card, error: '权限应答失败：HTTP 503' },
+    })
+    expect(w.get('[data-testid="card-action-error"]').text()).toBe('权限应答失败：HTTP 503')
+  })
+
   it('渲染：权限类型/目录/patterns 列表/metadata 标量摘要（对象值略）/always', () => {
     const wrapper = mountCard()
     const text = wrapper.text()

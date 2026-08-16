@@ -19,7 +19,7 @@
 // 经 ReadyShell 上抛（@digest）双投递：useSessionList（侧栏徽标/status 重拉）
 // + 选中会话的 MessageView.onDigest（消息节流刷新）。server.connected / resync
 // 同样双投递（@resync → MessageView.onResync，断网重连恢复消息流）。
-import { computed, defineComponent, h, onMounted, reactive, ref, toRef, type PropType } from 'vue'
+import { computed, defineComponent, h, onMounted, reactive, ref, toRef, watch, type PropType } from 'vue'
 import { ApiError } from '../api/client'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
 import type { HealthResponse, ProbeOutcome, VersionGateResult } from '../api/health'
@@ -90,15 +90,23 @@ const ReadyShell = defineComponent({
     const list = useSessionList()
     // Wave3：q/p 待办卡片数据层（随 ready 门控创建/销毁；mode 注入每次读取）。
     const cards = usePendingCards(toRef(props, 'mode'))
-    /** 动作（应答/拒绝）失败描述：壳层可见，失败不乐观移除（卡片保留可重试）。 */
-    const actionError = ref<string | null>(null)
+    /**
+     * N2（rev-sgpt M2 复审）：动作失败描述按 action owner 归属——键与
+     * pendingActions 同源（`${directory}\u0000${id}`）。成功只清自己的键，
+     * 失败只写自己的键——并发卡片操作互不覆盖/互不清除。pendingActions
+     * 释放时错误保留（失败后持续可见，直到该卡下次动作或卡片消失——
+     * watch 列表清理已消失卡片的残留键）。
+     */
+    const actionErrors = reactive(new Map<string, string>())
+    /** 下发 PendingCards 的普通对象形态（Vue props 传 Map 不惯用）。 */
+    const cardErrors = computed(() => Object.fromEntries(actionErrors))
 
     /**
      * F4（rev-sgpt M2 终审）：per-card 写动作 in-flight 门闩。键 =
      * `${directory}\u0000${id}`（directory 一律取 card.directory，§6.1 红线）。
      * 动作入口键已存在 → 直接丢弃（双击/并发点击）；请求期间命中键的卡片
      * 禁用（pendingKeys 下发 PendingCards → 卡片 disabled prop）；迟到响应
-     * 只许操作自己持有的键（结算写 actionError/移除卡片前校验键仍在集合）；
+     * 只许操作自己持有的键（结算写 actionErrors/移除卡片前校验键仍在集合）；
      * finally 释放键 → 失败后可重试。
      */
     const pendingActions = reactive(new Set<string>())
@@ -112,6 +120,13 @@ const ReadyShell = defineComponent({
       return error instanceof Error ? `${what}：${error.message}` : `${what}：失败`
     }
 
+    function cardIsAlive(key: string): boolean {
+      return (
+        cards.questions.value.some((c) => cardKey(c.directory, c.id) === key) ||
+        cards.permissions.value.some((c) => cardKey(c.directory, c.id) === key)
+      )
+    }
+
     /**
      * §6.1 资源目录绑定红线：directory 一律取 card.directory（卡片自带的
      * 资源目录），绝不读 UI 当前选中目录——跨目录卡片对错目录发请求会写错会话。
@@ -123,15 +138,15 @@ const ReadyShell = defineComponent({
       try {
         await questionReply(card.id, answers, card.directory, props.mode)
         if (!pendingActions.has(key)) return // F4：迟到响应守卫——键已不属于本次动作
-        actionError.value = null
+        actionErrors.delete(key) // N2：只清自己的键，不动其它卡片的错误
         // question 无 resolved IMMEDIATE 帧 → 本地乐观移除 + refresh 兜底。
         cards.questions.value = cards.questions.value.filter(
           (c) => !(c.directory === card.directory && c.id === card.id),
         )
         void cards.refresh()
       } catch (error) {
-        if (!pendingActions.has(key)) return
-        actionError.value = actionErrMsg(error, '提交回答失败')
+        if (!pendingActions.has(key) || !cardIsAlive(key)) return
+        actionErrors.set(key, actionErrMsg(error, '提交回答失败'))
       } finally {
         pendingActions.delete(key)
       }
@@ -144,14 +159,14 @@ const ReadyShell = defineComponent({
       try {
         await questionReject(card.id, card.directory, props.mode)
         if (!pendingActions.has(key)) return
-        actionError.value = null
+        actionErrors.delete(key) // N2：只清自己的键
         cards.questions.value = cards.questions.value.filter(
           (c) => !(c.directory === card.directory && c.id === card.id),
         )
         void cards.refresh()
       } catch (error) {
-        if (!pendingActions.has(key)) return
-        actionError.value = actionErrMsg(error, '拒绝提问失败')
+        if (!pendingActions.has(key) || !cardIsAlive(key)) return
+        actionErrors.set(key, actionErrMsg(error, '拒绝提问失败'))
       } finally {
         pendingActions.delete(key)
       }
@@ -168,19 +183,31 @@ const ReadyShell = defineComponent({
       try {
         await permissionReply(card.sessionID, card.id, value, card.directory, message, props.mode)
         if (!pendingActions.has(key)) return
-        actionError.value = null
+        actionErrors.delete(key) // N2：只清自己的键
         // resolved SSE 帧也会乐观移除；本地立即移除更稳（帧丢失不悬挂）。
         cards.permissions.value = cards.permissions.value.filter(
           (c) => !(c.directory === card.directory && c.id === card.id),
         )
         void cards.refresh()
       } catch (error) {
-        if (!pendingActions.has(key)) return
-        actionError.value = actionErrMsg(error, '权限应答失败')
+        if (!pendingActions.has(key) || !cardIsAlive(key)) return
+        actionErrors.set(key, actionErrMsg(error, '权限应答失败'))
       } finally {
         pendingActions.delete(key)
       }
     }
+
+    // N2：卡片消失（乐观移除/SSE resolved/重拉替换）→ 清掉其残留错误键，
+    // Map 不随会话时长无界增长。usePendingCards 每次落地都替换数组引用，
+    // 浅 watch 两个数组引用即够。
+    watch([() => cards.questions.value, () => cards.permissions.value], ([qs, ps]) => {
+      const alive = new Set<string>()
+      for (const c of qs) alive.add(cardKey(c.directory, c.id))
+      for (const c of ps) alive.add(cardKey(c.directory, c.id))
+      for (const k of actionErrors.keys()) {
+        if (!alive.has(k)) actionErrors.delete(k)
+      }
+    })
 
     // F1（rev-sgpt M2 终审）：业务事件直递——useControlSse 的 onFrame 在解析器
     // 派发处同步逐帧回调，每帧恰一次、不受 frames 50 帧诊断缓冲淘汰影响
@@ -272,7 +299,7 @@ const ReadyShell = defineComponent({
           loading: cards.loading.value,
           error: cards.error.value,
           directoryErrors: cards.directoryErrors.value,
-          actionError: actionError.value,
+          actionErrors: cardErrors.value,
           pendingKeys: pendingKeys.value,
           onQuestionReply: (card: QuestionEntry, answers: string[][]) => {
             void actQuestionReply(card, answers)

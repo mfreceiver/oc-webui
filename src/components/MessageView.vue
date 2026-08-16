@@ -52,20 +52,30 @@ const {
   loadInitial,
   loadMore,
   refresh,
+  refreshImmediate,
   expandMessage,
   retryRecovery,
   onDigest,
   onResync,
-} = useMessages(toRef(props, 'sessionId'), { directory: directoryRef })
+} = useMessages(toRef(props, 'sessionId'), {
+  directory: directoryRef,
+  onAuthoritySettled: () => onAuthoritySettled(),
+})
 
 // Token 流（M2）：挂载开流、卸载/切换关闭（composable 内 watch sid + scope dispose）。
 // resync 帧上抛 → useMessages.onResync（payload 形态适配：token 流 resync 是
 // {reason, sessionID}，useMessages 恢复无需 payload——帧到达即要求权威冷启动）。
 const token = useTokenStream(toRef(props, 'sessionId'), toRef(props, 'mode'), {
   onResync: () => onResync(),
+  // F2：session_idle 是正常 generation 完成，不走 onResync 冷启动；但它
+  // 必须立即取权威终稿，交接门槛在 refreshImmediate 成功后才打开。
+  onSessionIdle: () => onSessionIdle(),
 })
 onMounted(() => token.open())
-onUnmounted(() => token.close())
+onUnmounted(() => {
+  cancelIdleFreshReadRetry()
+  token.close()
+})
 
 // 集成层（HomeView）经模板 ref 投递 SSE 帧：
 //  - onDigest：选中会话的 digest → 节流首页刷新；
@@ -237,16 +247,36 @@ async function send(text: string): Promise<void> {
   }
 }
 
-/** 中止当前生成（abortSession 写端点；失败静默——流可能已结束，digest 兜底）。 */
+/** 中止当前生成（abortSession 写端点）。N3（rev-4）：失败不静默——提示+可重试。 */
 const aborting = ref(false)
+const abortError = ref<{ message: string; messageID: string } | null>(null)
 
 async function abort(): Promise<void> {
   if (aborting.value) return
+  const generationID = token.liveMessageID.value
+  const previousError = abortError.value
+  // N3：重试按钮属于失败时捕获的 generation；新 turn/session 已切换时，
+  // 清掉旧错误但绝不发 session 级 abort，避免误杀新生成。
+  if (
+    generationID === null ||
+    !token.active.value ||
+    (previousError !== null && previousError.messageID !== generationID)
+  ) {
+    abortError.value = null
+    return
+  }
   aborting.value = true
   try {
     await abortSession(props.sessionId, props.directory, props.mode)
-  } catch {
-    // 不设错误态：abort 是尽力而为的取消信号。
+    if (token.liveMessageID.value === generationID) abortError.value = null
+  } catch (err) {
+    // N3（rev-4）：abort 是尽力而为的取消信号，但失败要让用户可见可重试。
+    if (token.liveMessageID.value === generationID) {
+      abortError.value = {
+        message: err instanceof Error ? err.message : String(err),
+        messageID: generationID,
+      }
+    }
   } finally {
     aborting.value = false
   }
@@ -265,12 +295,187 @@ const liveInList = computed(() => {
 })
 
 /**
- * F2（rev-3）live→权威交接终态判据 = 权威列表已含该消息（digest 落地）
- * **且** 该消息全部已见 part 收到 done:true（token.liveDone）。仅凭列表
- * 出现同 ID 会在生成中途的 digest 刷新时提前清 live（后续 delta 被丢、
- * 发送按钮错误恢复）。message.removed 路径仍在 useTokenStream 内即时清理。
+ * F2/F10/F11/F12/F13：唯一的 live→权威证据门。
+ * idleNeedsFreshRead 只由 session_idle 置位；authorityFreshRead 只记录一次
+ * session_idle 之后发起的 refreshImmediate 原始 fresh page 结果。列表 merge 后
+ * 是否含 live ID 不参与证据判定。
  */
-const liveHandover = computed(() => liveInList.value && token.liveDone.value)
+const authorityRefreshMessageID = ref<string | null>(null)
+const idleNeedsFreshRead = ref(false)
+const authorityFreshRead = ref<{ messageID: string; freshIds: Set<string> } | null>(null)
+const idleReadGen = ref(0)
+const idleFreshReadInFlight = ref<{ messageID: string; gen: number } | null>(null)
+let idleFreshReadRetryTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelIdleFreshReadRetry(): void {
+  idleFreshReadInFlight.value = null
+  if (idleFreshReadRetryTimer !== null) {
+    clearTimeout(idleFreshReadRetryTimer)
+    idleFreshReadRetryTimer = null
+  }
+}
+
+function resetAuthorityRefreshGate(): void {
+  cancelIdleFreshReadRetry()
+  idleReadGen.value += 1
+  authorityRefreshMessageID.value = null
+  idleNeedsFreshRead.value = false
+  authorityFreshRead.value = null
+}
+
+function scheduleIdleFreshReadRetry(): void {
+  if (idleFreshReadRetryTimer !== null) return
+  // A failed read may have been invalidated by a concurrent recovery. Delay the
+  // retry so recovery settlement and its existing compensation hook can settle
+  // first; the timer is shared by all failures in the current idle generation.
+  idleFreshReadRetryTimer = setTimeout(() => {
+    idleFreshReadRetryTimer = null
+    const messageID = authorityRefreshMessageID.value
+    if (
+      !idleNeedsFreshRead.value ||
+      idleFreshReadInFlight.value !== null ||
+      messageID === null ||
+      token.liveMessageID.value !== messageID ||
+      !token.liveDone.value
+    ) {
+      return
+    }
+    void completeAuthorityRefresh(messageID, idleReadGen.value)
+  }, 5_000)
+}
+
+async function completeAuthorityRefresh(messageID: string, readGen = idleReadGen.value): Promise<void> {
+  const inFlight = idleFreshReadInFlight.value
+  // F14：同一 idle 代次只允许一个读；更新后的 idle 代次可以接管，
+  // 旧请求由 refreshImmediate 的代次闸门自然作废。
+  if (inFlight?.gen === readGen) return
+  const request = { messageID, gen: readGen }
+  idleFreshReadInFlight.value = request
+  let result: Awaited<ReturnType<typeof refreshImmediate>> | null = null
+  try {
+    result = await refreshImmediate(messageID)
+    if (request.gen !== idleReadGen.value) return
+    if (result.status !== 'refreshed') {
+      if (
+        result.status === 'failed' &&
+        idleNeedsFreshRead.value &&
+        authorityRefreshMessageID.value === messageID &&
+        token.liveMessageID.value === messageID &&
+        token.liveDone.value
+      ) {
+        scheduleIdleFreshReadRetry()
+      }
+      return
+    }
+    if (
+      token.liveMessageID.value === messageID &&
+      token.liveDone.value &&
+      authorityRefreshMessageID.value === messageID
+    ) {
+      // I2：成功 fresh read 已经完成；freshIds 为空/不含 live 时也必须记录
+      // 这次判定，但不得把 merge 后列表中的旧 live 当作证据。
+      idleNeedsFreshRead.value = false
+      authorityFreshRead.value = { messageID, freshIds: result.freshIds }
+    }
+  } finally {
+    if (idleFreshReadInFlight.value?.gen === request.gen) idleFreshReadInFlight.value = null
+    // F14：若旧读结算时仍有更新 idle 代次待服务，且新入口尚未占用闸，
+    // 补发当前代次的读；新 turn 已通过 resetAuthorityRefreshGate 使需求失效。
+    const currentMessageID = authorityRefreshMessageID.value
+    const currentGen = idleReadGen.value
+    if (
+      request.gen !== currentGen &&
+      idleFreshReadInFlight.value === null &&
+      idleFreshReadRetryTimer === null &&
+      idleNeedsFreshRead.value &&
+      currentMessageID !== null &&
+      token.liveMessageID.value === currentMessageID &&
+      token.liveDone.value
+    ) {
+      void completeAuthorityRefresh(currentMessageID, currentGen)
+    }
+  }
+}
+
+function onSessionIdle(): void {
+  const messageID = token.liveMessageID.value
+  if (messageID === null) return
+  cancelIdleFreshReadRetry()
+  authorityRefreshMessageID.value = messageID
+  idleNeedsFreshRead.value = true
+  authorityFreshRead.value = null
+  idleReadGen.value += 1
+  void completeAuthorityRefresh(messageID, idleReadGen.value)
+}
+
+function onAuthoritySettled(): void {
+  // F10/F12：recovery/loadInitial may have occupied the authority read when
+  // session_idle arrived. Completion itself is never evidence; issue the one
+  // post-idle read only after the in-flight operation has settled.
+  const messageID = authorityRefreshMessageID.value
+  if (
+    !idleNeedsFreshRead.value ||
+    idleFreshReadInFlight.value !== null ||
+    idleFreshReadRetryTimer !== null ||
+    messageID === null ||
+    token.liveMessageID.value !== messageID ||
+    !token.liveDone.value
+  ) {
+    return
+  }
+  void completeAuthorityRefresh(messageID, idleReadGen.value)
+}
+
+async function retryMessageRefresh(): Promise<void> {
+  const messageID = authorityRefreshMessageID.value
+  if (messageID !== null) {
+    await completeAuthorityRefresh(messageID)
+    return
+  }
+  await refresh()
+}
+
+async function retryInitialLoad(): Promise<void> {
+  const messageID = authorityRefreshMessageID.value
+  if (messageID !== null) {
+    await completeAuthorityRefresh(messageID)
+    return
+  }
+  await loadInitial()
+}
+
+watch(token.liveMessageID, (messageID, previousID) => {
+  if (messageID !== previousID) {
+    // A snapshot and session_idle can share one SSE chunk. In that case the
+    // idle callback installs the new marker before Vue flushes this watcher;
+    // preserve that same-generation gate instead of erasing it as "new turn".
+    if (authorityRefreshMessageID.value !== messageID) resetAuthorityRefreshGate()
+    abortError.value = null
+  }
+})
+watch(token.liveDone, (done) => {
+  if (!done) resetAuthorityRefreshGate()
+})
+
+/**
+ * F2/F10/F11/F12/F13：交接必须同时满足 generation 终态与 I1 原始 fresh
+ * page 证据；merge 后列表含 ID、旧 full、早于 idle 的 recovery 响应均不够。
+ */
+const liveHandover = computed(
+  () => {
+    const mid = token.liveMessageID.value
+    const evidence = authorityFreshRead.value
+    return (
+      mid !== null &&
+      liveInList.value &&
+      token.liveDone.value &&
+      !idleNeedsFreshRead.value &&
+      evidence !== null &&
+      evidence.messageID === mid &&
+      evidence.freshIds.has(mid)
+    )
+  },
+)
 
 /**
  * F1/F2：交接成立 → token 流 live 态即刻清理（clearLive 幂等）——否则
@@ -278,7 +483,11 @@ const liveHandover = computed(() => liveInList.value && token.liveDone.value)
  * 合成值使 done 与 digest 的任意先后顺序都能触发一次交接。
  */
 watch(liveHandover, (settled) => {
-  if (settled) token.clearLive()
+  if (settled) {
+    abortError.value = null
+    resetAuthorityRefreshGate()
+    token.clearLive()
+  }
 })
 
 /**
@@ -289,6 +498,9 @@ const tokenStreaming = computed(() => token.active.value && !liveHandover.value)
 
 /** live 区块可见：token 流在流式中 且 交接（权威覆盖 + 终态）未成立。 */
 const showLive = computed(() => token.active.value && !liveHandover.value)
+
+/** N1（rev-4）：live 消息存在被截断的 part（服务端 oversized/超限弃流）。 */
+const liveTruncated = computed(() => token.liveTruncated.value)
 
 /** 累积文本经 markdown 渲染（renderer 输出已 sanitize——R8/R10 评审）。 */
 const liveHtml = computed(() => renderMarkdown(token.liveText.value))
@@ -322,7 +534,7 @@ const liveHtml = computed(() => renderMarkdown(token.liveText.value))
       >
         重试（重新同步）
       </button>
-      <button v-else type="button" data-testid="message-retry" @click="loadInitial()">重试</button>
+      <button v-else type="button" data-testid="message-retry" @click="retryInitialLoad()">重试</button>
     </div>
     <template v-else>
       <!-- F2（rev 第九轮）：恢复指示与列表并存（非空时过渡显示），空会话时
@@ -359,7 +571,7 @@ const liveHtml = computed(() => renderMarkdown(token.liveText.value))
       </p>
       <p v-if="bannerError" class="message-view__banner" data-testid="message-banner-error">
         {{ bannerError }}
-        <button type="button" data-testid="message-banner-retry" @click="refresh()">重试</button>
+        <button type="button" data-testid="message-banner-retry" @click="retryMessageRefresh()">重试</button>
       </p>
       <ol class="message-view__list">
         <li
@@ -429,7 +641,7 @@ const liveHtml = computed(() => renderMarkdown(token.liveText.value))
         暂无消息
       </p>
       <!-- M2：token 流式 live 区块（新消息在底部）——累积文本 markdown 渲染 +
-           「生成中…」；权威列表覆盖该消息后消失（digest 驱动终态，无 end 帧）。 -->
+           「生成中…」；权威列表覆盖该消息且 session_idle 到达后消失。 -->
       <div v-if="showLive" class="message-view__item message-view__live" data-testid="message-live">
         <div class="message-view__meta">
           <span class="message-view__role" data-testid="message-live-role">assistant</span>
@@ -438,10 +650,19 @@ const liveHtml = computed(() => renderMarkdown(token.liveText.value))
         <!-- v-html 安全性由 renderer 的 sanitize 保证（R8/R10 评审），非原始注入。 -->
         <!-- eslint-disable-next-line vue/no-v-html -->
         <div class="message-view__live-body" data-testid="message-live-body" v-html="liveHtml"></div>
+        <p v-if="liveTruncated" class="message-view__live-truncated" data-testid="message-live-truncated">
+          实时预览已截断，最终内容将在权威消息落地后显示。
+        </p>
       </div>
       <!-- M2：发送失败横幅（F6 rev-3：草稿由父级恢复——见 send() merge 策略）。 -->
       <p v-if="sendError" class="message-view__banner" data-testid="message-send-error">
         发送失败：{{ sendError }}
+      </p>
+      <p v-if="abortError" class="message-view__banner" data-testid="message-abort-error">
+        中止失败：{{ abortError.message }}
+        <button type="button" data-testid="message-abort-retry" :disabled="aborting" @click="abort">
+          {{ aborting ? '重试中…' : '重试中止' }}
+        </button>
       </p>
       <MessageInput
         v-model="draft"
@@ -648,6 +869,12 @@ const liveHtml = computed(() => renderMarkdown(token.liveText.value))
 }
 
 .message-view__hint {
+  font-size: 0.8rem;
+  color: var(--warn);
+}
+
+.message-view__live-truncated {
+  margin: 0.5rem 0 0;
   font-size: 0.8rem;
   color: var(--warn);
 }

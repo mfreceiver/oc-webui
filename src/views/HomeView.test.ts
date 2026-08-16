@@ -745,7 +745,7 @@ describe('HomeView q/p 待办卡片集成（Wave3）', () => {
     expect(questionReply).toHaveBeenCalledWith('q-1', [['继续']], '/p/alpha', 'v2')
     expect(w.find('[data-testid="question-card"]').exists()).toBe(false) // 乐观移除
     expect(getQuestions).toHaveBeenCalledTimes(2) // refresh 兜底
-    expect(w.find('[data-testid="pending-action-error"]').exists()).toBe(false)
+    expect(w.find('[data-testid="card-action-error"]').exists()).toBe(false)
   })
 
   it('question 拒绝 → questionReject(card.id, card.directory, mode) + 移除', async () => {
@@ -815,7 +815,7 @@ describe('HomeView q/p 待办卡片集成（Wave3）', () => {
     expect(w.find('[data-testid="permission-card"]').exists()).toBe(false)
   })
 
-  it('动作失败 → 卡片保留 + 壳层错误可见，不乐观移除不 refresh', async () => {
+  it('动作失败 → 卡片保留 + 卡片级错误可见（N2 per-card），不乐观移除不 refresh', async () => {
     vi.useFakeTimers()
     vi.mocked(getQuestions).mockReset().mockResolvedValue({
       items: [Q_CARD],
@@ -831,10 +831,132 @@ describe('HomeView q/p 待办卡片集成（Wave3）', () => {
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
 
-    expect(w.get('[data-testid="pending-action-error"]').text()).toContain('提交回答失败')
-    expect(w.get('[data-testid="pending-action-error"]').text()).toContain('HTTP 500')
+    expect(w.get('[data-testid="question-card"] [data-testid="card-action-error"]').text()).toContain('提交回答失败')
+    expect(w.get('[data-testid="question-card"] [data-testid="card-action-error"]').text()).toContain('HTTP 500')
     expect(w.findAll('[data-testid="question-card"]')).toHaveLength(1) // 失败不移除
     expect(getQuestions).toHaveBeenCalledTimes(1) // 无 refresh
+  })
+
+  it('N2 并发互不清错误：卡 A(question) 失败→错误 A 可见；卡 B(permission) 成功→A 错误仍在、B 无错误；A 重试成功→A 错误清除', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getQuestions)
+      .mockReset()
+      .mockResolvedValueOnce({
+        items: [Q_CARD],
+        errors: [],
+        authoritativeDirectories: null,
+        discoveryComplete: true,
+      })
+      .mockResolvedValueOnce({
+        items: [Q_CARD],
+        errors: [],
+        authoritativeDirectories: null,
+        discoveryComplete: true,
+      })
+      .mockResolvedValue({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true })
+    vi.mocked(getPermissions)
+      .mockReset()
+      .mockResolvedValueOnce({
+        items: [P_CARD],
+        errors: [],
+        authoritativeDirectories: null,
+        discoveryComplete: true,
+      })
+      .mockResolvedValue({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true })
+    vi.mocked(questionReply)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('HTTP 500')) // A 首击失败
+      .mockResolvedValueOnce({}) // A 重试成功
+    vi.mocked(permissionReply).mockReset().mockResolvedValue({}) // B 成功
+    const w = await mountHomeFake()
+    expect(w.findAll('[data-testid="question-card"]')).toHaveLength(1)
+    expect(w.findAll('[data-testid="permission-card"]')).toHaveLength(1)
+
+    // 1) 卡 A 失败 → 错误 A 可见（只写 A 自己的键）
+    await w.get('input[type="radio"]').setValue(true)
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.get('[data-testid="question-card"] [data-testid="card-action-error"]').text()).toContain('HTTP 500')
+    // 失败后键释放：A 可重试（对照 F4 语义），B 未受波及无错误
+    expect(w.find('[data-testid="permission-card"] [data-testid="card-action-error"]').exists()).toBe(false)
+
+    // 2) 卡 B 并发成功 → 只清 B 自己的键；A 错误仍在，B 卡片乐观移除
+    await w.get('[data-testid="p-once"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.find('[data-testid="permission-card"]').exists()).toBe(false)
+    expect(w.get('[data-testid="question-card"] [data-testid="card-action-error"]').text()).toContain('HTTP 500')
+
+    // 3) A 重试成功 → 只清 A 自己的键，卡片移除、错误消失
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(questionReply).toHaveBeenCalledTimes(2)
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(false)
+    expect(w.find('[data-testid="card-action-error"]').exists()).toBe(false)
+  })
+
+  it('N2 PermissionCard 拒绝路径：两段式拒绝失败→错误可见；重试成功→错误清除卡片移除', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getPermissions)
+      .mockReset()
+      .mockResolvedValueOnce({
+        items: [P_CARD],
+        errors: [],
+        authoritativeDirectories: null,
+        discoveryComplete: true,
+      })
+      .mockResolvedValue({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true })
+    vi.mocked(permissionReply)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('HTTP 503')) // 首次拒绝失败
+      .mockResolvedValueOnce({}) // 重试成功
+    const w = await mountHomeFake()
+
+    await w.get('[data-testid="p-reject"]').trigger('click') // 展开表单
+    await w.get('[data-testid="p-message"]').setValue('危险操作，拒绝')
+    await w.get('[data-testid="p-reject-confirm"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.get('[data-testid="permission-card"] [data-testid="card-action-error"]').text()).toContain('权限应答失败')
+    expect(w.get('[data-testid="permission-card"] [data-testid="card-action-error"]').text()).toContain('HTTP 503')
+    expect(w.findAll('[data-testid="permission-card"]')).toHaveLength(1) // 失败不移除
+
+    // 失败释放键后重试（表单保持展开）→ 成功清除自己的错误
+    await w.get('[data-testid="p-reject-confirm"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(permissionReply).toHaveBeenCalledTimes(2)
+    expect(w.find('[data-testid="permission-card"]').exists()).toBe(false)
+    expect(w.find('[data-testid="card-action-error"]').exists()).toBe(false)
+  })
+
+  it('N2：卡片被 resolved 帧移除后在途动作失败，不写残留 action error', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getPermissions).mockReset().mockResolvedValue({
+      items: [P_CARD],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+    })
+    let rejectReply!: (reason: unknown) => void
+    vi.mocked(permissionReply)
+      .mockReset()
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectReply = reject }))
+    const w = await mountHomeFake()
+
+    await w.get('[data-testid="p-once"]').trigger('click')
+    expect(w.get('[data-testid="permission-card"]').attributes('data-pending')).toBe('true')
+    pushMessageFrame(
+      JSON.stringify({ directory: '/p/beta', type: 'permission.resolved', properties: { requestID: 'p-1' } }),
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.find('[data-testid="permission-card"]').exists()).toBe(false)
+
+    rejectReply(new Error('HTTP 503'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.find('[data-testid="card-action-error"]').exists()).toBe(false)
   })
 
   it('F4 in-flight 门闩：在途卡片禁用（pendingKeys 下发），双击仅发一次请求；第一笔成功移除、无迟到错误', async () => {
@@ -869,7 +991,7 @@ describe('HomeView q/p 待办卡片集成（Wave3）', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(questionReply).toHaveBeenCalledTimes(1) // 被丢弃的第二击从未补发
     expect(w.find('[data-testid="question-card"]').exists()).toBe(false) // 乐观移除
-    expect(w.find('[data-testid="pending-action-error"]').exists()).toBe(false) // 无迟到错误写入
+    expect(w.find('[data-testid="card-action-error"]').exists()).toBe(false) // 无迟到错误写入
     expect(getQuestions).toHaveBeenCalledTimes(2) // refresh 兜底
   })
 
@@ -894,7 +1016,7 @@ describe('HomeView q/p 待办卡片集成（Wave3）', () => {
     await w.get('[data-testid="q-submit"]').trigger('click')
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
-    expect(w.get('[data-testid="pending-action-error"]').text()).toContain('HTTP 503')
+    expect(w.get('[data-testid="question-card"] [data-testid="card-action-error"]').text()).toContain('HTTP 503')
     expect(w.findAll('[data-testid="question-card"]')).toHaveLength(1) // 失败不移除
 
     // 键已在 finally 释放：卡片脱离 pending 态、按钮恢复可用
@@ -906,7 +1028,7 @@ describe('HomeView q/p 待办卡片集成（Wave3）', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(questionReply).toHaveBeenCalledTimes(2)
     expect(w.find('[data-testid="question-card"]').exists()).toBe(false)
-    expect(w.find('[data-testid="pending-action-error"]').exists()).toBe(false) // 错误清除
+    expect(w.find('[data-testid="card-action-error"]').exists()).toBe(false) // 错误清除
   })
 
   it('directoryErrors（per-dir isolated 失败）渲染可见', async () => {

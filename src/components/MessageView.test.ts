@@ -398,10 +398,15 @@ describe('MessageView', () => {
  * ======================================================================= */
 
 /** token 流连接手柄：mount 前调用（override beforeEach 的挂起 fetch stub）。 */
-function stubTokenStream(): { push: (event: string, data: unknown) => void; url: () => string } {
+function stubTokenStream(): {
+  push: (event: string, data: unknown) => void
+  pushBatch: (frames: Array<{ event: string; data: unknown }>) => void
+  url: () => string
+} {
   let url = ''
   const handle = {
     push: (_event: string, _data: unknown) => {},
+    pushBatch: (_frames: Array<{ event: string; data: unknown }>) => {},
     url: () => url,
   }
   vi.stubGlobal(
@@ -412,6 +417,13 @@ function stubTokenStream(): { push: (event: string, data: unknown) => void; url:
         start(c) {
           handle.push = (event: string, data: unknown) => {
             c.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+          }
+          handle.pushBatch = (frames: Array<{ event: string; data: unknown }>) => {
+            c.enqueue(
+              new TextEncoder().encode(
+                frames.map(({ event, data }) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''),
+              ),
+            )
           }
         },
       })
@@ -507,7 +519,7 @@ describe('MessageView M2：发送与 token 流', () => {
     expect(abortSession).toHaveBeenCalledWith('sess-abcdef123456', '/work', 'v3')
   })
 
-  it('权威落地清 live：流终态（done:true）+ digest → 节流窗后 refresh 权威列表含 liveMessageID → 交接清理', async () => {
+  it('F2：p1 done→中途 digest→p2→session_idle 立即重取终稿后才交接', async () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
     const wrapper = mountView()
@@ -525,7 +537,7 @@ describe('MessageView M2：发送与 token 流', () => {
     // F1/F2：流式形态下发送框处于 abort；权威+终态接管后必须恢复发送形态。
     expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(true)
 
-    // 流终态标记（frames.py lever 1：无 text 的 snapshot 携 done:true）。
+    // p1 的 done 只是 part 终态，不能交接。
     stream.push('message.part.snapshot', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
@@ -533,6 +545,7 @@ describe('MessageView M2：发送与 token 流', () => {
       done: true,
     })
     await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
 
     // 权威首页落地 lm1 的 full 形态（digest → 5s 窗口 → refresh）。
     vi.mocked(getMessages).mockResolvedValue(
@@ -545,15 +558,39 @@ describe('MessageView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(0)
 
     expect(getMessages).toHaveBeenCalledTimes(2) // loadInitial + refresh
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // p2 在 digest 之后才到，仍须保留 live/abort。
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p1',
+      done: false,
+      text: '第二 part',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(true)
+
+    // upstream idle 才是 generation 终态；它还必须立即重取权威终稿，不能
+    // 直接把中途 digest 的旧正文交接出去。
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([textMsg('m1', '你好，世界'), textMsg('lm1', '权威终稿：第二 part', 'assistant')]),
+    )
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3) // loadInitial + 中途 digest + session_idle 直通刷新
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    // F1/F2：交接成立 → live 清理（token.active 归 false）→ 发送按钮恢复。
     expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="message-input-send"]').exists()).toBe(true)
-    // 权威覆盖后消息以列表形态出现（不再重复）。
     expect(wrapper.findAll('[data-testid="message-item"]').length).toBe(2)
+    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-text"]').text()).toContain(
+      '权威终稿：第二 part',
+    )
   })
 
-  it('F2：生成中途 digest 刷新含 liveMessageID → live 保留且 delta 继续追加；done:true 后交接（无需新 digest）', async () => {
+  it('F2：session_idle 先到或 digest 先到均可交接；新 turn 首个 snapshot 重置终态', async () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
     const wrapper = mountView()
@@ -580,7 +617,7 @@ describe('MessageView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(getMessages).toHaveBeenCalledTimes(2)
 
-    // F2 核心：done 未收全 → 交接不成立，live 保留（仍在流式形态）。
+    // digest 先到，session_idle 尚未到 → 交接不成立，live 保留。
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(true)
 
@@ -594,18 +631,650 @@ describe('MessageView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.get('[data-testid="message-live-body"]').text()).toContain('生成中 尾巴')
 
-    // 终态标记到达 → 与已落地的权威合成交接：live 清理 + 发送恢复（无需再次 digest）。
+    // 新 turn 开始时 snapshot 会把旧 generation 终态拉回 false。
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm2',
+      partID: 'p0',
+      done: false,
+      text: '新 turn',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // session_idle 先于 digest：仍立即重取；此时列表尚未含 lm2，所以不交接。
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([textMsg('m1', '你好，世界'), textMsg('lm2', '新 turn 终稿', 'assistant')]),
+    )
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3) // 新 turn 的 session_idle 直通刷新
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-text"]').text()).toContain(
+      '新 turn 终稿',
+    )
+    expect(wrapper.find('[data-testid="message-input-send"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(false)
+  })
+
+  it('F2：session_idle 刷新失败保留 live，重试成功后才交接权威终稿', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '你好，世界')]))
+      .mockRejectedValueOnce(new Error('权威刷新失败'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '你好，世界'), textMsg('lm1', '重试后的终稿', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
     stream.push('message.part.snapshot', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: true,
+      done: false,
+      text: '最新 live',
     })
     await vi.advanceTimersByTimeAsync(0)
-    expect(getMessages).toHaveBeenCalledTimes(2) // 无新权威拉取
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="message-live-body"]').text()).toContain('最新 live')
+    expect(wrapper.get('[data-testid="message-banner-error"]').text()).toContain('权威刷新失败')
+
+    await wrapper.get('[data-testid="message-banner-retry"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="message-input-send"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-text"]').text()).toContain(
+      '重试后的终稿',
+    )
+  })
+
+  it('F2：session_idle 先到且列表为空时直通刷新落地消息，之后 digest 不影响已交接终稿', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([]))
+      .mockResolvedValueOnce(pageOf([textMsg('lm1', '空列表后的权威终稿', 'assistant')]))
+      .mockResolvedValueOnce(pageOf([textMsg('lm1', '空列表后的权威终稿', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    stream.pushBatch([
+      {
+        event: 'message.part.snapshot',
+        data: {
+          sessionID: 'sess-abcdef123456',
+          messageID: 'lm1',
+          partID: 'p0',
+          done: false,
+          text: 'live 草稿',
+        },
+      },
+      { event: 'resync', data: { reason: 'session_idle', sessionID: 'sess-abcdef123456' } },
+    ])
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('空列表后的权威终稿')
+
+    ;(wrapper.vm as unknown as { onDigest: (p: { sessionID: string }) => void }).onDigest({
+      sessionID: 'sess-abcdef123456',
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('空列表后的权威终稿')
+  })
+
+  it('F10：恢复响应早于 session_idle 且不含终稿，恢复完成后必须补 idle 后 fresh read 才交接', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    let releaseRecovery!: (p: ReturnType<typeof pageOf>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧列表')]))
+      .mockImplementationOnce(() => new Promise((resolve) => (releaseRecovery = resolve)))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧列表'), textMsg('lm1', 'idle 后终稿', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: 'live 草稿',
+    })
+    await flushPromises()
+
+    ;(wrapper.vm as unknown as { onResync: () => void }).onResync()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    releaseRecovery(pageOf([textMsg('m1', '旧列表')]))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-text"]').text()).toContain(
+      'idle 后终稿',
+    )
+  })
+
+  it('F12：初始失败→pending resync→loadInitial 成功后仍补 idle 后 fresh read', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('初始加载失败'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧列表'), textMsg('lm1', 'loadInitial 结果', 'assistant')]))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧列表'), textMsg('lm1', 'idle 后最终结果', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-error"]').exists()).toBe(true)
+
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: 'live 草稿',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    ;(wrapper.vm as unknown as { onResync: () => void }).onResync()
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-text"]').text()).toContain(
+      'idle 后最终结果',
+    )
+  })
+
+  it('F11/F13：idle 后 fresh page 不含 live ID 时不交接，即使 merge 列表保留旧 live', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('live', '旧列表 live')]))
+      .mockResolvedValueOnce(pageOf([textMsg('other', '其他消息')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'live',
+      partID: 'p0',
+      done: false,
+      text: 'live 内容',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-item"]').text()).toContain('旧列表 live')
+  })
+
+  it('F14：连续 session_idle 使旧 fresh read 失效，并用新 idle 的 fresh 证据交接', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    let releaseFirst!: (p: ReturnType<typeof pageOf>) => void
+    let releaseSecond!: (p: ReturnType<typeof pageOf>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([]))
+      .mockImplementationOnce(() => new Promise((resolve) => (releaseFirst = resolve)))
+      .mockImplementationOnce(() => new Promise((resolve) => (releaseSecond = resolve)))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: 'live',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+
+    releaseFirst(pageOf([textMsg('lm1', '旧 idle 结果', 'assistant')]))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    releaseSecond(pageOf([textMsg('lm1', '新 idle 终稿', 'assistant')]))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('新 idle 终稿')
+  })
+
+  it('F14：旧 idle read 结算于新 turn 后零污染且必须补发新 turn 的 fresh read', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    let releaseOld!: (p: ReturnType<typeof pageOf>) => void
+    let releaseNew!: (p: ReturnType<typeof pageOf>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([]))
+      .mockImplementationOnce(() => new Promise((resolve) => (releaseOld = resolve)))
+      .mockImplementationOnce(() => new Promise((resolve) => (releaseNew = resolve)))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: '旧 turn',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm2',
+      partID: 'p0',
+      done: false,
+      text: '新 turn',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+
+    releaseOld(pageOf([textMsg('lm1', '旧终稿', 'assistant')]))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    releaseNew(pageOf([textMsg('lm2', '新 turn 终稿', 'assistant')]))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('新 turn 终稿')
+  })
+
+  it('F16：resyncRecovery 作废同代次 idle read 后经节流补发并交接', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    let rejectIdle!: (error: Error) => void
+    let releaseRecovery!: (page: ReturnType<typeof pageOf>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([]))
+      .mockImplementationOnce(
+        () => new Promise((_, reject) => (rejectIdle = reject)),
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (releaseRecovery = resolve)),
+      )
+      .mockResolvedValueOnce(pageOf([textMsg('lm1', 'F16 终稿', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: 'F16 live',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    ;(wrapper.vm as unknown as { onResync: () => void }).onResync()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+
+    // Recovery settles first; its authority result is not I1 evidence, and the
+    // still-in-flight idle read must prevent a duplicate compensation request.
+    releaseRecovery(pageOf([]))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+
+    // bumpSeq made the idle read stale even though its idle generation matches.
+    rejectIdle(new Error('idle read invalidated by recovery'))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('F16 终稿')
+  })
+
+  it('F16：idle read 先失败时 recovery 结算不双发，补偿只发一次', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    let rejectIdle!: (error: Error) => void
+    let releaseRecovery!: (page: ReturnType<typeof pageOf>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([]))
+      .mockImplementationOnce(
+        () => new Promise((_, reject) => (rejectIdle = reject)),
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (releaseRecovery = resolve)),
+      )
+      .mockResolvedValueOnce(pageOf([textMsg('lm1', 'F16 唯一补偿终稿', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: 'F16 live',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    ;(wrapper.vm as unknown as { onResync: () => void }).onResync()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+
+    // Fail the stale idle read before recovery settles. Its retry is delayed;
+    // recovery settlement must not issue a second immediate read.
+    rejectIdle(new Error('idle read invalidated by recovery'))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    releaseRecovery(pageOf([]))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('F16 唯一补偿终稿')
+  })
+
+  it('F17：retry 等待中遇到新 idle 时取消旧 timer，避免提前触发新代次请求', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([]))
+      .mockRejectedValueOnce(new Error('第一次 idle 读失败'))
+      .mockRejectedValueOnce(new Error('第二次 idle 读失败'))
+      .mockResolvedValueOnce(pageOf([textMsg('lm1', 'F17 终稿', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: 'F17 live',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+
+    // 旧 timer 的截止点（t=5000）不应抢跑新 idle 的 retry（t=6000）。
+    await vi.advanceTimersByTimeAsync(3_999)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('F17 终稿')
+  })
+
+  it('F17：组件卸载取消 retry timer，不再触发 authority read', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([]))
+      .mockRejectedValueOnce(new Error('卸载前 idle 读失败'))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: 'F17 live',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+
+    wrapper.unmount()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+  })
+
+  it('F18：旧 idle read 晚到时不绕过 retry 退避，timer 到期后只补发一次', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    let releaseOld!: (page: ReturnType<typeof pageOf>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([]))
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (releaseOld = resolve)),
+      )
+      .mockRejectedValueOnce(new Error('新 idle 读失败'))
+      .mockResolvedValueOnce(pageOf([textMsg('lm1', 'F18 终稿', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: 'F18 live',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+
+    // 新代次失败已排队退避；旧请求晚到不能立即绕过该 timer。
+    releaseOld(pageOf([]))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('F18 终稿')
+  })
+
+  it('F18：多个旧代次请求连续晚到时仍只保留一个退避补发', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    let releaseOld1!: (page: ReturnType<typeof pageOf>) => void
+    let releaseOld2!: (page: ReturnType<typeof pageOf>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([]))
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (releaseOld1 = resolve)),
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (releaseOld2 = resolve)),
+      )
+      .mockRejectedValueOnce(new Error('最新 idle 读失败'))
+      .mockResolvedValueOnce(pageOf([textMsg('lm1', 'F18 唯一补发终稿', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: 'F18 live',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1_000)
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1_000)
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+
+    releaseOld1(pageOf([]))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    releaseOld2(pageOf([]))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(5)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('F18 唯一补发终稿')
+  })
+
+  it('N1：truncated live part 显示非破坏性提示并保持 live 区块可见', async () => {
+    const stream = stubTokenStream()
+    const wrapper = mountView()
+    await flushPromises()
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      text: '过长内容',
+    })
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      truncated: true,
+      done: false,
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="message-live-truncated"]').text()).toContain('实时预览已截断')
+  })
+
+  it('N3：abort 失败显示错误与重试；成功/重试成功清除提示', async () => {
+    const stream = stubTokenStream()
+    vi.mocked(abortSession)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('HTTP 503'))
+      .mockResolvedValueOnce(undefined)
+    const wrapper = mountView()
+    await flushPromises()
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      text: '生成中',
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="message-abort-error"]').text()).toContain('HTTP 503')
+    expect(wrapper.get('[data-testid="message-abort-retry"]').text()).toContain('重试中止')
+
+    await wrapper.get('[data-testid="message-abort-retry"]').trigger('click')
+    await flushPromises()
+    expect(abortSession).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="message-abort-error"]').exists()).toBe(false)
+  })
+
+  it('N3：abort 失败后新 turn 清除旧错误，旧重试不再发 session 级 abort', async () => {
+    const stream = stubTokenStream()
+    vi.mocked(abortSession).mockReset().mockRejectedValueOnce(new Error('HTTP 503'))
+    const wrapper = mountView()
+    await flushPromises()
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      text: '旧 turn',
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-abort-error"]').exists()).toBe(true)
+
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm2',
+      partID: 'p0',
+      text: '新 turn',
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-abort-error"]').exists()).toBe(false)
+    expect(abortSession).toHaveBeenCalledTimes(1)
   })
 
   it('token resync 帧 → useMessages.onResync 冷启动（5s 窗口后重拉首页）', async () => {

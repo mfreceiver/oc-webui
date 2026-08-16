@@ -69,7 +69,30 @@ md.renderer.rules.image = (tokens, idx) => escapeHtml(tokens[idx].content)
 // 无 scheme 的相对 URL：拒绝以 /file 开头（D9——/file mount 已屏蔽，UI 任何 /file 流量
 // 都视为异常（mvp-plan §9），可点击链接不得打开被屏蔽端点）；其余相对路径与协议相对
 // //host（network-path reference，host 由当前 origin 提供）放行。
+// 判定对原始串与 dot-segment 规范化后的串同时进行：`/docs/../file/x` 字面不以 /file
+// 开头，但浏览器导航时按 URL 规则解析为 /file/x（rev-sgpt 复审 F7）。
 const FORBIDDEN_PATH_PREFIXES = ['/file']
+
+/**
+ * RFC 3986 §5.2.4 remove_dot_segments 简化实现（输入已 decode + 去空白 + 小写化）。
+ * 另把 `\` 视作 `/`：浏览器 URL 解析对 path 中的反斜杠做同义处理（`/a\..\file` 可达 /file）。
+ * 末尾 `.`/`..` 的补 `/` 语义对前缀判定无影响，从略。
+ */
+function removeDotSegments(path: string): string {
+  const segs: string[] = []
+  for (const seg of path.replace(/\\/g, '/').split('/')) {
+    if (seg === '.') continue
+    if (seg === '..') {
+      // RFC 3986 §5.2.4：超出根的 `..` 忽略（pop 到根标记即止），
+      // 否则 /a/../../file/x 会丢前导斜杠变成 file/x 逃过前缀判定。
+      if (segs.length > 1) segs.pop()
+      continue
+    }
+    segs.push(seg)
+  }
+  const joined = segs.join('/')
+  return joined.startsWith('/') ? joined : `/${joined}`
+}
 
 md.validateLink = (url: string): boolean => {
   const scheme = schemeAfterNormalization(url)
@@ -81,7 +104,10 @@ md.validateLink = (url: string): boolean => {
       // 畸形 % 序列按原样判定
     }
     const compact = `/${path.replace(WHITESPACE_OR_CONTROL, '').replace(/^\/+/, '')}`.toLowerCase()
-    return !FORBIDDEN_PATH_PREFIXES.some((p) => compact.startsWith(p))
+    const normalized = removeDotSegments(compact)
+    return !FORBIDDEN_PATH_PREFIXES.some(
+      (p) => compact.startsWith(p) || normalized.startsWith(p),
+    )
   }
   return scheme === 'http' || scheme === 'https'
 }

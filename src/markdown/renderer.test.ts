@@ -236,6 +236,11 @@ describe('R10：markdown 图片零 <img>', () => {
       '[下载](/%66ile/x)', // 百分号编码 f
       '[下载](/file%2Fx)',
       '[下载]( /file/x )', // 空白包裹
+      // dot-segment 规范化绕过（rev-sgpt 复审 F7：字面不以 /file 开头，浏览器导航解析为 /file）
+      '[下载](/docs/../file/secret)',
+      '[下载](/a/./b/../../../file/x)',
+      '[下载](/%2e%2e/file/x)', // 编码 dot-segment（decode 后规范化）
+      '[下载](/docs%5C../file/x)', // 编码反斜杠 %5C 作 .. 分隔符（浏览器解码后 \ 当 /）
     ]) {
       const html = renderMarkdown(sample)
       expect(html, sample).not.toMatch(/href\s*=\s*["'][^"']*\/?file/i)

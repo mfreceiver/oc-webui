@@ -62,16 +62,20 @@ describe('PendingCards 壳（纯展示 + 事件转发）', () => {
     expect(w.find('[data-testid="pending-empty"]').exists()).toBe(false)
   })
 
-  it('error / directoryErrors / actionError 逐项可见', () => {
+  it('error / directoryErrors 逐项可见；actionErrors per-card 下传（N2）', () => {
     const w = mountCards({
       error: 'questions：拉取失败',
       directoryErrors: [{ directory: '/p/gamma', code: 'dir_unreachable' }],
-      actionError: '提交回答失败：HTTP 500',
+      actionErrors: { '/p/alpha\u0000q-1': '提交回答失败：HTTP 500' },
     })
     expect(w.get('[data-testid="pending-error"]').text()).toBe('questions：拉取失败')
     expect(w.get('[data-testid="pending-dir-errors"]').text()).toContain('/p/gamma')
     expect(w.get('[data-testid="pending-dir-errors"]').text()).toContain('dir_unreachable')
-    expect(w.get('[data-testid="pending-action-error"]').text()).toBe('提交回答失败：HTTP 500')
+    // 错误贴在对应卡片动作区（question 卡），未命中键的 permission 卡无错误
+    expect(w.get('[data-testid="question-card"] [data-testid="card-action-error"]').text()).toBe(
+      '提交回答失败：HTTP 500',
+    )
+    expect(w.find('[data-testid="permission-card"] [data-testid="card-action-error"]').exists()).toBe(false)
   })
 
   it('转发 questionReply：选「继续」提交 → 整张 card + answers 上抛', async () => {

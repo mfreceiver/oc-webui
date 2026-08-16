@@ -5,10 +5,12 @@
 // 不做 markdown——安全第一。
 // F4（rev-sgpt M2 终审）：disabled prop——该卡写动作在途（父层 pendingActions
 // 门闩命中）时禁用全部输入/按钮，防双击重复写。
+// N2（rev-sgpt M2 复审）：error prop——该卡动作失败文案，紧贴动作区展示
+// （warn 色，复用全局 --warn 变量）；成功或卡片消失即清除。
 import { computed, ref, watch } from 'vue'
 import type { QuestionEntry } from '../api/protocol'
 
-const props = defineProps<{ card: QuestionEntry; disabled?: boolean }>()
+const props = defineProps<{ card: QuestionEntry; disabled?: boolean; error?: string }>()
 
 const emit = defineEmits<{
   reply: [answers: string[][]]
@@ -127,6 +129,8 @@ function onReject(): void {
       />
     </fieldset>
 
+    <p v-if="props.error" class="qcard-error" data-testid="card-action-error">{{ props.error }}</p>
+
     <footer class="qcard-actions">
       <button
         type="button"
@@ -216,6 +220,12 @@ function onReject(): void {
   display: flex;
   gap: 0.5rem;
   margin-top: 0.5rem;
+}
+.qcard-error {
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+  color: var(--warn, #b8860b);
+  white-space: pre-wrap;
 }
 .btn-primary {
   background: var(--vp-accent, #369);
