@@ -20,7 +20,9 @@ import { abortSession, sendPrompt } from '../api/endpoints'
 import { useMessages } from '../composables/useMessages'
 import { useTokenStream } from '../composables/useTokenStream'
 import { renderMarkdown } from '../markdown/renderer'
+import { useCatalogs, type CommandEntry } from '../composables/useCatalogs'
 import MessageInput from './MessageInput.vue'
+import AgentCommandPicker from './AgentCommandPicker.vue'
 
 const props = defineProps<{
   sessionId: string
@@ -36,6 +38,55 @@ const emit = defineEmits<{
 
 // F2（rev-sgpt 终审）：directory 必填非空——会话资源按目录绑定，缺失属编程错误。
 const directoryRef = computed<string>(() => props.directory)
+
+/* --------------------------------------------------------------------------
+ * M3（Wave 1）：agent/command 选择器接线
+ * ------------------------------------------------------------------------ */
+
+/** 选中 agent（会话内状态；null = 默认不指定）。选中态持有在本组件——
+ *  AgentCommandPicker/MessageInput 均为纯受控展示（F6 同源语义）。 */
+const selectedAgent = ref<string | null>(null)
+
+/** catalog 按需加载（§6.1 红线：directory 跟随会话资源目录；目录切换重拉）。 */
+const {
+  agents: catalogAgents,
+  commands: catalogCommands,
+  loading: catalogsLoading,
+  error: catalogsError,
+  load: loadCatalogs,
+  refresh: refreshCatalogs,
+} = useCatalogs(directoryRef)
+
+/** 会话边界：切换会话时重置 agent 选择（选择不跨会话残留）。 */
+watch(
+  () => props.sessionId,
+  () => {
+    selectedAgent.value = null
+  },
+)
+
+function onSelectAgent(name: string | null): void {
+  selectedAgent.value = name
+}
+
+function clearAgent(): void {
+  selectedAgent.value = null
+}
+
+/**
+ * 选择 command → 文本预填草稿。MVP 决策（mvp-plan §2/:128「command 选择器
+ * MVP 降级为文本预填……POST /session/{sid}/command 是 CommandPayload 非
+ * PromptPayload，留 M3 再议」+ §9/:259「MVP 阶段 command 仅文本预填，不应
+ * 出现该 passthrough」）：不调用独立执行端点；sidecar skeleton 投影无
+ * template 字段，预填只能是命令名文本。草稿所有权在本组件（F6）——空草稿
+ * 直接预填 `/{name}`，非空则换行追加；entry.agent 非空时同步选中对应 agent。
+ */
+function onSelectCommand(entry: CommandEntry): void {
+  const prefilled = `/${entry.name}`
+  draft.value = draft.value.trim() === '' ? prefilled : `${draft.value}\n${prefilled}`
+  if (typeof entry.agent === 'string' && entry.agent !== '') selectedAgent.value = entry.agent
+}
+
 
 const {
   messages,
@@ -71,7 +122,11 @@ const token = useTokenStream(toRef(props, 'sessionId'), toRef(props, 'mode'), {
   // 必须立即取权威终稿，交接门槛在 refreshImmediate 成功后才打开。
   onSessionIdle: () => onSessionIdle(),
 })
-onMounted(() => token.open())
+onMounted(() => {
+  token.open()
+  // M3：catalog 按需加载（useCatalogs 惰性——挂载即首次 load）。
+  void loadCatalogs()
+})
 onUnmounted(() => {
   cancelIdleFreshReadRetry()
   token.close()
@@ -233,7 +288,11 @@ async function send(text: string): Promise<void> {
   try {
     await sendPrompt(
       props.sessionId,
-      { parts: [{ type: 'text', text: trimmed }] },
+      {
+        parts: [{ type: 'text', text: trimmed }],
+        // M3：选中 agent 随发送透传（protocol.ts TextPromptInput.agent?）。
+        agent: selectedAgent.value ?? undefined,
+      },
       props.directory,
       props.mode,
     )
@@ -664,12 +723,28 @@ const liveHtml = computed(() => renderMarkdown(token.liveText.value))
           {{ aborting ? '重试中…' : '重试中止' }}
         </button>
       </p>
+      <!-- M3：agent/command 选择器（输入区上方）+ catalog 失败重试横幅
+            （错误不缓存：重试走 refreshCatalogs 强制重拉）。 -->
+      <AgentCommandPicker
+        :agents="catalogAgents"
+        :commands="catalogCommands"
+        :loading="catalogsLoading"
+        :disabled="authorityBusy"
+        @select-agent="onSelectAgent"
+        @select-command="onSelectCommand"
+      />
+      <p v-if="catalogsError" class="message-view__banner" data-testid="message-catalog-error">
+        agent/command 目录加载失败：{{ catalogsError }}
+        <button type="button" data-testid="message-catalog-retry" @click="refreshCatalogs()">重试</button>
+      </p>
       <MessageInput
         v-model="draft"
+        :agent-name="selectedAgent"
         :disabled="authorityBusy"
         :streaming="tokenStreaming"
         @send="send"
         @abort="abort"
+        @clear-agent="clearAgent"
       />
     </template>
   </section>

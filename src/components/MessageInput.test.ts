@@ -67,3 +67,29 @@ describe('MessageInput（受控）', () => {
     expect(wrapper.emitted('abort')).toHaveLength(1)
   })
 })
+
+describe('MessageInput M3：agent 徽章（受控展示）', () => {
+  it('agentName 非空：输入框上方显示 chip；点击 → emit clear-agent', async () => {
+    const wrapper = mount(MessageInput, { props: { modelValue: '文本', agentName: 'build' } })
+    const chip = wrapper.get('[data-testid="message-input-agent-chip"]')
+    expect(chip.text()).toContain('build')
+    expect(chip.attributes('title')).toContain('build')
+    await chip.trigger('click')
+    expect(wrapper.emitted('clear-agent')).toHaveLength(1)
+    // 受控：不清除本地态——chip 显隐由父级 agentName 决定。
+    expect(wrapper.get('[data-testid="message-input-agent-chip"]').text()).toContain('build')
+  })
+
+  it('agentName 缺省/null：不渲染 chip', () => {
+    const none = mount(MessageInput, { props: { modelValue: '文本' } })
+    expect(none.find('[data-testid="message-input-agent-chip"]').exists()).toBe(false)
+    const nulled = mount(MessageInput, { props: { modelValue: '文本', agentName: null } })
+    expect(nulled.find('[data-testid="message-input-agent-chip"]').exists()).toBe(false)
+  })
+
+  it('agentName 清空后 chip 消失（父级受控驱动）', async () => {
+    const wrapper = mount(MessageInput, { props: { modelValue: '文本', agentName: 'build' } })
+    await wrapper.setProps({ agentName: null })
+    expect(wrapper.find('[data-testid="message-input-agent-chip"]').exists()).toBe(false)
+  })
+})

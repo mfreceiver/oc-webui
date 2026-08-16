@@ -33,6 +33,8 @@
  */
 import type {
   ApiMode,
+  AgentEntry,
+  CommandEntry,
   DirectoryEntry,
   MessageSkeleton,
   Page,
@@ -218,6 +220,29 @@ export async function getDirectories(): Promise<DirectoryEntry[]> {
   return items as DirectoryEntry[]
 }
 
+/** catalog 数组端点：agent/command 两模式均返回裸 JSON 数组。 */
+export async function getAgents(
+  directory?: string,
+  mode?: ModeInfo,
+): Promise<AgentEntry[]> {
+  const selectedMode = mode ?? (await detectApiMode())
+  const response = await modeGet(selectedMode, { path: API_PATHS.agent, directory })
+  const body = await readJsonBody(response, 'agent')
+  assertCatalogEntries(body, 'agent')
+  return body as AgentEntry[]
+}
+
+export async function getCommands(
+  directory?: string,
+  mode?: ModeInfo,
+): Promise<CommandEntry[]> {
+  const selectedMode = mode ?? (await detectApiMode())
+  const response = await modeGet(selectedMode, { path: API_PATHS.command, directory })
+  const body = await readJsonBody(response, 'command')
+  assertCatalogEntries(body, 'command')
+  return body as CommandEntry[]
+}
+
 /** 会话列表查询。v2: bare array + X-Complete 头（无前向 cursor → nextCursor 恒 null）；v3: envelope。 */
 export interface SessionsQuery {
   directory?: string
@@ -307,6 +332,7 @@ export interface MessagesQuery {
   /** 向旧方向翻页游标（来自上一页 nextCursor / X-Next-Cursor）。 */
   before?: string
   limit?: number
+  mode?: 'merged'
   directory?: string
 }
 
@@ -317,6 +343,9 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
   }
   if (typeof q?.limit === 'number' && Number.isFinite(q.limit)) {
     query.push(['limit', String(q.limit)])
+  }
+  if (q?.mode === 'merged') {
+    query.push(['mode', 'merged'])
   }
   const mode = await detectApiMode()
   const response = await modeGet(mode, {
@@ -422,6 +451,21 @@ function assertDirectoryEntries(items: unknown[]): void {
     }
     if (typeof item['directory'] !== 'string' || item['directory'] === '') {
       throw malformed('directories items[] 元素缺非空 directory')
+    }
+  }
+}
+
+/** catalog skeleton：顶层必须数组，每项必须为对象且含非空 name；其它字段宽松透传。 */
+function assertCatalogEntries(body: unknown, what: string): asserts body is Record<string, unknown>[] {
+  if (!Array.isArray(body)) {
+    throw malformed(`${what} 响应非裸数组`)
+  }
+  for (const item of body) {
+    if (!isRecord(item) || Array.isArray(item)) {
+      throw malformed(`${what} items[] 含非对象元素`)
+    }
+    if (typeof item['name'] !== 'string' || item['name'] === '') {
+      throw malformed(`${what} items[] 元素缺非空 name`)
     }
   }
 }

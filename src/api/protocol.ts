@@ -12,6 +12,8 @@ export const API_PATHS = {
   sessions: '/slimapi/sessions',
   sessionsStatus: '/slimapi/sessions/status',
   events: '/slimapi/events',
+  agent: '/slimapi/agent',
+  command: '/slimapi/command',
   /** q/p 跨目录聚合端点（M2 Wave2-Q，无参数）。 */
   questions: '/slimapi/questions',
   permissions: '/slimapi/permissions',
@@ -124,6 +126,25 @@ export interface DirectoryEntry {
   activeRootSessionCount?: number
   archivedRootSessionCount?: number
   archivedOnly?: boolean
+}
+
+/** GET /slimapi/agent catalog skeleton（catalog 字段除 name 外保持宽松透传）。 */
+export interface AgentEntry {
+  name: string
+  description?: unknown
+  mode?: unknown
+  hidden?: unknown
+  native?: unknown
+  [key: string]: unknown
+}
+
+/** GET /slimapi/command catalog skeleton（hints 为 opaque 值，客户端不深校验）。 */
+export interface CommandEntry {
+  name: string
+  description?: unknown
+  agent?: unknown
+  hints?: unknown
+  [key: string]: unknown
 }
 
 /** GET /slimapi/sessions/status 条目（上游 busy/idle/retry + sidecar merge turn 字段）。 */

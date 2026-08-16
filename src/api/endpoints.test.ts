@@ -1334,3 +1334,124 @@ describe('q/p envelope 字段级校验（F4）', () => {
     }
   })
 })
+
+/* ---------------------------------------------------------------------------
+ * M3 Wave 1：agent/command catalog + messages mode=merged
+ * ------------------------------------------------------------------------- */
+
+const VALID_AGENT_ENTRY = {
+  name: 'build',
+  description: 'Build agent',
+  mode: 'primary',
+  hidden: false,
+  native: true,
+}
+
+const VALID_COMMAND_ENTRY = {
+  name: 'test',
+  description: 'Run tests',
+  agent: 'build',
+  hints: { command: 'pnpm test' },
+}
+
+describe('M3 catalog endpoints', () => {
+  it('getAgents/getCommands：v2 使用裸数组、路径与 directory 头', async () => {
+    installFetch(
+      route(versions404Thin, (url) =>
+        pathOf(url) === '/slimapi/agent'
+          ? jsonResponse([VALID_AGENT_ENTRY])
+          : jsonResponse([VALID_COMMAND_ENTRY]),
+      ),
+    )
+    const { getAgents, getCommands } = await loadEndpoints()
+
+    await expect(getAgents('/workspace')).resolves.toEqual([VALID_AGENT_ENTRY])
+    expect(pathOf(calls[1].url)).toBe('/slimapi/agent')
+    expect(queryOf(calls[1].url).toString()).toBe('')
+    expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBe('2')
+    expect(headerGet(calls[1].headers, 'x-opencode-directory')).toBe('/workspace')
+
+    await expect(getCommands('/workspace')).resolves.toEqual([VALID_COMMAND_ENTRY])
+    expect(pathOf(calls[2].url)).toBe('/slimapi/command')
+    expect(headerGet(calls[2].headers, 'x-slimapi-version')).toBe('2')
+    expect(headerGet(calls[2].headers, 'x-opencode-directory')).toBe('/workspace')
+  })
+
+  it('getAgents/getCommands：v3 使用 ?v=3 + directory，且响应仍为裸数组', async () => {
+    installFetch(
+      route(versionsV3, (url) =>
+        pathOf(url) === '/slimapi/agent'
+          ? jsonResponse([VALID_AGENT_ENTRY])
+          : jsonResponse([VALID_COMMAND_ENTRY]),
+      ),
+    )
+    const { getAgents, getCommands } = await loadEndpoints()
+
+    await expect(getAgents('/workspace')).resolves.toEqual([VALID_AGENT_ENTRY])
+    expect(pathOf(calls[1].url)).toBe('/slimapi/agent')
+    expect(queryOf(calls[1].url).get('v')).toBe('3')
+    expect(queryOf(calls[1].url).get('directory')).toBe('/workspace')
+    expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBeUndefined()
+
+    await expect(getCommands('/workspace')).resolves.toEqual([VALID_COMMAND_ENTRY])
+    expect(pathOf(calls[2].url)).toBe('/slimapi/command')
+    expect(queryOf(calls[2].url).get('v')).toBe('3')
+    expect(queryOf(calls[2].url).get('directory')).toBe('/workspace')
+  })
+
+  it.each([
+    ['agent', () => import('./endpoints').then(({ getAgents }) => getAgents(undefined, { mode: 'v2' }))],
+    ['command', () => import('./endpoints').then(({ getCommands }) => getCommands(undefined, { mode: 'v2' }))],
+  ])('%s：非数组响应 reject malformed_response', async (_name, call) => {
+    installFetch(() => jsonResponse({ items: [] }))
+    await expect(call()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('catalog：元素非对象或 name 为空均 reject malformed_response', async () => {
+    installFetch(() => jsonResponse([null]))
+    const { getAgents } = await loadEndpoints()
+    await expect(getAgents(undefined, { mode: 'v2' })).rejects.toMatchObject({ code: 'malformed_response' })
+
+    installFetch(() => jsonResponse([{ ...VALID_AGENT_ENTRY, name: '' }]))
+    await expect(getAgents(undefined, { mode: 'v2' })).rejects.toMatchObject({ code: 'malformed_response' })
+
+    installFetch(() => jsonResponse([{ ...VALID_COMMAND_ENTRY, name: 42 }]))
+    const { getCommands } = await loadEndpoints()
+    await expect(getCommands(undefined, { mode: 'v2' })).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('catalog：空数组合法，hints 作为 opaque 对象透传', async () => {
+    installFetch(() => jsonResponse([]))
+    const { getCommands } = await loadEndpoints()
+    await expect(getCommands(undefined, { mode: 'v2' })).resolves.toEqual([])
+
+    installFetch(() => jsonResponse([{ ...VALID_COMMAND_ENTRY, hints: { nested: ['opaque'] } }]))
+    await expect(getCommands(undefined, { mode: 'v2' })).resolves.toMatchObject([{ hints: { nested: ['opaque'] } }])
+  })
+})
+
+describe('M3 messages mode=merged', () => {
+  const VALID_MESSAGE = { info: { id: 'm_1' }, parts: [] }
+
+  it('v2：mode=merged 追加到裸数组请求', async () => {
+    installFetch(route(versions404Thin, () => jsonResponse([VALID_MESSAGE])))
+    const { getMessages } = await loadEndpoints()
+    await expect(getMessages('s_1', { mode: 'merged', directory: '/workspace' })).resolves.toMatchObject({
+      items: [VALID_MESSAGE],
+    })
+    expect(queryOf(calls[1].url).get('mode')).toBe('merged')
+    expect(headerGet(calls[1].headers, 'x-opencode-directory')).toBe('/workspace')
+  })
+
+  it('v3：mode=merged 追加到 envelope 请求', async () => {
+    installFetch(
+      route(versionsV3, () => jsonResponse({ items: [VALID_MESSAGE], nextCursor: null })),
+    )
+    const { getMessages } = await loadEndpoints()
+    await expect(getMessages('s_1', { mode: 'merged' })).resolves.toMatchObject({
+      items: [VALID_MESSAGE],
+    })
+    expect(queryOf(calls[1].url).get('mode')).toBe('merged')
+    expect(queryOf(calls[1].url).get('v')).toBe('3')
+  })
+})

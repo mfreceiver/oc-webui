@@ -7,7 +7,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MessageView from './MessageView.vue'
-import { abortSession, getMessageFull, getMessages, sendPrompt } from '../api/endpoints'
+import { abortSession, getAgents, getCommands, getMessageFull, getMessages, sendPrompt } from '../api/endpoints'
 import type { MessageSkeleton, Page } from '../api/protocol'
 
 vi.mock('../api/endpoints', () => ({
@@ -15,6 +15,9 @@ vi.mock('../api/endpoints', () => ({
   getMessageFull: vi.fn(),
   sendPrompt: vi.fn(),
   abortSession: vi.fn(),
+  // M3：并行 api lane 未合并——运行时由 mock 提供（useCatalogs 经命名空间导入调用）。
+  getAgents: vi.fn(),
+  getCommands: vi.fn(),
 }))
 
 function isoAgo(ms: number): string {
@@ -65,6 +68,9 @@ beforeEach(() => {
   vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('m1', '全文'))
   vi.mocked(sendPrompt).mockReset().mockResolvedValue({}) // PromptAck（Record<string, unknown>）
   vi.mocked(abortSession).mockReset().mockResolvedValue(undefined)
+  // M3：catalog 默认空成功（个别测试自行 override）。
+  vi.mocked(getAgents).mockReset().mockResolvedValue([])
+  vi.mocked(getCommands).mockReset().mockResolvedValue([])
   // MessageView 挂载即开 token 流（useTokenStream → fetch）：stub 为挂起响应，
   // 既有 M1 测试不受流式影响；需要推帧的 M2 测试自行 override。
   vi.stubGlobal(
@@ -1317,5 +1323,144 @@ describe('MessageView M2：assistant 展开态 markdown', () => {
 
     // user 消息（未展开摘要态）不走 markdown 节点。
     expect(wrapper.find('[data-testid="message-md"]').element.textContent).toContain('结论')
+  })
+})
+
+/* =========================================================================
+ * M3（Wave 1）：agent/command 选择器接线
+ * ======================================================================= */
+
+describe('MessageView M3：agent/command 选择器', () => {
+  it('挂载即按需加载当前目录 catalog；picker 渲染 agent 选项（hidden 过滤）与 command 项', async () => {
+    vi.mocked(getAgents).mockResolvedValue([
+      { name: 'build', mode: 'subagent', native: true, description: '构建代理' },
+      { name: 'ghost', hidden: true },
+    ])
+    vi.mocked(getCommands).mockResolvedValue([
+      { name: 'task.init', description: '初始化任务', hints: [{ type: 'mcp' }] },
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(getAgents).toHaveBeenCalledWith('/work')
+    expect(getCommands).toHaveBeenCalledWith('/work')
+    const options = wrapper.get('[data-testid="picker-agent-select"]').findAll('option')
+    expect(options).toHaveLength(2) // 默认项 + build（ghost hidden 过滤）
+    expect(options[1]!.text()).toContain('build')
+    const items = wrapper.findAll('[data-testid="picker-command-item"]')
+    expect(items).toHaveLength(1)
+    expect(items[0]!.text()).toContain('/task.init')
+  })
+
+  it('选择 agent → MessageInput chip 展示；发送透传 agent；chip 清除后再发送不带 agent', async () => {
+    vi.mocked(getAgents).mockResolvedValue([{ name: 'build' }])
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="picker-agent-select"]').setValue('build')
+    expect(wrapper.get('[data-testid="message-input-agent-chip"]').text()).toContain('build')
+
+    await wrapper.get('[data-testid="message-input-text"]').setValue('第一条')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    expect(sendPrompt).toHaveBeenCalledWith(
+      'sess-abcdef123456',
+      { parts: [{ type: 'text', text: '第一条' }], agent: 'build' },
+      '/work',
+      'v2',
+    )
+
+    await wrapper.get('[data-testid="message-input-agent-chip"]').trigger('click')
+    expect(wrapper.find('[data-testid="message-input-agent-chip"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="message-input-text"]').setValue('第二条')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    expect(sendPrompt).toHaveBeenLastCalledWith(
+      'sess-abcdef123456',
+      { parts: [{ type: 'text', text: '第二条' }] }, // agent 已清除 → 无该字段
+      '/work',
+      'v2',
+    )
+  })
+
+  it('选择 command → 文本预填草稿（空稿直填、非空换行追加）；entry.agent 非空同步选中 agent', async () => {
+    vi.mocked(getCommands).mockResolvedValue([
+      { name: 'task.init', description: '初始化任务' },
+      { name: 'review', agent: 'general' },
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+
+    const draft = () =>
+      (wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value
+    const items = wrapper.findAll('[data-testid="picker-command-item"]')
+
+    await items[0]!.trigger('click') // 空草稿 → 直接预填
+    expect(draft()).toBe('/task.init')
+
+    await items[1]!.trigger('click') // 非空 → 换行追加；agent 同步选中
+    expect(draft()).toBe('/task.init\n/review')
+    expect(wrapper.get('[data-testid="message-input-agent-chip"]').text()).toContain('general')
+
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    expect(sendPrompt).toHaveBeenCalledWith(
+      'sess-abcdef123456',
+      { parts: [{ type: 'text', text: '/task.init\n/review' }], agent: 'general' },
+      '/work',
+      'v2',
+    )
+  })
+
+  it('command 过滤：输入关键字后列表收窄，点击命中项仍 emit 预填', async () => {
+    vi.mocked(getCommands).mockResolvedValue([
+      { name: 'task.init', description: '初始化' },
+      { name: 'plan', description: '规划' },
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="picker-command-filter"]').setValue('规划')
+    const items = wrapper.findAll('[data-testid="picker-command-item"]')
+    expect(items).toHaveLength(1)
+    await items[0]!.trigger('click')
+    expect(
+      (wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value,
+    ).toBe('/plan')
+  })
+
+  it('sessionId 变化重置 selectedAgent（会话边界）', async () => {
+    vi.mocked(getAgents).mockResolvedValue([{ name: 'build' }])
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="picker-agent-select"]').setValue('build')
+    expect(wrapper.get('[data-testid="message-input-agent-chip"]').text()).toContain('build')
+
+    await wrapper.setProps({ sessionId: 'sess-nextsession1' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-input-agent-chip"]').exists()).toBe(false)
+    // catalog 随目录（非会话）——agent 列表保持可用。
+    expect(wrapper.get('[data-testid="picker-agent-select"]').findAll('option')).toHaveLength(2)
+  })
+
+  it('directory 变化重拉 catalog（§6.1 资源目录绑定）', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    expect(getAgents).toHaveBeenLastCalledWith('/work')
+
+    await wrapper.setProps({ directory: '/repo2' })
+    await flushPromises()
+    expect(getAgents).toHaveBeenLastCalledWith('/repo2')
+  })
+
+  it('catalog 加载失败 → 横幅可重试；成功后横幅消失', async () => {
+    vi.mocked(getAgents)
+      .mockRejectedValueOnce(new Error('catalog 503'))
+      .mockResolvedValue([{ name: 'build' }])
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="message-catalog-error"]').text()).toContain('catalog 503')
+
+    await wrapper.get('[data-testid="message-catalog-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-catalog-error"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="picker-agent-select"]').findAll('option')).toHaveLength(2)
   })
 })
