@@ -1,11 +1,11 @@
-# HANDOFF — oc-webui MVP 交接（M2 已完成，下一步 M3）
+# HANDOFF — oc-webui MVP 交接（M0–M3 全部完成，MVP 收官）
 
-> 交接时间：2026-08-17（M0/M1/M2 已完成）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
+> 交接时间：2026-08-17（M0/M1/M2/M3 全部完成且终审 PASS，MVP 放行）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
 > 新会话从本文件 + `docs/mvp-plan.md`（v1.5）即可冷启动，无需其它上下文。
 
 ## 0. 当前状态（一句话）
 
-**M2 完成且 rev-sgpt 终审 PASS（2026-08-17）：写路径全套（prompt_async/abort/question·permission 应答，v2 头/v3 ?v=3&directory= 双模）+ markdown 安全渲染（R8/R10 三层防线+dot-segment 规范化，Chrome 点击级验证零 /file 请求）+ token 流（useTokenStream+流式渲染）+ q/p 待办卡片（IMMEDIATE 帧直递+聚合端点冷启动）+ session_idle 权威交接证据门闩（freshIds/idleReadGen/退避补发）全部落地（591 tests / vue-tsc 0 / build 113.45KB gz，HEAD 757596b 已推 vectory）。R1 压缩实测门 PASS（真实 Chrome gzip SSE 离散到达）。下一步 = M3（agent/command 选择器+command 端点启用评估+收尾）。**
+**MVP M0–M3 全部完成且 rev-sgpt 终审 PASS（2026-08-17）：M0 接入（5 mount serve/双模探测）+ M1 只读（会话列表/消息骨架分页/展开/SSE digest 增量+18 轮并发评审打磨的 reconciler）+ M2 写路径全套（prompt_async/abort/q·p 应答）+markdown 安全渲染（R8/R10+dot-segment+Chrome 点击级验证）+token 流+q/p 卡片+session_idle 权威交接门闩 + M3（agent/command 选择器（command 仅文本预填）/merged 首屏省流/errorCopy 中文文案/重连 UX/shiki 双主题高亮+style 白名单）——**659 tests / vue-tsc -b 0 / build 226.36KB gz（预算 300KB）/ 生产流量验收四项全绿（docs/m3-acceptance.md：51/51 client 标识、0 非法路径、0 /file、0 command 执行、merged 首屏 2×~110KB、全程 274.3KB）**，HEAD 193228d 已推 vectory。MVP 收官。**
 
 ## 1. 用户已拍板的决策（不得擅自更改）
 
@@ -83,6 +83,16 @@
 - **评审链**：rev-gpt 分 lane（W/R/Q/T1 各 1-2 轮 FAIL→修复）→ rev-sgpt stage 9 轮（F1 onFrame 直递→F2 session_idle 终态→F10-F18 交接证据链——恢复作废/expanded 陈旧覆盖/漏补发/代次所有权/退避绕过逐层挖出修复）→ 终审 **PASS**。
 - **遗留（非阻塞）**：detectApiMode 模块级缓存（M1 遗留同）；真实 sidecar 端到端运行时竞态待真实环境覆盖（单元测试+Chrome 点击级验证已尽）。
 
+## 4c. M3 执行记录（已完成 2026-08-17，终审 PASS）
+
+1. ✅ **agent/command 选择器**：`useCatalogs`（惰性+代次 seq+持久 started+跨目录数据所有权——B 在途期 A 数据不可见不可操作，仅同目录 refresh 失败保留旧数据）+ `AgentCommandPicker`（agent 下拉「默认（不指定）」+mode/native 徽标；command 过滤列表）+ MessageView 接线（selectedAgent 随 sessionId/directory 重置+发送守卫 catalog 未落地不传 agent；**command 仅文本预填 `/{name}`**——§9 红线：MVP 不启用执行端点）。**契约**：skeleton 投影 AGENT_SKELETON_KEYS/COMMAND_SKELETON_KEYS（250KB→10.7KB/292KB→7.25KB），300s TTL 服务端缓存；v3 envelope 不覆盖 catalog（裸数组）。
+2. ✅ **merged 首屏省流**：useMessages `serverMerge` 参数（health features.serverMerge 探测→HomeView→MessageView 透传）；全部 getMessages 调用点带 `mode:'merged'`；仅 loadInitial 失败回退一次 skeleton（复用同代次，作废语义不变），后续乐观恢复 merged；生产画像 2×~110KB。
+3. ✅ **errorCopy 中文文案映射**（src/api/errorCopy.ts）+ 视图层接线（HomeView 启动/动作、MessageView send/abort）+重连 UX（控制面断连横幅+token 流中断提示，connected/流恢复自动消失）。
+4. ✅ **shiki 代码高亮**（M3 后置项）：fine-grained 双主题（github-light/dark）+6 语言（ts/js/json/bash/markdown/python）+createJavaScriptRegexEngine（免 wasm）+惰性单例+未知语言安全降级；**style 白名单 fail-closed**（isSafeShikiStyle：--shiki-*/color/background-color/font-weight/font-style/text-decoration(underline|line-through)+值域限定+>512 拒；双主题下 text-decoration 以 CSS 变量形态输出——值域补 underline/line-through 是终审 N1 修复点）。
+5. ✅ **生产流量验收（F9，docs/m3-acceptance.md）**：三轮 playwright 真实路径；业务请求 51/51 client 标识齐全（另 3 条 versions 按契约裸发不计分母）；0 非法路径；0 /file；0 command 执行；写路径仅 1× prompt_async 204；总下行 274.3KB。
+- **评审链**：rev-gpt 分 lane（Wave1/2/3 各 lane FAIL→修复）→ rev-sgpt stage（F4 catalog 跨目录所有权 MAJOR+F9 验收 MAJOR+F2/F6 MINOR 修复）→ 终审 N1/N2 修订（193228d）→ **PASS，M0–M3 全部放行**。
+- **遗留（非阻塞）**：composable 内部错误串（catalogsError/initialError 等）仍是英文原文透传——errorCopy 只接视图层自有 catch 点，全量中文化需 composable 侧改造（后续迭代）；SseState 未暴露 retryMs（重连横幅无秒数提示）。
+
 ## 5. 风险与红线（摘要，全表 plan §7 R1–R10）
 
 - **R7 证书供应**是 E3 唯一环境不确定项（停下再议，D5）；R3 SSE 缓冲源码级风险低但 M0 必实测；R9 vite dev proxy 行为 M1 实证（勿拿生产结论覆盖 dev 回路）；**R1 无客户端降级**（`Accept-Encoding` 是 fetch forbidden header，M2 强制实测门，失败停下再议）；R8 Markdown 安全（markdown-it `html:false` + **禁用 image 规则** + DOMPurify `FORBID_TAGS:['img','picture','source']` 终检 / `validateLink` http/https 白名单 / 外链 `noopener noreferrer`）；R10 = markdown 图片绕过 D9（渲染层双保险 + `/file` mount 屏蔽纵深防御）。
@@ -103,3 +113,4 @@
 - **v1.4**（2026-08-16，用户指示，非评审轮）：`/file` 端点先行屏蔽（6→5 mount）。本 handoff 是执行侧摘要，冲突时以 mvp-plan.md 为准。
 - **v1.5 + M1 执行评审**（2026-08-16，同 session）：v3-first 双模设计并入（slimapi v3 契约 rev4，`docs/specs/v3-contract.md`）。rev-gpt 分 lane 评审（Lane A/B 各 1 轮 FAIL→修复：versions 严格校验/envelope 显式字段/status entry 校验/SSE 帧消费竞态/watermark 接入/乐观 busy 清理）；rev-sgpt stage 评审 **11 轮迭代**——每轮挖出真实并发缺陷并修复（F1 消息主视图缺失/F2 双模孤岛 → resync 非权威恢复 → directory fail-closed → 代次污染/闸门泄漏 → 展开竞争死态/刷新饥饿 → resync 接管阻塞 → 时间吸收窗语义错误 → digest 因果混并），最终轮全 NOTE **终审 PASS**（302 tests / vue-tsc 0 / 47.18KB gz，HEAD b57c3ba）。
 - **M2 执行评审**（2026-08-17，同 session）：写路径契约按 slimapi v3 rev11 正式版源码修正 4 处（v3 写路径 /slimapi 前缀/permissionReply 含 sid/v2 q/p 应答必带 directory 头/PermissionReplyValue 枚举）。rev-gpt 分 lane 评审（W/R/Q/T1 各 1-2 轮 FAIL→修复：envelope 元素校验/image 规则三形态/编码混淆矩阵/generation fencing/迟到帧校验/visibility 停开/partial envelope 语义/custom 自由文本）；rev-sgpt stage **9 轮迭代**（F1 onFrame 直递 → F2 session_idle 终态 → F10 恢复作废/F11 expanded 陈旧覆盖/F12 loadInitial 漏补发/F13 freshIds 证据 → F14 idle 代次/F15 深页预算 → F16 漏补发 → F17 timer 清理 → F18 退避绕过），最终 **终审 PASS**（591 tests / vue-tsc 0 / 113.45KB gz，HEAD 757596b）。F7 dot-segment 由编排者修复+Chrome 点击级验证。
+- **M3 执行评审**（2026-08-17，同 session）：rev-gpt 分 lane（Wave1 API/UI、Wave2 merged+errorCopy、Wave3 shiki 各 1 轮）→ rev-sgpt stage FAIL 4 条（F4 catalog 跨目录所有权 MAJOR/F9 流量验收 MAJOR/F2 style 注释+白名单/F6 文案虚假承诺）→ 修复（fix-3 跨目录数据所有权+编排者 isSafeShikiStyle 白名单+文案）→ 终审 FAIL N1/N2（白名单漏 text-decoration 变量值域/验收文档口径不可复现）→ 修订（193228d：值域补 underline|line-through+真实 Shiki 变量形态回归测试+验收窗口 02:31–02:35+versions 裸发分母例外+plan §8/§9 口径同步）→ **终审 PASS，M0–M3 全部放行**（659 tests / build 226.36KB gz，HEAD 193228d）。
