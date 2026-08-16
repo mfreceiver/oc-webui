@@ -19,17 +19,31 @@
 // 经 ReadyShell 上抛（@digest）双投递：useSessionList（侧栏徽标/status 重拉）
 // + 选中会话的 MessageView.onDigest（消息节流刷新）。server.connected / resync
 // 同样双投递（@resync → MessageView.onResync，断网重连恢复消息流）。
-import { computed, defineComponent, h, onMounted, ref, watch, type PropType } from 'vue'
+import { computed, defineComponent, h, onMounted, ref, toRef, watch, type PropType } from 'vue'
 import { ApiError } from '../api/client'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
 import type { HealthResponse, ProbeOutcome, VersionGateResult } from '../api/health'
-import { detectApiMode } from '../api/endpoints'
+import {
+  detectApiMode,
+  permissionReply,
+  questionReject,
+  questionReply,
+} from '../api/endpoints'
 import { SSE_EVENTS, V3_WIRE_VERSION, type ApiMode } from '../api/protocol'
-import type { DigestPayload, SessionSkeleton } from '../api/protocol'
+import type {
+  DigestPayload,
+  PermissionEntry,
+  PermissionReplyValue,
+  QpControlFrame,
+  QuestionEntry,
+  SessionSkeleton,
+} from '../api/protocol'
+import { usePendingCards } from '../composables/usePendingCards'
 import { useSessionList } from '../composables/useSessionList'
 import { useControlSse, type SseState } from '../sse/connect'
 import HealthPanel from '../components/HealthPanel.vue'
 import MessageView from '../components/MessageView.vue'
+import PendingCards from '../components/PendingCards.vue'
 import Sidebar from '../components/Sidebar.vue'
 
 type Phase = 'checking' | 'mode-failed' | 'gate-failed' | 'probing' | 'probe-failed' | 'ready'
@@ -76,6 +90,64 @@ const ReadyShell = defineComponent({
     // rev-sgpt F2：SSE 连接随模式分叉（v2 头 / v3 ?v=3 零版本头）。
     const sse = useControlSse(props.mode)
 
+    // Wave3：q/p 待办卡片数据层（随 ready 门控创建/销毁；mode 注入每次读取）。
+    const cards = usePendingCards(toRef(props, 'mode'))
+    /** 动作（应答/拒绝）失败描述：壳层可见，失败不乐观移除（卡片保留可重试）。 */
+    const actionError = ref<string | null>(null)
+
+    function actionErrMsg(error: unknown, what: string): string {
+      return error instanceof Error ? `${what}：${error.message}` : `${what}：失败`
+    }
+
+    /**
+     * §6.1 资源目录绑定红线：directory 一律取 card.directory（卡片自带的
+     * 资源目录），绝不读 UI 当前选中目录——跨目录卡片对错目录发请求会写错会话。
+     */
+    async function actQuestionReply(card: QuestionEntry, answers: string[][]): Promise<void> {
+      try {
+        await questionReply(card.id, answers, card.directory, props.mode)
+        actionError.value = null
+        // question 无 resolved IMMEDIATE 帧 → 本地乐观移除 + refresh 兜底。
+        cards.questions.value = cards.questions.value.filter(
+          (c) => !(c.directory === card.directory && c.id === card.id),
+        )
+        void cards.refresh()
+      } catch (error) {
+        actionError.value = actionErrMsg(error, '提交回答失败')
+      }
+    }
+
+    async function actQuestionReject(card: QuestionEntry): Promise<void> {
+      try {
+        await questionReject(card.id, card.directory, props.mode)
+        actionError.value = null
+        cards.questions.value = cards.questions.value.filter(
+          (c) => !(c.directory === card.directory && c.id === card.id),
+        )
+        void cards.refresh()
+      } catch (error) {
+        actionError.value = actionErrMsg(error, '拒绝提问失败')
+      }
+    }
+
+    async function actPermissionReply(
+      card: PermissionEntry,
+      value: PermissionReplyValue,
+      message?: string,
+    ): Promise<void> {
+      try {
+        await permissionReply(card.sessionID, card.id, value, card.directory, message, props.mode)
+        actionError.value = null
+        // resolved SSE 帧也会乐观移除；本地立即移除更稳（帧丢失不悬挂）。
+        cards.permissions.value = cards.permissions.value.filter(
+          (c) => !(c.directory === card.directory && c.id === card.id),
+        )
+        void cards.refresh()
+      } catch (error) {
+        actionError.value = actionErrMsg(error, '权限应答失败')
+      }
+    }
+
     // digest/控制事件接线：frames 摘要缓冲（≤50，替换式数组更新）→
     // WeakSet 按帧对象去重扫新帧 →
     //   session.digest → JSON.parse(f.data)（完整 data，绝非 80 字截断的
@@ -83,7 +155,10 @@ const ReadyShell = defineComponent({
     //     解析失败静默忽略（截断/异常帧）；
     //   server.connected（建连/重连欢迎帧）/ resync → list.onResync（侧栏节流
     //     恢复）+ 上抛 @resync（消息视图路径，HomeView 投给 MessageView.onResync）；
-    //   其余（server.heartbeat 等）不触发重拉。
+    //   message（缺省 event 名——q/p 六 IMMEDIATE 帧无 event: 字段，
+    //     hub_types.py:71-76 直推 {directory, type, properties}）→
+    //     cards.onEvent（question/permission 前缀过滤；.v2 归一与节流重拉在
+    //     usePendingCards 内）；其余（server.heartbeat 等）不触发重拉。
     const seen = new WeakSet<object>()
     function scanFrames(): void {
       for (const f of sse.value.frames) {
@@ -100,6 +175,18 @@ const ReadyShell = defineComponent({
         } else if (f.event === SSE_EVENTS.connected || f.event === SSE_EVENTS.resync) {
           list.onResync()
           emit('resync')
+        } else if (f.event === 'message') {
+          try {
+            const frame = JSON.parse(f.data) as QpControlFrame
+            if (
+              typeof frame?.type === 'string' &&
+              (frame.type.startsWith('question.') || frame.type.startsWith('permission.'))
+            ) {
+              cards.onEvent(frame)
+            }
+          } catch {
+            // 非法 JSON / 非对象 data → 忽略（未知事件类型由 onEvent 安全过滤）。
+          }
         }
       }
     }
@@ -153,6 +240,27 @@ const ReadyShell = defineComponent({
             ? null
             : h('span', { class: 'sse-strip__error' }, sse.value.lastError),
         ]),
+        h(PendingCards, {
+          questions: cards.questions.value,
+          permissions: cards.permissions.value,
+          loading: cards.loading.value,
+          error: cards.error.value,
+          directoryErrors: cards.directoryErrors.value,
+          actionError: actionError.value,
+          onQuestionReply: (card: QuestionEntry, answers: string[][]) => {
+            void actQuestionReply(card, answers)
+          },
+          onQuestionReject: (card: QuestionEntry) => {
+            void actQuestionReject(card)
+          },
+          onPermissionReply: (
+            card: PermissionEntry,
+            value: PermissionReplyValue,
+            message?: string,
+          ) => {
+            void actPermissionReply(card, value, message)
+          },
+        }),
       ])
   },
 })

@@ -1,0 +1,103 @@
+// PendingCards 壳纯展示测试（Wave3）：props 渲染 + 子卡片事件原样转发。
+// 不 mock 子组件——QuestionCard/PermissionCard 各有自己的测试，这里走真
+// 转发链路（点子组件按钮 → 壳 emits 上抛整张 card + 参数）。
+import { mount } from '@vue/test-utils'
+import { describe, expect, it } from 'vitest'
+import PendingCards from './PendingCards.vue'
+import type { PermissionEntry, QuestionEntry } from '../api/protocol'
+
+const QUESTION: QuestionEntry = {
+  id: 'q-1',
+  sessionID: 'sess-q',
+  directory: '/p/alpha',
+  questions: [
+    {
+      question: '继续执行吗？',
+      header: '确认',
+      options: [{ label: '继续' }, { label: '停止', description: '终止当前操作' }],
+    },
+  ],
+}
+
+const PERMISSION: PermissionEntry = {
+  id: 'p-1',
+  sessionID: 'sess-p',
+  directory: '/p/beta',
+  permission: 'bash',
+  patterns: ['rm -rf *'],
+  metadata: { command: 'rm -rf /tmp/x' },
+  always: [],
+}
+
+function mountCards(overrides: Partial<InstanceType<typeof PendingCards>['$props']> = {}) {
+  return mount(PendingCards, {
+    props: {
+      questions: [QUESTION],
+      permissions: [PERMISSION],
+      ...overrides,
+    },
+  })
+}
+
+describe('PendingCards 壳（纯展示 + 事件转发）', () => {
+  it('渲染 question 与 permission 卡片', () => {
+    const w = mountCards()
+    const q = w.findAll('[data-testid="question-card"]')
+    const p = w.findAll('[data-testid="permission-card"]')
+    expect(q).toHaveLength(1)
+    expect(p).toHaveLength(1)
+    expect(q[0].text()).toContain('/p/alpha')
+    expect(p[0].text()).toContain('/p/beta')
+    expect(w.find('[data-testid="pending-empty"]').exists()).toBe(false)
+  })
+
+  it('空态：无卡片且不 loading → 「暂无待办」', () => {
+    const w = mountCards({ questions: [], permissions: [] })
+    expect(w.get('[data-testid="pending-empty"]').text()).toBe('暂无待办')
+  })
+
+  it('loading 态显示刷新中（且不显示空态）', () => {
+    const w = mountCards({ questions: [], permissions: [], loading: true })
+    expect(w.get('[data-testid="pending-loading"]').text()).toBe('刷新中…')
+    expect(w.find('[data-testid="pending-empty"]').exists()).toBe(false)
+  })
+
+  it('error / directoryErrors / actionError 逐项可见', () => {
+    const w = mountCards({
+      error: 'questions：拉取失败',
+      directoryErrors: [{ directory: '/p/gamma', code: 'dir_unreachable' }],
+      actionError: '提交回答失败：HTTP 500',
+    })
+    expect(w.get('[data-testid="pending-error"]').text()).toBe('questions：拉取失败')
+    expect(w.get('[data-testid="pending-dir-errors"]').text()).toContain('/p/gamma')
+    expect(w.get('[data-testid="pending-dir-errors"]').text()).toContain('dir_unreachable')
+    expect(w.get('[data-testid="pending-action-error"]').text()).toBe('提交回答失败：HTTP 500')
+  })
+
+  it('转发 questionReply：选「继续」提交 → 整张 card + answers 上抛', async () => {
+    const w = mountCards()
+    await w.get('input[type="radio"]').setValue(true)
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    expect(w.emitted('questionReply')).toEqual([[QUESTION, [['继续']]]])
+  })
+
+  it('转发 questionReject', async () => {
+    const w = mountCards()
+    await w.get('[data-testid="q-reject"]').trigger('click')
+    expect(w.emitted('questionReject')).toEqual([[QUESTION]])
+  })
+
+  it('转发 permissionReply：允许一次 → card + value，无 message', async () => {
+    const w = mountCards()
+    await w.get('[data-testid="p-once"]').trigger('click')
+    expect(w.emitted('permissionReply')).toEqual([[PERMISSION, 'once', undefined]])
+  })
+
+  it('转发 permissionReply：两段式拒绝携带说明文本', async () => {
+    const w = mountCards()
+    await w.get('[data-testid="p-reject"]').trigger('click') // 第一次：展开表单
+    await w.get('[data-testid="p-message"]').setValue('危险操作')
+    await w.get('[data-testid="p-reject-confirm"]').trigger('click')
+    expect(w.emitted('permissionReply')).toEqual([[PERMISSION, 'reject', '危险操作']])
+  })
+})

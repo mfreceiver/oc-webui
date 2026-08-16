@@ -14,10 +14,20 @@ import {
   getDirectories,
   getMessages,
   getMessageFull,
+  getPermissions,
+  getQuestions,
   getSessions,
   getSessionStatus,
+  permissionReply,
+  questionReject,
+  questionReply,
 } from '../api/endpoints'
-import type { MessageSkeleton, SessionSkeleton } from '../api/protocol'
+import type {
+  MessageSkeleton,
+  PermissionEntry,
+  QuestionEntry,
+  SessionSkeleton,
+} from '../api/protocol'
 
 // 门闩/探测/列表数据源/模式判定全部 mock 在模块层——组件树里不存在任何真实业务网络路径。
 // SSE 不 mock（rev-gpt F1/F2/F3 需要真端到端）：真实 useControlSse + fetch stub，
@@ -38,6 +48,11 @@ vi.mock('../api/endpoints', () => ({
   getSessionStatus: vi.fn(),
   getMessages: vi.fn(),
   getMessageFull: vi.fn(),
+  getQuestions: vi.fn(),
+  getPermissions: vi.fn(),
+  questionReply: vi.fn(),
+  questionReject: vi.fn(),
+  permissionReply: vi.fn(),
 }))
 
 /** placeholder 消息骨架（sidecar 对无 renderable 内容消息追加 thin_placeholder_* part）。 */
@@ -139,6 +154,11 @@ function pushFrame(event: string, data: string): void {
   for (const r of readers) r.push(`event: ${event}\ndata: ${data}\n\n`)
 }
 
+/** q/p IMMEDIATE 帧无 event: 行（hub_types.py 直推 {directory,type,properties}）→ 缺省 'message'。 */
+function pushMessageFrame(data: string): void {
+  for (const r of readers) r.push(`data: ${data}\n\n`)
+}
+
 function sseFetchCount(): number {
   return fetchMock.mock.calls.filter((c) => String(c[0]).includes('/slimapi/events')).length
 }
@@ -185,6 +205,21 @@ beforeEach(() => {
   vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
   vi.mocked(getMessages).mockReset().mockResolvedValue({ items: [], nextCursor: null, complete: true })
   vi.mocked(getMessageFull).mockReset().mockResolvedValue(PH_FULL)
+  vi.mocked(getQuestions).mockReset().mockResolvedValue({
+    items: [],
+    errors: [],
+    authoritativeDirectories: null,
+    discoveryComplete: true,
+  })
+  vi.mocked(getPermissions).mockReset().mockResolvedValue({
+    items: [],
+    errors: [],
+    authoritativeDirectories: null,
+    discoveryComplete: true,
+  })
+  vi.mocked(questionReply).mockReset().mockResolvedValue({})
+  vi.mocked(questionReject).mockReset().mockResolvedValue({})
+  vi.mocked(permissionReply).mockReset().mockResolvedValue({})
   readers = []
   fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
     const queue: string[] = []
@@ -230,6 +265,8 @@ describe('HomeView startup state machine (rev-sgpt F1)', () => {
     expect(getDirectories).not.toHaveBeenCalled()
     expect(getSessions).not.toHaveBeenCalled()
     expect(getSessionStatus).not.toHaveBeenCalled()
+    expect(getQuestions).not.toHaveBeenCalled() // Wave3：q/p 卡片数据也零请求
+    expect(getPermissions).not.toHaveBeenCalled()
     expect(w.find('[data-testid="sse-strip"]').exists()).toBe(false)
     expect(w.find('[data-testid="sidebar"]').exists()).toBe(false)
     expect(w.text()).toContain('版本门闩未通过')
@@ -585,6 +622,231 @@ describe('HomeView 消息视图集成（stage F1 收尾）', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+/* ------------------------------------------------------------------------- *
+ * Wave3：q/p 待办卡片接入主回路（usePendingCards + PendingCards 壳 + 动作接线）。
+ * ---------------------------------------------------------------------- */
+const Q_CARD: QuestionEntry = {
+  id: 'q-1',
+  sessionID: 'sess-q',
+  directory: '/p/alpha',
+  questions: [
+    {
+      question: '继续执行吗？',
+      header: '确认',
+      options: [{ label: '继续' }, { label: '停止' }],
+    },
+  ],
+}
+
+const P_CARD: PermissionEntry = {
+  id: 'p-1',
+  sessionID: 'sess-p',
+  directory: '/p/beta',
+  permission: 'bash',
+  patterns: ['rm -rf /tmp/x'],
+  metadata: {},
+  always: [],
+}
+
+describe('HomeView q/p 待办卡片集成（Wave3）', () => {
+  it('ready 态冷启动：PendingCards 渲染 + 聚合端点各拉一次（mode 注入 v2）', async () => {
+    const w = await mountHome()
+    expect(w.find('[data-testid="pending-cards"]').exists()).toBe(true)
+    expect(getQuestions).toHaveBeenCalledTimes(1)
+    expect(getPermissions).toHaveBeenCalledTimes(1)
+    expect(getQuestions).toHaveBeenCalledWith('v2')
+    expect(getPermissions).toHaveBeenCalledWith('v2')
+    expect(w.get('[data-testid="pending-empty"]').text()).toBe('暂无待办')
+  })
+
+  it('mode 注入：v3 检测结果下传 → 聚合端点走 v3 参数', async () => {
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3' })
+    await mountHome()
+    expect(getQuestions).toHaveBeenCalledWith('v3')
+    expect(getPermissions).toHaveBeenCalledWith('v3')
+  })
+
+  it('SSE 六 IMMEDIATE 帧（含 .v2 变体）→ onEvent 路径：2s trailing 窗口内合并为一次重拉', async () => {
+    vi.useFakeTimers()
+    await mountHomeFake()
+    expect(getQuestions).toHaveBeenCalledTimes(1)
+    expect(getPermissions).toHaveBeenCalledTimes(1)
+
+    pushMessageFrame(JSON.stringify({ directory: '/p/alpha', type: 'question.asked', properties: {} }))
+    pushMessageFrame(JSON.stringify({ directory: '/p/alpha', type: 'question.v2.asked', properties: {} }))
+    pushMessageFrame(JSON.stringify({ directory: '/p/beta', type: 'permission.asked', properties: {} }))
+    pushMessageFrame(JSON.stringify({ directory: '/p/beta', type: 'permission.v2.asked', properties: {} }))
+    pushMessageFrame(JSON.stringify({ directory: '/p/beta', type: 'permission.resolved', properties: { requestID: 'p-1' } }))
+    pushMessageFrame(JSON.stringify({ directory: '/p/beta', type: 'permission.v2.resolved', properties: { requestID: 'p-1' } }))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1_999)
+    expect(getQuestions).toHaveBeenCalledTimes(1) // 窗口内合并
+    expect(getPermissions).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(getQuestions).toHaveBeenCalledTimes(2) // 恰一次重拉
+    expect(getPermissions).toHaveBeenCalledTimes(2)
+  })
+
+  it('非 q/p 的 message 帧与非法 JSON message 帧不触发重拉', async () => {
+    vi.useFakeTimers()
+    await mountHomeFake()
+    pushMessageFrame(JSON.stringify({ directory: '/p/alpha', type: 'server.something', properties: {} }))
+    pushMessageFrame('{"truncated…')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(getQuestions).toHaveBeenCalledTimes(1) // 冷启动后零重拉
+    expect(getPermissions).toHaveBeenCalledTimes(1)
+  })
+
+  it('permission.resolved 帧 → 乐观移除（不等 2s 重拉落地）', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getPermissions).mockReset().mockResolvedValue({
+      items: [P_CARD],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+    })
+    const w = await mountHomeFake()
+    expect(w.findAll('[data-testid="permission-card"]')).toHaveLength(1)
+
+    pushMessageFrame(
+      JSON.stringify({ directory: '/p/beta', type: 'permission.resolved', properties: { requestID: 'p-1' } }),
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.find('[data-testid="permission-card"]').exists()).toBe(false) // 乐观移除即时
+    expect(getPermissions).toHaveBeenCalledTimes(1) // 重拉尚未发生（2s 窗口）
+  })
+
+  it('QuestionCard 提交 → questionReply 参数逐字（directory=card.directory）+ 乐观移除 + refresh', async () => {
+    vi.useFakeTimers()
+    // 首次拉取（冷启动）返回卡片；动作后的 refresh 返回空（服务端已消费）。
+    vi.mocked(getQuestions)
+      .mockReset()
+      .mockResolvedValueOnce({
+        items: [Q_CARD],
+        errors: [],
+        authoritativeDirectories: null,
+        discoveryComplete: true,
+      })
+      .mockResolvedValue({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true })
+    const w = await mountHomeFake()
+    expect(w.findAll('[data-testid="question-card"]')).toHaveLength(1)
+
+    await w.get('input[type="radio"]').setValue(true)
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(questionReply).toHaveBeenCalledTimes(1)
+    expect(questionReply).toHaveBeenCalledWith('q-1', [['继续']], '/p/alpha', 'v2')
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(false) // 乐观移除
+    expect(getQuestions).toHaveBeenCalledTimes(2) // refresh 兜底
+    expect(w.find('[data-testid="pending-action-error"]').exists()).toBe(false)
+  })
+
+  it('question 拒绝 → questionReject(card.id, card.directory, mode) + 移除', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getQuestions)
+      .mockReset()
+      .mockResolvedValueOnce({
+        items: [Q_CARD],
+        errors: [],
+        authoritativeDirectories: null,
+        discoveryComplete: true,
+      })
+      .mockResolvedValue({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true })
+    const w = await mountHomeFake()
+
+    await w.get('[data-testid="q-reject"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(questionReject).toHaveBeenCalledWith('q-1', '/p/alpha', 'v2')
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(false)
+  })
+
+  it('PermissionCard 允许一次 → permissionReply(card.sessionID, card.id, reply, card.directory, message, mode)', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getPermissions)
+      .mockReset()
+      .mockResolvedValueOnce({
+        items: [P_CARD],
+        errors: [],
+        authoritativeDirectories: null,
+        discoveryComplete: true,
+      })
+      .mockResolvedValue({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true })
+    const w = await mountHomeFake()
+
+    await w.get('[data-testid="p-once"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(permissionReply).toHaveBeenCalledTimes(1)
+    expect(permissionReply).toHaveBeenCalledWith('sess-p', 'p-1', 'once', '/p/beta', undefined, 'v2')
+    expect(w.find('[data-testid="permission-card"]').exists()).toBe(false)
+    expect(getPermissions).toHaveBeenCalledTimes(2) // 本地移除 + refresh 兜底
+  })
+
+  it('PermissionCard 两段式拒绝 → reply=reject + message 逐字上送', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getPermissions)
+      .mockReset()
+      .mockResolvedValueOnce({
+        items: [P_CARD],
+        errors: [],
+        authoritativeDirectories: null,
+        discoveryComplete: true,
+      })
+      .mockResolvedValue({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true })
+    const w = await mountHomeFake()
+
+    await w.get('[data-testid="p-reject"]').trigger('click') // 展开
+    await w.get('[data-testid="p-message"]').setValue('危险操作，拒绝')
+    await w.get('[data-testid="p-reject-confirm"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(permissionReply).toHaveBeenCalledWith('sess-p', 'p-1', 'reject', '/p/beta', '危险操作，拒绝', 'v2')
+    expect(w.find('[data-testid="permission-card"]').exists()).toBe(false)
+  })
+
+  it('动作失败 → 卡片保留 + 壳层错误可见，不乐观移除不 refresh', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getQuestions).mockReset().mockResolvedValue({
+      items: [Q_CARD],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+    })
+    vi.mocked(questionReply).mockReset().mockRejectedValue(new Error('HTTP 500'))
+    const w = await mountHomeFake()
+
+    await w.get('input[type="radio"]').setValue(true)
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(w.get('[data-testid="pending-action-error"]').text()).toContain('提交回答失败')
+    expect(w.get('[data-testid="pending-action-error"]').text()).toContain('HTTP 500')
+    expect(w.findAll('[data-testid="question-card"]')).toHaveLength(1) // 失败不移除
+    expect(getQuestions).toHaveBeenCalledTimes(1) // 无 refresh
+  })
+
+  it('directoryErrors（per-dir isolated 失败）渲染可见', async () => {
+    vi.mocked(getQuestions).mockReset().mockResolvedValue({
+      items: [],
+      errors: [{ directory: '/p/gamma', code: 'dir_unreachable' }],
+      authoritativeDirectories: [],
+      discoveryComplete: false,
+    })
+    const w = await mountHome()
+    expect(w.get('[data-testid="pending-dir-errors"]').text()).toContain('/p/gamma')
+    expect(w.get('[data-testid="pending-dir-errors"]').text()).toContain('dir_unreachable')
   })
 })
 
