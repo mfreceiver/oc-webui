@@ -1,13 +1,14 @@
-# oc-webui MVP 方案（v1.4：/file 端点先行屏蔽，5 mount）
+# oc-webui MVP 方案（v1.5：v3-first 双模接入）
 
-> 浏览器 Web 前端，作为 oc-slimapi v2 契约的第三个消费者（ocdroid / 匿名直连方之外）。
-> 契约权威：`../../oc-slimapi/docs/specs/v2-contract.md`（本文引用 §N 均指该文档）。
+> 浏览器 Web 前端，作为 oc-slimapi 的第三个消费者（ocdroid / 匿名直连方之外）。
+> 契约权威：v2 = `../../oc-slimapi/docs/specs/v2-contract.md`；v3 = `../../oc-slimapi/docs/specs/v3-contract.md`（DRAFT，35d017c）。
 > 本方案只做规划，不改 oc-slimapi 任何代码。
 > **v1 变更**（相对 v0 草案）：接入架构从「本地 Caddy + stunnel client（方案 A）」改为 **E3：tailscale serve**；项目名全局统一 `oc-webui`。
 > **v1.1 变更**：并入 rev-sgpt 一审条件（评审记录见 §11）——能力门闩升级（§6）、abort/写路径修正 + command 选择器降级语义（§3.1）、资源目录绑定不变量（§6.1）、M0 serve 配置精确核对（§2.4）、dev 回路验收（R9）、Markdown 安全（R8）。
 > **v1.2 变更**（2026-08-16）：§10 待确认项全部闭环——技术栈定 **Vue 3 + TypeScript + vue-router hash 模式**（D8，Markdown 改 markdown-it + DOMPurify）；图片消息内联**否决**、`/file` mount 保留备用（D9）；旧草案目录 oc-slimweb 已删除。新增 sidecar catalog TTL 缓存已知行为说明（§3.1）。
 > **v1.3 变更**（2026-08-16）：并入 rev-sgpt 二审条件（§11）——F1→R10（markdown 图片规则禁用，堵 D9 绕过）；F2→R1 重写（`Accept-Encoding` 为 fetch forbidden header，删客户端降级路径，改强制实测门）；F3→§8.1（M0 脚手架精确命令）；F4→R8（URL 白名单/外链 rel/DOMPurify 终检/测试矩阵）；F5→§3.1（catalog 缓存边界措辞收紧）；F6→全文清除 React 术语 `HashRouter`；F7→R2+§5（SSE 解析器规格化）；F8→§5/§8（bundle 预算以实测复核）。
 > **v1.4 变更**（2026-08-16）：D9 执行细化——**`/file` 端点先行屏蔽**（用户指示「可以先行屏蔽file端点」）：M0 **不配置**该 mount，缩为 **5 mount**；`/file` 请求落到 `/` 静态 handler → 404，**结构上无法到达 sidecar**。§2.1/§2.3/§2.4/§2.6/§3.2/§8/§9/R10 同步更新；后续文件浏览器启用时追加同款 mount 并同步 §9 合法集合。
+> **v1.5 变更**（2026-08-16）：用户指示「直接按 v3 版本完成初版接入」。接入策略 = **v3-first 双模客户端**（新 §6.2）：启动探 `GET /slimapi/versions` 发现端点；服务端 v3 可用（`available` 含 3）→ 全部读路径走 v3 语义（`?v=3` + envelope + `?directory=`，零自定义头）；不可用 → **自动回退 v2 语义**（现有头方案，`server.api_version` 临时自检），服务端 v3 上线后零改动切换。SSE 帧形/错误体/gzip/ETag 两版相同（v3 契约 §5-§7 [稳定]），现有 SSE 解析器与错误映射零改动。v3 草案字段名全部隔离到常量层（契约 §2-§3 [草案] 可能微调）。
 
 ## 1. 定位与前提
 
@@ -155,7 +156,11 @@ tailscale serve --bg --set-path=/permission http://127.0.0.1:4097/permission
 ## 6. 冷启动 / 数据流（对照 §4 / §8）
 
 ```
-1. GET /slimapi/health              # 版本 fail-closed；读 features.{tokenStream,serverMerge,permissionEvents,...}
+0. GET /slimapi/versions             # v3 发现端点（裸 GET，无门禁；v1.5）
+   ├─ 200 + available 含 3 → v3 模式（§6.2：?v=3 + envelope + ?directory=，零自定义头）
+   ├─ 404 thin_route_not_found → v2 兼容模式（服务端 v3 批次1未上线，当前生产态）
+   └─ 网络错误/5xx → 启动失败（fail-closed，同 v2 门闩语义）
+1. GET /slimapi/health              # 版本 fail-closed（v2 模式需带头 X-Slimapi-Version: 2；v3 模式 ?v=3）；读 features.{tokenStream,serverMerge,permissionEvents,...}
 2. 能力门闩（F1）：features 旗标之外，对无旗标的加性端点逐一探测——
    GET /slimapi/directories / GET /slimapi/questions / GET /slimapi/permissions
    / GET /slimapi/command / GET /slimapi/agent
@@ -168,7 +173,7 @@ tailscale serve --bg --set-path=/permission http://127.0.0.1:4097/permission
    GET /slimapi/permissions
 7. SSE /slimapi/events              # 常驻 1 条；digest → watermark → refetch /messages/{sid}
    （前台会话再加 1 条 /slimapi/sessions/{sid}/stream，切走即断）
-resync / server.connected / 进程重启 → 复用 3-6（幂等）
+resync / server.connected / 进程重启 → 复用 0-6（幂等）
 ```
 
 ### 6.1 资源目录绑定不变量（F3，跨组件硬不变量）
@@ -179,6 +184,36 @@ resync / server.connected / 进程重启 → 复用 3-6（幂等）
 - q/p 卡片应答（`POST /question/{id}/reply|reject`、`POST /permission/{id}/reply`）：取卡片条目（envelope item 或 SSE 帧 payload）携带的 `directory` 字段。
 - 切换目录不改变既有资源的绑定；在途请求捕获发起时的 directory。
 - 契约依据：§2 questions/permissions envelope 的 item 级 `directory` 字段、§3 digest 与六种 q/p SSE 帧均携带来源目录。
+
+### 6.2 v3-first 双模接入（v1.5，对照 v3 契约草案 35d017c）
+
+**目标**：oc-webui 按 v3 语义实现（用户指示），但当前生产 sidecar v1.6.0 尚无 v3 批次1（实测 `GET /slimapi/versions` → 404 thin_route_not_found）——客户端必须**v3-first + v2 兜底**，服务端 v3 上线后零改动切换。
+
+**模式判定**（启动一次，缓存于 client 层）：
+
+```
+GET /slimapi/versions（裸 GET，无任何头/参数——契约 §2：否则鸡生蛋）
+├─ 200 且 available 含 3 → v3 模式
+├─ 404（thin_route_not_found 或 FastAPI 默认）→ v2 模式
+└─ 其余（网络错/5xx/畸形）→ 启动失败（fail-closed）
+```
+
+**两模式差异面（全部收敛到 client 层，上层调用方无感知）**：
+
+| 维度 | v3 模式 | v2 模式（现状） |
+|---|---|---|
+| 版本标识 | `?v=3` query（每个请求） | `X-Slimapi-Version: 2` 头 |
+| directory | `?directory=` query（契约 §4 [稳定]） | `X-Opencode-Directory` 头 |
+| 分页/完成度 | body envelope `{items,nextCursor,complete}`（messages/sessions/status 三端点） | `X-Next-Cursor`/`X-Complete` 头 |
+| SSE | `GET /slimapi/events?v=3`（帧形/事件名/Last-Event-ID 不变） | `GET /slimapi/events` + 版本头 |
+| 身份归因 | `?v=3` 模式下 `X-Client-Name`/`X-Client-Version` 是否保留待服务端定（草案未列）——先照发（无害），常量层隔离 | 头照发（§7） |
+
+**实现约束**：
+- v3 草案字段名（`current`/`available`/`capabilities`/`nextCursor`/`complete`/`v`/`directory`）**全部隔离到常量层**（`src/api/versions.ts` 或 client 层常量文件），服务端 design-v3 评审微调时只改一处。
+- envelope 三端点（messages/sessions/status）在 v3 模式下从 body 读分页；v2 模式从响应头读——统一由 client 层归一为同一返回形状（`{items, nextCursor, complete}`）再给上层。
+- 写路径（prompt_async/abort/q/p 应答）**两模式同形**（catch-all + `X-Opencode-Directory`，v3 契约未定义写路径改造）——照 v2 实现不变。
+- 门闩探测（§6 步骤 2）在 v3 模式下同样执行（`?v=3` 形态）；`server.api_version` 临时自检仅在 v2 模式（slimapi 会话建议）。
+- 切换为运行时单次判定，不做逐请求 re-probe；`resync`/重连不重判（版本能力在 sidecar 进程生命周期内不变；sidecar 升级 = 页面重载）。
 
 ## 7. 关键风险与验证点
 
