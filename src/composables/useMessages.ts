@@ -548,8 +548,25 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     const wait = Math.max(0, REFRESH_THROTTLE_MS - (Date.now() - lastFetchAt))
     digestTimer = setTimeout(() => {
       digestTimer = null
-      // F2（rev 第六轮）：闸门补 refreshing——慢刷新（>5s）期间 digest 连续到达
-      // 不反复起新 refresh 作废在途者（饥饿）；挂 pendingDigest 由结算统一补偿。
+      // F1（rev 第七轮）：resync 是更高优先级的权威动作——最迟本节流窗口到期时
+      // 必须能接管在途的首页拉取（refresh/loadInitial），不再无界等待其 finally
+      //（无 AbortSignal，永不结算的请求会阻塞断网重连恢复出口）。接管即
+      // resyncRecovery：入口 bumpSeq 同步作废在途请求（晚到响应被代次校验
+      // 丢弃、其 finally 所有权检查跳过闸门释放）。唯一例外：recovering——
+      // 恢复已在途（同为权威动作）则继续合并等待其结算消费（有界：恢复自身
+      // 会推进；病态挂起时直调 retryRecovery 接管路径仍在，见 H2）。
+      if (
+        pendingAction === 'resync' &&
+        (loading.value || refreshing.value) &&
+        !recovering.value
+      ) {
+        pendingAction = null
+        pendingDigest = false // 恢复覆盖待补偿 digest（合并：恢复后不重复刷新）
+        void resyncRecovery()
+        return
+      }
+      // F2（rev 第六轮）：普通 digest 在权威加载在途时维持合并等待——由在途
+      // 操作的结算 finally 消费（防刷新饥饿/请求堆积）。
       if (loading.value || refreshing.value || recovering.value) {
         pendingDigest = true // 权威加载在途：完成后补偿（保留 pendingAction）
         return

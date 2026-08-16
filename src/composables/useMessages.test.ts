@@ -1018,7 +1018,45 @@ describe('useMessages 权威加载在途守卫（第六轮 F1/F2）', () => {
     expect(getMessages).toHaveBeenCalledTimes(3)
   })
 
-  it('F2：resync 帧在 refresh 在途时经调度器延迟升级——结算后按 resync 语义补偿', async () => {
+  it('F1：帧驱动 resync 不被永不结算的 refresh 无界阻塞——窗口到期即接管完成恢复', async () => {
+    let releaseRefresh!: (p: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一')])) // 初始
+      .mockImplementationOnce(
+        () => new Promise<Page<MessageSkeleton>>((resolve) => (releaseRefresh = resolve)),
+      ) // refresh 永不结算（在途挂起）
+      .mockResolvedValue(pageOf([textMsg('m9', '权威首页')], null)) // 恢复请求
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest(digestOf('sess-1'))
+    await vi.advanceTimersByTimeAsync(5_000) // refresh 启动（#2）且永不结算
+    expect(list.refreshing.value).toBe(true)
+
+    list.onResync() // 帧驱动权威恢复（pendingAction 升级为 resync）
+    await vi.advanceTimersByTimeAsync(5_000) // 窗口到期：接管——不等 refresh 的 finally
+    expect(getMessages).toHaveBeenCalledTimes(3) // 初始 + 挂起 refresh + 恢复首页
+    expect(ids(list)).toEqual(['m9']) // 权威首页落地
+    expect(firstText(list, 'm9')).toBe('权威首页')
+    // 闸门终态：接管者 bumpSeq 已归还全部旧闸，恢复结算后无泄漏
+    expect(list.refreshing.value).toBe(false)
+    expect(list.recovering.value).toBe(false)
+    expect(list.loadingMore.value).toBe(false)
+    expect(list.loading.value).toBe(false)
+    expect(list.error.value).toBeNull()
+
+    await vi.advanceTimersByTimeAsync(5_000) // 合并清理：无补偿性重复刷新
+    expect(getMessages).toHaveBeenCalledTimes(3)
+
+    releaseRefresh(pageOf([textMsg('m1', '过期的刷新结果')], 'cur-stale')) // 旧 refresh 晚到
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids(list)).toEqual(['m9']) // 代次丢弃：无污染
+    expect(list.refreshing.value).toBe(false) // stale finally 不触碰闸门（不炸不清）
+    expect(list.error.value).toBeNull()
+  })
+
+  it('F1：普通 digest 在 refresh 在途时仍合并等待（不提前接管）——反饥饿语义不变', async () => {
     let releaseSlow!: (p: Page<MessageSkeleton>) => void
     vi.mocked(getMessages)
       .mockReset()
@@ -1026,22 +1064,22 @@ describe('useMessages 权威加载在途守卫（第六轮 F1/F2）', () => {
       .mockImplementationOnce(
         () => new Promise<Page<MessageSkeleton>>((resolve) => (releaseSlow = resolve)),
       ) // 慢 refresh
-      .mockResolvedValue(pageOf([textMsg('m1', '权威')])) // 升级后的恢复
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '补偿刷新')])) // refresh 结算后的补偿
     const { list } = setup()
     await vi.advanceTimersByTimeAsync(0)
     list.onDigest(digestOf('sess-1'))
     await vi.advanceTimersByTimeAsync(5_000) // refresh 在途
     expect(list.refreshing.value).toBe(true)
 
-    list.onResync() // 调度器路径：refresh 在途 → 不抢占，pendingAction 升级为 resync
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(getMessages).toHaveBeenCalledTimes(2) // 未在在途期间起新请求
+    list.onDigest(digestOf('sess-1')) // 窗口内再到达：合并等待（pendingAction=refresh）
+    await vi.advanceTimersByTimeAsync(5_000) // 窗口到期：refresh 在途 → 挂 pendingDigest
+    expect(getMessages).toHaveBeenCalledTimes(2) // 不接管、不堆积
+    expect(list.refreshing.value).toBe(true)
 
-    releaseSlow(pageOf([textMsg('m1', '刷新结果')]))
+    releaseSlow(pageOf([textMsg('m1', '一新')])) // refresh 结算 → finally 消费补偿
     await vi.advanceTimersByTimeAsync(0)
-    // 刷新结算 → consumePending 按升级后的 resync 语义立即执行恢复（wait=0）
     expect(getMessages).toHaveBeenCalledTimes(3)
-    expect(firstText(list, 'm1')).toBe('权威')
-    expect(list.recovering.value).toBe(false)
+    expect(firstText(list, 'm1')).toBe('补偿刷新')
+    expect(list.refreshing.value).toBe(false)
   })
 })
