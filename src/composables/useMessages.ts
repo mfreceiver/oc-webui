@@ -26,13 +26,19 @@
  *
  * 竞态防护：
  *  - epoch（会话世代）：切换会话后在途旧响应全部丢弃；
- *  - refreshSeq（代次）：loadInitial / refresh / resyncRecovery 启动即自增；
- *    **loadMore 也捕获代次**（rev F1）——恢复开始前已发出的翻页请求返回时若
- *    代次已变（任何 loadInitial/refresh/resyncRecovery 启动过），响应整包丢弃
- *    零副作用，绝不改写权威 messages/nextCursor/pagesLoaded；
- *  - 恢复失败与普通刷新失败分立（rev F2）：recoveryError 只由 resyncRecovery
- *    失败置位，横幅重试必须走 retryRecovery()（完整冷启动，复用失败前的
- *    drain 上下文），不得降级为 refresh（mergeFirstPage 会保留非权威深页）。
+ *  - refreshSeq（代次）：loadInitial / refresh / resyncRecovery 启动即自增
+ *    （bumpSeq），**loadMore 与 fetchAndSwapFull 均捕获代次**——任何代次切换
+ *    （整页加载/刷新/恢复启动）后，在途的翻页与 /full 展开响应落地时若代次
+ *    已变，整包静默丢弃零副作用（rev F1：旧 full 不得写 expanded/messages/
+ *    expandErrors——含失败分支；rev 上轮 F1：旧翻页不得改写权威游标）；
+ *  - loadingMore 代次所有权（rev F2）：bumpSeq 同步归还翻页闸门（旧请求
+ *    永不结算也不得永久占用）；loadMore 的 finally 仅在仍持有代次时释放，
+ *    不得误清新代次已再次占用的闸；
+ *  - expanding 槽位所有权：expandingSeq（mid→代次）——同 mid 的新代次请求
+ *    接管槽位后，旧请求晚到结算不得误清；无接管者则自行释放；
+ *  - 恢复失败与普通刷新失败分立：recoveryError 只由 resyncRecovery 失败置位，
+ *    横幅重试走 retryRecovery()（完整冷启动，复用失败前的 drain 上下文），
+ *    不得降级 refresh（mergeFirstPage 会保留非权威深页）。
  *
  * directory fail-closed（rev F3）：
  *  - UseMessagesOptions.directory: Ref<string> 类型层必填；
@@ -132,12 +138,25 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
    * 停止——rev F2 场景②）。恢复成功 / loadInitial 成功 / 会话切换时清除。
    */
   let pendingRecoveryCtx: { anchor: string | undefined; pageCap: number } | null = null
+  /** expanding 槽位所有权（rev F1）：mid → 持有该槽的代次。 */
+  const expandingSeq = new Map<string, number>()
   /** 节流窗口内待执行的动作；resync 升级覆盖 refresh。 */
   let pendingAction: 'refresh' | 'resync' | null = null
   /** 权威加载在途时到达的帧 → 完成后补偿调度。 */
   let pendingDigest = false
   let digestTimer: ReturnType<typeof setTimeout> | null = null
   let lastFetchAt = 0
+
+  /**
+   * 代次切换（rev F1/F2）：loadInitial / refresh / resyncRecovery 启动时调用。
+   * 自增 refreshSeq 作废一切在途的 loadMore / fetchAndSwapFull 副作用，并
+   * **同步归还 loadingMore 闸门**（旧翻页请求永不结算也不得永久占用按钮）。
+   */
+  function bumpSeq(): number {
+    const seq = ++refreshSeq
+    loadingMore.value = false // 闸门归还新代次；旧请求晚到结算不得误清
+    return seq
+  }
 
   /**
    * directory 运行时防线（F3）：无效（缺失/空串）→ console.error（编程错误）
@@ -229,7 +248,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       return
     }
     const gen = epoch
-    const seq = ++refreshSeq // 与 refresh/resyncRecovery 互斥：晚启动者作废在途者
+    const seq = bumpSeq() // 与 refresh/resyncRecovery 互斥：晚启动者作废在途者
     loading.value = true
     error.value = null
     lastFetchAt = Date.now()
@@ -277,7 +296,9 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       if (gen !== epoch || seq !== refreshSeq) return
       error.value = errMsg(err) // 列表保持旧数据；hasMore 不变 → 按钮仍在可重试
     } finally {
-      if (gen === epoch) loadingMore.value = false
+      // F2 所有权释放：仅当仍持有代次时清闸——代次已切换时闸已由 bumpSeq 归还，
+      // 且新代次可能已再次 loadMore 占闸，旧请求不得误清。
+      if (gen === epoch && seq === refreshSeq) loadingMore.value = false
     }
   }
 
@@ -289,7 +310,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       return
     }
     const gen = epoch
-    const seq = ++refreshSeq
+    const seq = bumpSeq()
     lastFetchAt = Date.now()
     const q: MessagesQuery = { limit: PAGE_LIMIT, directory: dir }
     try {
@@ -309,9 +330,17 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     }
   }
 
-  /** full 拉取 + 原位替换（expandMessage 与 resync 重验证共用；无防重闸——闸在上游）。 */
+  /**
+   * full 拉取 + 原位替换（expandMessage 与 resync 重验证共用；无防重闸——闸在上游）。
+   * F1（rev 第四轮）：入口捕获代次；await 返回后、**任何状态突变前**
+   * （写 expanded / messages / expandErrors——含失败分支）校验代次未变，
+   * 变则整包静默丢弃零副作用。恢复内部重验证在恢复 bumpSeq 之后发起，
+   * 天然绑定恢复代次——并发 loadInitial 作废恢复时，其 full 响应晚到即被丢弃。
+   */
   async function fetchAndSwapFull(mid: string, dir: string): Promise<void> {
     const gen = epoch
+    const seq = refreshSeq
+    expandingSeq.set(mid, seq) // 接管槽位所有权：旧代次同 mid 请求晚到不得误清
     expanding.value = new Set(expanding.value).add(mid)
     if (expandErrors.value[mid] !== undefined) {
       const next = { ...expandErrors.value }
@@ -320,7 +349,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     }
     try {
       const full = await getMessageFull(sessionId.value, mid, dir)
-      if (gen !== epoch) return
+      if (gen !== epoch || seq !== refreshSeq) return // 旧 full：连 expanded.add 都不做
       expanded.value = new Set(expanded.value).add(mid)
       const idx = messages.value.findIndex((m) => midOf(m) === mid)
       if (idx !== -1) {
@@ -329,7 +358,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
         messages.value = next
       }
     } catch (err) {
-      if (gen !== epoch) return
+      if (gen !== epoch || seq !== refreshSeq) return // stale 失败同样零副作用
       // 失败 → 回退未展开态（skeleton 原样保留）：重试按钮才能重新走 expandMessage
       // （resync 重验证失败同样回退——R4 独立错误 + 可重试）。
       const e = new Set(expanded.value)
@@ -337,7 +366,9 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       expanded.value = e
       expandErrors.value = { ...expandErrors.value, [mid]: errMsg(err) }
     } finally {
-      if (gen === epoch) {
+      // 槽位所有权释放：仍是本代次持有才清（新代次同 mid 请求已接管则不动）。
+      if (expandingSeq.get(mid) === seq) {
+        expandingSeq.delete(mid)
         const s = new Set(expanding.value)
         s.delete(mid)
         expanding.value = s
@@ -384,7 +415,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       return
     }
     const gen = epoch
-    const seq = ++refreshSeq
+    const seq = bumpSeq()
     const prevExpanded = new Set(expanded.value)
     const anchor = pendingRecoveryCtx?.anchor ?? midOf(messages.value[0]) // drain 覆盖目标
     const pageCap = pendingRecoveryCtx?.pageCap ?? Math.max(1, pagesLoaded) // 之前页数 = 预算上限
@@ -508,6 +539,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     messages.value = []
     expanded.value = new Set()
     expanding.value = new Set()
+    expandingSeq.clear()
     expandErrors.value = {}
     hasMore.value = false
     error.value = null

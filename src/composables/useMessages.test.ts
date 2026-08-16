@@ -533,6 +533,100 @@ describe('useMessages resync（F1：权威冷启动恢复）', () => {
     expect(firstText(list, 'm2')).toBe('二新')
     expect(getMessages).toHaveBeenCalledTimes(4) // 初始+翻页+失败刷新+重试刷新：无 drain 额外请求
   })
+
+  it('F1：在途展开响应晚于 resync 权威替换 → 旧 full 整包丢弃零副作用（成功与失败两分支）', async () => {
+    let releaseOk!: (m: MessageSkeleton) => void
+    let rejectErr!: (e: Error) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([placeholderMsg('m2'), placeholderMsg('m3')]))
+      .mockResolvedValueOnce(pageOf([textMsg('m9', '九')])) // 权威：m2/m3 均已删
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementationOnce(() => new Promise<MessageSkeleton>((resolve) => (releaseOk = resolve)))
+      .mockImplementationOnce(() => new Promise<MessageSkeleton>((_, reject) => (rejectErr = reject)))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const e2 = list.expandMessage('m2') // 在途（成功分支）
+    const e3 = list.expandMessage('m3') // 在途（失败分支）
+
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // 冷启动完成：权威 [m9]，m2/m3 已删
+    expect(ids(list)).toEqual(['m9'])
+    expect(list.recovering.value).toBe(false)
+
+    releaseOk(textMsg('m2', '过期的全文'))
+    await e2
+    expect(ids(list)).toEqual(['m9']) // 旧 full 未写入 messages
+    expect(list.messages.value.some((m) => JSON.stringify(m).includes('过期的全文'))).toBe(false)
+    expect(list.expanded.value.has('m2')).toBe(false) // 已删消息未被重新加入 expanded
+
+    rejectErr(new Error('过期的失败'))
+    await e3
+    expect(list.expandErrors.value['m3']).toBeUndefined() // stale 失败未写入 expandErrors
+    expect(list.error.value).toBeNull()
+    expect(list.expanding.value.size).toBe(0) // 槽位均已自行释放（无接管者）
+  })
+
+  it('F1：恢复中重验证 full 被并发 loadInitial 作废 → 响应晚到零副作用，列表保持 loadInitial 权威值', async () => {
+    let releaseReval!: (m: MessageSkeleton) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([placeholderMsg('m2')])) // 初始
+      .mockResolvedValueOnce(pageOf([placeholderMsg('m2')])) // 恢复首页（m2 仍在）
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '权威骨架文本')])) // 并发 loadInitial
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockResolvedValueOnce(textMsg('m2', '展开的全文')) // 初次展开
+      .mockImplementationOnce(() => new Promise<MessageSkeleton>((resolve) => (releaseReval = resolve)))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    await list.expandMessage('m2')
+    expect(firstText(list, 'm2')).toBe('展开的全文')
+
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // 恢复：重验证 full 在途（recovering 中）
+    expect(list.recovering.value).toBe(true)
+    const init = list.loadInitial() // 并发整页加载作废恢复
+    await vi.advanceTimersByTimeAsync(0)
+    await init
+    expect(firstText(list, 'm2')).toBe('权威骨架文本') // loadInitial 权威骨架
+
+    releaseReval(textMsg('m2', '重验证晚到的全文'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(firstText(list, 'm2')).toBe('权威骨架文本') // 晚到 full 被丢弃，未覆盖权威值
+    expect(list.recovering.value).toBe(false) // 恢复协程随后结算（被作废路径）
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+  })
+
+  it('F2：永不结算的 loadMore 不永久占用闸门 → resync 归还后用权威游标正常翻页', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '二'), textMsg('m3', '三')], 'cur-old'))
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((): void => {})) // 永不结算
+      .mockResolvedValueOnce(pageOf([textMsg('m4', '四')], 'cur-auth')) // 恢复权威首页
+      .mockResolvedValueOnce(pageOf([textMsg('m0', '零')], null)) // 新代次翻页
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    void list.loadMore() // 旧翻页永久挂起
+    expect(list.loadingMore.value).toBe(true)
+
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // 恢复完成：闸门已由代次切换同步归还
+    expect(list.recovering.value).toBe(false)
+    expect(list.loadingMore.value).toBe(false) // 按钮未禁用
+    expect(ids(list)).toEqual(['m4']) // 权威数据落地
+
+    await list.loadMore() // 新代次翻页：用权威游标
+    expect(getMessages).toHaveBeenLastCalledWith('sess-1', {
+      before: 'cur-auth',
+      limit: 50,
+      directory: '/work',
+    })
+    expect(ids(list)).toEqual(['m0', 'm4'])
+    expect(list.hasMore.value).toBe(false)
+    expect(list.loadingMore.value).toBe(false)
+  })
 })
 
 describe('useMessages directory fail-closed（F3：列表与 full 请求全部零调用）', () => {
