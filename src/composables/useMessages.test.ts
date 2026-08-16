@@ -1230,3 +1230,74 @@ describe('useMessages 恢复接管与代次判定（第八/九轮 F1：gen 追�
     expect(list.recovering.value).toBe(false)
   })
 })
+
+describe('useMessages digest/resync 因果分立（第十轮 F1：gen 因果只覆盖 resync，digest 不被连带丢弃）', () => {
+  it('旧 resync 挂起被恢复 A 吸收时，A 请求启动后到达的 digest 必须补偿刷新落地（不连带丢弃）', async () => {
+    let releaseA!: (p: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '初始')])) // #1 初始
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((): void => {})) // #2 恢复 R 永挂
+      .mockImplementationOnce(
+        () => new Promise<Page<MessageSkeleton>>((resolve) => (releaseA = resolve)),
+      ) // #3 恢复 A（强制重试接管 R）
+      .mockResolvedValueOnce(pageOf([textMsg('m1', 'D 的新文本')], null)) // #4 补偿 refresh（含 D）
+      .mockResolvedValue(pageOf([textMsg('m1', '不应再有调用')])) // #5+ 若误双发
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onResync() // 帧 → 定时器 t=5000
+    await vi.advanceTimersByTimeAsync(5_000) // R 启动（#2）永挂
+    expect(list.recovering.value).toBe(true)
+
+    list.onResync() // 旧 resync F 挂起（pendingResyncGen=2，定时器 t=10000）
+    const done = list.retryRecovery() // 强制重试 → 恢复 A 接管 R（bumpSeq=3，#3 请求同步发出）
+    list.onDigest(digestOf('sess-1')) // digest D 到达：A 请求启动后（gen=3 >= 3）——bug 场景：D 无痕即被连带丢弃
+    releaseA(pageOf([textMsg('m1', 'A 的旧快照')], null)) // A 返回不含 D 数据的旧快照
+    await done
+    await vi.advanceTimersByTimeAsync(0)
+    expect(firstText(list, 'm1')).toBe('A 的旧快照') // A 落地（过渡态）
+    expect(list.recovering.value).toBe(false)
+    expect(list.recoveryError.value).toBeNull()
+
+    await vi.advanceTimersByTimeAsync(5_000) // F 被吸收（gen2<3 无 trailing 恢复）；D 因果保留 → 补偿 refresh（#4）
+    expect(getMessages).toHaveBeenCalledTimes(4) // 初始+R+A+补偿 refresh：恰一次，无重复恢复
+    expect(firstText(list, 'm1')).toBe('D 的新文本') // D 落地 ✓
+    expect(list.recovering.value).toBe(false) // 闸门终态全 false
+    expect(list.refreshing.value).toBe(false)
+    expect(list.loading.value).toBe(false)
+    expect(list.loadingMore.value).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(10_000) // 无双补偿/无双恢复
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    expect(firstText(list, 'm1')).toBe('D 的新文本')
+  })
+
+  it('反向：digest 先挂 → resync 后到升级（共享定时器）→ 到期接管挂起恢复，结算按恢复语义零丢失、无双发', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '初始')])) // #1 初始
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((): void => {})) // #2 恢复 R 永挂
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '权威含 D')], null)) // #3 接管恢复 B（权威，含 D）
+      .mockResolvedValue(pageOf([textMsg('m1', '不应再有调用')])) // #4+ 若误双发
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onResync() // 帧 → 定时器 t=5000
+    await vi.advanceTimersByTimeAsync(5_000) // R 启动（#2）永挂
+    expect(list.recovering.value).toBe(true)
+
+    list.onDigest(digestOf('sess-1')) // D 到达（R 在途，gen=2）：pendingAction='refresh'，定时器 t=10000
+    list.onResync() // F2 后到升级 pendingAction='resync'（定时器共享合并）
+    await vi.advanceTimersByTimeAsync(5_000) // t=10000 到期：接管分支 → 恢复 B（#3）
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(firstText(list, 'm1')).toBe('权威含 D') // 恢复语义执行（非普通 refresh），D 随 B 落地
+    expect(list.recovering.value).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(10_000) // B 结算吸收旧 digest 因果（gen2<3）：无补偿 refresh、无重复
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(firstText(list, 'm1')).toBe('权威含 D')
+    expect(list.recovering.value).toBe(false)
+    expect(list.refreshing.value).toBe(false)
+  })
+})
