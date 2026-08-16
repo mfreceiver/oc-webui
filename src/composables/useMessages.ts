@@ -157,6 +157,9 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
   let pendingDigest = false
   let digestTimer: ReturnType<typeof setTimeout> | null = null
   let lastFetchAt = 0
+  /** 上次恢复**结算**时刻：其后 ≤节流窗内到达的 resync 帧视为已被该权威恢复
+   *  满足（恢复 ⊇ resync）——直接吸收不重启（防冗余冷启动）。 */
+  let lastRecoveryAt = 0
 
   /**
    * 代次切换原子点（统一策略）：自增 refreshSeq 作废一切在途旧请求，并同步
@@ -526,7 +529,8 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
       // finally 不得误清接管者的标志——其闸已在接管者的 bumpSeq 归还）。
       if (gen === epoch && seq === refreshSeq) {
         recovering.value = false
-        consumePending() // 恢复期间到达的帧 → 补偿调度
+        lastRecoveryAt = Date.now() // 吸收窗锚点：本恢复已满足窗口内的后续 resync 帧
+        consumePending('resync') // 恢复期间到达的帧 → 补偿（resync 语义被本恢复吸收）
       }
     }
   }
@@ -542,23 +546,26 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
    * 到达的帧挂起补偿，不丢弃。
    */
   function scheduleRefresh(action: 'refresh' | 'resync'): void {
-    if (action === 'resync') pendingAction = 'resync' // 升级
-    else if (pendingAction === null) pendingAction = 'refresh'
+    if (action === 'resync') {
+      // 吸收窗（F1 rev 第八轮）：恢复刚结算（≤窗口内）→ 本帧已被该权威恢复
+      // 满足，直接丢弃（不升级 pendingAction、不重置既有 refresh 合并窗）。
+      if (Date.now() - lastRecoveryAt < REFRESH_THROTTLE_MS) return
+      pendingAction = 'resync' // 升级
+    } else if (pendingAction === null) pendingAction = 'refresh'
     if (digestTimer !== null) return // 已在窗口内 → 合并
     const wait = Math.max(0, REFRESH_THROTTLE_MS - (Date.now() - lastFetchAt))
     digestTimer = setTimeout(() => {
       digestTimer = null
-      // F1（rev 第七轮）：resync 是更高优先级的权威动作——最迟本节流窗口到期时
-      // 必须能接管在途的首页拉取（refresh/loadInitial），不再无界等待其 finally
-      //（无 AbortSignal，永不结算的请求会阻塞断网重连恢复出口）。接管即
-      // resyncRecovery：入口 bumpSeq 同步作废在途请求（晚到响应被代次校验
-      // 丢弃、其 finally 所有权检查跳过闸门释放）。唯一例外：recovering——
-      // 恢复已在途（同为权威动作）则继续合并等待其结算消费（有界：恢复自身
-      // 会推进；病态挂起时直调 retryRecovery 接管路径仍在，见 H2）。
+      // F1（rev 第七/八轮）：resync 是更高优先级的权威动作——最迟本节流窗口
+      // 到期时必须能接管在途的任何首页拉取/旧恢复（loading/refreshing/
+      // recovering），不再无界等待其 finally（无 AbortSignal，永不结算的请求
+      // 会阻塞断网重连恢复出口——含病态挂起的旧恢复）。接管即 resyncRecovery：
+      // 入口 bumpSeq 同步作废在途请求（晚到响应被代次校验丢弃、其 finally
+      // 所有权检查跳过闸门释放）。新 resync 帧代表新代次权威事件（又一次
+      // 断网重连），不是旧恢复的重复。
       if (
         pendingAction === 'resync' &&
-        (loading.value || refreshing.value) &&
-        !recovering.value
+        (loading.value || refreshing.value || recovering.value)
       ) {
         pendingAction = null
         pendingDigest = false // 恢复覆盖待补偿 digest（合并：恢复后不重复刷新）
@@ -579,8 +586,19 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     }, wait)
   }
 
-  /** 权威加载（loadInitial / resyncRecovery）完成后的补偿调度。 */
-  function consumePending(): void {
+  /**
+   * 权威加载结算后的补偿调度。settled='resync' 表示结算者本身即恢复语义：
+   *  待执行动作若同为 resync 则**直接清空不重启**（恢复 ⊇ resync——本恢复已
+   *  满足其权威诉求，同「恢复 ⊇ 刷新」；防恢复正常完成后窗口内到达/挂起的
+   *  resync 帧引发冗余重启），并撤销其定时器。
+   */
+  function consumePending(settled: 'resync' | 'list' = 'list'): void {
+    if (settled === 'resync' && pendingAction === 'resync') {
+      pendingAction = null
+      pendingDigest = false
+      cancelDigestTimer()
+      return
+    }
     if (!pendingDigest) return
     pendingDigest = false
     const action = pendingAction
@@ -603,6 +621,7 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions): U
     pendingDigest = false
     pendingAction = null
     pendingRecoveryCtx = null
+    lastRecoveryAt = 0
     loaded = false
     pagedDeep = false
     pagesLoaded = 0

@@ -304,4 +304,30 @@ describe('MessageView', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.get('[data-testid="message-expand"]').attributes('disabled')).toBeUndefined()
   })
+
+  it('shows a force-retry button during a hung recovery and it restarts the recovery (F1)', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一')])) // 初始
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((): void => {})) // 恢复 A 挂起
+      .mockResolvedValue(pageOf([textMsg('m9', '权威')])) // 强制重试启动的恢复 B
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+
+    ;(wrapper.vm as unknown as { onResync(): void }).onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // 恢复 A 启动且永不结算
+    expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-recovery-error"]').exists()).toBe(false) // 挂起态：无 recoveryError
+    const force = wrapper.find('[data-testid="message-force-retry"]') // 兜底出口常显
+    expect(force.exists()).toBe(true)
+    expect(force.attributes('disabled')).toBeUndefined()
+
+    await force.trigger('click') // retryRecovery：bumpSeq 接管挂起的 A
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3) // 初始 + 挂起 A + 接管 B
+    expect(wrapper.text()).toContain('权威')
+    expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(false) // B 完成结算
+    expect(wrapper.find('[data-testid="message-force-retry"]').exists()).toBe(false)
+  })
 })

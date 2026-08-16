@@ -1083,3 +1083,92 @@ describe('useMessages 权威加载在途守卫（第六轮 F1/F2）', () => {
     expect(list.refreshing.value).toBe(false)
   })
 })
+
+describe('useMessages 恢复接管与吸收（第八轮 F1）', () => {
+  it('永不结算的 recovery 被后续 resync 帧接管：窗口到期 B 启动完成，A 晚到零副作用', async () => {
+    let releaseA!: (p: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一')])) // 初始
+      .mockImplementationOnce(
+        () => new Promise<Page<MessageSkeleton>>((resolve) => (releaseA = resolve)),
+      ) // 恢复 A 永不结算（在途挂起）
+      .mockResolvedValue(pageOf([textMsg('m9', '权威首页')], null)) // 接管恢复 B
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // A 启动（#2）且永不结算
+    expect(list.recovering.value).toBe(true)
+
+    list.onResync() // 新帧：新代次权威事件（又一次断网重连）
+    await vi.advanceTimersByTimeAsync(5_000) // 窗口到期：接管——不等 A 的 finally
+    expect(getMessages).toHaveBeenCalledTimes(3) // 初始 + 挂起 A + 恢复 B
+    expect(ids(list)).toEqual(['m9']) // B 权威首页落地
+    expect(list.recovering.value).toBe(false) // 闸门终态无泄漏
+    expect(list.refreshing.value).toBe(false)
+    expect(list.loadingMore.value).toBe(false)
+    expect(list.loading.value).toBe(false)
+    expect(list.error.value).toBeNull()
+
+    releaseA(pageOf([textMsg('m1', '恢复 A 晚到的污染')], 'cur-stale')) // A 晚到
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids(list)).toEqual(['m9']) // 代次丢弃：无污染
+    expect(list.recovering.value).toBe(false) // stale finally 不触碰闸门
+    expect(list.error.value).toBeNull()
+  })
+
+  it('恢复正常完成后 5s 内到达的 resync 帧被吸收——不引发第二次恢复', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一')]))
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '二')])) // 恢复首页
+      .mockResolvedValue(pageOf([textMsg('m2', '三')])) // 吸收断言后的补偿刷新
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // 恢复完成（#2，结算锚点）
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(ids(list)).toEqual(['m2'])
+    expect(list.recovering.value).toBe(false)
+
+    list.onResync() // 完成后窗口内到达 → 吸收（已被本恢复满足）
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getMessages).toHaveBeenCalledTimes(2) // 无第二次恢复
+    expect(ids(list)).toEqual(['m2'])
+
+    list.onDigest(digestOf('sess-1')) // 普通 digest 不受吸收窗影响
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(3) // 补偿刷新正常
+    expect(firstText(list, 'm2')).toBe('三')
+  })
+
+  it('恢复期间到达的 resync 帧：恢复先结算则被吸收（撤销定时器），不再重启', async () => {
+    let releaseA!: (p: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一')]))
+      .mockImplementationOnce(
+        () => new Promise<Page<MessageSkeleton>>((resolve) => (releaseA = resolve)),
+      ) // 恢复 A（慢但在途）
+      .mockResolvedValue(pageOf([textMsg('m3', '三')])) // 若误重启才会调用
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // A 启动（#2）
+    expect(list.recovering.value).toBe(true)
+
+    list.onResync() // A 在途时帧到达 → 定时器（到期前 A 先结算）
+    releaseA(pageOf([textMsg('m2', '二')], null)) // A 完成：consumePending('resync') 吸收
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids(list)).toEqual(['m2'])
+    expect(list.recovering.value).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(10_000) // 定时器已被撤销：无第二次恢复
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(ids(list)).toEqual(['m2'])
+  })
+})

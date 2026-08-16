@@ -200,6 +200,15 @@ function expand(mid: string): void {
     <template v-else>
       <p v-if="recovering" class="message-view__recovering" data-testid="message-recovering">
         重连恢复中…（正在同步最新会话数据）
+        <!-- F1（rev 第八轮）兜底：病态挂起的恢复无 recoveryError——常显强制重试，
+             retryRecovery 经 bumpSeq 代次接管旧恢复（晚到响应被丢弃）。 -->
+        <button
+          type="button"
+          data-testid="message-force-retry"
+          @click="retryRecovery()"
+        >
+          强制重试
+        </button>
       </p>
       <button
         v-if="hasMore"
@@ -324,6 +333,7 @@ function expand(mid: string): void {
 
 .message-view__state button,
 .message-view__banner button,
+.message-view__recovering button,
 .message-view__expand-error button {
   margin-left: 0.5rem;
   padding: 0.1rem 0.55rem;
