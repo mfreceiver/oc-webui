@@ -134,6 +134,18 @@ describe('detectApiMode', () => {
     await expect(detectApiMode()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
+  it('fail-closed：current ∉ available（{current:2,available:[3]}）→ reject，不得判 v3', async () => {
+    installFetch(route(() => jsonResponse({ current: 2, available: [3] }), () => jsonResponse({})))
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('fail-closed：available 空数组 → reject（current ∈ available 不变量不可满足）', async () => {
+    installFetch(route(() => jsonResponse({ current: 3, available: [] }), () => jsonResponse({})))
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
   it('v2：404 thin_route_not_found → v2（versions 未上线）', async () => {
     installFetch(route(versions404Thin, () => jsonResponse([])))
     const { detectApiMode } = await loadEndpoints()
@@ -598,6 +610,98 @@ describe('sessions/status entry 校验', () => {
     installFetch(route(versions404Thin, () => jsonResponse({ ses_1: { turnIncarnation: 2 } })))
     const { getSessionStatus } = await loadEndpoints()
     await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+})
+
+/* --------------------------- items 元素级校验（F4） --------------------------- */
+
+describe('items 元素级结构校验（F4，v2/v3 同规 fail-closed）', () => {
+  it('sessions（v2）items 含 null → reject', async () => {
+    installFetch(
+      route(versions404Thin, () => jsonResponse([null], { headers: { 'X-Complete': 'true' } })),
+    )
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('sessions（v2）items 元素缺非空 id → reject', async () => {
+    installFetch(
+      route(versions404Thin, () => jsonResponse([{ title: 'x' }], { headers: { 'X-Complete': 'true' } })),
+    )
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('sessions（v3）envelope items 含 null → reject', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ items: [null], complete: true })))
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('sessions（v3）items 元素 id 空串 → reject', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ items: [{ id: '' }], complete: true })))
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('messages（v2）裸数组含 null → reject', async () => {
+    installFetch(route(versions404Thin, () => jsonResponse([null])))
+    const { getMessages } = await loadEndpoints()
+    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('messages（v2）元素缺 parts → reject', async () => {
+    installFetch(route(versions404Thin, () => jsonResponse([{ info: { id: 'm1' } }])))
+    const { getMessages } = await loadEndpoints()
+    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('messages（v3）items 含 null → reject', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ items: [null], nextCursor: null })))
+    const { getMessages } = await loadEndpoints()
+    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('messages（v3）元素缺 info → reject', async () => {
+    installFetch(
+      route(versionsV3, () => jsonResponse({ items: [{ parts: [] }], nextCursor: null })),
+    )
+    const { getMessages } = await loadEndpoints()
+    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('directories（v2）items 含 null → reject', async () => {
+    installFetch(route(versions404Thin, () => jsonResponse({ items: [null], discoveryComplete: true })))
+    const { getDirectories } = await loadEndpoints()
+    await expect(getDirectories()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('directories（v2）元素缺 directory 字段 → reject', async () => {
+    installFetch(
+      route(versions404Thin, () => jsonResponse({ items: [{ title: 'a' }], discoveryComplete: true })),
+    )
+    const { getDirectories } = await loadEndpoints()
+    await expect(getDirectories()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('directories（v3）items 含 null → reject', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ items: [null], discoveryComplete: true })))
+    const { getDirectories } = await loadEndpoints()
+    await expect(getDirectories()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('directories（v3）元素 directory 空串 → reject', async () => {
+    installFetch(
+      route(versionsV3, () => jsonResponse({ items: [{ directory: '' }], discoveryComplete: true })),
+    )
+    const { getDirectories } = await loadEndpoints()
+    await expect(getDirectories()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('getMessageFull：缺 parts → reject', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ info: { id: 'm1' } })))
+    const { getMessageFull } = await loadEndpoints()
+    await expect(getMessageFull('ses_1', 'm1')).rejects.toMatchObject({ code: 'malformed_response' })
   })
 })
 

@@ -246,6 +246,84 @@ describe('useSessionList', () => {
     expect(getSessionStatus).toHaveBeenCalledTimes(2)
   })
 
+  it('F5: digest arriving during a directory-switch window is buffered, then replayed + compensated after the new list lands', async () => {
+    // 目录切换 load 挂起：新目录会话 ns 不在旧列表（s1/s2）里
+    let resolveSecond!: (p: Page<SessionSkeleton>) => void
+    vi.mocked(getSessions)
+      .mockReset()
+      .mockResolvedValueOnce(PAGE)
+      .mockImplementationOnce(() => new Promise<Page<SessionSkeleton>>((r) => { resolveSecond = r }))
+    vi.mocked(getSessionStatus)
+      .mockReset()
+      .mockResolvedValueOnce({ s1: { type: 'idle' } }) // 初始 load 内的 status
+      .mockResolvedValueOnce({ s1: { type: 'idle' } }) // load#2 内的 status（目录已切 /p2，权威表仍可为旧值）
+      .mockResolvedValueOnce({ ns: { type: 'busy', turn: 1 } }) // 落地后的补偿刷新（权威确认）
+      .mockResolvedValue({ s1: { type: 'idle' } })
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0) // 初始列表落地（s1/s2）
+    expect(getSessionStatus).toHaveBeenCalledTimes(1)
+
+    list.selectDirectory('/p2') // load#2 挂起 → 加载窗口开启
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessionStatus).toHaveBeenCalledTimes(2) // load#2 内的 status 先行
+    expect(list.statuses.value).toEqual({ s1: { type: 'idle' } })
+
+    // 新目录会话的 digest 早到：窗口期零副作用（无乐观 busy——旧列表代次）
+    list.onDigest({ sessionID: 'ns', directory: '/p2', updatedAt: 5, turn: 1 })
+    expect(list.statuses.value.ns).toBeUndefined()
+    expect(getSessionStatus).toHaveBeenCalledTimes(2)
+
+    resolveSecond({ ...PAGE, items: [{ id: 'ns', directory: '/p2' }], complete: true })
+    await vi.advanceTimersByTimeAsync(0)
+    // 新列表落地：digest 重放（乐观 busy）+ 立刻补偿一次 status 刷新（不等 5s 节流窗）
+    expect(list.sessions.value.map((s) => s.id)).toEqual(['ns'])
+    expect(getSessionStatus).toHaveBeenCalledTimes(3)
+    expect(vi.mocked(getSessionStatus).mock.calls[2][0]).toBe('/p2')
+    expect(list.statuses.value.ns).toEqual({ type: 'busy', turn: 1 }) // 权威表确认
+    // 窗口期已推进 watermark：同 payload 重放被抑制（不再触发任何刷新）
+    list.onDigest({ sessionID: 'ns', directory: '/p2', updatedAt: 5, turn: 1 })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getSessionStatus).toHaveBeenCalledTimes(3)
+  })
+
+  it('F5: digest arriving during a search-reload window is buffered and replayed after the debounced reload lands', async () => {
+    let resolveSecond!: (p: Page<SessionSkeleton>) => void
+    vi.mocked(getSessions)
+      .mockReset()
+      .mockResolvedValueOnce(PAGE)
+      .mockImplementationOnce(() => new Promise<Page<SessionSkeleton>>((r) => { resolveSecond = r }))
+    vi.mocked(getSessionStatus)
+      .mockReset()
+      .mockResolvedValueOnce({ s1: { type: 'idle' } }) // 初始 load 内的 status
+      .mockResolvedValueOnce({ s1: { type: 'idle' } }) // 重载窗口内的 status
+      .mockResolvedValueOnce({ s1: { type: 'busy', turn: 3 } }) // 落地后的补偿刷新
+      .mockResolvedValue({ s1: { type: 'idle' } })
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessionStatus).toHaveBeenCalledTimes(1)
+
+    list.search.value = 'oc'
+    await vi.advanceTimersByTimeAsync(299)
+    expect(getSessions).toHaveBeenCalledTimes(1) // 去抖未到期
+    await vi.advanceTimersByTimeAsync(1)
+    expect(getSessions).toHaveBeenCalledTimes(2) // 重载 load#2 挂起中
+    expect(getSessionStatus).toHaveBeenCalledTimes(2)
+
+    // 重载窗口期 digest：零副作用（s1 虽在两代列表中，窗口期不做成员判定）
+    list.onDigest({ sessionID: 's1', updatedAt: 99, turn: 3 })
+    expect(list.statuses.value.s1).toEqual({ type: 'idle' }) // 未被乐观标 busy
+
+    resolveSecond({ ...PAGE, complete: true })
+    await vi.advanceTimersByTimeAsync(0)
+    // 落地后重放：乐观 busy + 立刻补偿刷新（第 3 次，无须等 5s）
+    expect(getSessionStatus).toHaveBeenCalledTimes(3)
+    expect(list.statuses.value.s1).toEqual({ type: 'busy', turn: 3 })
+    // watermark 已在重放时推进：同 payload 重放抑制
+    list.onDigest({ sessionID: 's1', updatedAt: 99, turn: 3 })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getSessionStatus).toHaveBeenCalledTimes(3)
+  })
+
   it('load error surfaces in error state and clears loading', async () => {
     vi.mocked(getSessions).mockReset().mockRejectedValueOnce(new Error('sidecar 不可达'))
     const list = setup()

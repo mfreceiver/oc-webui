@@ -9,11 +9,19 @@ import type {
   VersionGateResult,
 } from '../api/health'
 import { ApiError } from '../api/client'
-import { getDirectories, getSessions, getSessionStatus } from '../api/endpoints'
+import {
+  detectApiMode,
+  getDirectories,
+  getMessages,
+  getSessions,
+  getSessionStatus,
+} from '../api/endpoints'
 
-// 门闩/探测/列表数据源全部 mock 在模块层——组件树里不存在任何真实业务网络路径。
+// 门闩/探测/列表数据源/模式判定全部 mock 在模块层——组件树里不存在任何真实业务网络路径。
 // SSE 不 mock（rev-gpt F1/F2/F3 需要真端到端）：真实 useControlSse + fetch stub，
 // 经 reader 队列推送 SSE 帧（connect → parser → frames → HomeView 接线 → onDigest）。
+// 「双模启动链 e2e」describe 例外：vi.doMock + importActual 还原真实 api 模块，
+// 用 fetch 路由断言请求形状（分 URL）。
 vi.mock('../api/health', () => ({
   getHealth: vi.fn(),
   checkVersionGate: vi.fn(),
@@ -22,9 +30,12 @@ vi.mock('../api/health', () => ({
 }))
 
 vi.mock('../api/endpoints', () => ({
+  detectApiMode: vi.fn(),
   getDirectories: vi.fn(),
   getSessions: vi.fn(),
   getSessionStatus: vi.fn(),
+  getMessages: vi.fn(),
+  getMessageFull: vi.fn(),
 }))
 
 const health: HealthResponse = {
@@ -136,6 +147,7 @@ beforeEach(() => {
   vi.mocked(getHealth).mockReset().mockResolvedValue(health)
   vi.mocked(checkVersionGate).mockReset().mockReturnValue(gatePass)
   vi.mocked(probeEndpoints).mockReset().mockResolvedValue(allOk)
+  vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v2' })
   vi.mocked(getDirectories).mockReset().mockResolvedValue([
     { directory: '/p/alpha', title: 'Alpha 项目', rootSessionCount: 2 },
     { directory: '/p/beta', title: 'Beta 项目', rootSessionCount: 0 },
@@ -148,6 +160,7 @@ beforeEach(() => {
     complete: true,
   })
   vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
+  vi.mocked(getMessages).mockReset().mockResolvedValue({ items: [], nextCursor: null, complete: true })
   readers = []
   fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
     const queue: string[] = []
@@ -184,6 +197,7 @@ describe('HomeView startup state machine (rev-sgpt F1)', () => {
     vi.mocked(checkVersionGate).mockReturnValue(gateFail)
     const w = await mountHome()
 
+    expect(detectApiMode).toHaveBeenCalledTimes(1)
     expect(getHealth).toHaveBeenCalledTimes(1)
     expect(checkVersionGate).toHaveBeenCalledTimes(1)
     expect(probeEndpoints).not.toHaveBeenCalled()
@@ -197,6 +211,29 @@ describe('HomeView startup state machine (rev-sgpt F1)', () => {
     expect(w.text()).toContain('版本门闩未通过')
     expect(w.text()).toContain('高于 sidecar 接受上限')
     expect(w.text()).toContain('FAIL')
+  })
+
+  it('mode detection failure → mode-failed phase, zero downstream requests, retry available', async () => {
+    vi.mocked(detectApiMode).mockRejectedValue(
+      new ApiError({ code: 'network_error', message: '网络请求失败 /slimapi/versions', httpStatus: 0 }),
+    )
+    const w = await mountHome()
+
+    expect(getHealth).not.toHaveBeenCalled()
+    expect(checkVersionGate).not.toHaveBeenCalled()
+    expect(probeEndpoints).not.toHaveBeenCalled()
+    expect(sseFetchCount()).toBe(0)
+    expect(getDirectories).not.toHaveBeenCalled()
+    expect(w.find('[data-testid="sse-strip"]').exists()).toBe(false)
+    expect(w.text()).toContain('无法判定服务模式')
+    expect(w.text()).toContain('fail-closed')
+    // 重试：重新检测按钮从模式判定重来
+    vi.mocked(detectApiMode).mockResolvedValue({ mode: 'v2' })
+    await clickRecheck(w)
+    await flushPromises()
+    await flushPromises()
+    expect(detectApiMode).toHaveBeenCalledTimes(2)
+    expect(getHealth).toHaveBeenCalledTimes(1)
   })
 
   it('gate pass + all probes ok → workspace mounted with the required SSE headers (SSE only starts now)', async () => {
@@ -239,7 +276,7 @@ describe('HomeView startup state machine (rev-sgpt F1)', () => {
     expect(w.text()).toContain('warn')
   })
 
-  it('recheck button reruns the whole chain from the health gate (SSE torn down and rebuilt)', async () => {
+  it('recheck button reruns the whole chain from mode detection (SSE torn down and rebuilt)', async () => {
     const w = await mountHome()
     expect(getHealth).toHaveBeenCalledTimes(1)
     expect(probeEndpoints).toHaveBeenCalledTimes(1)
@@ -249,6 +286,7 @@ describe('HomeView startup state machine (rev-sgpt F1)', () => {
     await flushPromises()
     await flushPromises()
 
+    expect(detectApiMode).toHaveBeenCalledTimes(2)
     expect(getHealth).toHaveBeenCalledTimes(2)
     expect(checkVersionGate).toHaveBeenCalledTimes(2)
     expect(probeEndpoints).toHaveBeenCalledTimes(2)
@@ -385,5 +423,208 @@ describe('HomeView M1 workspace (sidebar + SSE wiring)', () => {
     wrapper = null
     await vi.advanceTimersByTimeAsync(120_000)
     expect(sseFetchCount()).toBe(1) // 断开后零新 fetch
+  })
+})
+
+describe('HomeView 消息视图集成（stage F1 收尾）', () => {
+  it('选中会话 → 主栏渲染 MessageView（HealthPanel 隐藏），back 清除后恢复', async () => {
+    const w = await mountHome()
+    // 未选：HealthPanel 在主栏
+    expect(w.find('[data-testid="message-sid"]').exists()).toBe(false)
+    expect(w.findAll('button').some((b) => b.text().includes('重新检测'))).toBe(true)
+
+    await w.findAll('[data-testid="session-item"]')[0].trigger('click')
+    await flushPromises()
+
+    expect(w.find('[data-testid="message-sid"]').exists()).toBe(true)
+    expect(w.get('[data-testid="message-sid"]').attributes('title')).toBe('sess-1')
+    expect(getMessages).toHaveBeenCalledTimes(1) // MessageView 冷启动拉取
+    expect(w.findAll('button').some((b) => b.text().includes('重新检测'))).toBe(false) // HealthPanel 隐藏（选简）
+
+    await w.get('[data-testid="message-back"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="message-sid"]').exists()).toBe(false)
+    expect(w.findAll('button').some((b) => b.text().includes('重新检测'))).toBe(true)
+  })
+
+  it('digest 双投递：侧栏 status 节流重拉 + MessageView 消息节流刷新均被触发', async () => {
+    vi.useFakeTimers()
+    const w = await mountHomeFake()
+    await w.findAll('[data-testid="session-item"]')[0].trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(1)
+    expect(getSessionStatus).toHaveBeenCalledTimes(1)
+
+    pushFrame('session.digest', JSON.stringify({ sessionID: 'sess-1', directory: '/p/alpha', updatedAt: 5, turn: 1 }))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.text()).toContain('忙') // 侧栏路径：乐观 busy
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessionStatus).toHaveBeenCalledTimes(2) // 侧栏路径：节流重拉
+    expect(getMessages).toHaveBeenCalledTimes(2) // 消息视图路径：节流刷新
+  })
+})
+
+/* ------------------------------------------------------------------------- *
+ * 双模启动链 e2e：还原真实 api 模块（doMock + importActual + resetModules），
+ * fetch 按 URL 路由，断言 detect → health → probe → ready → SSE 全链请求形状。
+ * ------------------------------------------------------------------------- */
+function jsonResponse(body: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status: 200, headers })
+}
+
+function sseStreamResponse(): Response {
+  return {
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    body: {
+      getReader: () => ({
+        read: () => new Promise<ReadableStreamReadResult<Uint8Array>>(() => {}),
+      }),
+    },
+  } as unknown as Response
+}
+
+const HEALTH_V3 = {
+  slimapi_contract: 3,
+  sidecar: { ok: true, version: '1.0.0' },
+  server: { api_version: 3, accepted_client_versions: [2, 3] },
+  schema: { degraded: false, version: 3, clientMin: 2, clientMax: 3 },
+  features: { tokenStream: true },
+}
+
+const SESSION_ITEM = {
+  id: 'sess-1',
+  title: '调试会话',
+  directory: '/p/alpha',
+  time: { updated: '2026-08-16T00:00:00Z' },
+}
+
+describe('HomeView 双模启动链 e2e（真实 api 模块 + fetch 分 URL 路由）', () => {
+  afterEach(() => {
+    vi.doUnmock('../api/health')
+    vi.doUnmock('../api/endpoints')
+    vi.resetModules()
+  })
+
+  async function flushChain(): Promise<void> {
+    for (let i = 0; i < 8; i++) await flushPromises()
+  }
+
+  function headersOf(call: unknown[]): Record<string, string> {
+    return ((call[1] as RequestInit | undefined)?.headers ?? {}) as Record<string, string>
+  }
+
+  function callsTo(url: string): unknown[][] {
+    return fetchMock.mock.calls.filter((c) => String(c[0]) === url)
+  }
+
+  it('v2 全链：裸 versions 探测(404→v2) → health 带版本头 → probe 5 路径 → ready → SSE v2 url+头', async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input)
+      if (url === '/slimapi/versions') return new Response(null, { status: 404 })
+      if (url === '/slimapi/health') return jsonResponse(health)
+      if (url === '/slimapi/sessions/status') return jsonResponse({})
+      if (url.startsWith('/slimapi/sessions'))
+        return jsonResponse([SESSION_ITEM], { 'X-Complete': 'true' })
+      if (url === '/slimapi/directories')
+        return jsonResponse({
+          items: [{ directory: '/p/alpha', title: 'Alpha 项目', rootSessionCount: 1 }],
+        })
+      if (url === '/slimapi/events') return sseStreamResponse()
+      return jsonResponse({}) // probe 兜底（questions/permissions/command/agent）
+    })
+    vi.resetModules()
+    vi.doMock('../api/health', () => vi.importActual('../api/health'))
+    vi.doMock('../api/endpoints', () => vi.importActual('../api/endpoints'))
+    const { default: HomeViewReal } = await import('./HomeView.vue')
+    const w = mount(HomeViewReal)
+    await flushChain()
+
+    // 步骤 0：模式探测 = 裸 GET /slimapi/versions（零头零 query），404 → v2
+    const versions = callsTo('/slimapi/versions')
+    expect(versions).toHaveLength(1)
+    expect(headersOf(versions[0])).not.toHaveProperty('X-Slimapi-Version')
+    // 步骤 1：health（v2 头）
+    const healthCalls = callsTo('/slimapi/health')
+    expect(healthCalls).toHaveLength(1)
+    expect(headersOf(healthCalls[0])).toMatchObject({ 'X-Slimapi-Version': '2' })
+    // 步骤 2：probe 5 路径（无 query，v2 头）
+    for (const p of ALL_PATHS) {
+      const pc = callsTo(p)
+      expect(pc.length).toBeGreaterThanOrEqual(1)
+      expect(headersOf(pc[0])).toMatchObject({ 'X-Slimapi-Version': '2' })
+    }
+    // ready：SSE v2 url + 头；数据端点 v2 形状（sessions 裸数组 + X-Complete 已被消费）
+    const sse = callsTo('/slimapi/events')
+    expect(sse).toHaveLength(1)
+    expect(headersOf(sse[0])).toMatchObject({
+      'X-Slimapi-Version': '2',
+      'X-Client-Name': 'oc-webui',
+      'X-Client-Version': '0.1.0',
+      Accept: 'text/event-stream',
+    })
+    expect(w.find('[data-testid="sse-strip"]').exists()).toBe(true)
+    expect(w.text()).toContain('调试会话') // 真实 getSessions(v2) 解析落地
+    const sess = fetchMock.mock.calls.filter((c) => String(c[0]).startsWith('/slimapi/sessions?'))
+    expect(String(sess[0][0])).toBe('/slimapi/sessions?roots=true&limit=100')
+    w.unmount()
+  })
+
+  it('v3 全链：versions 200(available 含 3) → health ?v=3 零版本头 → probe ?v=3 → ready → SSE ?v=3 零版本头', async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input)
+      if (url === '/slimapi/versions')
+        return jsonResponse({ current: 3, available: [2, 3], min: 2, max: 3 })
+      if (url === '/slimapi/health?v=3') return jsonResponse(HEALTH_V3)
+      if (url === '/slimapi/sessions/status?v=3') return jsonResponse({})
+      if (url.startsWith('/slimapi/sessions'))
+        return jsonResponse({ items: [SESSION_ITEM], nextCursor: null, complete: true })
+      if (url.startsWith('/slimapi/directories'))
+        return jsonResponse({
+          items: [{ directory: '/p/alpha', title: 'Alpha 项目', rootSessionCount: 1 }],
+        })
+      if (url === '/slimapi/events?v=3') return sseStreamResponse()
+      return jsonResponse({})
+    })
+    vi.resetModules()
+    vi.doMock('../api/health', () => vi.importActual('../api/health'))
+    vi.doMock('../api/endpoints', () => vi.importActual('../api/endpoints'))
+    const { default: HomeViewReal } = await import('./HomeView.vue')
+    const w = mount(HomeViewReal)
+    await flushChain()
+
+    // 步骤 0：versions 200 + available 含 3 → v3
+    const versions = callsTo('/slimapi/versions')
+    expect(versions).toHaveLength(1)
+    expect(headersOf(versions[0])).not.toHaveProperty('X-Slimapi-Version')
+    // 步骤 1：health ?v=3，零版本头（X-Client-* 照发）
+    const healthCalls = callsTo('/slimapi/health?v=3')
+    expect(healthCalls).toHaveLength(1)
+    expect(headersOf(healthCalls[0])).not.toHaveProperty('X-Slimapi-Version')
+    expect(headersOf(healthCalls[0])).toMatchObject({ 'X-Client-Name': 'oc-webui' })
+    // 步骤 2：probe 5 路径全带 ?v=3，零版本头
+    for (const p of ALL_PATHS) {
+      const pc = callsTo(`${p}?v=3`)
+      expect(pc.length).toBeGreaterThanOrEqual(1)
+      expect(headersOf(pc[0])).not.toHaveProperty('X-Slimapi-Version')
+      expect(headersOf(pc[0])).toMatchObject({ 'X-Client-Name': 'oc-webui' })
+    }
+    // ready：SSE ?v=3 零版本头 + X-Client-* + Accept；数据端点 ?v=3 形状
+    const sse = callsTo('/slimapi/events?v=3')
+    expect(sse).toHaveLength(1)
+    expect(headersOf(sse[0])).not.toHaveProperty('X-Slimapi-Version')
+    expect(headersOf(sse[0])).toMatchObject({
+      'X-Client-Name': 'oc-webui',
+      'X-Client-Version': '0.1.0',
+      Accept: 'text/event-stream',
+    })
+    expect(w.find('[data-testid="sse-strip"]').exists()).toBe(true)
+    expect(w.text()).toContain('调试会话') // 真实 getSessions(v3 envelope) 解析落地
+    const sess = fetchMock.mock.calls.filter((c) => String(c[0]).startsWith('/slimapi/sessions?'))
+    expect(String(sess[0][0])).toBe('/slimapi/sessions?roots=true&limit=100&v=3')
+    w.unmount()
   })
 })

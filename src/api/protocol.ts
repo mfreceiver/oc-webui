@@ -29,6 +29,9 @@ export const V3_QUERY = {
   directory: 'directory',
 } as const
 
+/** v3 wire 整数版本（checkVersionGate 按模式传参用；SLIMAPI_PROTOCOL_VERSION=2 不动）。 */
+export const V3_WIRE_VERSION = 3
+
 /** v3 envelope 字段（契约 §3 [草案]，适用 messages/sessions/sessions/status 三端点）。 */
 export const V3_ENVELOPE = {
   items: 'items',

@@ -1,34 +1,41 @@
 <script setup lang="ts">
-// M0 启动编排 + M1 ready 态工作区（侧栏 + 控制面状态条）。
+// 双模启动编排（§6 步骤 0-2）+ ready 态工作区（侧栏 + 消息视图 + 状态条）。
 //
-//   checking（getHealth + checkVersionGate；零下游请求——不探测、不挂 SSE）
-//     ├─ 门闩 fail（版本不符 / health 结构异常 / 网络错误 / sidecar.ok!==true）
-//     │    → gate-failed：展示原因，零下游请求，「重新检测」从 checking 重来
-//     └─ pass → probing（probeEndpoints 5 GET）
-//          ├─ 含 fail（404+thin_route_not_found，D7）→ probe-failed：不挂 SSE，可重检
-//          └─ 全 ok / 含 warn → ready：此刻才建 SSE 连接 + 会话列表，warn 持续展示
+//   mode-detect：detectApiMode()（裸 GET /slimapi/versions）
+//     ├─ 失败（网络错/畸形）→ mode-failed：「无法判定服务模式」+ 重试，零下游请求
+//     └─ v2 | v3 → checking（getHealth(mode) + checkVersionGate(h, wire 版本)；零下游）
+//          ├─ 门闩 fail → gate-failed：原因展示，「重新检测」从 mode-detect 重来
+//          └─ pass → probing（probeEndpoints(mode) 5 GET）
+//               ├─ 含 fail（404+thin_route_not_found）→ probe-failed：不挂 SSE
+//               └─ ok / 含 warn → ready：此刻才建 SSE 连接 + 会话列表
 //
-// M1：ready 态由内联 ReadyShell 组件承载（v-if 门控，卸载即断连清理——
-// 与 M0 的 SseStatus 挂载语义一致）。之所以内联 defineComponent + h()：
-// useControlSse / useSessionList 必须在组件 setup 生命周期内创建
-// （onScopeDispose 自动清理），且受 ready v-if 门控保证 fail-closed 期间
-// 零 SSE 连接、零列表请求。SseStatus 收窄为本文件内的状态条（sse-strip），
-// 避免出现第二条 SSE 连接。
-import { computed, defineComponent, h, onMounted, ref, watch } from 'vue'
+//   版本承载分叉（rev-sgpt F2）：v2 → X-Slimapi-Version 头；v3 → ?v=3 零版本头，
+//   wire 版本 checkVersionGate 第二参：v3 传 V3_WIRE_VERSION(3)，v2 缺省(2)。
+//   recheck 从 detectApiMode 重跑（成功态被 API 层模块级缓存；失败不缓存可重探）。
+//
+// M1/M2：ready 态 ReadyShell（内联 defineComponent + h()——useControlSse /
+// useSessionList 须在组件 setup 生命周期内创建且受 ready v-if 门控，卸载即
+// 断连清理）承载侧栏；主栏 = 选中会话 ? MessageView : HealthPanel。SSE digest
+// 经 ReadyShell 上抛（@digest）双投递：useSessionList（侧栏徽标/status 重拉）
+// + 选中会话的 MessageView.onDigest（消息节流刷新）。
+import { computed, defineComponent, h, onMounted, ref, watch, type PropType } from 'vue'
 import { ApiError } from '../api/client'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
 import type { HealthResponse, ProbeOutcome, VersionGateResult } from '../api/health'
-import { SSE_EVENTS } from '../api/protocol'
+import { detectApiMode } from '../api/endpoints'
+import { SSE_EVENTS, V3_WIRE_VERSION, type ApiMode } from '../api/protocol'
 import type { DigestPayload, SessionSkeleton } from '../api/protocol'
 import { useSessionList } from '../composables/useSessionList'
 import { useControlSse, type SseState } from '../sse/connect'
 import HealthPanel from '../components/HealthPanel.vue'
+import MessageView from '../components/MessageView.vue'
 import Sidebar from '../components/Sidebar.vue'
 
-type Phase = 'checking' | 'gate-failed' | 'probing' | 'probe-failed' | 'ready'
+type Phase = 'checking' | 'mode-failed' | 'gate-failed' | 'probing' | 'probe-failed' | 'ready'
 
 const PHASE_LABELS: Record<Phase, string> = {
   checking: '启动自检：health / 版本门闩',
+  'mode-failed': '无法判定服务模式（fail-closed，已停止一切下游请求）',
   'gate-failed': '版本门闩未通过（fail-closed，已停止一切下游请求）',
   probing: '能力探测：5 个加性端点',
   'probe-failed': '能力探测未通过（fail-closed，SSE 未启动）',
@@ -41,19 +48,34 @@ const STRIP_LABELS: Record<SseState['status'], string> = {
   error: '连接错误',
 }
 
+/** 选中会话（主栏 MessageView 数据源；directory 为 null = sidecar 默认目录）。 */
+interface SelectedSession {
+  id: string
+  directory: string | null
+}
+
 /** ready 态工作区：侧栏（目录/会话/busy 徽标）+ 控制面 SSE 状态条。 */
 const ReadyShell = defineComponent({
   name: 'ReadyShell',
-  setup() {
+  props: {
+    mode: { type: String as PropType<ApiMode>, required: true },
+  },
+  emits: {
+    selectSession: (s: SessionSkeleton) => typeof s === 'object' && s !== null,
+    digest: (p: DigestPayload) => typeof p === 'object' && p !== null,
+  },
+  setup(props, { emit }) {
     // F3（rev-gpt）：列表先于 SSE 创建——冷启动请求先行，SSE 帧若早到由
     // useSessionList 的 pendingDigest 补偿路径兜住（onDigest/onResync 内部处理）。
     const list = useSessionList()
-    const sse = useControlSse()
+    // rev-sgpt F2：SSE 连接随模式分叉（v2 头 / v3 ?v=3 零版本头）。
+    const sse = useControlSse(props.mode)
 
     // digest/控制事件接线：frames 摘要缓冲（≤50，替换式数组更新）→
     // WeakSet 按帧对象去重扫新帧 →
-    //   session.digest → JSON.parse(f.data)（F1：完整 data，绝非 80 字截断的
-    //     preview）→ list.onDigest；解析失败静默忽略（截断/异常帧）；
+    //   session.digest → JSON.parse(f.data)（完整 data，绝非 80 字截断的
+    //     preview）→ list.onDigest（侧栏路径）+ 上抛 @digest（消息视图路径）；
+    //     解析失败静默忽略（截断/异常帧）；
     //   server.connected（建连/重连欢迎帧）/ resync → list.onResync（节流恢复）；
     //   其余（server.heartbeat 等）不触发重拉。
     const seen = new WeakSet<object>()
@@ -63,7 +85,9 @@ const ReadyShell = defineComponent({
         seen.add(f)
         if (f.event === SSE_EVENTS.digest) {
           try {
-            list.onDigest(JSON.parse(f.data) as DigestPayload)
+            const payload = JSON.parse(f.data) as DigestPayload
+            list.onDigest(payload)
+            emit('digest', payload)
           } catch {
             // data 非合法 JSON → 忽略该帧，等权威 status 刷新纠正。
           }
@@ -99,9 +123,7 @@ const ReadyShell = defineComponent({
           'onUpdate:search': (v: string) => {
             list.search.value = v
           },
-          onSelect: (_s: SessionSkeleton) => {
-            /* M2：会话主视图（消息流） */
-          },
+          onSelect: (s: SessionSkeleton) => emit('selectSession', s),
           onRefresh: () => {
             void list.loadDirectories()
             void list.load()
@@ -131,12 +153,26 @@ const ReadyShell = defineComponent({
 const phase = ref<Phase>('checking')
 /** true while the startup chain is in flight (guards re-entry, disables button). */
 const running = ref(false)
+const mode = ref<ApiMode>('v2')
 const health = ref<HealthResponse | null>(null)
 const healthError = ref<string | null>(null)
 const versionGate = ref<VersionGateResult | null>(null)
 const probe = ref<ProbeOutcome | null>(null)
 
+/** 选中会话 + 消息视图实例（digest 双投递的目标之一）。 */
+const selected = ref<SelectedSession | null>(null)
+const msgView = ref<InstanceType<typeof MessageView> | null>(null)
+
 const isBusy = computed(() => running.value)
+
+function onSelectSession(s: SessionSkeleton): void {
+  selected.value = { id: s.id, directory: typeof s.directory === 'string' ? s.directory : null }
+}
+
+/** ReadyShell 上抛的 digest：选中会话时投递给消息视图（节流刷新在 useMessages 内）。 */
+function onSseDigest(payload: DigestPayload): void {
+  if (selected.value !== null) msgView.value?.onDigest(payload)
+}
 
 async function runStartup(): Promise<void> {
   if (running.value) return
@@ -146,26 +182,46 @@ async function runStartup(): Promise<void> {
   healthError.value = null
   versionGate.value = null
   probe.value = null
+  let modeDetected = false
   try {
-    health.value = await getHealth()
-    const gate = checkVersionGate(health.value)
+    // 步骤 0：模式判定（成功被 API 层缓存；失败不缓存，recheck 可重探）。
+    const info = await detectApiMode()
+    modeDetected = true
+    mode.value = info.mode
+    // 步骤 1：health + 版本门闩（wire 版本随模式：v3 → 3）。
+    health.value = await getHealth(info.mode)
+    const gate = checkVersionGate(
+      health.value,
+      info.mode === 'v3' ? V3_WIRE_VERSION : undefined,
+    )
     versionGate.value = gate
     if (gate.status !== 'pass') {
       phase.value = 'gate-failed'
       return
     }
+    // 步骤 2：能力探测（v3 路径 ?v=3 零版本头）。
     phase.value = 'probing'
-    probe.value = await probeEndpoints()
+    probe.value = await probeEndpoints(info.mode)
     phase.value = probe.value.ok ? 'ready' : 'probe-failed'
   } catch (error) {
-    // 网络 / HTTP 错误一律视为门闩 fail（fail-closed）。
+    // 网络 / HTTP 错误一律 fail-closed：模式未定 → mode-failed；其后 → gate-failed。
     health.value = null
+    const message =
+      error instanceof ApiError
+        ? error.httpStatus > 0
+          ? `${error.message}（HTTP ${error.httpStatus}）`
+          : error.message
+        : error instanceof Error
+          ? error.message
+          : String(error)
+    if (!modeDetected) {
+      healthError.value = `无法判定服务模式：${message}`
+      phase.value = 'mode-failed'
+      return
+    }
+    healthError.value = message
     if (error instanceof ApiError) {
-      healthError.value =
-        error.httpStatus > 0 ? `${error.message}（HTTP ${error.httpStatus}）` : error.message
       versionGate.value = versionGateFromApiError(error) ?? null
-    } else {
-      healthError.value = error instanceof Error ? error.message : String(error)
     }
     phase.value = 'gate-failed'
   } finally {
@@ -180,12 +236,26 @@ onMounted(() => {
 
 <template>
   <main class="home">
-    <h1>oc-webui <span class="m0-tag">M1 工作区</span></h1>
+    <h1>oc-webui <span class="m0-tag">M2 工作区</span></h1>
     <p class="phase" :data-phase="phase">{{ PHASE_LABELS[phase] }}</p>
     <div class="panels" :class="{ 'panels--single': phase !== 'ready' }">
       <!-- SSE + 会话列表仅在 ready 挂载：门闩/探测 fail-closed 期间零连接零请求 -->
-      <ReadyShell v-if="phase === 'ready'" />
+      <ReadyShell
+        v-if="phase === 'ready'"
+        :mode="mode"
+        @select-session="onSelectSession"
+        @digest="onSseDigest"
+      />
+      <!-- 主栏：选中会话 → 消息视图（选简：HealthPanel 隐藏）；未选 → 自检面板 -->
+      <MessageView
+        v-if="selected !== null"
+        ref="msgView"
+        :session-id="selected.id"
+        :directory="selected.directory ?? null"
+        @back="selected = null"
+      />
       <HealthPanel
+        v-else
         :health="health"
         :health-error="healthError"
         :version-gate="versionGate"

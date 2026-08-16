@@ -10,7 +10,8 @@ import {
   withRetry,
 } from './client'
 import type { HealthResponse } from './health'
-import { checkVersionGate, compareVersions, probeEndpoints, versionGateFromApiError } from './health'
+import { checkVersionGate, compareVersions, getHealth, probeEndpoints, versionGateFromApiError } from './health'
+import { V3_WIRE_VERSION } from './protocol'
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -621,5 +622,107 @@ describe('probeEndpoints capability gate', () => {
     const command = outcome.results.find((r) => r.path === '/slimapi/command')
     expect(command?.status).toBe('warn')
     expect(command?.httpStatus).toBe(404)
+  })
+})
+
+/* ------------------- F2: mode-parameterized health & probes ------------------- */
+
+describe('getHealth / probeEndpoints mode parameterization (F2)', () => {
+  interface Recorded {
+    url: string
+    headers: Record<string, string>
+  }
+
+  function installRecorder(respond: (url: string) => Response | Promise<Response>): Recorded[] {
+    const calls: Recorded[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const url = String(input)
+        calls.push({ url, headers: (init?.headers as Record<string, string> | undefined) ?? {} })
+        return await respond(url)
+      }),
+    )
+    return calls
+  }
+
+  const headerOf = (c: Recorded, lower: string): string | undefined => {
+    const hit = Object.keys(c.headers).find((k) => k.toLowerCase() === lower)
+    return hit === undefined ? undefined : c.headers[hit]
+  }
+
+  it('getHealth() 缺省 v2：无 query，头含 X-Slimapi-Version: 2', async () => {
+    const calls = installRecorder(() => jsonResponse(makeHealth([2, 2])))
+    const health = await getHealth()
+    expect(health.server.api_version).toBe(2)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url).toBe('/slimapi/health')
+    expect(headerOf(calls[0], 'x-slimapi-version')).toBe('2')
+    expect(headerOf(calls[0], 'x-client-name')).toBe(CLIENT_NAME)
+  })
+
+  it("getHealth('v3')：URL ?v=3，零版本头，X-Client-* 照发；v3 视图 [2,3] 可过门闩", async () => {
+    const calls = installRecorder(() => jsonResponse(makeHealth([2, 3], 3)))
+    const health = await getHealth('v3')
+    expect(health.server.api_version).toBe(3)
+    expect(health.server.accepted_client_versions).toEqual([2, 3])
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url).toBe('/slimapi/health?v=3')
+    expect(headerOf(calls[0], 'x-slimapi-version')).toBeUndefined()
+    expect(headerOf(calls[0], 'x-client-name')).toBe(CLIENT_NAME)
+    expect(headerOf(calls[0], 'x-client-version')).toBe(CLIENT_VERSION)
+    // v3 视图 + V3_WIRE_VERSION 门闩：pass
+    expect(checkVersionGate(health, V3_WIRE_VERSION).status).toBe('pass')
+  })
+
+  it("getHealth('v3') 非 2xx → ApiError（结构化错误体解析）", async () => {
+    installRecorder(() => jsonResponse({ code: 'transform_busy', retry_after: 2 }, { status: 503 }))
+    const err = (await getHealth('v3').catch((e: unknown) => e)) as ApiError
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.code).toBe('transform_busy')
+    expect(err.httpStatus).toBe(503)
+    expect(err.retryAfterSeconds).toBe(2)
+  })
+
+  it("getHealth('v3') 网络错误 → network_error", async () => {
+    installRecorder(() => Promise.reject(new TypeError('fetch failed')))
+    const err = (await getHealth('v3').catch((e: unknown) => e)) as ApiError
+    expect(err.code).toBe('network_error')
+    expect(err.httpStatus).toBe(0)
+  })
+
+  it("checkVersionGate：V3_WIRE_VERSION 对 accepted [2,2] → fail（v3 sidecar 已过并行期）", () => {
+    const result = checkVersionGate(makeHealth([2, 2], 2), V3_WIRE_VERSION)
+    expect(result.status).toBe('fail')
+    expect(result.reason).toContain('高于')
+  })
+
+  it("probeEndpoints('v3')：5 路径均 ?v=3，零版本头；状态语义不变", async () => {
+    const calls = installRecorder((url) => {
+      const path = url.split('?')[0]
+      if (path === '/slimapi/command')
+        return jsonResponse({ code: 'thin_route_not_found' }, { status: 404 })
+      if (path === '/slimapi/permissions')
+        return jsonResponse({ code: 'transform_busy' }, { status: 503 })
+      return jsonResponse({ items: [] })
+    })
+    const outcome = await probeEndpoints('v3')
+    expect(calls).toHaveLength(5)
+    expect(calls.every((c) => c.url.endsWith('?v=3'))).toBe(true)
+    expect(calls.every((c) => headerOf(c, 'x-slimapi-version') === undefined)).toBe(true)
+    expect(calls.every((c) => headerOf(c, 'x-client-name') === CLIENT_NAME)).toBe(true)
+    expect(outcome.ok).toBe(false) // command 404 thin_route_not_found → fail
+    const byPath = new Map(outcome.results.map((r) => [r.path, r]))
+    expect(byPath.get('/slimapi/directories?v=3')?.status).toBe('ok')
+    expect(byPath.get('/slimapi/permissions?v=3')?.status).toBe('warn')
+    expect(byPath.get('/slimapi/command?v=3')?.status).toBe('fail')
+    expect(byPath.get('/slimapi/command?v=3')?.errorCode).toBe('thin_route_not_found')
+  })
+
+  it("probeEndpoints('v3') 网络错误 → warn（不 fail-closed）", async () => {
+    installRecorder(() => Promise.reject(new TypeError('down')))
+    const outcome = await probeEndpoints('v3')
+    expect(outcome.ok).toBe(true)
+    expect(outcome.results.every((r) => r.status === 'warn')).toBe(true)
   })
 })

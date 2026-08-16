@@ -111,6 +111,11 @@ async function probeApiMode(): Promise<ModeInfo> {
         throw malformed('versions.available 非唯一升序')
       }
     }
+    // rev4 §3 不变量（rev-sgpt F3）：current ∈ available——空 available 或
+    // {current:2,available:[3]} 一律畸形，不得判 v3/v2。
+    if (!available.includes(current)) {
+      throw malformed('versions.current 不在 available 中（违反 current ∈ available 不变量）')
+    }
     if (available.includes(3)) {
       return { mode: 'v3', versions: body as unknown as VersionsResponse }
     }
@@ -201,7 +206,9 @@ export async function getDirectories(): Promise<DirectoryEntry[]> {
   if (!isRecord(body) || !Array.isArray(body['items'])) {
     throw malformed('directories 响应缺 items 数组')
   }
-  return body['items'] as DirectoryEntry[]
+  const items = body['items'] as unknown[]
+  assertDirectoryEntries(items)
+  return items as DirectoryEntry[]
 }
 
 /** 会话列表查询。v2: bare array + X-Complete 头（无前向 cursor → nextCursor 恒 null）；v3: envelope。 */
@@ -240,6 +247,7 @@ export async function getSessions(q: SessionsQuery): Promise<Page<SessionSkeleto
     if (!Array.isArray(body)) {
       throw malformed('sessions（v2）响应非裸数组')
     }
+    assertSessionSkeletons(body, 'sessions（v2）')
     return {
       items: body as SessionSkeleton[],
       nextCursor: null,
@@ -251,6 +259,8 @@ export async function getSessions(q: SessionsQuery): Promise<Page<SessionSkeleto
   if (!isRecord(body) || !Array.isArray(body[V3_ENVELOPE.items])) {
     throw malformed('sessions（v3）响应缺 items 数组')
   }
+  const items = body[V3_ENVELOPE.items] as unknown[]
+  assertSessionSkeletons(items, 'sessions（v3）')
   const complete = body[V3_ENVELOPE.complete]
   if (typeof complete !== 'boolean') {
     throw malformed('sessions（v3）complete 缺失或非布尔')
@@ -263,7 +273,7 @@ export async function getSessions(q: SessionsQuery): Promise<Page<SessionSkeleto
     throw malformed('sessions（v3）nextCursor 类型非法')
   }
   return {
-    items: body[V3_ENVELOPE.items] as SessionSkeleton[],
+    items: items as SessionSkeleton[],
     nextCursor: null,
     complete,
   }
@@ -312,6 +322,7 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
     if (!Array.isArray(body)) {
       throw malformed('messages（v2）响应非裸数组')
     }
+    assertMessageSkeletons(body, 'messages（v2）')
     const nextCursor = readCursor(response.headers.get(V2_HEADERS.nextCursor))
     return { items: body as MessageSkeleton[], nextCursor, complete: nextCursor === null }
   }
@@ -321,13 +332,15 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
   if (!isRecord(body) || !Array.isArray(body[V3_ENVELOPE.items])) {
     throw malformed('messages（v3）响应缺 items 数组')
   }
+  const items = body[V3_ENVELOPE.items] as unknown[]
+  assertMessageSkeletons(items, 'messages（v3）')
   const nextCursor = requireV3Cursor(body[V3_ENVELOPE.nextCursor], 'messages（v3）nextCursor')
   const rawComplete = body[V3_ENVELOPE.complete]
   if (rawComplete !== undefined && typeof rawComplete !== 'boolean') {
     throw malformed('messages（v3）complete 非布尔')
   }
   return {
-    items: body[V3_ENVELOPE.items] as MessageSkeleton[],
+    items: items as MessageSkeleton[],
     nextCursor,
     complete: nextCursor === null,
   }
@@ -348,6 +361,7 @@ export async function getMessageFull(
   if (!isRecord(body) || Array.isArray(body)) {
     throw malformed('message full 响应非对象')
   }
+  assertMessageSkeleton(body, 'message full')
   return body as MessageSkeleton
 }
 
@@ -370,6 +384,54 @@ function requireV3Cursor(raw: unknown, what: string): string | null {
 
 /** status entry 合法 type 集（rev-gpt F3）。 */
 const STATUS_ENTRY_TYPES: ReadonlySet<string> = new Set(['busy', 'idle', 'retry'])
+
+/* ---------------------------------------------------------------------------
+ * items 元素级最小结构校验（rev-sgpt F4）：v2/v3 双形态同规，整体 fail-closed，
+ * 防止 {items:[null]} 之类穿透到渲染层。骨架其余字段保持宽容（契约开放对象）。
+ * ------------------------------------------------------------------------- */
+
+/** session skeleton：对象 + id 非空字符串（SESSION_KEYS 投影必含 id）。 */
+function assertSessionSkeletons(items: unknown[], what: string): void {
+  for (const item of items) {
+    if (!isRecord(item) || Array.isArray(item)) {
+      throw malformed(`${what} items[] 含非对象元素`)
+    }
+    if (typeof item['id'] !== 'string' || item['id'] === '') {
+      throw malformed(`${what} items[] 元素缺非空 id`)
+    }
+  }
+}
+
+/** directory entry：对象 + directory 非空字符串。 */
+function assertDirectoryEntries(items: unknown[]): void {
+  for (const item of items) {
+    if (!isRecord(item) || Array.isArray(item)) {
+      throw malformed('directories items[] 含非对象元素')
+    }
+    if (typeof item['directory'] !== 'string' || item['directory'] === '') {
+      throw malformed('directories items[] 元素缺非空 directory')
+    }
+  }
+}
+
+/** message skeleton：对象 + info 为对象 + parts 为数组（{info, parts} 投影形状）。 */
+function assertMessageSkeleton(item: unknown, what: string): void {
+  if (!isRecord(item) || Array.isArray(item)) {
+    throw malformed(`${what} 含非对象元素`)
+  }
+  if (!isRecord(item['info']) || Array.isArray(item['info'])) {
+    throw malformed(`${what} 元素缺对象 info`)
+  }
+  if (!Array.isArray(item['parts'])) {
+    throw malformed(`${what} 元素缺数组 parts`)
+  }
+}
+
+function assertMessageSkeletons(items: unknown[], what: string): void {
+  for (const item of items) {
+    assertMessageSkeleton(item, what)
+  }
+}
 
 /**
  * sessions/status 形态归一：

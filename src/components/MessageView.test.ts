@@ -1,0 +1,220 @@
+/**
+ * MessageView 组件测试：mock @/api/endpoints（组件内部创建 useMessages）。
+ * 覆盖：骨架渲染（文本/placeholder 混合/长文本截断 ~200 字）、placeholder 展开
+ * （点击→full 文本、失败→独立错误+重试成功）、加载更早（前插+游标尽隐藏）、
+ * loading/empty/error 态（含重试）、directory 透传、back 预留 emit。
+ */
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import MessageView from './MessageView.vue'
+import { getMessageFull, getMessages } from '../api/endpoints'
+import type { MessageSkeleton, Page } from '../api/protocol'
+
+vi.mock('../api/endpoints', () => ({
+  getMessages: vi.fn(),
+  getMessageFull: vi.fn(),
+}))
+
+function isoAgo(ms: number): string {
+  return new Date(Date.now() - ms).toISOString()
+}
+
+/** 文本消息骨架（单个 text part）。 */
+function textMsg(id: string, text: string, role = 'user'): MessageSkeleton {
+  return {
+    info: { id, role, time: { created: isoAgo(3 * 60_000), updated: isoAgo(3 * 60_000) } },
+    parts: [{ id: `${id}-p0`, type: 'text', text }],
+  }
+}
+
+/** 无 renderable 内容的消息骨架：sidecar 追加 thin_placeholder_* part（skeleton.py:448-452）。 */
+function placeholderMsg(id: string, role = 'assistant'): MessageSkeleton {
+  return {
+    info: { id, role, time: { created: isoAgo(3 * 60_000), updated: isoAgo(3 * 60_000) } },
+    parts: [
+      {
+        id: `thin_placeholder_${id}`,
+        messageID: id,
+        type: 'text',
+        text: '…',
+        hasFull: true,
+        omitted: ['parts'],
+      },
+    ],
+  }
+}
+
+function pageOf(items: MessageSkeleton[], nextCursor: string | null = null): Page<MessageSkeleton> {
+  return { items, nextCursor, complete: nextCursor === null }
+}
+
+function mountView(props: { sessionId?: string; directory?: string | null } = {}) {
+  return mount(MessageView, {
+    props: {
+      sessionId: props.sessionId ?? 'sess-abcdef123456',
+      directory: props.directory ?? null,
+    },
+  })
+}
+
+beforeEach(() => {
+  vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '你好，世界')]))
+  vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('m1', '全文'))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+describe('MessageView', () => {
+  it('renders mixed skeletons: text summary, role/time header, placeholder row, session id shorthand', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue(pageOf([textMsg('m1', '你好，世界'), placeholderMsg('m2')]))
+    const wrapper = mountView()
+    await flushPromises()
+    // 头部：会话 id 缩略（前 12 位）
+    expect(wrapper.get('[data-testid="message-sid"]').text()).toContain('sess-abcdef1')
+    expect(wrapper.get('[data-testid="message-sid"]').attributes('title')).toBe(
+      'sess-abcdef123456',
+    )
+    const items = wrapper.findAll('[data-testid="message-item"]')
+    expect(items).toHaveLength(2)
+    // 文本消息：role + 相对时间 + 文本摘要
+    expect(items[0]!.get('[data-testid="message-role"]').text()).toBe('user')
+    expect(items[0]!.get('[data-testid="message-time"]').text()).toBe('3 分钟前')
+    expect(items[0]!.get('[data-testid="message-text"]').text()).toBe('你好，世界')
+    // placeholder 消息：占位行 + 加载全文按钮（R4：正常态非错误）
+    expect(items[1]!.get('[data-testid="message-placeholder"]').text()).toContain('[未展开消息]')
+    expect(items[1]!.get('[data-testid="message-expand"]').text()).toBe('加载全文')
+    expect(wrapper.find('[data-testid="message-expand-error"]').exists()).toBe(false)
+  })
+
+  it('truncates skeleton text summaries to ~200 chars', async () => {
+    const long = 'A'.repeat(250) + 'TAIL'
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', long)]))
+    const wrapper = mountView()
+    await flushPromises()
+    const text = wrapper.get('[data-testid="message-text"]').text()
+    expect(text).toHaveLength(201) // 200 + 省略号
+    expect(text.endsWith('…')).toBe(true)
+    expect(text).not.toContain('TAIL')
+  })
+
+  it('expanding a placeholder replaces it with the full message text', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue(pageOf([placeholderMsg('m2')]))
+    vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('m2', '这是 m2 的完整全文'))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="message-expand"]').trigger('click')
+    expect(getMessageFull).toHaveBeenCalledWith('sess-abcdef123456', 'm2', undefined)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-placeholder"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toBe('这是 m2 的完整全文')
+    expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(1)
+  })
+
+  it('expansion failure shows an independent error with a retry that succeeds', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue(pageOf([placeholderMsg('m2')]))
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('展开失败 503'))
+      .mockResolvedValueOnce(textMsg('m2', '重试后的全文'))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="message-expand"]').trigger('click')
+    await flushPromises()
+    const err = wrapper.get('[data-testid="message-expand-error"]')
+    expect(err.text()).toContain('展开失败 503')
+    expect(err.text()).toContain('重试')
+    expect(wrapper.get('[data-testid="message-placeholder"]').text()).toContain('[未展开消息]') // skeleton 原样
+    expect(wrapper.find('[data-testid="message-error"]').exists()).toBe(false) // 非列表级错误
+    await wrapper.get('[data-testid="message-expand-retry"]').trigger('click')
+    await flushPromises()
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="message-expand-error"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toBe('重试后的全文')
+  })
+
+  it('load-more prepends older messages above and hides at cursor exhaustion', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m2', '二'), textMsg('m3', '三')], 'cur-1'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一')], null))
+    const wrapper = mountView()
+    await flushPromises()
+    const more = wrapper.get('[data-testid="message-load-more"]')
+    expect(more.text()).toBe('加载更早消息')
+    await more.trigger('click')
+    expect(getMessages).toHaveBeenLastCalledWith('sess-abcdef123456', {
+      before: 'cur-1',
+      limit: 50,
+      directory: undefined,
+    })
+    await flushPromises()
+    const items = wrapper.findAll('[data-testid="message-item"]')
+    expect(items).toHaveLength(3)
+    expect(items[0]!.get('[data-testid="message-text"]').text()).toBe('一') // 更旧在最上
+    expect(items[2]!.get('[data-testid="message-text"]').text()).toBe('三') // 最新在底
+    expect(wrapper.find('[data-testid="message-load-more"]').exists()).toBe(false) // 游标尽
+  })
+
+  it('shows the empty state for a session without messages', async () => {
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([]))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="message-empty"]').text()).toBe('暂无消息')
+    expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(0)
+  })
+
+  it('shows the loading state while the initial fetch is pending', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>(() => {}))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="message-loading"]').text()).toBe('加载中…')
+    expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(0)
+  })
+
+  it('initial failure shows the error state and retry recovers', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('sidecar 不可达'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一')]))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="message-error"]').text()).toContain('sidecar 不可达')
+    expect(wrapper.find('[data-testid="message-item"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="message-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-error"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toBe('一')
+  })
+
+  it('passes the directory prop through to page fetches and expansion', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue(pageOf([placeholderMsg('m2')]))
+    const wrapper = mountView({ directory: '/work' })
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledWith('sess-abcdef123456', {
+      limit: 50,
+      directory: '/work',
+    })
+    await wrapper.get('[data-testid="message-expand"]').trigger('click')
+    expect(getMessageFull).toHaveBeenCalledWith('sess-abcdef123456', 'm2', '/work')
+  })
+
+  it('emits back from the header button (reserved for the integration lane)', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="message-back"]').trigger('click')
+    expect(wrapper.emitted('back')).toHaveLength(1)
+  })
+})

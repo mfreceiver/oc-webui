@@ -17,6 +17,7 @@
  */
 
 import { onScopeDispose, ref } from 'vue'
+import type { ApiMode } from '../api/protocol'
 import { createSseParser, type SseFrame } from './parse'
 
 export interface SseFrameSummary {
@@ -57,14 +58,25 @@ const INITIAL_RETRY_MS = 1_000
 const MAX_RETRY_MS = 30_000
 const PREVIEW_MAX = 80
 
-const REQUEST_HEADERS: Record<string, string> = {
-  'X-Slimapi-Version': '2',
+const EVENTS_PATH = '/slimapi/events'
+
+/** 模式无关头（两模式均发）。 */
+const CLIENT_HEADERS: Record<string, string> = {
   'X-Client-Name': 'oc-webui',
   'X-Client-Version': '0.1.0',
   Accept: 'text/event-stream',
 }
 
-export function useControlSse(url = '/slimapi/events') {
+/** v2：+ X-Slimapi-Version wire 版本头；v3：零版本头（版本走 ?v=3 query）。 */
+const V2_HEADERS: Record<string, string> = { ...CLIENT_HEADERS, 'X-Slimapi-Version': '2' }
+
+/**
+ * rev-sgpt F2 模式参数化：v2（缺省）→ `/slimapi/events` + X-Slimapi-Version 头；
+ * v3 → `/slimapi/events?v=3`，零版本头（X-Client-* / Accept / Last-Event-ID 照发）。
+ */
+export function useControlSse(mode: ApiMode = 'v2', urlOverride?: string) {
+  const url = urlOverride ?? (mode === 'v3' ? `${EVENTS_PATH}?v=3` : EVENTS_PATH)
+  const baseHeaders = mode === 'v3' ? CLIENT_HEADERS : V2_HEADERS
   const state = ref<SseState>({
     connected: false,
     status: 'connecting',
@@ -137,8 +149,8 @@ export function useControlSse(url = '/slimapi/events') {
         state.value.connected = false
         // Offer the last seen id back to the server (empty on first connect).
         const headers: Record<string, string> = lastEventId
-          ? { ...REQUEST_HEADERS, 'Last-Event-ID': lastEventId }
-          : REQUEST_HEADERS
+          ? { ...baseHeaders, 'Last-Event-ID': lastEventId }
+          : baseHeaders
         const res = await fetch(url, {
           headers,
           signal: controller.signal,

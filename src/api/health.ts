@@ -25,7 +25,20 @@
  * attribution-only. compareVersions handles both ints and dotted strings.
  */
 
-import { apiGet, apiRequest, ApiError, ERROR_CODE_SEMANTICS, isRecord, SLIMAPI_PROTOCOL_VERSION } from './client'
+import type { ApiMode } from './protocol'
+import { V3_QUERY } from './protocol'
+import {
+  apiGet,
+  apiErrorFromResponse,
+  apiRequest,
+  ApiError,
+  CLIENT_NAME,
+  CLIENT_VERSION,
+  ERROR_CODE_SEMANTICS,
+  isRecord,
+  NETWORK_ERROR_CODE,
+  SLIMAPI_PROTOCOL_VERSION,
+} from './client'
 
 export { ERROR_CODE_SEMANTICS } from './client'
 export type { ErrorCodeSemantics } from './client'
@@ -46,9 +59,12 @@ export interface HealthResponse {
   slimapi_contract: number
   sidecar: { ok: boolean; version: string }
   server: {
-    /** Integer wire-protocol version the running sidecar speaks. */
+    /** Integer wire-protocol version the running sidecar speaks.
+     *  rev4 health/ready 双视图：v2 视图 api_version=2 / accepted=[2,2]；
+     *  v3 视图（`?v=3` 请求）api_version=3 / accepted_client_versions=[2,3]
+     *  （并行期）。字段名蛇形不变，本类型两视图共用。 */
     api_version: number
-    /** Inclusive [min, max] of accepted X-Slimapi-Version integers. */
+    /** Inclusive [min, max] of accepted wire versions（v2: X-Slimapi-Version 整数）。 */
     accepted_client_versions: number[]
     /** Optional deployment revision (omitted when unknown). */
     deploymentRevision?: string
@@ -64,8 +80,46 @@ export interface HealthResponse {
 
 export const HEALTH_PATH = '/slimapi/health'
 
-export async function getHealth(baseUrl = ''): Promise<HealthResponse> {
-  return apiGet<HealthResponse>(`${baseUrl}${HEALTH_PATH}`)
+/**
+ * GET /slimapi/health（rev-sgpt F2 模式参数化）。
+ * - v2（缺省）：现状——apiGet 注入 X-Slimapi-Version: 2 + X-Client-*。
+ * - v3：`/slimapi/health?v=3`，**零版本头**（X-Client-* 照发）；响应为 v3 视图
+ *   （api_version=3 / accepted_client_versions=[2,3]），字段蛇形不变。
+ */
+export async function getHealth(mode: ApiMode = 'v2', baseUrl = ''): Promise<HealthResponse> {
+  if (mode === 'v2') {
+    return apiGet<HealthResponse>(`${baseUrl}${HEALTH_PATH}`)
+  }
+  return v3Get<HealthResponse>(`${baseUrl}${HEALTH_PATH}?${V3_QUERY.version}=${V3_QUERY.versionValue}`)
+}
+
+/** v3 形态 GET：?v=3 + 仅 X-Client-* 头（零版本头），错误语义与 apiGet 一致。 */
+async function v3Get<T>(url: string): Promise<T> {
+  const response = await v3Fetch(url)
+  if (!response.ok) {
+    throw await apiErrorFromResponse(response)
+  }
+  return (await response.json()) as T
+}
+
+/** 裸 fetch（X-Client-* only）；网络错误映射 ApiError network_error（同 client.ts）。 */
+async function v3Fetch(url: string): Promise<Response> {
+  try {
+    return await fetch(url, {
+      method: 'GET',
+      headers: { 'X-Client-Name': CLIENT_NAME, 'X-Client-Version': CLIENT_VERSION },
+    })
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'AbortError') {
+      throw cause
+    }
+    const detail = cause instanceof Error ? `：${cause.message}` : ''
+    throw new ApiError({
+      code: NETWORK_ERROR_CODE,
+      message: `网络请求失败 ${url}${detail}`,
+      httpStatus: 0,
+    })
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -130,6 +184,10 @@ function isFiniteInteger(value: unknown): value is number {
  * 4. `min <= max`;
  * 5. `sidecar.ok === true` (self-reported unhealthy ⇒ contract
  *    unverifiable ⇒ fail).
+ *
+ * `clientVersion`（rev-sgpt F2）：调用方按模式传 wire 版本——v2 模式传
+ * SLIMAPI_PROTOCOL_VERSION(2)（缺省），v3 模式传 V3_WIRE_VERSION(3)；
+ * 语义不变（整数字典序区间比较）。
  *
  * `slimapi_contract` / `schema` / `features` deep structure is deliberately
  * NOT validated — feature flags are consumed from M1 on, by which point each
@@ -257,18 +315,26 @@ export interface ProbeOutcome {
  * - 404 + `thin_route_not_found` → fail (sidecar too old → fail-closed)
  * - any other 4xx/5xx, or network unreachable → warn (normal in M0)
  * Never rejects; each endpoint's failure is isolated into its result row.
+ *
+ * rev-sgpt F2 模式参数化：v3（缺省 'v2' 保持既有行为）时每路径加 `?v=3`
+ * 且**零版本头**（X-Client-* 照发）；v2 现状（X-Slimapi-Version 头）。
+ * `path` 字段记录完整请求 URL（v3 含 ?v=3）。
  */
-export async function probeEndpoints(baseUrl = ''): Promise<ProbeOutcome> {
+export async function probeEndpoints(mode: ApiMode = 'v2', baseUrl = ''): Promise<ProbeOutcome> {
   const results: EndpointProbeResult[] = []
   for (const path of PROBE_ENDPOINT_PATHS) {
-    results.push(await probeEndpoint(`${baseUrl}${path}`))
+    const url =
+      mode === 'v3'
+        ? `${baseUrl}${path}?${V3_QUERY.version}=${V3_QUERY.versionValue}`
+        : `${baseUrl}${path}`
+    results.push(await probeEndpoint(url, mode))
   }
   return { ok: results.every((r) => r.status !== 'fail'), results }
 }
 
-async function probeEndpoint(url: string): Promise<EndpointProbeResult> {
+async function probeEndpoint(url: string, mode: ApiMode): Promise<EndpointProbeResult> {
   try {
-    const response = await apiRequest(url)
+    const response = mode === 'v3' ? await v3Fetch(url) : await apiRequest(url)
     if (response.ok || response.status === 304) {
       return { path: url, status: 'ok', httpStatus: response.status }
     }

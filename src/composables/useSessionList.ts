@@ -13,8 +13,10 @@
  *      · digest 不含 type：出现 turnIncarnation/turn ⇒ 会话在跑 turn →
  *        乐观标 busy，权威 status 表随后覆盖；
  *      · 列表里不存在的 sessionID → 不处理（列表刷新走用户操作或 resync）；
- *      · F3：列表未 loaded 时收到 digest → 置 pendingDigest，load() 完成后
- *        立刻补偿 refreshStatuses 一次（SSE 早于冷启动完成的场景）。
+ *      · F5（加载代次）：digest 到达时若列表不在 ready 态（load 在途）→
+ *        不推进 watermark、无副作用，缓冲到 pendingDigests；load() 成功落地
+ *        后重放判定（watermark + 乐观 busy）并立刻补偿 refreshStatuses 一次。
+ *        目录切换 / 搜索重载窗口同样适用（旧列表代次的数据不做成员判定）。
  *  - onResync()：server.connected（SSE 建连/重连）与 resync 帧 → 恢复流程
  *    重拉 directories + sessions + statuses，与 digest 的 status 重拉共用
  *    同一个 ≤1/5s 节流窗口（trailing 合并，'full' 升级覆盖 'status'）。
@@ -82,10 +84,16 @@ export function useSessionList(): UseSessionListReturn {
   let loadSeq = 0
   let statusSeq = 0
   let dirsSeq = 0
-  /** F3：冷启动 load 尚未成功完成（SSE 帧可能早于列表就绪）。 */
-  let loaded = false
-  /** F3：早到 digest/resync 的补偿标记；load() 成功后立刻 refreshStatuses 一次。 */
-  let pendingDigest = false
+  /**
+   * F5（rev-sgpt，加载代次）：ready = 「当前代次的列表已落地」。每次 load()
+   * 开始置 false（目录切换 / 搜索重载 / 恢复全量拉取同样开窗）；成功落地后
+   * 置 true 并消费窗口期早到的帧。
+   */
+  let ready = false
+  /** F5：!ready 期间早到的 digest——不推进 watermark、无任何副作用，落地后重放。 */
+  let pendingDigests: DigestPayload[] = []
+  /** F5：!ready 期间早到的 resync/server.connected——落地后 trailing 全量恢复兜底。 */
+  let pendingResync = false
   /** F4：sessionID → watermark（严格前进才消费）。 */
   const watermarks = new Map<string, Watermark>()
   /** F5：乐观 busy 的 sid 集合（status 拉取失败时清除）。 */
@@ -129,6 +137,7 @@ export function useSessionList(): UseSessionListReturn {
   async function load(): Promise<void> {
     const seq = ++loadSeq
     cancelRecoveryTimer() // 丢弃悬挂的节流恢复（目录/过滤条件已变，避免旧竞态）
+    ready = false // F5：新代次开始——窗口期 digest 缓冲（见 onDigest）
     loading.value = true
     error.value = null
     const q: SessionsQuery = {
@@ -142,12 +151,16 @@ export function useSessionList(): UseSessionListReturn {
       if (seq !== loadSeq) return
       sessions.value = page.items
       truncated.value = !page.complete
-      loaded = true
-      // F3：load 期间有 digest/resync 早到 → 立刻补偿一次 status 拉取。
-      if (pendingDigest) {
-        pendingDigest = false
-        void refreshStatuses()
-      }
+      ready = true
+      // F5：消费窗口期早到的帧——digest 逐条重放（watermark 判定 + 乐观 busy，
+      // 调度 defer：随后的立刻补偿刷新已覆盖），resync 走 trailing 全量恢复。
+      const digests = pendingDigests
+      const wasResync = pendingResync
+      pendingDigests = []
+      pendingResync = false
+      for (const p of digests) consumeDigest(p, true)
+      if (digests.length > 0) void refreshStatuses() // 立刻补偿一次
+      if (wasResync) scheduleRecovery('full')
     } catch (err) {
       if (seq !== loadSeq) return
       error.value = err instanceof Error ? err.message : String(err)
@@ -178,6 +191,10 @@ export function useSessionList(): UseSessionListReturn {
     cancelRecoveryTimer()
     watermarks.clear() // watermark 随目录视图切换重置（会话空间已变）
     optimisticBusy.clear()
+    // F5：切目录即换视图——上一视图窗口期缓冲的帧属旧目录，随代次作废
+    //（新视图以新 load 的权威数据为准；切换后新到的 digest 才进入新窗口）。
+    pendingDigests = []
+    pendingResync = false
     void load()
   }
 
@@ -203,7 +220,12 @@ export function useSessionList(): UseSessionListReturn {
     }, wait)
   }
 
-  function onDigest(payload: DigestPayload): void {
+  /**
+   * 消费一条 digest（已过 ready 门 / 落地重放共用）：
+   * F6 目录过滤 → F4 watermark 幂等 → 列表成员 → 乐观 busy → 节流调度。
+   * deferSchedule：落地重放时为 true（紧跟的立即补偿刷新已覆盖调度需求）。
+   */
+  function consumeDigest(payload: DigestPayload, deferSchedule = false): void {
     // F6：显式选中目录时，异目录 digest 直接忽略（null=默认目录无法比对，
     // 由下方列表成员守卫兜底——异目录会话本就不在当前列表里）。
     if (
@@ -219,11 +241,6 @@ export function useSessionList(): UseSessionListReturn {
     const wm = advanceWatermark(watermarks.get(sid) ?? null, payload)
     if (wm === null) return
     watermarks.set(sid, wm)
-    // F3：SSE 早于冷启动完成 → 只记标记，load() 成功后补偿刷新。
-    if (!loaded) {
-      pendingDigest = true
-      return
-    }
     if (!sessions.value.some((s) => s.id === sid)) return
     if (payload.turnIncarnation !== undefined || payload.turn !== undefined) {
       const prev = statuses.value[sid]
@@ -237,14 +254,24 @@ export function useSessionList(): UseSessionListReturn {
         },
       }
     }
-    scheduleRecovery('status')
+    if (!deferSchedule) scheduleRecovery('status')
+  }
+
+  function onDigest(payload: DigestPayload): void {
+    // F5：加载窗口期（load 在途，旧列表仍是旧代次数据）——不推进 watermark、
+    // 无任何副作用，缓冲到 pendingDigests，待新列表落地后重放判定。
+    if (!ready) {
+      pendingDigests.push(payload)
+      return
+    }
+    consumeDigest(payload)
   }
 
   function onResync(): void {
-    if (!loaded) {
-      // 冷启动已在途：标记补偿，load() 完成后补一次 status 拉取即可
-      // （directories/sessions 本就在冷启动范围内）。
-      pendingDigest = true
+    // F5：窗口期早到的 resync/server.connected——in-flight load 本身就是新数据，
+    // 落地后再做一次 trailing 全量恢复兜底（幂等，plan :169-176）。
+    if (!ready) {
+      pendingResync = true
       return
     }
     scheduleRecovery('full')

@@ -30,15 +30,6 @@ function fakeBody(chunks: string[], holdOpen = false): ReadableStream<Uint8Array
   } as unknown as ReadableStream<Uint8Array>
 }
 
-/** Body stub that never yields nor closes — connection stays open forever. */
-function openBody(): ReadableStream<Uint8Array> {
-  return {
-    getReader() {
-      return { read: () => new Promise<ReadableStreamReadResult<Uint8Array>>(() => {}) }
-    },
-  } as unknown as ReadableStream<Uint8Array>
-}
-
 /**
  * Live body：read() 空队列时挂起，push() 唤醒——可在连接建立后向同一条流
  * 追加帧（connect 的读循环同一时刻只有一个挂起的 read，单 waiter 足够）。
@@ -105,9 +96,9 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function start(url = '/slimapi/events'): { scope: EffectScope; state: Ref<SseState> } {
+function start(mode: 'v2' | 'v3' = 'v2'): { scope: EffectScope; state: Ref<SseState> } {
   const scope = effectScope()
-  const state = scope.run(() => useControlSse(url))!
+  const state = scope.run(() => useControlSse(mode))!
   return { scope, state }
 }
 
@@ -235,16 +226,50 @@ describe('useControlSse', () => {
     scope.stop()
   })
 
-  it('aborts the connection on scope dispose and stops reconnecting', async () => {
-    respond = () => ({ ok: true, status: 200, statusText: '', body: openBody() }) as unknown as Response
+  it('v3 mode: connects to /slimapi/events?v=3 with ZERO version header (X-Client-* + Accept only)', async () => {
+    respond = () => sseResponse(['data: hi\n\n'])
+    const { scope } = start('v3')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls[0].url).toBe('/slimapi/events?v=3')
+    expect(calls[0].headers).toMatchObject({
+      'X-Client-Name': 'oc-webui',
+      'X-Client-Version': '0.1.0',
+      Accept: 'text/event-stream',
+    })
+    expect('X-Slimapi-Version' in calls[0].headers).toBe(false)
+    scope.stop()
+  })
+
+  it('aborts the connection on scope dispose and stops reconnecting (F6: signal-wired stream)', async () => {
+    // 流监听 fetch 收到的 AbortSignal：abort 时挂起中的 read() reject →
+    // connect.ts 读循环 catch（signal.aborted）退出——「消费 promise 结束」。
+    let rejectPendingRead: (() => void) | null = null
+    respond = () =>
+      ({
+        ok: true,
+        status: 200,
+        statusText: '',
+        body: {
+          getReader: () => ({
+            read: () =>
+              new Promise<ReadableStreamReadResult<Uint8Array>>((_resolve, reject) => {
+                rejectPendingRead = () => reject(new Error('The operation was aborted'))
+              }),
+          }),
+        },
+      }) as unknown as Response
     const { scope } = start()
     await vi.advanceTimersByTimeAsync(0)
     expect(calls.length).toBe(1)
     const signal = calls[0].signal
     expect(signal.aborted).toBe(false)
+    // read() 已挂起（fetch 已 resolve，读循环在等第一条 chunk）
+    expect(rejectPendingRead).not.toBeNull()
+    signal.addEventListener('abort', () => rejectPendingRead?.())
     scope.stop()
     expect(signal.aborted).toBe(true)
+    // 若读循环未随 abort 退出，退避重连会在 120s 内产生新 fetch——此处必须为零
     await vi.advanceTimersByTimeAsync(120_000)
-    expect(calls.length).toBe(1) // no further reconnects after dispose
+    expect(calls.length).toBe(1)
   })
 })
