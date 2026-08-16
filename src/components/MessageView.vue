@@ -20,7 +20,7 @@ import { abortSession, sendPrompt } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
 import { useMessages } from '../composables/useMessages'
 import { useTokenStream } from '../composables/useTokenStream'
-import { renderMarkdown } from '../markdown/renderer'
+import { ensureHighlighter, renderMarkdown } from '../markdown/renderer'
 import { useCatalogs, type CommandEntry } from '../composables/useCatalogs'
 import MessageInput from './MessageInput.vue'
 import AgentCommandPicker from './AgentCommandPicker.vue'
@@ -129,8 +129,13 @@ const token = useTokenStream(toRef(props, 'sessionId'), toRef(props, 'mode'), {
   // 必须立即取权威终稿，交接门槛在 refreshImmediate 成功后才打开。
   onSessionIdle: () => onSessionIdle(),
 })
+const highlighterReady = ref(false)
 onMounted(() => {
   token.open()
+  void ensureHighlighter().then((ready) => {
+    // renderer.ts stays pure/module-scoped; this dependency invalidates existing rows/live HTML.
+    highlighterReady.value = ready
+  })
   // M3：catalog 按需加载（useCatalogs 惰性——挂载即首次 load）。
   void loadCatalogs()
 })
@@ -211,8 +216,9 @@ function partsOf(m: MessageSkeleton): Array<{ id?: string; [key: string]: unknow
   return Array.isArray(m.parts) ? m.parts : []
 }
 
-const rows = computed<MessageRow[]>(() =>
-  messages.value.map((m, i) => {
+const rows = computed<MessageRow[]>(() => {
+  void highlighterReady.value
+  return messages.value.map((m, i) => {
     const rawId = m.info?.id
     const id = typeof rawId === 'string' && rawId !== '' ? rawId : null
     const isExpanded = id !== null && expanded.value.has(id)
@@ -240,8 +246,8 @@ const rows = computed<MessageRow[]>(() =>
       expanding: id !== null && expanding.value.has(id),
       error: id !== null ? (expandErrors.value[id] ?? null) : null,
     }
-  }),
-)
+  })
+})
 
 /** 列表为空时的初始加载态（全屏态；loadMore/refresh 不置 loading）。 */
 const initialLoading = computed(() => loading.value)
@@ -580,7 +586,10 @@ const streamReconnecting = computed(
 )
 
 /** 累积文本经 markdown 渲染（renderer 输出已 sanitize——R8/R10 评审）。 */
-const liveHtml = computed(() => renderMarkdown(token.liveText.value))
+const liveHtml = computed(() => {
+  void highlighterReady.value
+  return renderMarkdown(token.liveText.value)
+})
 
 </script>
 
@@ -1017,6 +1026,31 @@ const liveHtml = computed(() => renderMarkdown(token.liveText.value))
   padding: 0.5rem;
   border-radius: 6px;
   background: var(--code-bg);
+}
+
+/* Shiki emits both light/dark CSS variables; select the active palette locally. */
+.message-view__md :deep(.shiki),
+.message-view__live-body :deep(.shiki) {
+  color: var(--shiki-light);
+  background-color: var(--shiki-light-bg);
+}
+
+.message-view__md :deep(.shiki span),
+.message-view__live-body :deep(.shiki span) {
+  color: var(--shiki-light);
+}
+
+@media (prefers-color-scheme: dark) {
+  .message-view__md :deep(.shiki),
+  .message-view__live-body :deep(.shiki) {
+    color: var(--shiki-dark) !important;
+    background-color: var(--shiki-dark-bg) !important;
+  }
+
+  .message-view__md :deep(.shiki span),
+  .message-view__live-body :deep(.shiki span) {
+    color: var(--shiki-dark) !important;
+  }
 }
 
 </style>

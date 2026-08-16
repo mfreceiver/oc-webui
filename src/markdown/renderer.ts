@@ -24,6 +24,62 @@
 
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
+import { createHighlighterCore } from 'shiki/core'
+import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
+import bash from 'shiki/dist/langs/bash.mjs'
+import javascript from 'shiki/dist/langs/javascript.mjs'
+import json from 'shiki/dist/langs/json.mjs'
+import markdown from 'shiki/dist/langs/markdown.mjs'
+import python from 'shiki/dist/langs/python.mjs'
+import typescript from 'shiki/dist/langs/typescript.mjs'
+import githubDark from 'shiki/dist/themes/github-dark.mjs'
+import githubLight from 'shiki/dist/themes/github-light.mjs'
+
+type Highlighter = Awaited<ReturnType<typeof createHighlighterCore>>
+
+const SHIKI_THEMES = { light: 'github-light', dark: 'github-dark' } as const
+const HIGHLIGHT_LANGS = new Set(['typescript', 'javascript', 'json', 'bash', 'markdown', 'python'])
+const FENCE_LANGUAGE_ALIASES: Record<string, string | null> = {
+  '': null,
+  txt: null,
+  text: null,
+  plain: null,
+  sh: 'bash',
+  shell: 'bash',
+  zsh: 'bash',
+  js: 'javascript',
+  jsx: 'javascript',
+  ts: 'typescript',
+  tsx: 'typescript',
+}
+
+let highlighter: Highlighter | null = null
+let highlighterPromise: Promise<boolean> | null = null
+
+export function isHighlighterReady(): boolean {
+  return highlighter !== null
+}
+
+/** Lazily initializes Shiki; failures resolve false so fallback rendering remains available. */
+export function ensureHighlighter(): Promise<boolean> {
+  if (highlighter !== null) return Promise.resolve(true)
+  if (highlighterPromise !== null) return highlighterPromise
+
+  highlighterPromise = (async () => {
+    try {
+      highlighter = await createHighlighterCore({
+        langs: [typescript, javascript, json, bash, markdown, python],
+        themes: [githubLight, githubDark],
+        engine: createJavaScriptRegexEngine(),
+      })
+      return true
+    } catch {
+      highlighter = null
+      return false
+    }
+  })()
+  return highlighterPromise
+}
 
 const escapeHtml = (s: string): string =>
   s.replace(/[&<>"']/g, (c) =>
@@ -58,6 +114,37 @@ const md = new MarkdownIt({
   typographer: false,
   breaks: false,
 })
+
+function fenceLanguage(info: string): { raw: string; lang: string | null } {
+  const raw = info.trim().split(/\s+/, 1)[0]?.toLowerCase() ?? ''
+  if (Object.prototype.hasOwnProperty.call(FENCE_LANGUAGE_ALIASES, raw)) {
+    return { raw, lang: FENCE_LANGUAGE_ALIASES[raw] ?? null }
+  }
+  return { raw, lang: HIGHLIGHT_LANGS.has(raw) ? raw : null }
+}
+
+function renderFenceFallback(rawCode: string, rawLanguage: string): string {
+  const languageClass = rawLanguage === '' ? '' : ` class="language-${escapeHtml(rawLanguage)}"`
+  return `<pre><code${languageClass}>${escapeHtml(rawCode)}</code></pre>\n`
+}
+
+/** Shiki output is still sent through the L4 DOMPurify pass in renderMarkdown. */
+md.renderer.rules.fence = (tokens, idx) => {
+  const token = tokens[idx]
+  const { raw, lang } = fenceLanguage(token.info)
+  if (highlighter !== null && lang !== null) {
+    try {
+      return highlighter.codeToHtml(token.content, {
+        lang,
+        themes: SHIKI_THEMES,
+        defaultColor: false,
+      }) + '\n'
+    } catch {
+      // Runtime/grammar errors retain the escaped legacy fallback.
+    }
+  }
+  return renderFenceFallback(token.content, raw)
+}
 
 // L2 第一层：禁用 inline image 规则（同时覆盖 ![x](..)、![x][ref]、![x] 快捷引用）
 md.disable(['image'])
@@ -194,6 +281,10 @@ const FORBID_ATTR = [
   // 封禁一层，使「输出恒无任何会发起请求的属性」成为结构性保证（而非仅标签级推论）。
   'src', 'srcset', 'srcdoc', 'background', 'poster', 'formaction', 'ping', 'xlink:href',
 ]
+
+// Shiki emits inline CSS variables on generated spans. `style` is intentionally absent
+// from FORBID_ATTR; DOMPurify's default CSS sanitizer retains safe declarations, while
+// <style> elements remain forbidden by FORBID_TAGS.
 
 /**
  * markdown 文本 -> 安全 HTML 字符串（纯函数）。

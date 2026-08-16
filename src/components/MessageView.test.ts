@@ -1324,6 +1324,25 @@ describe('MessageView M2：assistant 展开态 markdown', () => {
     // user 消息（未展开摘要态）不走 markdown 节点。
     expect(wrapper.find('[data-testid="message-md"]').element.textContent).toContain('结论')
   })
+
+  it('highlighter 就绪后已渲染的 assistant markdown 自动获得 Shiki 高亮', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue(pageOf([placeholderMsg('shiki-a1')]))
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockResolvedValue({
+        info: { id: 'shiki-a1', role: 'assistant', time: { updated: isoAgo(1_000) } },
+        parts: [{ id: 'shiki-a1-p0', type: 'text', text: '```python\nprint(42)\n```' }],
+      })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="message-expand"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="message-md"]').html()).toContain('class="shiki')
+  })
 })
 
 /* =========================================================================

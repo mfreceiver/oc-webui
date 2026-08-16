@@ -8,7 +8,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { nextTick, ref } from 'vue'
 import { getAgents, getCommands } from '../api/endpoints'
-import { useCatalogs, type AgentEntry, type CommandEntry } from './useCatalogs'
+import type { AgentEntry, CommandEntry } from '../api/protocol'
+import { useCatalogs } from './useCatalogs'
 
 vi.mock('../api/endpoints', () => ({
   getAgents: vi.fn(),

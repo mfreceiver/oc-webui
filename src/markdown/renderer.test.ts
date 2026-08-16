@@ -12,7 +12,7 @@
 //   - 协议相对 //host 按外链处理（加 target/rel）
 
 import { describe, expect, it } from 'vitest'
-import { renderMarkdown } from './renderer'
+import { ensureHighlighter, isHighlighterReady, renderMarkdown } from './renderer'
 
 // ---------------------------------------------------------------------------
 // 测试工具：DOM 级结构断言（独立重实现规范化逻辑，不 import 生产代码内部函数）
@@ -114,11 +114,52 @@ describe('基本渲染', () => {
   })
 
   it('围栏代码块（内容转义）', () => {
+    expect(isHighlighterReady()).toBe(false)
     const html = renderMarkdown('```ts\nconst a = "<b>"\n```')
     expect(html).toContain('<pre><code class="language-ts">')
     // 双引号在 DOMPurify 序列化后保持字面量（无风险）；关键断言：<> 必须转义
     expect(html).toContain('const a = "&lt;b&gt;"')
     expect(html).not.toContain('<b>')
+  })
+
+  it('高亮器就绪后输出 Shiki 双主题结构', async () => {
+    expect(await ensureHighlighter()).toBe(true)
+    expect(isHighlighterReady()).toBe(true)
+
+    const html = renderMarkdown('```ts\nconst answer: number = 42\n```')
+    expect(html).toContain('class="shiki shiki-themes github-light github-dark"')
+    expect(html).toContain('<span class="line">')
+    expect(html).toContain('--shiki-light:')
+    expect(html).toContain('--shiki-dark:')
+  })
+
+  it('高亮器就绪后支持语言别名，纯文本和未知语言安全降级', async () => {
+    await ensureHighlighter()
+
+    expect(renderMarkdown('```js\nconst x = 1\n```')).toContain('class="shiki')
+    expect(renderMarkdown('```tsx\nconst x = 1\n```')).toContain('class="shiki')
+    expect(renderMarkdown('```shell\necho ok\n```')).toContain('class="shiki')
+    expect(renderMarkdown('```plain\nconst x = 1\n```')).not.toContain('class="shiki')
+    expect(renderMarkdown('```rust\nfn main() {}\n```')).toContain(
+      '<code class="language-rust">',
+    )
+  })
+
+  it('Shiki 输出仍经过 DOMPurify，恶意代码不会变成 script', async () => {
+    await ensureHighlighter()
+
+    const html = renderMarkdown('```javascript\n</span><script>alert(1)</script>\n```')
+    expect(html).not.toContain('<script')
+    expect(renderToDom(html).querySelector('script')).toBeNull()
+    expect(renderToDom(html).textContent).toContain('alert(1)')
+  })
+
+  it('fence info string 不能逃逸 language class 属性', async () => {
+    await ensureHighlighter()
+
+    const html = renderMarkdown('```unknown" onmouseover="alert(1)\ntext\n```')
+    expect(html).not.toContain('onmouseover')
+    expect(html).toContain('<code class="language-unknown&quot;')
   })
 
   it('行内代码（内容转义）', () => {

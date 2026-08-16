@@ -111,11 +111,11 @@ describe('useMessages 骨架与分页', () => {
   })
 
   it('serverMerge=false：请求 query 不带 mode', async () => {
-    const { list } = setup()
+    setup()
     await vi.advanceTimersByTimeAsync(0)
 
     expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 50, directory: '/work' })
-    expect(getMessages.mock.calls[0]?.[1]).not.toHaveProperty('mode')
+    expect(vi.mocked(getMessages).mock.calls[0]?.[1]).not.toHaveProperty('mode')
   })
 
   it('首屏 merged 失败后只回退一次 skeleton，成功结果正常落地', async () => {
