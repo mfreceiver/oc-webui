@@ -57,13 +57,20 @@ const {
   commands: catalogCommands,
   loading: catalogsLoading,
   error: catalogsError,
+  loaded: catalogsLoaded,
   load: loadCatalogs,
   refresh: refreshCatalogs,
 } = useCatalogs(directoryRef)
 
-/** 会话边界：切换会话时重置 agent 选择（选择不跨会话残留）。 */
+/**
+ * 会话/目录边界：均重置 agent 选择——
+ *  - 会话边界：选择不跨会话残留；
+ *  - F4（rev-sgpt）：agent catalog 随目录绑定（§6.1），selectedAgent 是
+ *    目录派生状态，切目录即失效（旧目录选中的 agent 不得存活到新目录）。
+ * 残余窗口（目录切换在途期）由 send() 的 catalogsLoaded 守卫兜底。
+ */
 watch(
-  () => props.sessionId,
+  () => [props.sessionId, props.directory] as const,
   () => {
     selectedAgent.value = null
   },
@@ -304,7 +311,16 @@ async function send(text: string): Promise<void> {
       {
         parts: [{ type: 'text', text: trimmed }],
         // M3：选中 agent 随发送透传（protocol.ts TextPromptInput.agent?）。
-        agent: selectedAgent.value ?? undefined,
+        // F4（rev-sgpt）：catalog 未就绪（跨目录切换在途/失败——loaded=false）
+        // 时 selectedAgent 可能仍是旧目录的陈旧选择，不得附到当前目录的写
+        // 请求——忽略（不传 agent 字段）。注意不能校验「selectedAgent ∈
+        // agents 列表」：command 的 entry.agent 可合法引用 agents catalog
+        // 未列出的 agent（如 hidden），目录数据本身是可信的，只在不可信期
+        //（未落地）拦截。
+        agent:
+          catalogsLoaded.value && selectedAgent.value !== null
+            ? selectedAgent.value
+            : undefined,
       },
       props.directory,
       props.mode,

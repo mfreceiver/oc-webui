@@ -19,11 +19,13 @@ export function errorCopy(error: unknown): string {
       return '版本不兼容，请检查 sidecar 版本'
     }
     if (RETRYABLE_CODES.has(error.code)) {
+      // F6：errorCopy 同时用于读（自动退避重试）与写（sendPrompt/abort/q/p 应答，不自动重试）
+      // 调用点——文案不得承诺「自动重试」。是否自动重试由调用点行为决定，错误码层无从得知。
       const retryAfter = error.retryAfterSeconds
       if (typeof retryAfter === 'number' && Number.isFinite(retryAfter)) {
-        return `服务繁忙，稍后自动重试，约 ${retryAfter} 秒后重试`
+        return `服务繁忙，请稍后重试（建议 ${retryAfter} 秒后）`
       }
-      return '服务繁忙，稍后自动重试'
+      return '服务繁忙，请稍后重试'
     }
     if (error.code === 'network_error') {
       return '网络不可达，请检查 tailnet 连接'

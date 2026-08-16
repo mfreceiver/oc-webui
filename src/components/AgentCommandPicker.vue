@@ -4,6 +4,9 @@
  * 不持有选中态（selectedAgent/draft 所有权在 MessageView，F6 同源语义）。
  * agent 下拉是「动作菜单」：选中即 emit，DOM 复位到「默认」项（选中态的
  * 权威展示在 MessageInput 的 agent 徽章 chip）；command 列表点击即 emit。
+ *
+ * F4（rev-sgpt）：loading（含跨目录切换在途——旧数据已清空）期间 agent
+ * 下拉 / command 过滤框 / command 项全部禁用——不可操作非当前目录数据。
  */
 import { computed, ref } from 'vue'
 import type { AgentEntry, CommandEntry } from '../composables/useCatalogs'
@@ -76,7 +79,7 @@ const visibleCommands = computed(() => {
         data-testid="picker-command-filter"
         type="text"
         placeholder="过滤命令（名称/说明）…"
-        :disabled="disabled"
+        :disabled="disabled || loading"
       />
       <ul
         v-if="visibleCommands.length > 0"
@@ -88,7 +91,7 @@ const visibleCommands = computed(() => {
             type="button"
             class="picker__command"
             data-testid="picker-command-item"
-            :disabled="disabled"
+            :disabled="disabled || loading"
             :title="c.description"
             @click="emit('select-command', c)"
           >

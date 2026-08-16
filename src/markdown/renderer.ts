@@ -266,6 +266,13 @@ if (purify.isSupported) {
         node.removeAttribute('rel')
       }
     }
+    // F2：style 属性 fail-closed 白名单——DOMPurify 不解析 CSS 声明，此处对全部
+    // 元素的 style 属性按 Shiki 声明白名单复核，任一声明不识别 → 剥除整个属性。
+    // （结构性来源只有 Shiki 输出；此钩子使其成为硬保证而非推论。）
+    if (node.nodeType === 1 && node.hasAttribute('style')) {
+      const style = node.getAttribute('style') ?? ''
+      if (!isSafeShikiStyle(style)) node.removeAttribute('style')
+    }
   })
 }
 
@@ -283,8 +290,24 @@ const FORBID_ATTR = [
 ]
 
 // Shiki emits inline CSS variables on generated spans. `style` is intentionally absent
-// from FORBID_ATTR; DOMPurify's default CSS sanitizer retains safe declarations, while
-// <style> elements remain forbidden by FORBID_TAGS.
+// from FORBID_ATTR — BUT (rev F2) DOMPurify 3.4.x does NOT parse or sanitize CSS
+// declarations inside style attributes. The trust boundary is therefore: the only
+// structural source of style attributes is Shiki's own output (html:false escapes all
+// raw HTML, so no other attribute-carrying markup can enter the pipeline). The
+// declaration whitelist below adds a fail-closed second layer: any unrecognized
+// declaration strips the whole style attribute. <style> elements remain forbidden.
+
+/** F2：Shiki 声明白名单（双主题输出的实际形状：颜色/字重/字体样式 + --shiki-* 变量） */
+const STYLE_DECLARATION_RE =
+  /^(?:--shiki-[a-z0-9-]+|color|background-color|font-weight|font-style)\s*:\s*(?:#[0-9a-f]{3,8}|var\(--shiki-[a-z0-9-]+\)|rgba?\([\d ,.%]+\)|bold|bolder|normal|italic|oblique)$/i
+
+/** fail-closed：任一声明不在白名单 → 整个 style 属性不可信 */
+export function isSafeShikiStyle(style: string): boolean {
+  if (style.length > 512) return false
+  return style
+    .split(';')
+    .every((decl) => decl.trim() === '' || STYLE_DECLARATION_RE.test(decl.trim()))
+}
 
 /**
  * markdown 文本 -> 安全 HTML 字符串（纯函数）。

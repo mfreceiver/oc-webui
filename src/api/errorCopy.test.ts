@@ -12,11 +12,11 @@ describe('errorCopy', () => {
 
   it.each(['transform_busy', 'sse_token_subscriber_limit'])('可重试错误 %s 使用繁忙文案', (code) => {
     expect(errorCopy(new ApiError({ code, message: 'busy', httpStatus: 503 }))).toBe(
-      '服务繁忙，稍后自动重试',
+      '服务繁忙，请稍后重试',
     )
     expect(
       errorCopy(new ApiError({ code, message: 'busy', httpStatus: 503, retryAfterSeconds: 3 })),
-    ).toBe('服务繁忙，稍后自动重试，约 3 秒后重试')
+    ).toBe('服务繁忙，请稍后重试（建议 3 秒后）')
   })
 
   it.each([

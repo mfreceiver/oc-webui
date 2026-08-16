@@ -1,9 +1,10 @@
 /**
- * useCatalogs 测试：mock @/api/endpoints 的 getAgents/getCommands
- * （并行 api lane 未合并——运行时由 vi.mock 提供，见简报）。
+ * useCatalogs 测试：mock @/api/endpoints 的 getAgents/getCommands。
  * 覆盖：惰性（创建不拉取/load 才拉取）、同目录幂等 + refresh 强制、
  * 目录切换重拉（含未 load 前不跟随）、代次守卫（旧响应丢弃）、
- * 失败不缓存（可重试；旧数据保留）、在途去重。
+ * 失败不缓存（可重试；旧数据保留）、在途去重、
+ * F4（rev-sgpt）：初次失败后切目录自动重拉（started 持久）、
+ * 跨目录数据所有权（A 数据在 B 在途/失败期间不可见、失败不复活）。
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { nextTick, ref } from 'vue'
@@ -143,5 +144,56 @@ describe('useCatalogs', () => {
     release(AGENTS_A)
     await Promise.all([first, second])
     expect(c.loaded.value).toBe(true)
+  })
+
+  it('F4：初次 load 失败后切目录仍自动重拉新目录（started 持久不复位）', async () => {
+    vi.mocked(getAgents).mockRejectedValueOnce(new Error('初次失败'))
+    const dir = ref('/a')
+    const c = useCatalogs(dir)
+    await c.load()
+    expect(c.error.value).toBe('初次失败')
+    expect(c.loaded.value).toBe(false)
+    expect(c.loading.value).toBe(false)
+    expect(getAgents).toHaveBeenCalledTimes(1)
+
+    dir.value = '/b'
+    await nextTick()
+    // 修复前：loaded=false && loading=false → watcher 门为假，漏拉新目录。
+    expect(getAgents).toHaveBeenCalledTimes(2)
+    expect(getAgents).toHaveBeenLastCalledWith('/b')
+    await vi.waitFor(() => expect(c.loaded.value).toBe(true))
+    expect(c.error.value).toBeNull()
+  })
+
+  it('F4：A 成功→切 B：B 在途期间旧数据清空不可见；B 失败后 A 数据不复活、error 为 B 的', async () => {
+    let rejectB!: (e: Error) => void
+    vi.mocked(getAgents)
+      .mockReset()
+      .mockResolvedValueOnce(AGENTS_A) // /a 首次
+      .mockImplementationOnce(
+        () => new Promise<AgentEntry[]>((_, reject) => (rejectB = reject)),
+      ) // /b 挂起
+    vi.mocked(getCommands).mockReset().mockResolvedValue(COMMANDS)
+    const dir = ref('/a')
+    const c = useCatalogs(dir)
+    await c.load()
+    expect(c.loaded.value).toBe(true)
+    expect(c.agents.value).toStrictEqual(AGENTS_A)
+
+    dir.value = '/b'
+    await nextTick()
+    // B 在途：A 数据已清空（UI 诚实展示空 + loading，而非陈旧可操作数据）。
+    expect(c.agents.value).toEqual([])
+    expect(c.commands.value).toEqual([])
+    expect(c.loading.value).toBe(true)
+    expect(c.loaded.value).toBe(false) // 有效加载态绑定当前目录
+    expect(c.error.value).toBeNull()
+
+    rejectB(new Error('B 目录 503'))
+    await vi.waitFor(() => expect(c.error.value).toBe('B 目录 503'))
+    expect(c.agents.value).toEqual([]) // A 数据不复活
+    expect(c.commands.value).toEqual([])
+    expect(c.loaded.value).toBe(false)
+    expect(c.loading.value).toBe(false)
   })
 })

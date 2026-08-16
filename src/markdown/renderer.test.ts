@@ -154,6 +154,31 @@ describe('基本渲染', () => {
     expect(renderToDom(html).textContent).toContain('alert(1)')
   })
 
+  it('F2：style 属性 fail-closed 白名单——白名单内声明保留，恶意声明整属性剥离', async () => {
+    await ensureHighlighter()
+
+    // 正常 Shiki 双主题输出（--shiki-* CSS 变量 + 颜色声明）完整保留
+    const ok = renderMarkdown('```ts\nconst answer: number = 42\n```')
+    expect(ok).toContain('--shiki-light:')
+
+    // 钩子层直接验证（单元级）：不识别的声明 → false（DOMPurify 钩子据此剥属性）
+    const { isSafeShikiStyle } = await import('./renderer')
+    // 白名单内
+    expect(isSafeShikiStyle('color: #ffffff')).toBe(true)
+    expect(isSafeShikiStyle('--shiki-light: #24292e; --shiki-dark: #f6f8fa')).toBe(true)
+    expect(isSafeShikiStyle('font-weight: bold; font-style: italic')).toBe(true)
+    expect(isSafeShikiStyle('color: var(--shiki-light)')).toBe(true)
+    // 白名单外（DOMPurify 不解析 CSS——此白名单是唯一防线）
+    expect(isSafeShikiStyle('position: fixed')).toBe(false)
+    expect(isSafeShikiStyle('background: url(https://evil.example/x)')).toBe(false)
+    expect(isSafeShikiStyle('color: red; behavior: url(#default#time2)')).toBe(false)
+    expect(isSafeShikiStyle('color: expression(alert(1))')).toBe(false)
+    expect(isSafeShikiStyle('color: &#106;avascript:alert(1)')).toBe(false)
+    expect(isSafeShikiStyle('margin-left: -9999px; width: 9999px; height: 9999px')).toBe(false)
+    // 超长属性（潜在解析器差异攻击面）直接拒
+    expect(isSafeShikiStyle('color: #fff; '.repeat(64) + 'color: #000')).toBe(false)
+  })
+
   it('fence info string 不能逃逸 language class 属性', async () => {
     await ensureHighlighter()
 

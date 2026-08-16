@@ -8,7 +8,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MessageView from './MessageView.vue'
 import { abortSession, getAgents, getCommands, getMessageFull, getMessages, sendPrompt } from '../api/endpoints'
-import type { MessageSkeleton, Page } from '../api/protocol'
+import type { AgentEntry, MessageSkeleton, Page } from '../api/protocol'
 
 vi.mock('../api/endpoints', () => ({
   getMessages: vi.fn(),
@@ -1481,6 +1481,52 @@ describe('MessageView M3：agent/command 选择器', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="message-catalog-error"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="picker-agent-select"]').findAll('option')).toHaveLength(2)
+  })
+
+  it('F4：跨目录切换重置 agent 选择；catalog 未就绪期 sendPrompt 不带 agent 字段', async () => {
+    vi.mocked(getAgents).mockResolvedValue([{ name: 'build' }])
+    const wrapper = mountView()
+    await flushPromises()
+    // A 目录（/work）已就绪：选中 build。
+    await wrapper.get('[data-testid="picker-agent-select"]').setValue('build')
+    expect(wrapper.get('[data-testid="message-input-agent-chip"]').text()).toContain('build')
+
+    // 切目录 B：catalog 挂起在途 → 未就绪；selectedAgent 为目录派生状态，
+    // 随目录切换重置（sessionId 未变也重置——目录边界独立于会话边界）。
+    let releaseB!: (v: AgentEntry[]) => void
+    vi.mocked(getAgents)
+      .mockReset()
+      .mockImplementationOnce(() => new Promise<AgentEntry[]>((resolve) => (releaseB = resolve)))
+    vi.mocked(getCommands).mockReset().mockResolvedValue([])
+    await wrapper.setProps({ directory: '/repo2' })
+    await flushPromises()
+    // UI 诚实：A 的选项已清空（仅默认项）+ loading 期间选择器禁用 + chip 消失。
+    expect(wrapper.get('[data-testid="picker-agent-select"]').findAll('option')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="picker-agent-select"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="message-input-agent-chip"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="message-input-text"]').setValue('hi')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    expect(sendPrompt).toHaveBeenLastCalledWith(
+      'sess-abcdef123456',
+      { parts: [{ type: 'text', text: 'hi' }] }, // !loaded → 不带 agent（防陈旧 agent 附到 B 目录写请求）
+      '/repo2',
+      'v2',
+    )
+
+    // B 落地（不含 build）：catalog 就绪，但 selectedAgent 已随目录重置——
+    // 未重新选择前发送仍不带 agent。
+    releaseB([{ name: 'plan' }])
+    await flushPromises()
+    expect(wrapper.get('[data-testid="picker-agent-select"]').findAll('option')).toHaveLength(2)
+    await wrapper.get('[data-testid="message-input-text"]').setValue('again')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    expect(sendPrompt).toHaveBeenLastCalledWith(
+      'sess-abcdef123456',
+      { parts: [{ type: 'text', text: 'again' }] }, // 选择已随目录重置 → 不带 agent
+      '/repo2',
+      'v2',
+    )
   })
 })
 
