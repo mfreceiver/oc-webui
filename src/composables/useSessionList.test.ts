@@ -324,6 +324,71 @@ describe('useSessionList', () => {
     expect(getSessionStatus).toHaveBeenCalledTimes(3)
   })
 
+  it('rev-F3: digest for a session outside a truncated list does not consume its watermark; the same digest still fires once listed', async () => {
+    vi.mocked(getSessions)
+      .mockReset()
+      .mockResolvedValueOnce({ ...PAGE, items: [PAGE.items[0]!], complete: false }) // 截断：s2 在页外
+      .mockResolvedValue({ ...PAGE, complete: true }) // 后续刷新：s1+s2 全量
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(list.truncated.value).toBe(true)
+    expect(getSessionStatus).toHaveBeenCalledTimes(1)
+
+    // 页外会话 digest：非成员 → 完全忽略（watermark 不被消耗——rev 复审关键点）
+    list.onDigest({ sessionID: 's2', directory: '/p1', updatedAt: 5, turn: 1 })
+    expect(list.statuses.value.s2).toBeUndefined()
+
+    // 同目录列表刷新把 s2 纳入
+    await list.load()
+    expect(list.sessions.value.map((s) => s.id)).toEqual(['s1', 's2'])
+
+    // 相同 digest 重放：s2 已是成员 → watermark 首次推进 → 乐观 busy + 节流刷新
+    list.onDigest({ sessionID: 's2', directory: '/p1', updatedAt: 5, turn: 1 })
+    expect(list.statuses.value.s2).toEqual({ type: 'busy', turn: 1 })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessionStatus).toHaveBeenCalledTimes(3) // 初始 + load 内 + 节流刷新
+  })
+
+  it('rev-F3: pendingDigests replay for a sid absent from the new list leaves its watermark unconsumed; fires after a later reload lists it', async () => {
+    let resolveSecond!: (p: Page<SessionSkeleton>) => void
+    vi.mocked(getSessions)
+      .mockReset()
+      .mockResolvedValueOnce(PAGE) // 初始落地（旧目录视图）
+      .mockImplementationOnce(() => new Promise<Page<SessionSkeleton>>((r) => { resolveSecond = r }))
+      .mockResolvedValue({
+        ...PAGE,
+        items: [...PAGE.items, { id: 'sX', directory: '/pB', title: '会话 X' }],
+        complete: true,
+      }) // 后续手动 load：sX 纳入
+    vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessionStatus).toHaveBeenCalledTimes(1)
+
+    list.selectDirectory('/pB') // 切目录 → load#2 挂起，F5 加载窗口开启
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessionStatus).toHaveBeenCalledTimes(2)
+
+    // 窗口期 digest：sX 不在即将落地的新列表里 → 进 pendingDigests（!ready）
+    list.onDigest({ sessionID: 'sX', directory: '/pB', updatedAt: 5, turn: 1 })
+    expect(list.statuses.value.sX).toBeUndefined()
+
+    resolveSecond({ ...PAGE, items: [PAGE.items[0]!], complete: true }) // 落地 [s1]，无 sX
+    await vi.advanceTimersByTimeAsync(0)
+    // F5 重放路径同语义（先成员判定后 watermark）：sX 非成员 → 零副作用，
+    // watermark 未被消耗（若旧顺序在此消耗，下方重放将被误抑制）
+    expect(list.statuses.value.sX).toBeUndefined()
+    expect(getSessionStatus).toHaveBeenCalledTimes(3) // digests.length>0 → 补偿刷新仍发生
+
+    // 后续同目录刷新把 sX 纳入 → 相同 digest 仍能触发（watermark 首次推进）
+    await list.load()
+    expect(list.sessions.value.some((s) => s.id === 'sX')).toBe(true)
+    list.onDigest({ sessionID: 'sX', directory: '/pB', updatedAt: 5, turn: 1 })
+    expect(list.statuses.value.sX).toEqual({ type: 'busy', turn: 1 })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessionStatus).toHaveBeenCalledTimes(5) // 初始 + 切目录 load 内 + 补偿 + 手动 load 内 + 节流
+  })
+
   it('load error surfaces in error state and clears loading', async () => {
     vi.mocked(getSessions).mockReset().mockRejectedValueOnce(new Error('sidecar 不可达'))
     const list = setup()
@@ -347,13 +412,13 @@ describe('useSessionList', () => {
       .mockImplementationOnce(
         () => new Promise<Page<SessionSkeleton>>((r) => { resolveFirst = r }),
       )
-      .mockResolvedValue({ ...PAGE, items: [{ id: 'new' }], complete: true })
+      .mockResolvedValue({ ...PAGE, items: [{ id: 'new', directory: '/p2' }], complete: true })
     const list = setup()
     await vi.advanceTimersByTimeAsync(0) // 初始 load#1 挂起
     list.selectDirectory('/p2') // 触发 load#2（getSessions 立即返回）
     await vi.advanceTimersByTimeAsync(0) // flush load#2 完成
     expect(list.sessions.value.map((s) => s.id)).toEqual(['new'])
-    resolveFirst({ ...PAGE, items: [{ id: 'stale' }] }) // 旧响应晚到
+    resolveFirst({ ...PAGE, items: [{ id: 'stale', directory: '/p1' }] }) // 旧响应晚到
     await vi.advanceTimersByTimeAsync(0)
     expect(list.sessions.value.map((s) => s.id)).toEqual(['new']) // 被 seq 丢弃
   })

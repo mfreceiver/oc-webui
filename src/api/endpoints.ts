@@ -390,7 +390,9 @@ const STATUS_ENTRY_TYPES: ReadonlySet<string> = new Set(['busy', 'idle', 'retry'
  * 防止 {items:[null]} 之类穿透到渲染层。骨架其余字段保持宽容（契约开放对象）。
  * ------------------------------------------------------------------------- */
 
-/** session skeleton：对象 + id 非空字符串（SESSION_KEYS 投影必含 id）。 */
+/** session skeleton：对象 + id 非空字符串 + directory 非空字符串（SESSION_KEYS
+ *  投影必含 id；v2-contract.md:55 每条目必带 directory——缺失/空 → fail-closed，
+ *  防止畸形 200 退回 sidecar 默认目录、破坏 §6.1 资源目录绑定不变量）。 */
 function assertSessionSkeletons(items: unknown[], what: string): void {
   for (const item of items) {
     if (!isRecord(item) || Array.isArray(item)) {
@@ -398,6 +400,9 @@ function assertSessionSkeletons(items: unknown[], what: string): void {
     }
     if (typeof item['id'] !== 'string' || item['id'] === '') {
       throw malformed(`${what} items[] 元素缺非空 id`)
+    }
+    if (typeof item['directory'] !== 'string' || item['directory'] === '') {
+      throw malformed(`${what} items[] 元素缺非空 directory`)
     }
   }
 }

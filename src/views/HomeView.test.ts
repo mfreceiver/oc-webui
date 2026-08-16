@@ -13,9 +13,11 @@ import {
   detectApiMode,
   getDirectories,
   getMessages,
+  getMessageFull,
   getSessions,
   getSessionStatus,
 } from '../api/endpoints'
+import type { MessageSkeleton, SessionSkeleton } from '../api/protocol'
 
 // 门闩/探测/列表数据源/模式判定全部 mock 在模块层——组件树里不存在任何真实业务网络路径。
 // SSE 不 mock（rev-gpt F1/F2/F3 需要真端到端）：真实 useControlSse + fetch stub，
@@ -37,6 +39,27 @@ vi.mock('../api/endpoints', () => ({
   getMessages: vi.fn(),
   getMessageFull: vi.fn(),
 }))
+
+/** placeholder 消息骨架（sidecar 对无 renderable 内容消息追加 thin_placeholder_* part）。 */
+const PH_MSG: MessageSkeleton = {
+  info: { id: 'msg-ph', role: 'assistant', time: { updated: '2026-08-16T00:00:00Z' } },
+  parts: [
+    {
+      id: 'thin_placeholder_msg-ph',
+      messageID: 'msg-ph',
+      type: 'text',
+      text: '…',
+      hasFull: true,
+      omitted: ['parts'],
+    },
+  ],
+}
+
+/** PH_MSG 的 full 展开形态。 */
+const PH_FULL: MessageSkeleton = {
+  info: { id: 'msg-ph', role: 'assistant', time: { updated: '2026-08-16T00:00:00Z' } },
+  parts: [{ id: 'msg-ph-t0', type: 'text', text: '展开后的完整全文' }],
+}
 
 const health: HealthResponse = {
   slimapi_contract: 2,
@@ -161,6 +184,7 @@ beforeEach(() => {
   })
   vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
   vi.mocked(getMessages).mockReset().mockResolvedValue({ items: [], nextCursor: null, complete: true })
+  vi.mocked(getMessageFull).mockReset().mockResolvedValue(PH_FULL)
   readers = []
   fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
     const queue: string[] = []
@@ -463,6 +487,89 @@ describe('HomeView 消息视图集成（stage F1 收尾）', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(getSessionStatus).toHaveBeenCalledTimes(2) // 侧栏路径：节流重拉
     expect(getMessages).toHaveBeenCalledTimes(2) // 消息视图路径：节流刷新
+  })
+
+  it('F1 e2e：选中会话下 server.connected → 5s 窗口后消息接口重调，已展开不回退', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue({ items: [PH_MSG], nextCursor: null, complete: true })
+    const w = await mountHomeFake()
+    await w.findAll('[data-testid="session-item"]')[0].trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(1) // MessageView 冷启动
+    expect(w.text()).toContain('[未展开消息]')
+
+    // 展开 placeholder → full（R4）
+    await w.get('[data-testid="message-expand"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.text()).toContain('展开后的完整全文')
+
+    // 重连欢迎帧 → 消息流恢复（与 digest 共用 ≤1/5s trailing 窗口）
+    pushFrame('server.connected', '{}')
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(getMessages).toHaveBeenCalledTimes(1) // 窗口内合并
+    await vi.advanceTimersByTimeAsync(1)
+    expect(getMessages).toHaveBeenCalledTimes(2) // 消息接口重调（断网重连恢复）
+    expect(getMessages).toHaveBeenLastCalledWith('sess-1', { limit: 50, directory: '/p/alpha' })
+    // 首页重拉返回 skeleton，但已展开的 full 不回退
+    expect(w.text()).toContain('展开后的完整全文')
+    expect(w.text()).not.toContain('[未展开消息]')
+  })
+
+  it('F1 e2e：resync 帧同样触发消息接口重调（已展开保持）', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue({ items: [PH_MSG], nextCursor: null, complete: true })
+    const w = await mountHomeFake()
+    await w.findAll('[data-testid="session-item"]')[0].trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await w.get('[data-testid="message-expand"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.text()).toContain('展开后的完整全文')
+
+    pushFrame('resync', '{}')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(2) // 消息接口重调
+    expect(w.text()).toContain('展开后的完整全文') // 已展开不回退
+    expect(w.text()).not.toContain('[未展开消息]')
+  })
+
+  it('F2：缺 directory 的会话骨架不可选中（点击无效，MessageView 不渲染，可 warn）', async () => {
+    // 类型层 directory 必填（协议 lane 已收紧），此处用 cast 构造运行时违约数据
+    const noDirSession = {
+      id: 'sess-nodir',
+      title: '无目录会话',
+      time: { updated: '2026-08-16T00:00:00Z' },
+    } as unknown as SessionSkeleton
+    vi.mocked(getSessions).mockReset().mockResolvedValue({
+      items: [
+        { id: 'sess-1', title: '调试会话', directory: '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } },
+        noDirSession,
+      ],
+      nextCursor: null,
+      complete: true,
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const w = await mountHome()
+      const items = w.findAll('[data-testid="session-item"]')
+      expect(items).toHaveLength(2)
+
+      await items[1].trigger('click') // 无 directory 骨架 → 拒绝选中
+      await flushPromises()
+      expect(w.find('[data-testid="message-sid"]').exists()).toBe(false) // MessageView 不渲染
+      expect(getMessages).not.toHaveBeenCalled()
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('directory'), 'sess-nodir')
+
+      await items[0].trigger('click') // 有 directory 骨架 → 正常选中（对照）
+      await flushPromises()
+      expect(w.find('[data-testid="message-sid"]').exists()).toBe(true)
+      expect(getMessages).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
 

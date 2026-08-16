@@ -17,7 +17,8 @@
 // useSessionList 须在组件 setup 生命周期内创建且受 ready v-if 门控，卸载即
 // 断连清理）承载侧栏；主栏 = 选中会话 ? MessageView : HealthPanel。SSE digest
 // 经 ReadyShell 上抛（@digest）双投递：useSessionList（侧栏徽标/status 重拉）
-// + 选中会话的 MessageView.onDigest（消息节流刷新）。
+// + 选中会话的 MessageView.onDigest（消息节流刷新）。server.connected / resync
+// 同样双投递（@resync → MessageView.onResync，断网重连恢复消息流）。
 import { computed, defineComponent, h, onMounted, ref, watch, type PropType } from 'vue'
 import { ApiError } from '../api/client'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
@@ -48,10 +49,13 @@ const STRIP_LABELS: Record<SseState['status'], string> = {
   error: '连接错误',
 }
 
-/** 选中会话（主栏 MessageView 数据源；directory 为 null = sidecar 默认目录）。 */
+/** 选中会话（主栏 MessageView 数据源）。
+ *  directory 为非空 string（rev-sgpt F2 视图侧不变量）：骨架 directory 缺失/空
+ *  时不允许选中——禁止 {id, directory:null} 形态把消息请求降级到 sidecar 默认
+ *  目录（读错会话）；API 层 fail-closed 校验之外的第二道消费端防线。 */
 interface SelectedSession {
   id: string
-  directory: string | null
+  directory: string
 }
 
 /** ready 态工作区：侧栏（目录/会话/busy 徽标）+ 控制面 SSE 状态条。 */
@@ -63,6 +67,7 @@ const ReadyShell = defineComponent({
   emits: {
     selectSession: (s: SessionSkeleton) => typeof s === 'object' && s !== null,
     digest: (p: DigestPayload) => typeof p === 'object' && p !== null,
+    resync: () => true,
   },
   setup(props, { emit }) {
     // F3（rev-gpt）：列表先于 SSE 创建——冷启动请求先行，SSE 帧若早到由
@@ -76,7 +81,8 @@ const ReadyShell = defineComponent({
     //   session.digest → JSON.parse(f.data)（完整 data，绝非 80 字截断的
     //     preview）→ list.onDigest（侧栏路径）+ 上抛 @digest（消息视图路径）；
     //     解析失败静默忽略（截断/异常帧）；
-    //   server.connected（建连/重连欢迎帧）/ resync → list.onResync（节流恢复）；
+    //   server.connected（建连/重连欢迎帧）/ resync → list.onResync（侧栏节流
+    //     恢复）+ 上抛 @resync（消息视图路径，HomeView 投给 MessageView.onResync）；
     //   其余（server.heartbeat 等）不触发重拉。
     const seen = new WeakSet<object>()
     function scanFrames(): void {
@@ -93,6 +99,7 @@ const ReadyShell = defineComponent({
           }
         } else if (f.event === SSE_EVENTS.connected || f.event === SSE_EVENTS.resync) {
           list.onResync()
+          emit('resync')
         }
       }
     }
@@ -166,12 +173,25 @@ const msgView = ref<InstanceType<typeof MessageView> | null>(null)
 const isBusy = computed(() => running.value)
 
 function onSelectSession(s: SessionSkeleton): void {
-  selected.value = { id: s.id, directory: typeof s.directory === 'string' ? s.directory : null }
+  // rev-sgpt F2：directory 非空字符串才允许选中；缺失/空 → 保持当前视图不动。
+  if (typeof s.directory !== 'string' || s.directory === '') {
+    console.warn('[HomeView] 会话骨架缺少非空 directory，不可选中：', s.id)
+    return
+  }
+  selected.value = { id: s.id, directory: s.directory }
 }
 
 /** ReadyShell 上抛的 digest：选中会话时投递给消息视图（节流刷新在 useMessages 内）。 */
 function onSseDigest(payload: DigestPayload): void {
   if (selected.value !== null) msgView.value?.onDigest(payload)
+}
+
+/** ReadyShell 上抛的 server.connected / resync（M1 出口「断网重连恢复」）：
+ *  侧栏已由 ReadyShell 内 list.onResync 恢复；选中会话时消息视图同步恢复。
+ *  节流合并在 useMessages 内——与 digest 共用 ≤1/5s trailing 窗口，
+ *  重连抖动 / resync 风暴不逐帧恢复。 */
+function onSseResync(): void {
+  if (selected.value !== null) msgView.value?.onResync()
 }
 
 async function runStartup(): Promise<void> {
@@ -245,13 +265,15 @@ onMounted(() => {
         :mode="mode"
         @select-session="onSelectSession"
         @digest="onSseDigest"
+        @resync="onSseResync"
       />
-      <!-- 主栏：选中会话 → 消息视图（选简：HealthPanel 隐藏）；未选 → 自检面板 -->
+      <!-- 主栏：选中会话 → 消息视图（选简：HealthPanel 隐藏）；未选 → 自检面板。
+           directory 恒为非空 string（onSelectSession 不变量守卫，F2）。 -->
       <MessageView
         v-if="selected !== null"
         ref="msgView"
         :session-id="selected.id"
-        :directory="selected.directory ?? null"
+        :directory="selected.directory"
         @back="selected = null"
       />
       <HealthPanel

@@ -3,8 +3,9 @@
  * 覆盖：冷启动首页（limit=50）、hasMore/loadMore 前插/游标尽/重叠去重、
  * 防重入（loadInitial/loadMore/expand 在途）、placeholder 展开（full 替换、
  * expanded 防重、独立错误+重试，R4）、digest 节流首页刷新（本会话/他会话/
- * 合并/在途补偿/失败驱动重试）、已展开消息不回退 + 深层页保留、
- * 初始错误/重试、会话切换重置。
+ * 合并/在途补偿/失败驱动重试）、onResync 节流恢复（共用窗口、与 digest
+ * 合并、失败升级 loadInitial、已展开与深层页保留）、已展开消息不回退 +
+ * 深层页保留、初始错误/重试、会话切换重置。
  */
 import { effectScope, ref, type EffectScope, type Ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -328,6 +329,56 @@ describe('useMessages', () => {
     expect(list.loading.value).toBe(false)
     expect(list.messages.value).toEqual([])
     await list.loadInitial() // 重试
+    expect(list.error.value).toBeNull()
+    expect(ids(list)).toEqual(['m1'])
+  })
+
+  it('onResync refreshes the first page through the shared ≤1/5s window, keeping expanded and deep pages', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([placeholderMsg('m2'), textMsg('m3', '三')], 'cur-1'))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '一')], null)) // loadMore 深层页
+      .mockResolvedValueOnce(
+        pageOf([placeholderMsg('m2'), textMsg('m3', '三 NEW'), textMsg('m4', '四')], 'cur-2'),
+      )
+    vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('m2', 'm2 的全文'))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    await list.loadMore() // 深层页 → [m1, m2, m3]
+    await list.expandMessage('m2') // m2 → full
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(getMessages).toHaveBeenCalledTimes(2) // 共用窗口内未重拉
+    await vi.advanceTimersByTimeAsync(1) // t=5000：距上次首页拉取整 5s
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(getMessages).toHaveBeenLastCalledWith('sess-1', { limit: 50, directory: undefined })
+    expect(ids(list)).toEqual(['m1', 'm2', 'm3', 'm4']) // 深层页保留 + 新消息进入
+    expect(firstText(list.messages.value[1]!)).toBe('m2 的全文') // 已展开不回退
+    expect(firstText(list.messages.value[2]!)).toBe('三 NEW') // 首页数据已刷新
+    expect(list.hasMore.value).toBe(false) // 深层游标不因 resync 回退
+  })
+
+  it('onResync coalesces with a digest in the same window into a single refetch', async () => {
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.onDigest({ sessionID: 'sess-1', updatedAt: 1 })
+    list.onResync() // 同窗口 → 合并
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(2) // 初始 1 + 合并后 1（非 4）
+  })
+
+  it('onResync after a failed initial load upgrades to a full loadInitial retry', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('sidecar 不可达'))
+      .mockResolvedValue(pageOf([textMsg('m1', '一')]))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(list.error.value).toBe('sidecar 不可达')
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(2)
     expect(list.error.value).toBeNull()
     expect(ids(list)).toEqual(['m1'])
   })

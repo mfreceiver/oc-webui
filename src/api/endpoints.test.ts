@@ -270,7 +270,9 @@ describe('detectApiMode', () => {
 
 describe('v3 模式', () => {
   it('getSessions：URL 带 v=3&directory= 与业务参数；头仅 X-Client-*；envelope {items,complete} 归一', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [{ id: 's1' }], complete: true })))
+    installFetch(
+      route(versionsV3, () => jsonResponse({ items: [{ id: 's1', directory: '/w' }], complete: true })),
+    )
     const { getSessions } = await loadEndpoints()
     const page = await getSessions({
       directory: '/work dir',
@@ -279,7 +281,11 @@ describe('v3 模式', () => {
       limit: 50,
       start: 1750000000000,
     })
-    expect(page).toEqual({ items: [{ id: 's1' }], nextCursor: null, complete: true })
+    expect(page).toEqual({
+      items: [{ id: 's1', directory: '/w' }],
+      nextCursor: null,
+      complete: true,
+    })
     expect(pathOf(calls[1].url)).toBe('/slimapi/sessions')
     const q = queryOf(calls[1].url)
     expect(q.get('v')).toBe('3')
@@ -403,11 +409,14 @@ describe('v3 模式', () => {
 describe('v2 模式', () => {
   it('getSessions：版本头+目录头注入，URL 无 v/directory；X-Complete=true', async () => {
     installFetch(
-      route(versions404Thin, () => jsonResponse([{ id: 's1' }], { headers: { 'X-Complete': 'true' } })),
+      route(
+        versions404Thin,
+        () => jsonResponse([{ id: 's1', directory: '/d' }], { headers: { 'X-Complete': 'true' } }),
+      ),
     )
     const { getSessions } = await loadEndpoints()
     const page = await getSessions({ directory: '/d', roots: true })
-    expect(page).toEqual({ items: [{ id: 's1' }], nextCursor: null, complete: true })
+    expect(page).toEqual({ items: [{ id: 's1', directory: '/d' }], nextCursor: null, complete: true })
     expect(pathOf(calls[1].url)).toBe('/slimapi/sessions')
     expect(queryOf(calls[1].url).get('v')).toBeNull()
     expect(queryOf(calls[1].url).get('directory')).toBeNull()
@@ -640,6 +649,38 @@ describe('items 元素级结构校验（F4，v2/v3 同规 fail-closed）', () =>
 
   it('sessions（v3）items 元素 id 空串 → reject', async () => {
     installFetch(route(versionsV3, () => jsonResponse({ items: [{ id: '' }], complete: true })))
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('sessions（v2）items 元素缺 directory → reject（§6.1 不变量锚点）', async () => {
+    installFetch(
+      route(versions404Thin, () => jsonResponse([{ id: 's1' }], { headers: { 'X-Complete': 'true' } })),
+    )
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('sessions（v2）directory 空串 → reject', async () => {
+    installFetch(
+      route(versions404Thin, () =>
+        jsonResponse([{ id: 's1', directory: '' }], { headers: { 'X-Complete': 'true' } }),
+      ),
+    )
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('sessions（v3）items 元素缺 directory → reject', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ items: [{ id: 's1' }], complete: true })))
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('sessions（v3）directory 空串 → reject', async () => {
+    installFetch(
+      route(versionsV3, () => jsonResponse({ items: [{ id: 's1', directory: '' }], complete: true })),
+    )
     const { getSessions } = await loadEndpoints()
     await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
   })

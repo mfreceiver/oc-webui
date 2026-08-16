@@ -93,7 +93,9 @@ export interface Page<T> {
 /** skeleton_session 投影（SESSION_KEYS + time/summary/revert 白名单，skeleton.py:548-563）。 */
 export interface SessionSkeleton {
   id: string
-  directory?: string
+  /** 工作目录（必填非空——v2-contract.md:55 每条目必带 directory；mvp-plan §6.1
+   *  资源目录绑定不变量的锚点字段，缺失/空 = 畸形响应 fail-closed）。 */
+  directory: string
   parentID?: string
   title?: string
   agent?: string

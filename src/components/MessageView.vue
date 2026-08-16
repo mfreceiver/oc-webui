@@ -34,10 +34,13 @@ const {
   refresh,
   expandMessage,
   onDigest,
+  onResync,
 } = useMessages(toRef(props, 'sessionId'), { directory: directoryRef })
 
-// 集成层（HomeView）经模板 ref 把 SSE digest 路由到本会话的消息刷新。
-defineExpose({ onDigest })
+// 集成层（HomeView）经模板 ref 投递 SSE 帧：
+//  - onDigest：选中会话的 digest → 节流首页刷新；
+//  - onResync：server.connected / resync → 节流恢复（M1 出口「断网重连恢复」）。
+defineExpose({ onDigest, onResync })
 
 const TEXT_SUMMARY_LIMIT = 200
 

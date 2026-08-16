@@ -10,12 +10,19 @@
  *  - loadMore：getMessages {before: nextCursor, limit:50} 更旧一页，前插列表；
  *  - hasMore ≡ nextCursor !== null（Page.complete 同义，推导为准）。
  *
- * onDigest（由上层接线，HomeView）：
- *  - payload.sessionID !== 当前会话 → 忽略；
- *  - 本会话 → trailing 节流 ≤1/5s（复用 useSessionList 的节流模式）重拉首页；
+ * onDigest / onResync（由上层接线，HomeView）：
+ *  - onDigest：payload.sessionID !== 当前会话 → 忽略；
+ *  - onResync（server.connected / resync 帧，M1 出口「断网重连恢复」）：与
+ *    digest 共用同一 ≤1/5s trailing 节流窗口（resync 风暴/重连抖动不逐帧恢复）。
+ *    恢复语义 = 首页重拉 + 锚点合并，不升级为全量重载：重连丢失的帧只影响
+ *    最新尾部，而会话日志 append-only——深层翻页数据与已展开 full 均不可变，
+ *    全量重载会无谓丢弃深层游标与展开状态；初始加载失败时升级为整页
+ *    loadInitial（列表为空，无状态可保）。
+ *  - 本会话 digest / 任一 resync → trailing 节流 ≤1/5s（复用 useSessionList
+ *    的节流模式）重拉首页；窗口内多次触发合并为一次；
  *  - 首页刷新只替换首页数据：更深页的旧消息按「锚点合并」保留，已展开的
  *    full 消息按 id 保留旧对象（不回退为 skeleton）；
- *  - 初始加载在途/未完成时 digest 到达 → pendingDigest，loadInitial 成功后
+ *  - 初始加载在途/未完成时帧到达 → pendingDigest，loadInitial 成功后
  *    补偿调度一次（在途响应可能早于服务端变更，快照偏旧）。
  *
  * 竞态防护：epoch（会话世代）——切换会话后在途旧响应全部丢弃；
@@ -60,6 +67,8 @@ export interface UseMessagesReturn {
   expandMessage(mid: string, directory?: string): Promise<void>
   /** SSE session.digest 帧入口（上层负责 JSON.parse frame.data）。 */
   onDigest(payload: DigestPayload): void
+  /** SSE server.connected / resync 帧入口：节流恢复（首页重拉 + 锚点合并）。 */
+  onResync(): void
 }
 
 /** 消息 id（info.id；缺失返回 undefined，此类消息不参与去重合并）。 */
@@ -160,10 +169,10 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
       hasMore.value = page.nextCursor !== null
       pagedDeep = false
       loaded = true
-      // 在途期间到达的 digest：刚完成的快照可能早于服务端变更 → 补偿再刷一次。
+      // 在途期间到达的 digest/resync：刚完成的快照可能早于服务端变更 → 补偿再刷一次。
       if (pendingDigest) {
         pendingDigest = false
-        scheduleDigestRefresh()
+        scheduleRefresh()
       }
     } catch (err) {
       if (gen !== epoch) return
@@ -257,8 +266,11 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
     }
   }
 
-  /** trailing 节流 ≤1/5s（复用 useSessionList 模式）：窗口内多次 digest 合并为一次。 */
-  function scheduleDigestRefresh(): void {
+  /**
+   * trailing 节流 ≤1/5s（复用 useSessionList 模式）：窗口内多次 digest/resync
+   * 合并为一次（共用窗口——resync 不比 digest 更急迫，风暴不逐帧全量恢复）。
+   */
+  function scheduleRefresh(): void {
     if (digestTimer !== null) return // 已在窗口内 → 合并
     const wait = Math.max(0, DIGEST_THROTTLE_MS - (Date.now() - lastFetchAt))
     digestTimer = setTimeout(() => {
@@ -267,14 +279,25 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
         pendingDigest = true // 初始加载在途：完成后补偿
         return
       }
-      if (!loaded) void loadInitial() // 初始曾失败 → digest 驱动整页重试
+      if (!loaded) void loadInitial() // 初始曾失败 → resync/digest 驱动整页重试
       else void refresh()
     }, wait)
   }
 
   function onDigest(payload: DigestPayload): void {
     if (payload.sessionID !== sessionId.value) return // 他会话忽略
-    scheduleDigestRefresh()
+    scheduleRefresh()
+  }
+
+  /**
+   * server.connected / resync 帧（M1 出口「断网重连恢复」）：与 digest 共用
+   * 节流窗口，动作同为首页 refresh（锚点合并，已展开 full 与深层游标不动）；
+   * 初始加载失败时（loaded=false，列表空、无状态可保）升级为整页 loadInitial。
+   * 不做全量重载的理由：会话日志 append-only，断连丢失的帧只影响最新尾部；
+   * 全量重载会丢弃深层翻页数据与展开状态，收益为零。
+   */
+  function onResync(): void {
+    scheduleRefresh()
   }
 
   function resetForNewSession(): void {
@@ -318,5 +341,6 @@ export function useMessages(sessionId: Ref<string>, opts: UseMessagesOptions = {
     refresh,
     expandMessage,
     onDigest,
+    onResync,
   }
 }

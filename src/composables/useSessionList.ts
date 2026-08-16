@@ -12,7 +12,9 @@
  *        仅严格前进的 digest 触发乐观 busy + 节流重拉；重复/回退/相等抑制；
  *      · digest 不含 type：出现 turnIncarnation/turn ⇒ 会话在跑 turn →
  *        乐观标 busy，权威 status 表随后覆盖；
- *      · 列表里不存在的 sessionID → 不处理（列表刷新走用户操作或 resync）；
+ *      · 列表里不存在的 sessionID → 不处理且**不消耗 watermark**（成员判定
+ *        先于 watermark 推进，rev-sgpt F3 复审；被截断/过滤的会话被后续列表
+ *        代次纳入后，相同 digest 重放仍能正常触发）；列表刷新走用户操作或 resync；
  *      · F5（加载代次）：digest 到达时若列表不在 ready 态（load 在途）→
  *        不推进 watermark、无副作用，缓冲到 pendingDigests；load() 成功落地
  *        后重放判定（watermark + 乐观 busy）并立刻补偿 refreshStatuses 一次。
@@ -237,11 +239,15 @@ export function useSessionList(): UseSessionListReturn {
     }
     const sid = payload.sessionID
     if (!sid) return
+    // rev-sgpt F3 复审：成员判定先于 watermark 推进——被过滤 / 截断（limit）/
+    // 未列出的会话不消耗 watermark；否则该会话被后续列表代次纳入后，相同
+    // digest 重放会被 watermark 误抑制。pendingDigests 落地重放路径（F5）
+    // 同经此处，语义一致：重放时按落地后的新列表做成员判定。
+    if (!sessions.value.some((s) => s.id === sid)) return
     // F4（R5）：watermark 幂等——重复/回退/相等 payload 一律抑制。
     const wm = advanceWatermark(watermarks.get(sid) ?? null, payload)
     if (wm === null) return
     watermarks.set(sid, wm)
-    if (!sessions.value.some((s) => s.id === sid)) return
     if (payload.turnIncarnation !== undefined || payload.turn !== undefined) {
       const prev = statuses.value[sid]
       optimisticBusy.add(sid)

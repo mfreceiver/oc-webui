@@ -4,9 +4,9 @@ import SessionList from './SessionList.vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../api/protocol'
 
 const sessions: SessionSkeleton[] = [
-  { id: 'abcdefgh1234567890', time: { updated: new Date(Date.now() - 3 * 60_000).toISOString() } }, // 无 title → id 前 12 位
-  { id: 's-retry', title: '重试中的会话', time: { updated: new Date(Date.now() - 2 * 3_600_000).toISOString() } },
-  { id: 's-idle', title: '空闲会话', time: { updated: new Date(Date.now() - 26 * 3_600_000).toISOString() } },
+  { id: 'abcdefgh1234567890', directory: '/w', time: { updated: new Date(Date.now() - 3 * 60_000).toISOString() } }, // 无 title → id 前 12 位
+  { id: 's-retry', directory: '/w', title: '重试中的会话', time: { updated: new Date(Date.now() - 2 * 3_600_000).toISOString() } },
+  { id: 's-idle', directory: '/w', title: '空闲会话', time: { updated: new Date(Date.now() - 26 * 3_600_000).toISOString() } },
 ]
 
 const statuses: Record<string, SessionStatusEntry> = {
