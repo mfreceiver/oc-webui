@@ -12,6 +12,9 @@ export const API_PATHS = {
   sessions: '/slimapi/sessions',
   sessionsStatus: '/slimapi/sessions/status',
   events: '/slimapi/events',
+  /** q/p 跨目录聚合端点（M2 Wave2-Q，无参数）。 */
+  questions: '/slimapi/questions',
+  permissions: '/slimapi/permissions',
 } as const
 
 /** messages 路由前缀 = `/slimapi/messages/{sid}`（router prefix + ""；full = 前缀 + `/full/{mid}`）。 */
@@ -175,3 +178,77 @@ export type PromptAck = Record<string, unknown>
  * `Reply = Schema.Literals(["once","always","reject"])` —— 封闭枚举，union 精确等宽）。
  */
 export type PermissionReplyValue = 'once' | 'always' | 'reject'
+
+/* ---------------------------------------------------------------------------
+ * q/p 待办卡片类型（M2 Wave2-Q；对照 opencode v1.18.16 源码复核）：
+ * ------------------------------------------------------------------------- */
+
+/** question 选项（schema/src/v1/question.ts:18-21 Option：label 展示文本 + description 说明）。 */
+export interface QuestionOption {
+  label: string
+  description?: string
+  [key: string]: unknown
+}
+
+/** question 子问题（question.ts:23-33 Info：完整问题 + 短标题 + 选项 + multiple 多选语义）。 */
+export interface QuestionInfo {
+  question: string
+  header?: string
+  options: QuestionOption[]
+  /** 允许多选（Info 级——每个子问题各自单/多选，非 entry 级）。 */
+  multiple?: boolean
+  custom?: boolean
+  [key: string]: unknown
+}
+
+/**
+ * `GET /slimapi/questions` envelope item = 上游 QuestionV1.Request 原样 + directory
+ * stamp（routes/questions.py:112；Request 见 schema/src/v1/question.ts:35-41：
+ * `{id, sessionID, questions: Info[], tool?}`；v2 asked 帧 Request 形状相同
+ * schema/src/question.ts:52-57）。questions 必填数组（entry 校验面）。
+ */
+export interface QuestionEntry {
+  id: string
+  sessionID: string
+  directory: string
+  questions: QuestionInfo[]
+  tool?: { messageID?: string; callID?: string; [key: string]: unknown }
+  [key: string]: unknown
+}
+
+/**
+ * `GET /slimapi/permissions` envelope item = 上游 PermissionV1.Request 白名单 7 字段
+ * （id/sessionID/permission/patterns/metadata/always/tool?，schema/src/v1/permission.ts:29-36）
+ * + directory stamp（routes/permissions.py:76-108）。
+ */
+export interface PermissionEntry {
+  id: string
+  sessionID: string
+  directory: string
+  /** 权限类型（如 bash/webfetch）。 */
+  permission: string
+  patterns: string[]
+  metadata: Record<string, unknown>
+  always: string[]
+  tool?: { messageID?: string; callID?: string; [key: string]: unknown }
+  [key: string]: unknown
+}
+
+/** q/p 聚合端点共享 envelope（questions.py:110-115 / permissions.py:123-127）。 */
+export interface QpEnvelope<T> {
+  items: T[]
+  /** per-directory 失败（isolated，不中断整体）。 */
+  errors: Array<{ directory: string; code: string; [key: string]: unknown }>
+  /** null = 全成功（client 可 replace-all）；数组 = partial（仅覆盖所列目录）。 */
+  authoritativeDirectories: string[] | null
+  discoveryComplete: boolean
+  [key: string]: unknown
+}
+
+/** `/slimapi/events` 控制流 q/p 帧（IMMEDIATE 直推，hub_types.py:71-76 +
+ *  global_hub.py:522-532）：`{directory, type, properties}`，无 SSE event: 字段。 */
+export interface QpControlFrame {
+  directory?: unknown
+  type?: unknown
+  properties?: unknown
+}

@@ -275,6 +275,7 @@ onMounted(() => {
         ref="msgView"
         :session-id="selected.id"
         :directory="selected.directory"
+        :mode="mode"
         @back="selected = null"
       />
       <HealthPanel

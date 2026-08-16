@@ -291,6 +291,12 @@ describe('R8：javascript: 编码混淆变体', () => {
     ['十六进制实体 &#x6A;', '[x](&#x6A;avascript:alert(1))'],
     ['百分号编码 Tab %09', '[x](java%09script:alert(1))'],
     ['百分号编码换行 %0A', '[x](java%0Ascript:alert(1))'],
+    // rev-2 F1：嵌套/双重/畸形百分号编码矩阵（oracle 为独立重实现 inspectScheme，
+    // 且下方附加硬编码预期断言——单次 decode 后均不得以 javascript: 语义呈现）
+    ['嵌套百分号 scheme 首字母 %25%36A', '[x](%25%36Aavascript:alert(1))'],
+    ['双重编码 %25%25%36A', '[x](%25%25%36Aavascript:alert(1))'],
+    ['畸形百分号 %zz（decode 抛 URIError）', '[x](java%zzscript:alert(1))'],
+    ['%25%20 双重编码空格分隔', '[x](java%25%20script:alert(1))'],
     ['全大写', '[x](JAVASCRIPT:alert(1))'],
   ]
 
@@ -300,6 +306,35 @@ describe('R8：javascript: 编码混淆变体', () => {
     // 危险串即使以文本形式残留在正文里，也绝不能进入任何 href
     for (const a of anchors(html)) {
       expect(inspectScheme(a.href ?? '')).not.toBe('javascript')
+    }
+  })
+
+  // rev-2 F1 硬编码预期（不依赖任何规范化实现）：
+  // 嵌套/双重百分号编码经单次 decodeURIComponent 后仍含字面 %，
+  // 浏览器将其视为相对路径字面量，不构成 javascript: scheme。
+  it('嵌套/双重编码样本：渲染输出中不存在以 javascript 语义开头的 href（硬编码断言）', () => {
+    for (const sample of [
+      '[x](%25%36Aavascript:alert(1))',
+      '[x](%25%25%36Aavascript:alert(1))',
+      '[x](java%zzscript:alert(1))',
+      // javascript%: 会被 markdown-it 规范化为 javascript%25:...（% 转义）——
+      // 逐字子串矩阵对它误报，但 scheme 语义上安全（% 不在 scheme 字符集）。
+      '[x](javascript%:alert(1))',
+    ]) {
+      const html = renderMarkdown(sample)
+      for (const a of anchors(html)) {
+        const href = (a.href ?? '').toLowerCase()
+        // 逐字首段不得是 javascript:（% 开头的相对字面量合法存在）
+        expect(href.startsWith('javascript:')).toBe(false)
+        // 单次解码后也不得是纯 javascript:
+        let decoded = href
+        try {
+          decoded = decodeURIComponent(href).toLowerCase()
+        } catch {
+          /* malformed 保留原串 */
+        }
+        expect(decoded.replace(/[\s\u0000-\u001f]/g, '').startsWith('javascript:')).toBe(false)
+      }
     }
   })
 })

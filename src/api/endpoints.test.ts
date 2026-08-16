@@ -1067,3 +1067,135 @@ describe('写路径 rev-3 findings 回归（F1 空串 message / F2 空目录 fai
     expect(calls.length).toBe(0) // 探测也未发生——fail 在 modePost 入口
   })
 })
+
+/* ---------------------------------------------------------------------------
+ * M2 Wave2-Q：q/p 聚合读端点（显式 mode 参数，无 versions 探测）
+ * ------------------------------------------------------------------------- */
+
+describe('q/p 聚合读端点', () => {
+  it('getQuestions（v2）：GET /slimapi/questions 零 query；版本头注入、无目录头；envelope 原样', async () => {
+    const envelope = {
+      items: [
+        {
+          id: 'q_1',
+          sessionID: 'ses_1',
+          directory: '/w',
+          questions: [{ question: '继续？', header: '确认', options: [{ label: '是' }, { label: '否' }] }],
+        },
+      ],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+    }
+    installFetch((url: string) => {
+      expect(pathOf(url)).toBe('/slimapi/questions')
+      return jsonResponse(envelope)
+    })
+    const { getQuestions } = await loadEndpoints()
+    await expect(getQuestions('v2')).resolves.toEqual(envelope)
+    expect(queryOf(calls[0].url).toString()).toBe('') // 无任何 query
+    const h = calls[0].headers
+    expect(headerGet(h, 'x-slimapi-version')).toBe('2')
+    expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
+    expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
+  })
+
+  it('getPermissions（v2）：GET /slimapi/permissions；白名单 7 字段 + directory stamp 条目透传', async () => {
+    const envelope = {
+      items: [
+        {
+          id: 'perm_1',
+          sessionID: 'ses_1',
+          directory: '/w',
+          permission: 'bash',
+          patterns: ['rm *'],
+          metadata: { command: 'ls' },
+          always: [],
+        },
+      ],
+      errors: [{ directory: '/down', code: 'upstream_unavailable' }],
+      authoritativeDirectories: ['/w'],
+      discoveryComplete: false,
+    }
+    installFetch((url: string) => {
+      expect(pathOf(url)).toBe('/slimapi/permissions')
+      return jsonResponse(envelope)
+    })
+    const { getPermissions } = await loadEndpoints()
+    await expect(getPermissions('v2')).resolves.toEqual(envelope)
+    expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBe('2')
+  })
+
+  it('getQuestions（v3）：?v=3 零版本头（头仅 X-Client-*）', async () => {
+    installFetch(() => jsonResponse({ items: [], errors: [], discoveryComplete: true }))
+    const { getQuestions } = await loadEndpoints()
+    await expect(getQuestions('v3')).resolves.toMatchObject({ items: [] })
+    expect(pathOf(calls[0].url)).toBe('/slimapi/questions')
+    expect(queryOf(calls[0].url).get('v')).toBe('3')
+    const h = calls[0].headers
+    expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
+    expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
+    expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
+    expect(headerGet(h, 'x-client-version')).toBe('0.1.0')
+  })
+
+  it('getPermissions（v3）：?v=3 零版本头', async () => {
+    installFetch(() => jsonResponse({ items: [], errors: [], discoveryComplete: true }))
+    const { getPermissions } = await loadEndpoints()
+    await expect(getPermissions('v3')).resolves.toMatchObject({ items: [] })
+    expect(pathOf(calls[0].url)).toBe('/slimapi/permissions')
+    expect(queryOf(calls[0].url).get('v')).toBe('3')
+    expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBeUndefined()
+  })
+
+  it('getQuestions：envelope items 含 null → reject malformed_response', async () => {
+    installFetch(() => jsonResponse({ items: [null], errors: [], discoveryComplete: true }))
+    const { getQuestions } = await loadEndpoints()
+    await expect(getQuestions('v2')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('getQuestions：条目缺 questions 数组 → reject', async () => {
+    installFetch(() =>
+      jsonResponse({ items: [{ id: 'q_1', sessionID: 's', directory: '/w' }], errors: [] }),
+    )
+    const { getQuestions } = await loadEndpoints()
+    await expect(getQuestions('v2')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('getPermissions：envelope items 含 null → reject malformed_response', async () => {
+    installFetch(() => jsonResponse({ items: [null], errors: [], discoveryComplete: true }))
+    const { getPermissions } = await loadEndpoints()
+    await expect(getPermissions('v3')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('getPermissions：条目缺 sessionID → reject（白名单 7 字段面）', async () => {
+    installFetch(() =>
+      jsonResponse({ items: [{ id: 'perm_1', directory: '/w', permission: 'bash' }], errors: [] }),
+    )
+    const { getPermissions } = await loadEndpoints()
+    await expect(getPermissions('v2')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('getQuestions：envelope 缺 items → reject；errors 非空不视为整体失败（isolated 语义）', async () => {
+    installFetch(() => jsonResponse({ errors: [], discoveryComplete: true }))
+    const { getQuestions } = await loadEndpoints()
+    await expect(getQuestions('v2')).rejects.toMatchObject({ code: 'malformed_response' })
+    const partial = {
+      items: [],
+      errors: [{ directory: '/d', code: 'upstream_unavailable' }],
+      discoveryComplete: false,
+    }
+    installFetch(() => jsonResponse(partial))
+    await expect(getQuestions('v2')).resolves.toEqual(partial)
+  })
+
+  it('getPermissions：业务 4xx → ApiError 透传（code/httpStatus）', async () => {
+    installFetch(() => jsonResponse({ code: 'version_required', accepted: [2, 2] }, { status: 400 }))
+    const { getPermissions } = await loadEndpoints()
+    await expect(getPermissions('v2')).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'version_required',
+      httpStatus: 400,
+    })
+  })
+})

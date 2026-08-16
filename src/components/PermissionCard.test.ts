@@ -1,0 +1,85 @@
+/**
+ * PermissionCard 纯交互测试：渲染（类型/patterns/metadata 标量摘要/always）、
+ * 三按钮 emit、拒绝两段式（展开 message 输入 → 确认 emit，可选说明）。
+ */
+import { mount } from '@vue/test-utils'
+import { describe, expect, it } from 'vitest'
+import PermissionCard from './PermissionCard.vue'
+import type { PermissionEntry } from '../api/protocol'
+
+const card: PermissionEntry = {
+  id: 'perm_1',
+  sessionID: 'ses_1',
+  directory: '/work/dir',
+  permission: 'bash',
+  patterns: ['rm -rf /tmp/x', 'git push'],
+  metadata: { command: 'ls -la', exitCode: 0, count: 2, nested: { deep: true } },
+  always: ['git:*'],
+}
+
+function mountCard(c: PermissionEntry = card) {
+  return mount(PermissionCard, { props: { card: c } })
+}
+
+describe('PermissionCard', () => {
+  it('渲染：权限类型/目录/patterns 列表/metadata 标量摘要（对象值略）/always', () => {
+    const wrapper = mountCard()
+    const text = wrapper.text()
+    expect(text).toContain('bash')
+    expect(text).toContain('/work/dir')
+    expect(text).toContain('rm -rf /tmp/x')
+    expect(text).toContain('git push')
+    expect(wrapper.find('[data-testid="p-metadata"]').text()).toContain('command')
+    expect(wrapper.find('[data-testid="p-metadata"]').text()).toContain('ls -la')
+    expect(wrapper.find('[data-testid="p-metadata"]').text()).toContain('count')
+    expect(wrapper.find('[data-testid="p-metadata"]').text()).not.toContain('deep') // 对象值不渲染
+    expect(text).toContain('git:*')
+  })
+
+  it('允许一次 → emit reply("once")', async () => {
+    const wrapper = mountCard()
+    await wrapper.find('[data-testid="p-once"]').trigger('click')
+    expect(wrapper.emitted('reply')).toEqual([['once']])
+  })
+
+  it('总是允许 → emit reply("always")', async () => {
+    const wrapper = mountCard()
+    await wrapper.find('[data-testid="p-always"]').trigger('click')
+    expect(wrapper.emitted('reply')).toEqual([['always']])
+  })
+
+  it('拒绝两段式：首次点击仅展开表单不 emit；填说明后确认 emit ("reject", message)', async () => {
+    const wrapper = mountCard()
+    await wrapper.find('[data-testid="p-reject"]').trigger('click')
+    expect(wrapper.emitted('reply')).toBeUndefined()
+    expect(wrapper.find('[data-testid="p-reject-form"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="p-message"]').setValue('太危险了')
+    await wrapper.find('[data-testid="p-reject-confirm"]').trigger('click')
+    const emitted = wrapper.emitted('reply')
+    expect(emitted).toHaveLength(1)
+    expect(emitted![0]).toEqual(['reject', '太危险了'])
+  })
+
+  it('拒绝说明留空 → emit ("reject", undefined)', async () => {
+    const wrapper = mountCard()
+    await wrapper.find('[data-testid="p-reject"]').trigger('click')
+    await wrapper.find('[data-testid="p-reject-confirm"]').trigger('click')
+    expect(wrapper.emitted('reply')![0]).toEqual(['reject', undefined])
+  })
+
+  it('patterns/metadata/always 为空时相应区块不渲染', () => {
+    const bare: PermissionEntry = {
+      id: 'perm_2',
+      sessionID: 'ses_1',
+      directory: '/w',
+      permission: 'webfetch',
+      patterns: [],
+      metadata: {},
+      always: [],
+    }
+    const wrapper = mountCard(bare)
+    expect(wrapper.find('[data-testid="p-patterns"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="p-metadata"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('已总是允许')
+  })
+})

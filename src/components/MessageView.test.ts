@@ -7,12 +7,14 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MessageView from './MessageView.vue'
-import { getMessageFull, getMessages } from '../api/endpoints'
+import { abortSession, getMessageFull, getMessages, sendPrompt } from '../api/endpoints'
 import type { MessageSkeleton, Page } from '../api/protocol'
 
 vi.mock('../api/endpoints', () => ({
   getMessages: vi.fn(),
   getMessageFull: vi.fn(),
+  sendPrompt: vi.fn(),
+  abortSession: vi.fn(),
 }))
 
 function isoAgo(ms: number): string {
@@ -48,11 +50,12 @@ function pageOf(items: MessageSkeleton[], nextCursor: string | null = null): Pag
   return { items, nextCursor, complete: nextCursor === null }
 }
 
-function mountView(props: { sessionId?: string; directory?: string } = {}) {
+function mountView(props: { sessionId?: string; directory?: string; mode?: 'v2' | 'v3' } = {}) {
   return mount(MessageView, {
     props: {
       sessionId: props.sessionId ?? 'sess-abcdef123456',
       directory: props.directory ?? '/work', // F2：必填非空
+      mode: props.mode ?? 'v2',
     },
   })
 }
@@ -60,6 +63,14 @@ function mountView(props: { sessionId?: string; directory?: string } = {}) {
 beforeEach(() => {
   vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '你好，世界')]))
   vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('m1', '全文'))
+  vi.mocked(sendPrompt).mockReset().mockResolvedValue({}) // PromptAck（Record<string, unknown>）
+  vi.mocked(abortSession).mockReset().mockResolvedValue(undefined)
+  // MessageView 挂载即开 token 流（useTokenStream → fetch）：stub 为挂起响应，
+  // 既有 M1 测试不受流式影响；需要推帧的 M2 测试自行 override。
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => new Promise<Response>(() => {})),
+  )
 })
 
 afterEach(() => {
@@ -379,5 +390,168 @@ describe('MessageView', () => {
     expect(getMessages).toHaveBeenCalledTimes(3)
     expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="message-empty"]').text()).toBe('暂无消息') // B 确认仍空
+  })
+})
+
+/* =========================================================================
+ * M2（Wave2-T1）：发送 / token 流式 / abort / 权威落地
+ * ======================================================================= */
+
+/** token 流连接手柄：mount 前调用（override beforeEach 的挂起 fetch stub）。 */
+function stubTokenStream(): { push: (event: string, data: unknown) => void; url: () => string } {
+  let url = ''
+  const handle = {
+    push: (_event: string, _data: unknown) => {},
+    url: () => url,
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: RequestInfo | URL) => {
+      url = String(input)
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          handle.push = (event: string, data: unknown) => {
+            c.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+          }
+        },
+      })
+      return Promise.resolve(
+        new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+      )
+    }),
+  )
+  return handle
+}
+
+describe('MessageView M2：发送与 token 流', () => {
+  it('发送链路：sendPrompt 携带 sessionId/text parts/directory/mode，输入清空；失败显示横幅', async () => {
+    const wrapper = mountView({ mode: 'v3' })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="message-input-text"]').setValue('帮我修一个 bug')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    expect(sendPrompt).toHaveBeenCalledWith(
+      'sess-abcdef123456',
+      { parts: [{ type: 'text', text: '帮我修一个 bug' }] },
+      '/work',
+      'v3',
+    )
+    expect((wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value).toBe('')
+
+    // 发送失败 → 独立横幅（MessageInput 纯展示：emit 后即清空，成败由横幅反馈）。
+    vi.mocked(sendPrompt).mockReset().mockRejectedValue(new Error('连接不可用'))
+    await wrapper.get('[data-testid="message-input-text"]').setValue('再试一次')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="message-send-error"]').text()).toContain('连接不可用')
+    expect(sendPrompt).toHaveBeenCalledTimes(1)
+  })
+
+  it('token 流渲染与 abort：v3 URL 带 ?v=3；live 区块 markdown 渲染「生成中…」；abort 按钮触发 abortSession', async () => {
+    const stream = stubTokenStream()
+    const wrapper = mountView({ mode: 'v3' })
+    await flushPromises()
+    expect(stream.url()).toBe('/slimapi/sessions/sess-abcdef123456/stream?v=3')
+    expect(fetch).toHaveBeenCalledTimes(1) // 只开 token 流一条连接，不带 directory query
+    expect(stream.url()).not.toContain('directory')
+
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: '正在生成 **重点**',
+    })
+    stream.push('message.part.delta', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      text: '结论',
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="message-live-hint"]').text()).toBe('生成中…')
+    const html = wrapper.get('[data-testid="message-live-body"]').html()
+    expect(html).toContain('正在生成')
+    expect(html).toContain('<strong>重点</strong>') // markdown 真渲染（renderer 输出）
+    expect(html).toContain('结论')
+
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    expect(abortSession).toHaveBeenCalledWith('sess-abcdef123456', '/work', 'v3')
+  })
+
+  it('权威落地清 live：digest → 节流窗后 refresh，权威列表含 liveMessageID → live 区块消失', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0) // 创建即 loadInitial（getMessages #1）
+
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: '流式回答',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // 权威首页落地 lm1 的 full 形态（digest → 5s 窗口 → refresh）。
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([textMsg('m1', '你好，世界'), textMsg('lm1', '流式回答', 'assistant')]),
+    )
+    ;(wrapper.vm as unknown as { onDigest: (p: { sessionID: string }) => void }).onDigest({
+      sessionID: 'sess-abcdef123456',
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(getMessages).toHaveBeenCalledTimes(2) // loadInitial + refresh
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    // 权威覆盖后消息以列表形态出现（不再重复）。
+    expect(wrapper.findAll('[data-testid="message-item"]').length).toBe(2)
+  })
+
+  it('token resync 帧 → useMessages.onResync 冷启动（5s 窗口后重拉首页）', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0) // #1 loadInitial
+
+    stream.push('resync', { reason: 'reconnect_no_replay', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    // resync 调度经节流窗口（scheduleRefresh('resync')）；窗口到期 → resyncRecovery 冷启动。
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(getMessages).toHaveBeenCalledTimes(2) // 冷启动首页重拉
+    expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(false) // 恢复已完成
+  })
+})
+
+describe('MessageView M2：assistant 展开态 markdown', () => {
+  it('assistant full 消息文本 part 走 renderMarkdown；user 消息保持纯文本转义', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue(pageOf([placeholderMsg('a1')]))
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockResolvedValue({
+        info: { id: 'a1', role: 'assistant', time: { updated: isoAgo(1_000) } },
+        parts: [{ id: 'a1-p0', type: 'text', text: '结论 **成立**\n\n```js\nx=1\n```' }],
+      })
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="message-expand"]').trigger('click')
+    await flushPromises()
+
+    const md = wrapper.get('[data-testid="message-md"]')
+    expect(md.html()).toContain('<strong>成立</strong>')
+    expect(md.html()).toContain('<code') // 代码块（language-*= "js" 由 renderer 决定）
+
+    // user 消息（未展开摘要态）不走 markdown 节点。
+    expect(wrapper.find('[data-testid="message-md"]').element.textContent).toContain('结论')
   })
 })

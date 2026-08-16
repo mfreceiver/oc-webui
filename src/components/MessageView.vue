@@ -1,16 +1,32 @@
 <script setup lang="ts">
-// 消息主视图（mvp-plan §4 屏 2，只读 M1）：头部（会话 id 缩略 + 返回）+
-// 升序消息列表（旧→新，新在底；向上「加载更早消息」）。
+// 消息主视图（mvp-plan §4 屏 2）：M1 只读骨架/分页/展开 + M2 发送/token 流。
+// 头部（会话 id 缩略 + 返回）+ 升序消息列表（旧→新，新在底）+ 底部输入区。
 // 数据流由 useMessages 供给（本组件创建 composable，HomeView 只做挂载与 back 接线）。
 // R4：placeholder（thin_placeholder_* part）未展开是正常状态 —— 渲染为
 // 「[未展开消息]」占位行 + 「加载全文」按钮，不算错误；展开失败才有独立错误 + 重试。
-import { computed, toRef } from 'vue'
-import { PLACEHOLDER_PART_PREFIX, type MessageSkeleton } from '../api/protocol'
+//
+// M2（Wave2-T1）：
+//  - 发送 = sendPrompt(sessionId, {parts:[{type:'text',text}]}, directory, mode)
+//    ——directory 用 props 传入的资源目录（§6.1 红线），mode 由 HomeView 下传；
+//  - token 流：useTokenStream 独立连接（挂载 open / 卸载 close / sid 切换自动
+//    重开）；流式期间列表底部渲染 live 区块（renderMarkdown 渲染累积文本 +
+//    「生成中…」）+ abort（abortSession）；
+//  - token 流 resync 帧 → useMessages.onResync（重连无 replay → 权威冷启动）；
+//  - 终态权威覆盖：流无明确 end 帧——digest → refresh → 权威列表落地，
+//    liveMessageID 出现在权威列表时 live 区块消失（liveInList）。
+import { computed, onMounted, onUnmounted, ref, toRef } from 'vue'
+import { PLACEHOLDER_PART_PREFIX, type ApiMode, type MessageSkeleton } from '../api/protocol'
+import { abortSession, sendPrompt } from '../api/endpoints'
 import { useMessages } from '../composables/useMessages'
+import { useTokenStream } from '../composables/useTokenStream'
+import { renderMarkdown } from '../markdown/renderer'
+import MessageInput from './MessageInput.vue'
 
 const props = defineProps<{
   sessionId: string
   directory: string
+  /** 双模（v2/v3）：写端点与 token 流 URL/头分叉，由 HomeView 检测后下传。 */
+  mode: ApiMode
 }>()
 
 // 预留：返回会话列表（集成层接线）。
@@ -42,6 +58,15 @@ const {
   onResync,
 } = useMessages(toRef(props, 'sessionId'), { directory: directoryRef })
 
+// Token 流（M2）：挂载开流、卸载/切换关闭（composable 内 watch sid + scope dispose）。
+// resync 帧上抛 → useMessages.onResync（payload 形态适配：token 流 resync 是
+// {reason, sessionID}，useMessages 恢复无需 payload——帧到达即要求权威冷启动）。
+const token = useTokenStream(toRef(props, 'sessionId'), toRef(props, 'mode'), {
+  onResync: () => onResync(),
+})
+onMounted(() => token.open())
+onUnmounted(() => token.close())
+
 // 集成层（HomeView）经模板 ref 投递 SSE 帧：
 //  - onDigest：选中会话的 digest → 节流首页刷新；
 //  - onResync：server.connected / resync → 节流恢复（M1 出口「断网重连恢复」）。
@@ -53,6 +78,11 @@ interface PartRow {
   key: string
   kind: 'text' | 'placeholder' | 'other'
   text: string
+  /**
+   * M2：assistant 消息展开态的 markdown 渲染 HTML（renderer 输出已 sanitize）；
+   * user 消息与摘要态保持纯文本插值（{{ }} 天然转义）。
+   */
+  html?: string
 }
 
 interface MessageRow {
@@ -117,7 +147,13 @@ const rows = computed<MessageRow[]>(() =>
     const parts: PartRow[] = partsOf(m).map((part, j) => {
       if (isPlaceholderPart(part)) return { key: `p${j}`, kind: 'placeholder', text: '' }
       if (typeof part.text === 'string') {
-        return { key: `p${j}`, kind: 'text', text: summarize(part.text, isExpanded) }
+        const text = summarize(part.text, isExpanded)
+        // M2：assistant 展开态走 markdown（renderMarkdown sanitize 后 v-html）。
+        const html =
+          isExpanded && roleOf(m) === 'assistant' ? renderMarkdown(part.text) : undefined
+        return html === undefined
+          ? { key: `p${j}`, kind: 'text', text }
+          : { key: `p${j}`, kind: 'text', text, html }
       }
       const type = typeof part.type === 'string' && part.type !== '' ? part.type : 'part'
       return { key: `p${j}`, kind: 'other', text: `[${type}]` }
@@ -163,6 +199,72 @@ const authorityBusy = computed(() => loading.value || refreshing.value || recove
 function expand(mid: string): void {
   void expandMessage(mid)
 }
+
+/* --------------------------------------------------------------------------
+ * M2：发送 / token 流式 / abort
+ * ------------------------------------------------------------------------ */
+
+/** 发送链路（§6.1 红线：directory 用 props 传入的资源目录，mode 同 props）。 */
+const sending = ref(false)
+const sendError = ref<string | null>(null)
+
+async function send(text: string): Promise<void> {
+  const trimmed = text.trim()
+  if (trimmed === '' || sending.value) return
+  sending.value = true
+  sendError.value = null
+  try {
+    await sendPrompt(
+      props.sessionId,
+      { parts: [{ type: 'text', text: trimmed }] },
+      props.directory,
+      props.mode,
+    )
+    // 终态不在此处落地：流式渲染由 token 流驱动，权威列表由 digest → refresh 覆盖。
+  } catch (err) {
+    sendError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    sending.value = false
+  }
+}
+
+/** 中止当前生成（abortSession 写端点；失败静默——流可能已结束，digest 兜底）。 */
+const aborting = ref(false)
+
+async function abort(): Promise<void> {
+  if (aborting.value) return
+  aborting.value = true
+  try {
+    await abortSession(props.sessionId, props.directory, props.mode)
+  } catch {
+    // 不设错误态：abort 是尽力而为的取消信号。
+  } finally {
+    aborting.value = false
+  }
+}
+
+/** 输入区禁用：请求在途（发送/中止）。流式期间输入仍可编辑，仅切换按钮形态。 */
+const composerBusy = computed(() => sending.value || aborting.value)
+
+/**
+ * 终态权威覆盖判定：live 消息已出现在权威列表（digest → refresh 落地）→
+ * 流式 live 区块消失。id 读取规则与 rows 一致（info.id 字符串）。
+ */
+const liveInList = computed(() => {
+  const mid = token.liveMessageID.value
+  if (mid === null) return false
+  return messages.value.some((m) => m.info?.['id'] === mid)
+})
+
+/** live 区块可见：token 流在流式中 且 权威列表尚未覆盖该消息。 */
+const showLive = computed(() => token.active.value && !liveInList.value)
+
+/** 累积文本经 markdown 渲染（renderer 输出已 sanitize——R8/R10 评审）。 */
+const liveHtml = computed(() => renderMarkdown(token.liveText.value))
+
+/** 顶层别名（嵌套 ref 模板不自动解包）。 */
+const tokenStreaming = token.active
+
 </script>
 
 <template>
@@ -262,6 +364,14 @@ function expand(mid: string): void {
                   {{ row.expanding ? '加载中…' : '加载全文' }}
                 </button>
               </p>
+              <!-- M2：assistant 展开态 markdown（sanitize 输出）；其余纯文本插值转义。 -->
+              <!-- eslint-disable-next-line vue/no-v-html -->
+              <div
+                v-else-if="part.kind === 'text' && part.html !== undefined"
+                class="message-view__md"
+                data-testid="message-md"
+                v-html="part.html"
+              ></div>
               <p
                 v-else-if="part.kind === 'text'"
                 class="message-view__text"
@@ -290,6 +400,27 @@ function expand(mid: string): void {
       <p v-else-if="!recovering" class="message-view__state" data-testid="message-empty">
         暂无消息
       </p>
+      <!-- M2：token 流式 live 区块（新消息在底部）——累积文本 markdown 渲染 +
+           「生成中…」；权威列表覆盖该消息后消失（digest 驱动终态，无 end 帧）。 -->
+      <div v-if="showLive" class="message-view__item message-view__live" data-testid="message-live">
+        <div class="message-view__meta">
+          <span class="message-view__role" data-testid="message-live-role">assistant</span>
+          <span class="message-view__hint" data-testid="message-live-hint">生成中…</span>
+        </div>
+        <!-- v-html 安全性由 renderer 的 sanitize 保证（R8/R10 评审），非原始注入。 -->
+        <!-- eslint-disable-next-line vue/no-v-html -->
+        <div class="message-view__live-body" data-testid="message-live-body" v-html="liveHtml"></div>
+      </div>
+      <!-- M2：发送失败横幅（保留输入内容语义由 MessageInput 自管，此处仅提示）。 -->
+      <p v-if="sendError" class="message-view__banner" data-testid="message-send-error">
+        发送失败：{{ sendError }}
+      </p>
+      <MessageInput
+        :disabled="composerBusy"
+        :streaming="tokenStreaming"
+        @send="send"
+        @abort="abort"
+      />
     </template>
   </section>
 </template>
@@ -481,4 +612,42 @@ function expand(mid: string): void {
   cursor: default;
   opacity: 0.6;
 }
+
+/* M2：token 流式 live 区块。 */
+.message-view__live {
+  border-left: 2px solid var(--warn);
+}
+
+.message-view__hint {
+  font-size: 0.8rem;
+  color: var(--warn);
+}
+
+/* M2：assistant 展开态 markdown 与 live 区块共用排版。 */
+.message-view__md,
+.message-view__live-body {
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.message-view__md :deep(p),
+.message-view__live-body :deep(p) {
+  margin: 0 0 0.4rem;
+}
+
+.message-view__md :deep(p:last-child),
+.message-view__live-body :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.message-view__md :deep(pre),
+.message-view__live-body :deep(pre) {
+  overflow-x: auto;
+  padding: 0.5rem;
+  border-radius: 6px;
+  background: var(--code-bg);
+}
+
 </style>

@@ -1,0 +1,299 @@
+/**
+ * useTokenStream 单测（M2 Wave2-T1）。
+ *
+ * 帧语义矩阵 + 连接行为（503 Retry-After / Last-Event-ID / sid 切换 / dispose）。
+ * fetch 全局 stub 为可控 SSE ReadableStream（push/close 手柄）。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { effectScope, ref, type Ref } from 'vue'
+import { useTokenStream } from './useTokenStream'
+
+const encoder = new TextEncoder()
+
+/** SSE 帧 → wire 文本。 */
+function frame(event: string, data: unknown): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+}
+
+interface StreamHandle {
+  /** 推入 wire 文本。 */
+  push: (wire: string) => void
+  /** 服务端关闭流。 */
+  close: () => void
+  /** 本连接收到的请求（url/headers）。 */
+  request: { url: string; headers: Record<string, string> }
+}
+
+let handles: StreamHandle[] = []
+let fetchImpl: ((url: string, init: RequestInit) => Promise<Response>) | null = null
+let rejectNextFetch: ((e: Error) => void) | null = null
+
+function stubFetch(): void {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string, init: RequestInit) => {
+      const headers = (init.headers ?? {}) as Record<string, string>
+      if (rejectNextFetch !== null) {
+        const rej = rejectNextFetch
+        rejectNextFetch = null
+        return Promise.reject(rej(new Error('network down')))
+      }
+      if (fetchImpl !== null) return fetchImpl(url, init)
+      const handle: StreamHandle = {
+        request: { url, headers },
+        push: () => {},
+        close: () => {},
+      }
+      handles.push(handle)
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          handle.push = (wire: string) => c.enqueue(encoder.encode(wire))
+          handle.close = () => c.close()
+        },
+      })
+      return Promise.resolve(
+        new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+      )
+    }),
+  )
+}
+
+/** 预置下一次 fetch 为固定响应（如 503）。 */
+function respondOnce(status: number, headers: Record<string, string> = {}): void {
+  fetchImpl = (_url: string, _init: RequestInit) => {
+    fetchImpl = null
+    return Promise.resolve(new Response('{}', { status, headers }))
+  }
+}
+
+interface Setup {
+  sid: Ref<string | null>
+  stream: ReturnType<typeof useTokenStream>
+  onResync: ReturnType<typeof vi.fn>
+  scope: ReturnType<typeof effectScope>
+}
+
+function setup(sid: string | null = 'sess-1', mode: 'v2' | 'v3' = 'v2'): Setup {
+  const scope = effectScope()
+  const sidRef = ref<string | null>(sid)
+  const modeRef = ref<'v2' | 'v3'>(mode)
+  const onResync = vi.fn()
+  const stream = scope.run(() => useTokenStream(sidRef, modeRef, { onResync }))!
+  return { sid: sidRef, stream, onResync, scope }
+}
+
+let bundle: Setup | null = null
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  handles = []
+  fetchImpl = null
+  rejectNextFetch = null
+  stubFetch()
+})
+
+afterEach(() => {
+  bundle?.scope.stop()
+  bundle = null
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+/** 开流并等首连接建立。 */
+async function openFirst(s: Setup): Promise<StreamHandle> {
+  s.stream.open()
+  await vi.advanceTimersByTimeAsync(0)
+  return handles[0]!
+}
+
+describe('useTokenStream 帧语义矩阵', () => {
+  it('snapshot 重置 liveText；delta 追加；跨 chunk UTF-8 与多行 data 解析正确', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '你好' }))
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '，世界' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.active.value).toBe(true)
+    expect(bundle.stream.liveMessageID.value).toBe('m1')
+    expect(bundle.stream.liveText.value).toBe('你好，世界')
+
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '重置后的快照' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('重置后的快照')
+
+    // 新消息 snapshot → 切换追踪并重置
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm2', partID: 'p1', text: '新消息' }))
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '旧消息的迟到增量' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveMessageID.value).toBe('m2')
+    expect(bundle.stream.liveText.value).toBe('新消息') // 非当前消息的 delta 忽略
+  })
+
+  it('truncated snapshot（无 text）与 done 标记不动 liveText', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '文本' }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true, truncated: true }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', done: true, text: '终稿' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('终稿')
+    expect(bundle.stream.active.value).toBe(true)
+  })
+
+  it('未知事件（slimapi.meta 等）安全跳过：进 frames 摘要、不动 live 态', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '文本' }))
+    h.push(frame('slimapi.meta', { subscriberId: 'sub-9', tokens: 12 }))
+    h.push(frame('future.event', { whatever: 1 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('文本')
+    expect(bundle.stream.active.value).toBe(true)
+    expect(bundle.stream.frames.value.map((f) => f.event)).toContain('slimapi.meta')
+  })
+
+  it('heartbeat / connected 仅活性统计，不进 liveText', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('server.connected', { sessionID: 'sess-1' }))
+    h.push(frame('server.heartbeat', {}))
+    h.push(frame('server.heartbeat', {}))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.active.value).toBe(false)
+    expect(bundle.stream.liveText.value).toBe('')
+    expect(bundle.stream.heartbeatCount.value).toBe(2)
+    expect(bundle.stream.lastEventAt.value).not.toBeNull()
+  })
+
+  it('resync 帧 → onResync 上抛 + 本地 live 缓存清空', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式中' }))
+    h.push(frame('resync', { reason: 'reconnect_no_replay', sessionID: 'sess-1' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.onResync).toHaveBeenCalledTimes(1)
+    expect(bundle.stream.active.value).toBe(false)
+    expect(bundle.stream.liveText.value).toBe('')
+    expect(bundle.stream.liveMessageID.value).toBeNull()
+  })
+
+  it('message.removed 命中当前 live 消息 → 清空；非当前消息 → 不动', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式中' }))
+    h.push(frame('message.removed', { sessionID: 'sess-1', messageID: 'other' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.active.value).toBe(true)
+    h.push(frame('message.removed', { sessionID: 'sess-1', messageID: 'm1' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.active.value).toBe(false)
+    expect(bundle.stream.liveText.value).toBe('')
+  })
+})
+
+describe('useTokenStream 连接行为', () => {
+  it('v2：URL 无 query + X-Slimapi-Version: 2 头 + 不传 directory', async () => {
+    bundle = setup('sess-1', 'v2')
+    await openFirst(bundle)
+    expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream')
+    expect(handles[0]!.request.headers['X-Slimapi-Version']).toBe('2')
+    expect(handles[0]!.request.headers.directory).toBeUndefined()
+    expect(handles[0]!.request.url).not.toContain('directory')
+  })
+
+  it('v3：?v=3 query + 零版本头', async () => {
+    bundle = setup('sess-1', 'v3')
+    await openFirst(bundle)
+    expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream?v=3')
+    expect(handles[0]!.request.headers['X-Slimapi-Version']).toBeUndefined()
+  })
+
+  it('503 → 按 Retry-After（5s）重连，期间状态 error', async () => {
+    bundle = setup()
+    respondOnce(503, { 'Retry-After': '5' })
+    bundle.stream.open()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.status.value).toBe('error')
+    expect(bundle.stream.lastError.value).toContain('503')
+    await vi.advanceTimersByTimeAsync(5_000) // Retry-After 窗口
+    expect(handles.length).toBe(1) // 已重连
+    handles[0]!.push(frame('server.heartbeat', {}))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.status.value).toBe('connected')
+  })
+
+  it('断线指数退避（1s→2s）并重连带 Last-Event-ID；干净关闭也重连', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push('id: evt-7\nevent: server.heartbeat\ndata: {}\n\n')
+    await vi.advanceTimersByTimeAsync(0)
+    h.close() // 服务端关闭 → 1s 后重连
+    await vi.advanceTimersByTimeAsync(0)
+    expect(handles.length).toBe(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(handles.length).toBe(2)
+    expect(handles[1]!.request.headers['Last-Event-ID']).toBe('evt-7')
+
+    handles[1]!.close() // 再断 → 2s 退避
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(handles.length).toBe(2)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(handles.length).toBe(3)
+  })
+
+  it('网络错误 → error 态 + 退避重连成功', async () => {
+    bundle = setup()
+    rejectNextFetch = (e: Error) => e
+    bundle.stream.open()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.status.value).toBe('error')
+    expect(bundle.stream.lastError.value).toBe('network down')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(handles.length).toBe(1)
+    handles[0]!.push(frame('server.heartbeat', {}))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.status.value).toBe('connected')
+  })
+
+  it('sid 切换：旧连接中止、新连接 URL 换向；null → 仅关闭', async () => {
+    bundle = setup('sess-1')
+    const h1 = await openFirst(bundle)
+    h1.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '旧会话流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.active.value).toBe(true)
+
+    bundle.sid.value = 'sess-2'
+    await vi.advanceTimersByTimeAsync(0)
+    expect(handles.length).toBe(2)
+    expect(handles[1]!.request.url).toBe('/slimapi/sessions/sess-2/stream')
+    // 旧 live 缓存随切换清空（close() 语义）
+    expect(bundle.stream.active.value).toBe(false)
+    expect(bundle.stream.liveText.value).toBe('')
+    h1.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '迟到' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('') // 旧连接帧不再影响
+
+    bundle.sid.value = null
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.status.value).toBe('idle')
+    const count = handles.length
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(handles.length).toBe(count) // 不再重连
+  })
+
+  it('scope dispose → 连接关闭不再重连', async () => {
+    bundle = setup()
+    await openFirst(bundle)
+    bundle.scope.stop()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(handles.length).toBe(1) // dispose 后零重连
+    expect(bundle.stream.status.value).toBe('idle')
+  })
+
+  it('未 open 时 fetch 零调用（手动生命周期）', async () => {
+    bundle = setup()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(handles.length).toBe(0)
+    expect(bundle.stream.status.value).toBe('idle')
+  })
+})

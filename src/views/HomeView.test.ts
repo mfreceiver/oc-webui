@@ -471,6 +471,17 @@ describe('HomeView 消息视图集成（stage F1 收尾）', () => {
     expect(w.findAll('button').some((b) => b.text().includes('重新检测'))).toBe(true)
   })
 
+  it('M2：检测到的 api mode 下传 MessageView（写端点/token 流按模式分叉）', async () => {
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3' })
+    const w = await mountHome()
+    await w.findAll('[data-testid="session-item"]')[0].trigger('click')
+    await flushPromises()
+    const view = w.getComponent({ name: 'MessageView' })
+    expect(view.props('mode')).toBe('v3')
+    expect(view.props('sessionId')).toBe('sess-1')
+    expect(view.props('directory')).toBe('/p/alpha')
+  })
+
   it('digest 双投递：侧栏 status 节流重拉 + MessageView 消息节流刷新均被触发', async () => {
     vi.useFakeTimers()
     const w = await mountHomeFake()

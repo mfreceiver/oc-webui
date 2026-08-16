@@ -36,11 +36,14 @@ import type {
   DirectoryEntry,
   MessageSkeleton,
   Page,
+  PermissionEntry,
   PermissionReplyValue,
   PromptAck,
-  TextPromptInput,
+  QpEnvelope,
+  QuestionEntry,
   SessionSkeleton,
   SessionStatusEntry,
+  TextPromptInput,
   VersionsResponse,
 } from './protocol'
 import {
@@ -734,4 +737,93 @@ export async function permissionReply(
       : `/permission/${encodeURIComponent(pid)}/reply`
   const response = await modePost(mode, { legacyPath, directory, body })
   return readLooseJson(response, 'permission reply')
+}
+
+/* ---------------------------------------------------------------------------
+ * M2 Wave2-Q：q/p 跨目录聚合读端点（v2-contract.md:60/:62）。
+ * 显式 mode 参数（与写端点同款）；无业务参数（sidecar 自发现目录）；
+ * v2 版本头（apiRequest）/ v3 ?v=3 零版本头（bareFetch + X-Client-*）。
+ * 聚合端点不在 directory 消费集——不传 directory。
+ * envelope：{items, errors, authoritativeDirectories, discoveryComplete}
+ * （routes/questions.py:110-115 / permissions.py:123-127）；errors 为 per-dir
+ * 失败（isolated，非整体 fail）——envelope 级不因 errors 非空 reject。
+ * ------------------------------------------------------------------------- */
+
+/** 显式 mode 的 GET（无 directory）：v2 → apiRequest（版本头）；v3 → ?v=3 裸头。 */
+async function qpGet(path: string, mode: ApiMode): Promise<Response> {
+  let response: Response
+  if (mode === 'v2') {
+    response = await apiRequest(path)
+  } else {
+    const params = new URLSearchParams()
+    params.set(V3_QUERY.version, V3_QUERY.versionValue)
+    response = await bareFetch(`${path}?${params.toString()}`, {
+      'X-Client-Name': CLIENT_NAME,
+      'X-Client-Version': CLIENT_VERSION,
+    })
+  }
+  if (!response.ok) {
+    throw await apiErrorFromResponse(response)
+  }
+  return response
+}
+
+/** q/p 聚合 envelope 解析：对象 + items 数组（errors/authoritativeDirectories/
+ *  discoveryComplete 为咨询性字段，宽松保留）；元素校验由调用方注入。 */
+function readQpEnvelope<T>(
+  body: unknown,
+  what: string,
+  assertItem: (item: unknown) => void,
+): QpEnvelope<T> {
+  if (!isRecord(body) || !Array.isArray(body['items'])) {
+    throw malformed(`${what} 响应缺 items 数组`)
+  }
+  for (const item of body['items']) {
+    assertItem(item)
+  }
+  return body as unknown as QpEnvelope<T>
+}
+
+/** question 条目：对象 + id/directory 非空 + questions 数组（上游 Request 必填）。 */
+function assertQuestionEntry(item: unknown): void {
+  if (!isRecord(item) || Array.isArray(item)) {
+    throw malformed('questions items[] 含非对象元素')
+  }
+  if (typeof item['id'] !== 'string' || item['id'] === '') {
+    throw malformed('questions items[] 元素缺非空 id')
+  }
+  if (typeof item['directory'] !== 'string' || item['directory'] === '') {
+    throw malformed('questions items[] 元素缺非空 directory')
+  }
+  if (!Array.isArray(item['questions'])) {
+    throw malformed('questions items[] 元素缺 questions 数组')
+  }
+}
+
+/** permission 条目：对象 + id/sessionID/directory 非空（白名单 7 字段 + stamp）。 */
+function assertPermissionEntry(item: unknown): void {
+  if (!isRecord(item) || Array.isArray(item)) {
+    throw malformed('permissions items[] 含非对象元素')
+  }
+  if (typeof item['id'] !== 'string' || item['id'] === '') {
+    throw malformed('permissions items[] 元素缺非空 id')
+  }
+  if (typeof item['sessionID'] !== 'string' || item['sessionID'] === '') {
+    throw malformed('permissions items[] 元素缺非空 sessionID')
+  }
+  if (typeof item['directory'] !== 'string' || item['directory'] === '') {
+    throw malformed('permissions items[] 元素缺非空 directory')
+  }
+}
+
+/** 跨目录 pending question 聚合（GET /slimapi/questions，无参数）。 */
+export async function getQuestions(mode: ApiMode = 'v2'): Promise<QpEnvelope<QuestionEntry>> {
+  const response = await qpGet(API_PATHS.questions, mode)
+  return readQpEnvelope(await readJsonBody(response, 'questions'), 'questions', assertQuestionEntry)
+}
+
+/** 跨目录 pending permission 聚合（GET /slimapi/permissions，无参数）。 */
+export async function getPermissions(mode: ApiMode = 'v2'): Promise<QpEnvelope<PermissionEntry>> {
+  const response = await qpGet(API_PATHS.permissions, mode)
+  return readQpEnvelope(await readJsonBody(response, 'permissions'), 'permissions', assertPermissionEntry)
 }

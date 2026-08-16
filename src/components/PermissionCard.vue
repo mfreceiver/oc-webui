@@ -1,0 +1,176 @@
+<script setup lang="ts">
+// q/p 卡片之二：pending permission（mvp-plan §8 M2）。
+// 纯展示；应答经 emits 由父层调 permissionReply（§6.1：directory 取
+// card.directory）。拒绝支持可选补充说明（第一次点击展开输入框，再次点击提交）。
+import { computed, ref } from 'vue'
+import type { PermissionEntry, PermissionReplyValue } from '../api/protocol'
+
+const props = defineProps<{ card: PermissionEntry }>()
+
+const emit = defineEmits<{
+  reply: [value: PermissionReplyValue, message?: string]
+}>()
+
+/** 拒绝两段式：首次点击展开 message 输入，确认后 emit。 */
+const rejectDrafting = ref(false)
+const message = ref('')
+
+/** metadata 摘要（值为纯标量才展示；对象/数组略——安全第一，不深渲染）。 */
+const metaEntries = computed<Array<[string, string]>>(() => {
+  const out: Array<[string, string]> = []
+  for (const [k, v] of Object.entries(props.card.metadata ?? {})) {
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      out.push([k, String(v)])
+    }
+    if (out.length >= 4) break
+  }
+  return out
+})
+
+function emitReply(value: PermissionReplyValue): void {
+  emit('reply', value)
+}
+
+function onRejectClick(): void {
+  if (!rejectDrafting.value) {
+    rejectDrafting.value = true
+    return
+  }
+  const trimmed = message.value.trim()
+  emit('reply', 'reject', trimmed === '' ? undefined : trimmed)
+}
+</script>
+
+<template>
+  <article class="pcard" data-testid="permission-card">
+    <header class="pcard-head">
+      <span class="pcard-badge">权限</span>
+      <span class="pcard-type">{{ card.permission }}</span>
+      <span class="pcard-dir">{{ card.directory }}</span>
+    </header>
+
+    <ul v-if="card.patterns.length > 0" class="pcard-patterns" data-testid="p-patterns">
+      <li v-for="p in card.patterns" :key="p">{{ p }}</li>
+    </ul>
+
+    <dl v-if="metaEntries.length > 0" class="pcard-meta" data-testid="p-metadata">
+      <template v-for="entry in metaEntries" :key="entry[0]">
+        <dt>{{ entry[0] }}</dt>
+        <dd>{{ entry[1] }}</dd>
+      </template>
+    </dl>
+
+    <p v-if="card.always.length > 0" class="pcard-always">
+      已总是允许：{{ card.always.join('、') }}
+    </p>
+
+    <footer class="pcard-actions">
+      <button type="button" class="btn-primary" data-testid="p-once" @click="emitReply('once')">
+        允许一次
+      </button>
+      <button type="button" class="btn-primary" data-testid="p-always" @click="emitReply('always')">
+        总是允许
+      </button>
+      <button type="button" class="btn-danger" data-testid="p-reject" @click="onRejectClick">
+        拒绝
+      </button>
+    </footer>
+
+    <div v-if="rejectDrafting" class="pcard-reject" data-testid="p-reject-form">
+      <textarea
+        v-model="message"
+        rows="2"
+        placeholder="拒绝说明（可选）"
+        data-testid="p-message"
+      />
+      <button type="button" class="btn-danger" data-testid="p-reject-confirm" @click="onRejectClick">
+        确认拒绝
+      </button>
+    </div>
+  </article>
+</template>
+
+<style scoped>
+.pcard {
+  border: 1px solid var(--vp-border, #ccc);
+  border-left: 3px solid var(--vp-accent, #369);
+  border-radius: 8px;
+  padding: 0.75rem;
+  margin: 0.5rem 0;
+  background: var(--vp-bg, inherit);
+}
+.pcard-head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.pcard-badge {
+  font-size: 0.75rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 1rem;
+  background: var(--vp-accent-soft, #eef);
+}
+.pcard-type {
+  font-weight: 600;
+}
+.pcard-dir {
+  font-size: 0.75rem;
+  opacity: 0.7;
+}
+.pcard-patterns {
+  margin: 0.5rem 0;
+  padding-left: 1.2rem;
+  font-family: monospace;
+  font-size: 0.85rem;
+}
+.pcard-meta {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.15rem 0.75rem;
+  margin: 0.5rem 0;
+  font-size: 0.85rem;
+}
+.pcard-meta dt {
+  opacity: 0.7;
+}
+.pcard-always {
+  font-size: 0.8rem;
+  opacity: 0.8;
+}
+.pcard-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+.btn-primary {
+  background: var(--vp-accent, #369);
+  color: var(--vp-accent-text, #fff);
+  border: none;
+  border-radius: 4px;
+  padding: 0.3rem 0.8rem;
+  cursor: pointer;
+}
+.btn-danger {
+  background: transparent;
+  border: 1px solid var(--vp-danger, #c33);
+  color: var(--vp-danger, #c33);
+  border-radius: 4px;
+  padding: 0.3rem 0.8rem;
+  cursor: pointer;
+}
+.pcard-reject {
+  margin-top: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.pcard-reject textarea {
+  resize: vertical;
+  border: 1px solid var(--vp-border, #ccc);
+  border-radius: 4px;
+  padding: 0.4rem;
+  background: var(--vp-bg, inherit);
+  color: inherit;
+}
+</style>
