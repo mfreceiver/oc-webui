@@ -496,6 +496,8 @@ describe('MessageView M2：发送与 token 流', () => {
     })
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    // F1（rev-2）：流式形态下发送框处于 abort；权威落地后必须恢复发送形态。
+    expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(true)
 
     // 权威首页落地 lm1 的 full 形态（digest → 5s 窗口 → refresh）。
     vi.mocked(getMessages).mockResolvedValue(
@@ -509,6 +511,9 @@ describe('MessageView M2：发送与 token 流', () => {
 
     expect(getMessages).toHaveBeenCalledTimes(2) // loadInitial + refresh
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    // F1（rev-2）：digest 落地 → live 清理（token.active 归 false）→ 发送按钮恢复。
+    expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="message-input-send"]').exists()).toBe(true)
     // 权威覆盖后消息以列表形态出现（不再重复）。
     expect(wrapper.findAll('[data-testid="message-item"]').length).toBe(2)
   })

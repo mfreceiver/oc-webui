@@ -1127,7 +1127,7 @@ describe('q/p 聚合读端点', () => {
   })
 
   it('getQuestions（v3）：?v=3 零版本头（头仅 X-Client-*）', async () => {
-    installFetch(() => jsonResponse({ items: [], errors: [], discoveryComplete: true }))
+    installFetch(() => jsonResponse({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true }))
     const { getQuestions } = await loadEndpoints()
     await expect(getQuestions('v3')).resolves.toMatchObject({ items: [] })
     expect(pathOf(calls[0].url)).toBe('/slimapi/questions')
@@ -1140,7 +1140,7 @@ describe('q/p 聚合读端点', () => {
   })
 
   it('getPermissions（v3）：?v=3 零版本头', async () => {
-    installFetch(() => jsonResponse({ items: [], errors: [], discoveryComplete: true }))
+    installFetch(() => jsonResponse({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true }))
     const { getPermissions } = await loadEndpoints()
     await expect(getPermissions('v3')).resolves.toMatchObject({ items: [] })
     expect(pathOf(calls[0].url)).toBe('/slimapi/permissions')
@@ -1149,40 +1149,41 @@ describe('q/p 聚合读端点', () => {
   })
 
   it('getQuestions：envelope items 含 null → reject malformed_response', async () => {
-    installFetch(() => jsonResponse({ items: [null], errors: [], discoveryComplete: true }))
+    installFetch(() => jsonResponse({ items: [null], errors: [], authoritativeDirectories: null, discoveryComplete: true }))
     const { getQuestions } = await loadEndpoints()
     await expect(getQuestions('v2')).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('getQuestions：条目缺 questions 数组 → reject', async () => {
     installFetch(() =>
-      jsonResponse({ items: [{ id: 'q_1', sessionID: 's', directory: '/w' }], errors: [] }),
+      jsonResponse({ items: [{ id: 'q_1', sessionID: 's', directory: '/w' }], errors: [], authoritativeDirectories: null, discoveryComplete: true }),
     )
     const { getQuestions } = await loadEndpoints()
     await expect(getQuestions('v2')).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('getPermissions：envelope items 含 null → reject malformed_response', async () => {
-    installFetch(() => jsonResponse({ items: [null], errors: [], discoveryComplete: true }))
+    installFetch(() => jsonResponse({ items: [null], errors: [], authoritativeDirectories: null, discoveryComplete: true }))
     const { getPermissions } = await loadEndpoints()
     await expect(getPermissions('v3')).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('getPermissions：条目缺 sessionID → reject（白名单 7 字段面）', async () => {
     installFetch(() =>
-      jsonResponse({ items: [{ id: 'perm_1', directory: '/w', permission: 'bash' }], errors: [] }),
+      jsonResponse({ items: [{ id: 'perm_1', directory: '/w', permission: 'bash' }], errors: [], authoritativeDirectories: null, discoveryComplete: true }),
     )
     const { getPermissions } = await loadEndpoints()
     await expect(getPermissions('v2')).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('getQuestions：envelope 缺 items → reject；errors 非空不视为整体失败（isolated 语义）', async () => {
-    installFetch(() => jsonResponse({ errors: [], discoveryComplete: true }))
+    installFetch(() => jsonResponse({ errors: [], authoritativeDirectories: null, discoveryComplete: true }))
     const { getQuestions } = await loadEndpoints()
     await expect(getQuestions('v2')).rejects.toMatchObject({ code: 'malformed_response' })
     const partial = {
       items: [],
       errors: [{ directory: '/d', code: 'upstream_unavailable' }],
+      authoritativeDirectories: null,
       discoveryComplete: false,
     }
     installFetch(() => jsonResponse(partial))
@@ -1197,5 +1198,139 @@ describe('q/p 聚合读端点', () => {
       code: 'version_required',
       httpStatus: 400,
     })
+  })
+})
+
+/* ---------------------------------------------------------------------------
+ * rev-3 F4：q/p envelope 字段级校验（恶意/畸形样本 → malformed_response）
+ * ------------------------------------------------------------------------- */
+
+/** 合法 question 条目（含全部可选字段——custom/multiple/header/description/tool）。 */
+const VALID_QUESTION_ENTRY = {
+  id: 'q_1',
+  sessionID: 'ses_1',
+  directory: '/w',
+  questions: [
+    {
+      question: '格式？',
+      header: '格式',
+      options: [{ label: 'JSON', description: '严格' }, { label: 'YAML' }],
+      multiple: true,
+      custom: true,
+    },
+  ],
+  tool: { messageID: 'm_1', callID: 'c_1' },
+}
+
+/** 合法 permission 条目。 */
+const VALID_PERMISSION_ENTRY = {
+  id: 'perm_1',
+  sessionID: 'ses_1',
+  directory: '/w',
+  permission: 'bash',
+  patterns: ['rm *'],
+  metadata: { command: 'ls' },
+  always: ['always-key'],
+}
+
+function qEnvelopeWith(items: unknown[], overrides: Record<string, unknown> = {}) {
+  return { items, errors: [], authoritativeDirectories: null, discoveryComplete: true, ...overrides }
+}
+
+describe('q/p envelope 字段级校验（F4）', () => {
+  it('全字段合法样本（含 custom/multiple/header/description/tool）双端点通过', async () => {
+    installFetch(() => jsonResponse(qEnvelopeWith([VALID_QUESTION_ENTRY])))
+    const { getQuestions } = await loadEndpoints()
+    await expect(getQuestions('v2')).resolves.toMatchObject({ items: [VALID_QUESTION_ENTRY] })
+    installFetch(() => jsonResponse(qEnvelopeWith([VALID_PERMISSION_ENTRY])))
+    const { getPermissions } = await loadEndpoints()
+    await expect(getPermissions('v2')).resolves.toMatchObject({ items: [VALID_PERMISSION_ENTRY] })
+  })
+
+  describe('envelope 元字段', () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['errors 缺失', { errors: undefined }],
+      ['errors 非数组', { errors: 'nope' }],
+      ['errors 元素缺 code', { errors: [{ directory: '/d' }] }],
+      ['errors 元素 code 非字符串', { errors: [{ directory: '/d', code: 42 }] }],
+      ['errors 元素缺 directory', { errors: [{ code: 'x' }] }],
+      ['authoritativeDirectories 缺失（undefined）', { authoritativeDirectories: undefined }],
+      ['authoritativeDirectories 非数组非 null', { authoritativeDirectories: '/w' }],
+      ['authoritativeDirectories 含非字符串', { authoritativeDirectories: ['/w', 3] }],
+      ['authoritativeDirectories 含空串', { authoritativeDirectories: [''] }],
+      ['discoveryComplete 缺失', { discoveryComplete: undefined }],
+      ['discoveryComplete 非布尔', { discoveryComplete: 'yes' }],
+      ['discoveryComplete 数字 1', { discoveryComplete: 1 }],
+    ]
+    for (const [name, overrides] of cases) {
+      it(`getQuestions：${name} → malformed_response`, async () => {
+        installFetch(() => jsonResponse(qEnvelopeWith([], overrides)))
+        const { getQuestions } = await loadEndpoints()
+        await expect(getQuestions('v2')).rejects.toMatchObject({
+          name: 'ApiError',
+          code: 'malformed_response',
+        })
+      })
+    }
+
+    it('authoritativeDirectories 合法 partial（string[]）通过', async () => {
+      installFetch(() => jsonResponse(qEnvelopeWith([], { authoritativeDirectories: ['/w', '/x'], discoveryComplete: false })))
+      const { getQuestions } = await loadEndpoints()
+      await expect(getQuestions('v2')).resolves.toMatchObject({ authoritativeDirectories: ['/w', '/x'] })
+    })
+  })
+
+  describe('question 条目字段', () => {
+    const entryCases: Array<[string, unknown]> = [
+      ['id 非字符串', { ...VALID_QUESTION_ENTRY, id: 42 }],
+      ['id 空串', { ...VALID_QUESTION_ENTRY, id: '' }],
+      ['sessionID 缺失', { id: 'q_1', directory: '/w', questions: [] }],
+      ['questions 非数组', { ...VALID_QUESTION_ENTRY, questions: 'x' }],
+      ['Info 非对象', { ...VALID_QUESTION_ENTRY, questions: ['x'] }],
+      ['Info question 缺失', { ...VALID_QUESTION_ENTRY, questions: [{ options: [] }] }],
+      ['Info question 空串', { ...VALID_QUESTION_ENTRY, questions: [{ question: '', options: [] }] }],
+      ['Info header 非字符串', { ...VALID_QUESTION_ENTRY, questions: [{ ...VALID_QUESTION_ENTRY.questions[0], header: 3 }] }],
+      ['Info multiple 非布尔', { ...VALID_QUESTION_ENTRY, questions: [{ ...VALID_QUESTION_ENTRY.questions[0], multiple: 'yes' }] }],
+      ['Info custom 非布尔', { ...VALID_QUESTION_ENTRY, questions: [{ ...VALID_QUESTION_ENTRY.questions[0], custom: 1 }] }],
+      ['Info options 缺失', { ...VALID_QUESTION_ENTRY, questions: [{ question: 'q' }] }],
+      ['Info options 非数组', { ...VALID_QUESTION_ENTRY, questions: [{ question: 'q', options: 'ab' }] }],
+      ['Option 非对象', { ...VALID_QUESTION_ENTRY, questions: [{ question: 'q', options: ['x'] }] }],
+      ['Option label 缺失', { ...VALID_QUESTION_ENTRY, questions: [{ question: 'q', options: [{}] }] }],
+      ['Option label 空串', { ...VALID_QUESTION_ENTRY, questions: [{ question: 'q', options: [{ label: '' }] }] }],
+      ['Option description 非字符串', { ...VALID_QUESTION_ENTRY, questions: [{ question: 'q', options: [{ label: 'a', description: 1 }] }] }],
+    ]
+    for (const [name, item] of entryCases) {
+      it(`getQuestions：${name} → malformed_response`, async () => {
+        installFetch(() => jsonResponse(qEnvelopeWith([item])))
+        const { getQuestions } = await loadEndpoints()
+        await expect(getQuestions('v2')).rejects.toMatchObject({
+          name: 'ApiError',
+          code: 'malformed_response',
+        })
+      })
+    }
+  })
+
+  describe('permission 条目字段', () => {
+    const entryCases: Array<[string, unknown]> = [
+      ['permission 缺失', { id: 'p', sessionID: 's', directory: '/w', patterns: [], metadata: {}, always: [] }],
+      ['permission 非字符串', { ...VALID_PERMISSION_ENTRY, permission: 42 }],
+      ['patterns 非数组', { ...VALID_PERMISSION_ENTRY, patterns: 'rm *' }],
+      ['patterns 含非字符串', { ...VALID_PERMISSION_ENTRY, patterns: ['rm *', 3] }],
+      ['always 含非字符串', { ...VALID_PERMISSION_ENTRY, always: ['k', null] }],
+      ['metadata 非对象', { ...VALID_PERMISSION_ENTRY, metadata: 'cmd' }],
+      ['metadata 数组（伪装对象）', { ...VALID_PERMISSION_ENTRY, metadata: [] }],
+      ['metadata null', { ...VALID_PERMISSION_ENTRY, metadata: null }],
+    ]
+    for (const [name, item] of entryCases) {
+      it(`getPermissions：${name} → malformed_response`, async () => {
+        installFetch(() => jsonResponse(qEnvelopeWith([item])))
+        const { getPermissions } = await loadEndpoints()
+        await expect(getPermissions('v2')).rejects.toMatchObject({
+          name: 'ApiError',
+          code: 'malformed_response',
+        })
+      })
+    }
   })
 })

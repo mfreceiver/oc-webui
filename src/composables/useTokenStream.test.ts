@@ -297,3 +297,123 @@ describe('useTokenStream 连接行为', () => {
     expect(bundle.stream.status.value).toBe('idle')
   })
 })
+
+/* =========================================================================
+ * rev-2：generation fencing / 跨会话污染防护 / visibility / 意图生命周期
+ * ======================================================================= */
+
+describe('useTokenStream rev-2', () => {
+  it('F2：旧 run 的 fetch 在 reopen 后才结算 → 不再发起新连接（恰 1 条新连接）', async () => {
+    bundle = setup('sess-1')
+    let fetchCalls = 0
+    let resolveOld: ((r: Response) => void) | null = null
+    fetchImpl = () => {
+      fetchCalls += 1
+      if (fetchCalls === 1) {
+        // 旧连接：fetch 挂起（模拟慢握手），restart 后才结算。
+        return new Promise<Response>((res) => {
+          resolveOld = res
+        })
+      }
+      // restart 后的新连接：正常挂起流。
+      const stream = new ReadableStream<Uint8Array>({ start() {} })
+      return Promise.resolve(
+        new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+      )
+    }
+    bundle.stream.open()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchCalls).toBe(1)
+
+    bundle.sid.value = 'sess-2' // restart：旧连接 abort + 新连接开流
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchCalls).toBe(2)
+
+    // 旧 fetch 迟到结算（合法 Response）→ 旧 run 代次校验后退出，不得再 fetch。
+    resolveOld!(
+      new Response(new ReadableStream<Uint8Array>({ start(c) { c.close() } }), { status: 200 }),
+    )
+    await vi.advanceTimersByTimeAsync(30_000) // fencing 失效时：EOF → 退避重连 = 第 3 次
+    expect(fetchCalls).toBe(2)
+  })
+
+  it('F3：旧连接迟到 snapshot/resync/removed（跨会话）不污染新会话 live 状态、不触发 onResync', async () => {
+    bundle = setup('sess-1')
+    const h1 = await openFirst(bundle)
+    h1.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '旧会话流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.active.value).toBe(true)
+
+    bundle.sid.value = 'sess-2'
+    await vi.advanceTimersByTimeAsync(0)
+    expect(handles.length).toBe(2)
+
+    // 旧连接 h1 上的迟到业务帧（sess-1 键控）：代次/会话双重校验下全部丢弃。
+    h1.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm9', partID: 'p1', text: '污染' }))
+    h1.push(frame('resync', { reason: 'reconnect_no_replay', sessionID: 'sess-1' }))
+    h1.push(frame('message.removed', { sessionID: 'sess-1', messageID: 'm9' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.active.value).toBe(false)
+    expect(bundle.stream.liveText.value).toBe('')
+    expect(bundle.onResync).not.toHaveBeenCalled()
+  })
+
+  it('F3：当前连接收到 sid 不匹配的业务帧整帧丢弃；heartbeat/connected 不校验 sid', async () => {
+    bundle = setup('sess-1')
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-other', messageID: 'm1', partID: 'p1', text: '别家的' }))
+    h.push(frame('message.removed', { sessionID: 'sess-other', messageID: 'x' }))
+    h.push(frame('resync', { reason: 'x', sessionID: 'sess-other' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.active.value).toBe(false)
+    expect(bundle.stream.liveText.value).toBe('')
+    expect(bundle.onResync).not.toHaveBeenCalled()
+
+    // 匹配 sid 的业务帧正常生效；无 sid 的 heartbeat 照常计活性。
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '自家' }))
+    h.push(frame('server.heartbeat', {}))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('自家')
+    expect(bundle.stream.heartbeatCount.value).toBe(1)
+  })
+
+  it('F4：visibilitychange hidden → 断开（保留 live 与 Last-Event-ID），visible → 受控重开', async () => {
+    bundle = setup('sess-1')
+    const h1 = await openFirst(bundle)
+    h1.push(
+      'id: evt-3\nevent: message.part.snapshot\ndata: ' +
+        JSON.stringify({ sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式中' }) +
+        '\n\n',
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.active.value).toBe(true)
+
+    const visSpy = vi.spyOn(document, 'visibilityState', 'get')
+    visSpy.mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.status.value).toBe('idle')
+    expect(bundle.stream.active.value).toBe(true) // pause 不清 live——重连是继续
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(handles.length).toBe(1) // 切后台后零重连
+
+    visSpy.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(handles.length).toBe(2)
+    expect(handles[1]!.request.headers['Last-Event-ID']).toBe('evt-3') // 重连语义保留
+    visSpy.mockRestore()
+  })
+
+  it('F5：sid=null 时 open() 只记意图不开流；sid 到位后自动开流', async () => {
+    bundle = setup(null)
+    bundle.stream.open()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(handles.length).toBe(0)
+
+    bundle.sid.value = 'sess-1'
+    await vi.advanceTimersByTimeAsync(0)
+    expect(handles.length).toBe(1)
+    expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream')
+  })
+})

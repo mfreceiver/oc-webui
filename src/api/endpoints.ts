@@ -768,8 +768,14 @@ async function qpGet(path: string, mode: ApiMode): Promise<Response> {
   return response
 }
 
-/** q/p 聚合 envelope 解析：对象 + items 数组（errors/authoritativeDirectories/
- *  discoveryComplete 为咨询性字段，宽松保留）；元素校验由调用方注入。 */
+/**
+ * q/p 聚合 envelope 字段级校验（rev-3 F4，fail-closed）：
+ * - items 数组（元素校验由调用方注入）；
+ * - errors 数组，元素 {directory, code} 非空字符串（per-dir isolated 失败）；
+ * - authoritativeDirectories 显式 string[]|null（null=全量权威；数组=partial，
+ *   仅所列目录权威——F1 partial 语义的依赖锚点，缺失/畸形不得静默当全量）；
+ * - discoveryComplete 显式布尔。
+ */
 function readQpEnvelope<T>(
   body: unknown,
   what: string,
@@ -781,38 +787,114 @@ function readQpEnvelope<T>(
   for (const item of body['items']) {
     assertItem(item)
   }
+  const errors = body['errors']
+  if (!Array.isArray(errors)) {
+    throw malformed(`${what} envelope.errors 缺失或非数组`)
+  }
+  for (const err of errors) {
+    if (
+      !isRecord(err) ||
+      typeof err['directory'] !== 'string' ||
+      err['directory'] === '' ||
+      typeof err['code'] !== 'string' ||
+      err['code'] === ''
+    ) {
+      throw malformed(`${what} envelope.errors[] 元素缺非空 directory/code 字符串`)
+    }
+  }
+  const authDirs = body['authoritativeDirectories']
+  if (authDirs === null) {
+    // 全量权威（F1 全量替换语义）
+  } else if (
+    !Array.isArray(authDirs) ||
+    !authDirs.every((d) => typeof d === 'string' && d !== '')
+  ) {
+    throw malformed(`${what} envelope.authoritativeDirectories 非 string[]|null`)
+  }
+  if (typeof body['discoveryComplete'] !== 'boolean') {
+    throw malformed(`${what} envelope.discoveryComplete 缺失或非布尔`)
+  }
   return body as unknown as QpEnvelope<T>
 }
 
-/** question 条目：对象 + id/directory 非空 + questions 数组（上游 Request 必填）。 */
+/** 非空字符串校验（条目必填字段）。 */
+function requireNonEmptyString(item: Record<string, unknown>, field: string, what: string): void {
+  if (typeof item[field] !== 'string' || item[field] === '') {
+    throw malformed(`${what} 缺非空 ${field}`)
+  }
+}
+
+/**
+ * question 条目（rev-3 F4 字段级）：对象 + id/sessionID/directory 非空 +
+ * questions 数组且逐 Info{question 非空字符串, header? 字符串, options 数组且逐
+ * Option{label 非空字符串, description? 字符串}, multiple?/custom? 布尔}；
+ * tool? 宽松（shape 不校验——上游动态字段）。
+ * （对照 schema/src/v1/question.ts:15-40 Option/Info/Request。）
+ */
 function assertQuestionEntry(item: unknown): void {
   if (!isRecord(item) || Array.isArray(item)) {
     throw malformed('questions items[] 含非对象元素')
   }
-  if (typeof item['id'] !== 'string' || item['id'] === '') {
-    throw malformed('questions items[] 元素缺非空 id')
-  }
-  if (typeof item['directory'] !== 'string' || item['directory'] === '') {
-    throw malformed('questions items[] 元素缺非空 directory')
-  }
+  requireNonEmptyString(item, 'id', 'questions items[] 元素')
+  requireNonEmptyString(item, 'sessionID', 'questions items[] 元素')
+  requireNonEmptyString(item, 'directory', 'questions items[] 元素')
   if (!Array.isArray(item['questions'])) {
     throw malformed('questions items[] 元素缺 questions 数组')
   }
+  const infos = item['questions'] as unknown[]
+  for (const rawInfo of infos) {
+    if (!isRecord(rawInfo) || Array.isArray(rawInfo)) {
+      throw malformed('questions items[] 的 questions[] 含非对象元素')
+    }
+    if (typeof rawInfo['question'] !== 'string' || rawInfo['question'] === '') {
+      throw malformed('questions items[] 的 questions[] 元素缺非空 question')
+    }
+    if (rawInfo['header'] !== undefined && typeof rawInfo['header'] !== 'string') {
+      throw malformed('questions items[] 的 questions[] 元素 header 非字符串')
+    }
+    for (const flag of ['multiple', 'custom'] as const) {
+      if (rawInfo[flag] !== undefined && typeof rawInfo[flag] !== 'boolean') {
+        throw malformed(`questions items[] 的 questions[] 元素 ${flag} 非布尔`)
+      }
+    }
+    if (!Array.isArray(rawInfo['options'])) {
+      throw malformed('questions items[] 的 questions[] 元素缺 options 数组')
+    }
+    for (const rawOpt of rawInfo['options'] as unknown[]) {
+      if (!isRecord(rawOpt) || Array.isArray(rawOpt)) {
+        throw malformed('questions items[] 的 options[] 含非对象元素')
+      }
+      if (typeof rawOpt['label'] !== 'string' || rawOpt['label'] === '') {
+        throw malformed('questions items[] 的 options[] 元素缺非空 label')
+      }
+      if (rawOpt['description'] !== undefined && typeof rawOpt['description'] !== 'string') {
+        throw malformed('questions items[] 的 options[] 元素 description 非字符串')
+      }
+    }
+  }
 }
 
-/** permission 条目：对象 + id/sessionID/directory 非空（白名单 7 字段 + stamp）。 */
+/**
+ * permission 条目（rev-3 F4 字段级）：对象 + id/sessionID/directory/permission
+ * 非空 + patterns/always 字符串数组 + metadata 对象（tool? 宽松）。
+ * （对照 schema/src/v1/permission.ts:29-36 Request。）
+ */
 function assertPermissionEntry(item: unknown): void {
   if (!isRecord(item) || Array.isArray(item)) {
     throw malformed('permissions items[] 含非对象元素')
   }
-  if (typeof item['id'] !== 'string' || item['id'] === '') {
-    throw malformed('permissions items[] 元素缺非空 id')
+  requireNonEmptyString(item, 'id', 'permissions items[] 元素')
+  requireNonEmptyString(item, 'sessionID', 'permissions items[] 元素')
+  requireNonEmptyString(item, 'directory', 'permissions items[] 元素')
+  requireNonEmptyString(item, 'permission', 'permissions items[] 元素')
+  for (const listField of ['patterns', 'always'] as const) {
+    const list = item[listField]
+    if (!Array.isArray(list) || !list.every((v) => typeof v === 'string')) {
+      throw malformed(`permissions items[] 元素 ${listField} 非字符串数组`)
+    }
   }
-  if (typeof item['sessionID'] !== 'string' || item['sessionID'] === '') {
-    throw malformed('permissions items[] 元素缺非空 sessionID')
-  }
-  if (typeof item['directory'] !== 'string' || item['directory'] === '') {
-    throw malformed('permissions items[] 元素缺非空 directory')
+  if (!isRecord(item['metadata']) || Array.isArray(item['metadata'])) {
+    throw malformed('permissions items[] 元素 metadata 非对象')
   }
 }
 

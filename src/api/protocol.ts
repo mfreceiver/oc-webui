@@ -234,11 +234,18 @@ export interface PermissionEntry {
   [key: string]: unknown
 }
 
+/** per-directory isolated 失败条目（questions.py:110-115 / permissions.py:123-127 errors）。 */
+export interface QpDirectoryError {
+  directory: string
+  code: string
+  [key: string]: unknown
+}
+
 /** q/p 聚合端点共享 envelope（questions.py:110-115 / permissions.py:123-127）。 */
 export interface QpEnvelope<T> {
   items: T[]
   /** per-directory 失败（isolated，不中断整体）。 */
-  errors: Array<{ directory: string; code: string; [key: string]: unknown }>
+  errors: QpDirectoryError[]
   /** null = 全成功（client 可 replace-all）；数组 = partial（仅覆盖所列目录）。 */
   authoritativeDirectories: string[] | null
   discoveryComplete: boolean

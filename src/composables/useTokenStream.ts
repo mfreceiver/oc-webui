@@ -90,8 +90,6 @@ export function useTokenStream(
   mode: Ref<ApiMode>,
   opts: UseTokenStreamOptions = {},
 ) {
-  /** 手动生命周期（MessageView 挂载 open / 卸载 close；scope dispose 兜底）。 */
-  const opened = ref(false)
   const status = ref<TokenStreamStatus>('idle')
   const lastError = ref<string | null>(null)
   const heartbeatCount = ref(0)
@@ -104,20 +102,25 @@ export function useTokenStream(
   /** 累积文本（snapshot 重置 / delta 追加）。 */
   const liveText = ref('')
 
-  let stopped = true
-  let controller: AbortController | null = null
-  let retryMs = INITIAL_RETRY_MS
+  /**
+   * F5（rev-2）：open() 表达「意图常开」——sid 未到位也记住意图，watch 只跟随
+   * sessionId（null→关闭、null→sid 且意图在 → 自动开流）。
+   */
+  let intent = false
+  /**
+   * F2（rev-2）连代号次：每次 startConnection 自增；一切异步回调（fetch 结算/
+   * reader.read/退避定时器/帧处理）以局部捕获的 gen 对比当前值，不等即丢弃——
+   * restart 先停后开不再依赖可变共享 stopped 标志，旧 run 无法复活。
+   */
+  let generation = 0
+  /** 当前连接的 abort 手柄（连接局部创建；共享引用仅供 stopConnection 用）。 */
+  let activeController: AbortController | null = null
+  let running = false
   /** 跨连接持久（WHATWG Last-Event-ID 重连带）。 */
   let lastEventId = ''
 
   /** 流式进行中 = 正在追踪某条消息的 live part。 */
   const active = computed(() => liveMessageID.value !== null)
-
-  /** 中止当前连接并复位连接级状态（live 缓存保留——重连是继续，不是重来）。 */
-  function abortConnection(): void {
-    controller?.abort()
-    controller = null
-  }
 
   function clearLive(): void {
     liveMessageID.value = null
@@ -134,76 +137,94 @@ export function useTokenStream(
     frames.value = [...kept, { event, at: now, data }]
   }
 
-  function handleFrame(frame: SseFrame): void {
-    // 收到任何帧 = 连接健康 → 退避重置（同 useControlSse 策略）。
-    retryMs = INITIAL_RETRY_MS
-    noteFrame(frame.event, frame.data)
-    const payload = asRecord(frame.data)
-    if (payload === null) return // 非 JSON 帧只进活性统计
-    switch (frame.event) {
-      case 'message.part.snapshot': {
-        const mid = str(payload.messageID)
-        if (mid === null) return
-        const text = typeof payload.text === 'string' ? payload.text : null
-        // truncated 变体（无 text）仅截断标记，不动 liveText。
-        if (text === null) return
-        // 新消息开始（snapshot 的 messageID 变化）→ 重置追踪；同消息 → 重置覆盖。
-        liveMessageID.value = mid
-        liveText.value = text
-        return
+  /** F3（rev-2）：业务帧 sid 校验——payload.sessionID 必须匹配当前会话。 */
+  function frameSessionMatches(payload: Loose): boolean {
+    return str(payload.sessionID) === sessionId.value
+  }
+
+  /**
+   * 帧处理器按连接绑定（F2/F3）：gen 非当前代次整帧丢弃（含活性统计——迟到帧
+   * 不得重置新连接的退避）；业务帧再校验 sessionID（connected/heartbeat 是连接
+   * 级活性信号，不校验 sid）。
+   */
+  function makeFrameHandler(
+    gen: number,
+    conn: { retryMs: number },
+  ): (frame: SseFrame) => void {
+    return (frame) => {
+      if (gen !== generation) return // F2：旧代次连接的迟到帧
+      // 收到任何帧 = 连接健康 → 退避重置（同 useControlSse 策略；绑定连接局部退避）。
+      conn.retryMs = INITIAL_RETRY_MS
+      noteFrame(frame.event, frame.data)
+      const payload = asRecord(frame.data)
+      if (payload === null) return // 非 JSON 帧只进活性统计
+      switch (frame.event) {
+        case 'message.part.snapshot': {
+          if (!frameSessionMatches(payload)) return // F3
+          const mid = str(payload.messageID)
+          if (mid === null) return
+          const text = typeof payload.text === 'string' ? payload.text : null
+          // truncated 变体（无 text）仅截断标记，不动 liveText。
+          if (text === null) return
+          // 新消息开始（snapshot 的 messageID 变化）→ 重置追踪；同消息 → 重置覆盖。
+          liveMessageID.value = mid
+          liveText.value = text
+          return
+        }
+        case 'message.part.delta': {
+          if (!frameSessionMatches(payload)) return // F3
+          // 只追加当前追踪消息的增量（跨消息 delta 无重置语义，不可安全切换）。
+          const mid = str(payload.messageID)
+          if (mid === null || mid !== liveMessageID.value) return
+          if (typeof payload.text === 'string') liveText.value += payload.text
+          return
+        }
+        case 'message.removed': {
+          if (!frameSessionMatches(payload)) return // F3
+          const mid = str(payload.messageID)
+          if (mid !== null && mid === liveMessageID.value) clearLive()
+          return
+        }
+        case 'resync': {
+          if (!frameSessionMatches(payload)) return // F3
+          // 重连/无 replay：本地流缓存不可信 → 清空 + 上抛权威恢复。
+          clearLive()
+          opts.onResync?.()
+          return
+        }
+        default:
+          // server.heartbeat / server.connected 仅活性（noteFrame 已计）；
+          // 未知事件（含 slimapi.meta——sidecar 现网零实现）安全跳过。
+          return
       }
-      case 'message.part.delta': {
-        // 只追加当前追踪消息的增量（跨消息 delta 无重置语义，不可安全切换）。
-        const mid = str(payload.messageID)
-        if (mid === null || mid !== liveMessageID.value) return
-        if (typeof payload.text === 'string') liveText.value += payload.text
-        return
-      }
-      case 'message.removed': {
-        const mid = str(payload.messageID)
-        if (mid !== null && mid === liveMessageID.value) clearLive()
-        return
-      }
-      case 'resync': {
-        // 重连/无 replay：本地流缓存不可信 → 清空 + 上抛权威恢复。
-        clearLive()
-        opts.onResync?.()
-        return
-      }
-      default:
-        // server.heartbeat / server.connected 仅活性（noteFrame 已计）；
-        // 未知事件（含 slimapi.meta——sidecar 现网零实现）安全跳过。
-        return
     }
   }
 
-  /** 可中止 sleep（连接被 close/切换时提前返回）。 */
-  function wait(ms: number): Promise<void> {
+  /** 可中止 sleep（abort 即刻返回；与连接局部 controller 绑定，F2）。 */
+  function sleep(ms: number, controller: AbortController): Promise<void> {
     return new Promise((resolve) => {
-      const c = controller
-      if (!c || c.signal.aborted) {
+      if (controller.signal.aborted) {
         resolve()
         return
       }
       const timer = setTimeout(done, ms)
       function done(): void {
         clearTimeout(timer)
-        c?.signal.removeEventListener('abort', done)
+        controller.signal.removeEventListener('abort', done)
         resolve()
       }
-      c.signal.addEventListener('abort', done, { once: true })
+      controller.signal.addEventListener('abort', done, { once: true })
     })
   }
 
-  async function run(): Promise<void> {
-    while (!stopped) {
+  async function run(gen: number, controller: AbortController): Promise<void> {
+    // 连接局部退避（503 循环翻倍在连接内；新连接从 INITIAL 重新开始）。
+    const conn = { retryMs: INITIAL_RETRY_MS }
+    const handleFrame = makeFrameHandler(gen, conn)
+    for (;;) {
+      if (gen !== generation) return
       const sid = sessionId.value
-      if (sid === null) {
-        stopped = true
-        opened.value = false
-        status.value = 'idle'
-        return
-      }
+      if (sid === null) return // 关闭/清空由 stopConnection 负责，直接退出
       const headers: Record<string, string> = lastEventId
         ? { ...(mode.value === 'v3' ? CLIENT_HEADERS : V2_HEADERS), 'Last-Event-ID': lastEventId }
         : mode.value === 'v3'
@@ -213,17 +234,19 @@ export function useTokenStream(
         status.value = 'connecting'
         const res = await fetch(streamUrl(sid, mode.value, opts.urlOverride), {
           headers,
-          signal: controller!.signal,
+          signal: controller.signal,
           cache: 'no-store',
         })
+        if (gen !== generation) return // F2：fetch 结算时连接已被取代
         if (res.status === 503) {
           // token_subscriber_limit：按 Retry-After（缺省 5s）退避重试。
           status.value = 'error'
           lastError.value = `token stream 503（订阅已满）`
           const ra = Number(res.headers.get('retry-after') ?? '5')
-          const backoff = Number.isFinite(ra) && ra > 0 ? ra * 1_000 : retryMs
-          await wait(backoff)
-          retryMs = Math.min(retryMs * 2, MAX_RETRY_MS)
+          const backoff = Number.isFinite(ra) && ra > 0 ? ra * 1_000 : conn.retryMs
+          await sleep(backoff, controller)
+          if (gen !== generation) return
+          conn.retryMs = Math.min(conn.retryMs * 2, MAX_RETRY_MS)
           continue
         }
         if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`.trim())
@@ -234,62 +257,96 @@ export function useTokenStream(
         const reader = res.body.getReader()
         for (;;) {
           const { done, value } = await reader.read()
+          if (gen !== generation) return
           if (done) break
           if (value) {
             parser.push(value)
             lastEventId = parser.lastEventId
           }
         }
+        if (gen !== generation) return
         parser.flush()
         lastEventId = parser.lastEventId
         status.value = 'connecting' // 服务端关闭 → 退避重连
       } catch (err) {
-        if (stopped) return
+        if (gen !== generation) return // close/切换 abort 引发：静默退出（F2）
         status.value = 'error'
         lastError.value = err instanceof Error ? err.message : String(err)
       }
-      if (stopped) return
-      await wait(retryMs)
-      retryMs = Math.min(retryMs * 2, MAX_RETRY_MS)
+      if (gen !== generation) return
+      await sleep(conn.retryMs, controller)
+      if (gen !== generation) return
+      conn.retryMs = Math.min(conn.retryMs * 2, MAX_RETRY_MS)
     }
   }
 
-  function open(): void {
-    if (opened.value) return
-    if (sessionId.value === null) return
-    opened.value = true
-    stopped = false
-    controller = new AbortController()
-    void run()
+  /** 启动新连接：代次自增 + 连接局部 controller（共享引用仅供 stop 用）。 */
+  function startConnection(): void {
+    generation += 1
+    const controller = new AbortController()
+    activeController = controller
+    running = true
+    void run(generation, controller)
   }
 
-  function close(): void {
-    stopped = true
-    opened.value = false
-    abortConnection()
+  /** 停当前连接：代次自增使旧 run 的一切挂起回调失效（不再可变 stopped 标志）。 */
+  function stopConnection(): void {
+    generation += 1
+    activeController?.abort()
+    activeController = null
+    running = false
     status.value = 'idle'
+  }
+
+  function open(): void {
+    intent = true // F5：意图常开——sid 未到位也记住，到位即自动开流
+    if (running) return // 幂等
+    if (sessionId.value === null) return
+    startConnection()
+  }
+
+  /** 生命周期结束：清意图 + 停连接 + 全量状态复位（手动 close / dispose）。 */
+  function close(): void {
+    intent = false
+    stopConnection()
     lastError.value = null
     lastEventId = ''
-    retryMs = INITIAL_RETRY_MS
     clearLive()
     frames.value = []
     heartbeatCount.value = 0
     lastEventAt.value = null
   }
 
-  /** sid 切换：连接在途 → 关闭旧连接后对新 sid 重开；未 open 则不动作
-   *  （生命周期由 open()/close() 显式管理）；null → 仅关闭。 */
-  function restart(): void {
-    if (!opened.value) {
-      if (sessionId.value === null) close() // 兜底清理（幂等）
-      return
-    }
-    close()
-    if (sessionId.value !== null) open()
+  /**
+   * F5（rev-2）：watch 只跟随 sessionId——null → 关闭；sid 变化/到位且意图在 →
+   * 重开。旧会话的 live 缓存与 Last-Event-ID 不跨会话（连接按 sid 键控）。
+   */
+  function onSessionChange(): void {
+    stopConnection()
+    clearLive()
+    lastEventId = ''
+    if (sessionId.value !== null && intent) startConnection()
   }
 
-  watch(sessionId, restart)
-  onScopeDispose(close)
+  /**
+   * F4（rev-2，mvp-plan §3.1「切后台即断开」）：hidden → 停当前流（保留意图/
+   * live/Last-Event-ID——断开是暂停，重连是继续）；visible → 按 sessionId 非
+   * null 受控重开。与 sid 切换竞态由同一 generation 机制隔离（迟到回调全失效）。
+   */
+  function onVisibility(): void {
+    if (document.visibilityState === 'hidden') {
+      if (running) stopConnection()
+    } else if (document.visibilityState === 'visible') {
+      if (intent && sessionId.value !== null && !running) startConnection()
+    }
+  }
+
+  watch(sessionId, onSessionChange)
+  document.addEventListener('visibilitychange', onVisibility)
+  onScopeDispose(() => {
+    document.removeEventListener('visibilitychange', onVisibility)
+    close()
+  })
 
   return {
     active,
@@ -300,6 +357,7 @@ export function useTokenStream(
     lastEventAt,
     lastError,
     frames,
+    clearLive,
     open,
     close,
   }

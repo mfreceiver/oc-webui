@@ -16,10 +16,17 @@ const emit = defineEmits<{
 /** 每子问题选中 label 集（单选也存为集合，提交时取唯一元素）。 */
 const selected = ref<Record<number, Set<string>>>({})
 
+/** F5：custom 子问题的自由文本（`Record<子问题下标, 文本>`）。schema 缺省
+ * custom=true（question.ts:27-30 "default: true"）；仅显式 false 关闭。上游允许
+ * 在 label 之外输入自定义答案（answers 语义 :41-46 —— 自由文本作为该子问题
+ * label 数组里的一个字符串条目）。 */
+const customText = ref<Record<number, string>>({})
+
 watch(
   () => props.card.id,
   () => {
     selected.value = {}
+    customText.value = {}
   },
 )
 
@@ -43,16 +50,33 @@ function toggle(qi: number, label: string, multiple: boolean): void {
   selected.value = { ...selected.value, [qi]: current }
 }
 
-/** 提交可用：每个子问题至少一项选中。 */
+/** 子问题已作答：≥1 选中，或 custom 已填非空白文本。 */
+function isAnswered(qi: number): boolean {
+  if ((selected.value[qi]?.size ?? 0) > 0) return true
+  const info = props.card.questions[qi]
+  // schema question.ts:27-30：custom "default: true"——缺省即允许自定义答案，仅显式 false 关闭。
+  if (info?.custom !== false) {
+    return (customText.value[qi] ?? '').trim() !== ''
+  }
+  return false
+}
+
+/** 提交可用：每个子问题已作答（选项或 custom 文本）。 */
 const canSubmit = computed(() => {
   const infos = props.card.questions
   if (infos.length === 0) return false
-  return infos.every((_, i) => (selected.value[i]?.size ?? 0) > 0)
+  return infos.every((_, i) => isAnswered(i))
 })
 
 function onSubmit(): void {
   if (!canSubmit.value) return
-  const answers = props.card.questions.map((_, i) => Array.from(selected.value[i] ?? []))
+  // answers[i] = 该子问题选中 label 数组；custom 文本作为数组内追加条目
+  // （question.ts:41-46 Reply.answers "each answer is an array of selected labels"）。
+  const answers = props.card.questions.map((info, i) => {
+    const labels = Array.from(selected.value[i] ?? [])
+    const text = info.custom !== false ? (customText.value[i] ?? '').trim() : ''
+    return text === '' ? labels : [...labels, text]
+  })
   emit('reply', answers)
 }
 
@@ -87,6 +111,14 @@ function onReject(): void {
         <span class="qcard-opt-label">{{ opt.label }}</span>
         <span v-if="opt.description" class="qcard-opt-desc">{{ opt.description }}</span>
       </label>
+      <input
+        v-if="info.custom !== false"
+        v-model="customText[qi]"
+        class="qcard-custom"
+        type="text"
+        :data-testid="`q-custom-${qi}`"
+        placeholder="自定义回答"
+      />
     </fieldset>
 
     <footer class="qcard-actions">
@@ -152,6 +184,13 @@ function onReject(): void {
 .qcard-opt-desc {
   font-size: 0.8rem;
   opacity: 0.7;
+}
+.qcard-custom {
+  display: block;
+  margin-top: 0.4rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--vp-border, #ccc);
+  border-radius: 4px;
 }
 .qcard-actions {
   display: flex;

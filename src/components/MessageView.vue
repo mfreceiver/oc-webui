@@ -14,7 +14,7 @@
 //  - token 流 resync 帧 → useMessages.onResync（重连无 replay → 权威冷启动）；
 //  - 终态权威覆盖：流无明确 end 帧——digest → refresh → 权威列表落地，
 //    liveMessageID 出现在权威列表时 live 区块消失（liveInList）。
-import { computed, onMounted, onUnmounted, ref, toRef } from 'vue'
+import { computed, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
 import { PLACEHOLDER_PART_PREFIX, type ApiMode, type MessageSkeleton } from '../api/protocol'
 import { abortSession, sendPrompt } from '../api/endpoints'
 import { useMessages } from '../composables/useMessages'
@@ -256,14 +256,26 @@ const liveInList = computed(() => {
   return messages.value.some((m) => m.info?.['id'] === mid)
 })
 
+/**
+ * F1（rev-2）：digest 落地（liveInList 翻 true）→ 权威列表已接管该消息，
+ * token 流的 live 态即刻清理（clearLive 幂等）——否则 token.active 永真，
+ * MessageInput 停在 abort 形态、live 区块残留。
+ */
+watch(liveInList, (covered) => {
+  if (covered) token.clearLive()
+})
+
+/**
+ * F1（rev-2）：流式形态 = token 在追踪 live 消息 **且** 权威列表尚未覆盖。
+ * 仅 token.active 不够——消息已被权威列表接管后必须回到发送形态。
+ */
+const tokenStreaming = computed(() => token.active.value && !liveInList.value)
+
 /** live 区块可见：token 流在流式中 且 权威列表尚未覆盖该消息。 */
 const showLive = computed(() => token.active.value && !liveInList.value)
 
 /** 累积文本经 markdown 渲染（renderer 输出已 sanitize——R8/R10 评审）。 */
 const liveHtml = computed(() => renderMarkdown(token.liveText.value))
-
-/** 顶层别名（嵌套 ref 模板不自动解包）。 */
-const tokenStreaming = token.active
 
 </script>
 

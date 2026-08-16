@@ -5,17 +5,33 @@
  * verbatim 直推 `{directory, type, properties}`）：
  * - question.asked / question.v2.asked / permission.asked / permission.v2.asked
  *   → 2s trailing 节流重拉（多帧合并为一个 refresh）；
- * - permission.resolved / permission.v2.resolved → 乐观移除本地对应 id
- *   （properties.requestID ?? id，resolved/replied 事件 id 字段名按 v2 Replied
- *   schema {sessionID, requestID, reply} 防御双读）+ 节流重拉兜底；
+ * - permission.resolved / permission.v2.resolved → 乐观移除本地对应卡片
+ *   （F6：按 (directory, canonicalId) 二元组匹配；frame.directory 缺失、无 id
+ *   或 requestID/id/permissionID 多字段同现且值冲突 → 放弃乐观删除，仅安排
+ *   重拉兜底）+ 节流重拉；
  * - question 无 resolved IMMEDIATE 帧（终态 question.replied/rejected 走
  *   digest 路径）——移除依赖应答后/重拉兜底。
  * `.v2` 中段前缀归一：'question.v2.asked' → 'question.asked'（按 '.' 分段剔除
  * 'v2' 再连接）。帧 directory 未知目录也照常重拉（聚合端点自发现）。
+ *
+ * F1 partial envelope：authoritativeDirectories === null 才允许全量替换；
+ * 数组（partial）→ 只移除+替换所列目录的卡片，其它目录旧卡片保留；
+ * envelope.errors（per-dir isolated 失败）暴露为 directoryErrors ref，不吞。
+ * F2 刷新代次：refresh() 自增 seq，响应提交前校验仍是最新代次才写状态/清
+ * loading（旧代次丢弃）；onScopeDispose 清 timer + 失活（晚到响应不写状态）；
+ * 手动刷新与 SSE 节流刷新共用同一 refresh 路径（天然合并）。
+ * F3 mode 注入：mode: Ref<ApiMode> 每次调用读取当前值，不依赖 'v2' 默认。
  */
-import { ref, type Ref } from 'vue'
+import { onScopeDispose, ref, type Ref } from 'vue'
 import { getPermissions, getQuestions } from '../api/endpoints'
-import type { PermissionEntry, QpControlFrame, QuestionEntry } from '../api/protocol'
+import type { ApiMode } from '../api/protocol'
+import type {
+  PermissionEntry,
+  QpControlFrame,
+  QpDirectoryError,
+  QpEnvelope,
+  QuestionEntry,
+} from '../api/protocol'
 
 /** asked → 节流重拉；resolved → 乐观移除 + 节流重拉；其余忽略。 */
 const REFRESH_TYPES: ReadonlySet<string> = new Set([
@@ -24,6 +40,9 @@ const REFRESH_TYPES: ReadonlySet<string> = new Set([
 ])
 const RESOLVE_TYPES: ReadonlySet<string> = new Set(['permission.resolved'])
 
+/** resolved 帧 properties 里可能携带卡片 id 的字段（v2 Replied {sessionID, requestID, reply}；防御双读）。 */
+const ID_KEYS: readonly string[] = ['requestID', 'id', 'permissionID']
+
 /** 2s trailing 节流窗口（多帧合并为一次重拉）。 */
 const REFRESH_THROTTLE_MS = 2_000
 
@@ -31,29 +50,60 @@ export interface PendingCardsState {
   questions: Ref<QuestionEntry[]>
   permissions: Ref<PermissionEntry[]>
   loading: Ref<boolean>
+  /** 整体（非 isolated）失败描述；null = 无错。 */
   error: Ref<string | null>
+  /** F1：per-directory isolated 失败（envelope.errors），供 UI 展示。 */
+  directoryErrors: Ref<QpDirectoryError[]>
   refresh: () => Promise<void>
   onEvent: (frame: QpControlFrame) => void
 }
 
-export function usePendingCards(): PendingCardsState {
+export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
   const questions = ref<QuestionEntry[]>([])
   const permissions = ref<PermissionEntry[]>([])
   const loading = ref(false)
-  /** 非致命错误描述（另一端点成功时仍保留数据；null = 无错）。 */
   const error = ref<string | null>(null)
+  const directoryErrors = ref<QpDirectoryError[]>([])
 
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
+  /** F2 刷新代次：仅最新代次响应可写状态。 */
+  let seq = 0
+  /** scope 失活标记（dispose 后晚到响应不再写状态）。 */
+  let disposed = false
+
+  /**
+   * F1 partial 应用：null → 全量替换；数组 → 仅所列目录移除+替换，其它目录旧卡片保留。
+   */
+  function applyEnvelope<T extends { directory: string }>(
+    current: T[],
+    envelope: QpEnvelope<T>,
+  ): T[] {
+    const authDirs = envelope.authoritativeDirectories
+    if (authDirs === null) return envelope.items
+    const dirs = new Set(authDirs)
+    const kept = current.filter((card) => !dirs.has(card.directory))
+    return [...kept, ...envelope.items]
+  }
 
   async function refresh(): Promise<void> {
+    const mySeq = ++seq
     loading.value = true
-    const [q, p] = await Promise.allSettled([getQuestions(), getPermissions()])
+    const [q, p] = await Promise.allSettled([
+      getQuestions(mode.value),
+      getPermissions(mode.value),
+    ])
+    if (disposed || mySeq !== seq) return // 旧代次/已销毁 → 丢弃
     if (q.status === 'fulfilled') {
-      questions.value = q.value.items
+      questions.value = applyEnvelope(questions.value, q.value)
     }
     if (p.status === 'fulfilled') {
-      permissions.value = p.value.items
+      permissions.value = applyEnvelope(permissions.value, p.value)
     }
+    // F1：per-dir isolated 失败聚合展示（成功侧的 errors 覆盖旧值，失败侧保留）
+    const isolated: QpDirectoryError[] = []
+    if (q.status === 'fulfilled') isolated.push(...q.value.errors)
+    if (p.status === 'fulfilled') isolated.push(...p.value.errors)
+    directoryErrors.value = isolated
     const failures: string[] = []
     if (q.status === 'rejected') failures.push(describe(q.reason, 'questions'))
     if (p.status === 'rejected') failures.push(describe(p.reason, 'permissions'))
@@ -74,6 +124,26 @@ export function usePendingCards(): PendingCardsState {
     }, REFRESH_THROTTLE_MS)
   }
 
+  /**
+   * F6 解析 resolved 帧 id：收集出现的非空字符串 id 字段值；无任何字段 →
+   * undefined（放弃）；多字段值冲突 → null（放弃，改为重拉兜底）；
+   * 唯一值（多字段同值也算一致）→ 该值。
+   */
+  function resolveFrameId(props: Record<string, unknown>): string | null | undefined {
+    const seen = new Set<string>()
+    let any = false
+    for (const key of ID_KEYS) {
+      const v = props[key]
+      if (typeof v === 'string' && v !== '') {
+        seen.add(v)
+        any = true
+      }
+    }
+    if (!any) return undefined
+    if (seen.size > 1) return null
+    return seen.values().next().value as string
+  }
+
   /** SSE 控制流帧入口（IMMEDIATE 集合 6 帧；未知/其它帧安全忽略）。 */
   function onEvent(frame: QpControlFrame): void {
     const type = typeof frame?.type === 'string' ? frame.type : ''
@@ -83,12 +153,16 @@ export function usePendingCards(): PendingCardsState {
       .join('.')
     if (RESOLVE_TYPES.has(normalized)) {
       const props = frame.properties
+      const dir = frame?.directory
       const pid =
-        typeof props === 'object' && props !== null
-          ? readId(props as Record<string, unknown>)
+        typeof props === 'object' && props !== null && !Array.isArray(props)
+          ? resolveFrameId(props as Record<string, unknown>)
           : undefined
-      if (pid !== undefined) {
-        permissions.value = permissions.value.filter((c) => c.id !== pid)
+      // F6：(directory, canonicalId) 二元组匹配；directory 缺失 / id 冲突或缺失 → 不动本地状态
+      if (typeof dir === 'string' && dir !== '' && typeof pid === 'string') {
+        permissions.value = permissions.value.filter(
+          (c) => !(c.directory === dir && c.id === pid),
+        )
       }
       scheduleRefresh()
       return
@@ -98,14 +172,14 @@ export function usePendingCards(): PendingCardsState {
     }
   }
 
-  function readId(props: Record<string, unknown>): string | undefined {
-    for (const key of ['requestID', 'id', 'permissionID']) {
-      const v = props[key]
-      if (typeof v === 'string' && v !== '') return v
+  onScopeDispose(() => {
+    disposed = true
+    if (refreshTimer !== null) {
+      clearTimeout(refreshTimer)
+      refreshTimer = null
     }
-    return undefined
-  }
+  })
 
   void refresh() // 创建即拉取
-  return { questions, permissions, loading, error, refresh, onEvent }
+  return { questions, permissions, loading, error, directoryErrors, refresh, onEvent }
 }
