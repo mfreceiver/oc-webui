@@ -19,6 +19,8 @@
 ```
 
 - 共 5 条 mount（M0 验收基线）。**`/file` 刻意不挂载**（D9 决策：文件端点屏蔽，落静态 handler 404）——`/file/` 返回 404 是预期行为，不是故障。
+- **`/session` `/question` `/permission` 三条 mount 在 slimapi 3.0.0（v3-only）下是死配置**：v3 写路径全带 `/slimapi` 前缀，且 catch-all 反代已关闭。**刻意保留**：UI 双模设计的 v2 回退分支（detectApiMode 探测到 v2 时代 sidecar 时）写路径走这三条无前缀路径——保留成本为零，保住 sidecar 回滚 2.x 场景的写路径兼容。确认永不回滚 v2 后可移除。
+- slimapi 3.0.0 v3-only 实证（2026-08-17）：UI 零改动——versions 裸探测 200（`versionHeaderOptional:true`，`available=[3]`）→ 自动判 v3 → 全部请求 `?v=3`；Chrome 端到端冒烟（启动/会话列表/消息渲染/merged 首屏/SSE 双流）全绿。
 - stunnel 14096/14097 端口与本部署无关（遗留）。
 
 ## 2. 首次部署（从零复现）
@@ -122,7 +124,7 @@ print(Counter(r['bucket'] for r in ui), f'{sum(r[\"downOut\"] for r in ui)/1024:
 | tailnet | taild4b3b5.ts.net |
 | tailscale | 1.98.4（tailscaled 系统 service） |
 | Node / pnpm | v24.13.0 / 11.21.0 |
-| slimapi | v2.0.0，`0.0.0.0:4097`（生产 current=3，accepted=[2,3]） |
+| slimapi | 3.0.0（v3-only），`0.0.0.0:4097`（生产 current=3，available=[3]） |
 | opencode | `127.0.0.1:4096` loopback |
 | git remote | vectory `https://git.vectory.cn:18443/mfreceiver/oc-webui.git`（唯一 remote） |
 | bundle 体积 | ~226KB gzip（预算 300KB，mvp-plan §8） |
