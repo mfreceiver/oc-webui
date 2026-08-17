@@ -39,6 +39,14 @@ function pEnvelope(items: PermissionEntry[] = PERMISSIONS, auth: string[] | null
   return { items, errors: [], authoritativeDirectories: auth, discoveryComplete: true }
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
 let scope: EffectScope | null = null
 
 function setup(mode: 'v2' | 'v3' = 'v2'): PendingCardsState {
@@ -214,6 +222,61 @@ describe('usePendingCards', () => {
       metadata: { reason: 'test' },
       tool: { type: 'tool', messageID: 'msg_p', callID: 'call_p' },
     })
+  })
+
+  it('在途旧 refresh 的全量 envelope 不覆盖 L1 直投 question', async () => {
+    const questionsRequest = deferred<ReturnType<typeof qEnvelope>>()
+    const permissionsRequest = deferred<ReturnType<typeof pEnvelope>>()
+    vi.mocked(getQuestions).mockReturnValueOnce(questionsRequest.promise)
+    vi.mocked(getPermissions).mockReturnValueOnce(permissionsRequest.promise)
+    const cards = setup()
+
+    cards.onEvent({
+      directory: '/race',
+      type: 'question.asked',
+      properties: {
+        id: 'q_race_full',
+        sessionID: 'ses_race_full',
+        questions: [{ question: '仍在吗？' }],
+      },
+    })
+    expect(cards.questions.value.some((card) => card.id === 'q_race_full')).toBe(true)
+
+    questionsRequest.resolve(qEnvelope([], null))
+    permissionsRequest.resolve(pEnvelope([], null))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(cards.questions.value.some((card) => card.id === 'q_race_full')).toBe(true)
+    expect(getQuestions).toHaveBeenCalledTimes(1)
+    expect(getPermissions).toHaveBeenCalledTimes(1)
+  })
+
+  it('在途旧 refresh 的 partial envelope 不覆盖所列目录内直投 permission', async () => {
+    const questionsRequest = deferred<ReturnType<typeof qEnvelope>>()
+    const permissionsRequest = deferred<ReturnType<typeof pEnvelope>>()
+    vi.mocked(getQuestions).mockReturnValueOnce(questionsRequest.promise)
+    vi.mocked(getPermissions).mockReturnValueOnce(permissionsRequest.promise)
+    const cards = setup()
+
+    cards.onEvent({
+      directory: '/race-partial',
+      type: 'permission.asked',
+      properties: {
+        id: 'p_race_partial',
+        sessionID: 'ses_race_partial',
+        action: 'file.write',
+        resources: ['/tmp/race'],
+      },
+    })
+    expect(cards.permissions.value.some((card) => card.id === 'p_race_partial')).toBe(true)
+
+    questionsRequest.resolve(qEnvelope([], ['/race-partial']))
+    permissionsRequest.resolve(pEnvelope([], ['/race-partial']))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(cards.permissions.value.some((card) => card.id === 'p_race_partial')).toBe(true)
+    expect(getQuestions).toHaveBeenCalledTimes(1)
+    expect(getPermissions).toHaveBeenCalledTimes(1)
   })
 
   it('asked L2：帧无 directory 但 sidDirectoryCache 命中时直投且零重拉', async () => {

@@ -53,6 +53,13 @@ const ID_KEYS: readonly string[] = ['requestID', 'id', 'permissionID']
 /** 2s trailing 节流窗口（多帧合并为一次重拉）。 */
 const REFRESH_THROTTLE_MS = 2_000
 
+type MutationLane = 'questions' | 'permissions'
+type PendingMutation = {
+  sequence: number
+  lane: MutationLane
+  card: QuestionEntry | PermissionEntry
+}
+
 export interface PendingCardsState {
   questions: Ref<QuestionEntry[]>
   permissions: Ref<PermissionEntry[]>
@@ -75,6 +82,10 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   /** F2 刷新代次：仅最新代次响应可写状态。 */
   let seq = 0
+  /** 直投变更代次：保护 refresh 发起后、响应落地前新增的本地卡片。 */
+  let mutationSeq = 0
+  /** 仅保留尚未被一次 refresh 落地处理的直投变更，避免无界增长。 */
+  const pendingMutations = new Map<string, PendingMutation>()
   /** scope 失活标记（dispose 后晚到响应不再写状态）。 */
   let disposed = false
   /** F8：per-lane isolated 错误缓存（rejected 侧本轮保留旧值）。 */
@@ -95,6 +106,36 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
     return [...kept, ...envelope.items]
   }
 
+  function cardKey(card: { directory: string; id: string }): string {
+    return `${card.directory}\u0000${card.id}`
+  }
+
+  function applyEnvelopeWithOverlay<T extends { directory: string; id: string }>(
+    current: T[],
+    envelope: QpEnvelope<T>,
+    lane: MutationLane,
+    mutationSeqAtStart: number,
+  ): T[] {
+    const next = applyEnvelope(current, envelope)
+    const authoritativeDirectories =
+      envelope.authoritativeDirectories === null
+        ? null
+        : new Set(envelope.authoritativeDirectories)
+    const envelopeKeys = new Set(envelope.items.map(cardKey))
+
+    for (const mutation of pendingMutations.values()) {
+      if (mutation.lane !== lane || mutation.sequence <= mutationSeqAtStart) continue
+      const card = mutation.card as unknown as T
+      if (
+        (authoritativeDirectories === null || authoritativeDirectories.has(card.directory)) &&
+        !envelopeKeys.has(cardKey(card))
+      ) {
+        next.push(card)
+      }
+    }
+    return next
+  }
+
   function rememberDirectories<T extends { sessionID: string; directory: string }>(
     items: T[],
   ): void {
@@ -103,6 +144,7 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
 
   async function refresh(): Promise<void> {
     const mySeq = ++seq
+    const mutationSeqAtStart = mutationSeq
     loading.value = true
     const [q, p] = await Promise.allSettled([
       getQuestions(mode.value),
@@ -111,11 +153,21 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
     if (disposed || mySeq !== seq) return // 旧代次/已销毁 → 丢弃
     if (q.status === 'fulfilled') {
       rememberDirectories(q.value.items)
-      questions.value = applyEnvelope(questions.value, q.value)
+      questions.value = applyEnvelopeWithOverlay(
+        questions.value,
+        q.value,
+        'questions',
+        mutationSeqAtStart,
+      )
     }
     if (p.status === 'fulfilled') {
       rememberDirectories(p.value.items)
-      permissions.value = applyEnvelope(permissions.value, p.value)
+      permissions.value = applyEnvelopeWithOverlay(
+        permissions.value,
+        p.value,
+        'permissions',
+        mutationSeqAtStart,
+      )
     }
     // F8：per-dir isolated 失败 per-lane 维护——fulfilled 用本轮 envelope.errors
     // 替换该 lane；rejected 保留该 lane 旧值（另一 lane 的成败互不影响）。
@@ -127,6 +179,7 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
     if (p.status === 'rejected') failures.push(describe(p.reason, 'permissions'))
     error.value = failures.length === 0 ? null : failures.join('；')
     loading.value = false
+    pendingMutations.clear()
   }
 
   function describe(reason: unknown, what: string): string {
@@ -269,10 +322,15 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
     }
     if (l1 !== null) recordSidDirectory(candidate.sessionID, l1)
     const entry = { ...candidate, directory }
+    mutationSeq++
     if (normalized === 'question.asked') {
-      questions.value = upsert(questions.value, entry as QuestionEntry)
+      const card = entry as QuestionEntry
+      questions.value = upsert(questions.value, card)
+      pendingMutations.set(cardKey(card), { sequence: mutationSeq, lane: 'questions', card })
     } else {
-      permissions.value = upsert(permissions.value, entry as PermissionEntry)
+      const card = entry as PermissionEntry
+      permissions.value = upsert(permissions.value, card)
+      pendingMutations.set(cardKey(card), { sequence: mutationSeq, lane: 'permissions', card })
     }
   }
 
@@ -292,6 +350,7 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
           : undefined
       // F6：(directory, canonicalId) 二元组匹配；directory 缺失 / id 冲突或缺失 → 不动本地状态
       if (typeof dir === 'string' && dir !== '' && typeof pid === 'string') {
+        pendingMutations.delete(cardKey({ directory: dir, id: pid }))
         permissions.value = permissions.value.filter(
           (c) => !(c.directory === dir && c.id === pid),
         )
