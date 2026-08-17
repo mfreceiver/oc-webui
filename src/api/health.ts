@@ -19,14 +19,14 @@
  *
  * NOTE (source truth vs task brief): `api_version` / `accepted_client_versions`
  * are INTEGER wire-protocol versions (config.py: `tuple[int, int]`), compared
- * against the `X-Slimapi-Version` header integer — NOT the semver client app
- * version. The gate below checks SLIMAPI_PROTOCOL_VERSION (2) against
- * `server.accepted_client_versions`; `X-Client-Version: 0.1.0` is
+ * against the selected request wire version — NOT the semver client app
+ * version. The gate below defaults to legacy v2 wire 2; callers pass
+ * selectedWireVersion for negotiated v3/v4 requests. `X-Client-Version: 0.1.0` is
  * attribution-only. compareVersions handles both ints and dotted strings.
  */
 
 import type { ApiMode } from './protocol'
-import { V3_QUERY } from './protocol'
+import { V3_WIRE_VERSION, wireVersionParam } from './protocol'
 import {
   apiGet,
   apiErrorFromResponse,
@@ -61,7 +61,7 @@ export interface HealthResponse {
   server: {
     /** Integer wire-protocol version the running sidecar speaks.
      *  rev4 health/ready 双视图：v2 视图 api_version=2 / accepted=[2,2]；
-     *  v3 视图（`?v=3` 请求）api_version=3 / accepted_client_versions=[2,3]
+     *  v3 视图（`?v=<selectedWireVersion>` 请求）api_version=3 / accepted_client_versions=[2,3]
      *  （并行期）。字段名蛇形不变，本类型两视图共用。 */
     api_version: number
     /** Inclusive [min, max] of accepted wire versions（v2: X-Slimapi-Version 整数）。 */
@@ -83,17 +83,23 @@ export const HEALTH_PATH = '/slimapi/health'
 /**
  * GET /slimapi/health（rev-sgpt F2 模式参数化）。
  * - v2（缺省）：现状——apiGet 注入 X-Slimapi-Version: 2 + X-Client-*。
- * - v3：`/slimapi/health?v=3`，**零版本头**（X-Client-* 照发）；响应为 v3 视图
+ * - v3：`/slimapi/health?v=<selectedWireVersion>`，**零版本头**（X-Client-* 照发）；响应为 v3 视图
  *   （api_version=3 / accepted_client_versions=[2,3]），字段蛇形不变。
  */
-export async function getHealth(mode: ApiMode = 'v2', baseUrl = ''): Promise<HealthResponse> {
+export async function getHealth(
+  mode: ApiMode = 'v2',
+  baseUrl = '',
+  wireVersion: number = V3_WIRE_VERSION,
+): Promise<HealthResponse> {
   if (mode === 'v2') {
     return apiGet<HealthResponse>(`${baseUrl}${HEALTH_PATH}`)
   }
-  return v3Get<HealthResponse>(`${baseUrl}${HEALTH_PATH}?${V3_QUERY.version}=${V3_QUERY.versionValue}`)
+  return v3Get<HealthResponse>(
+    `${baseUrl}${HEALTH_PATH}?${new URLSearchParams([wireVersionParam(wireVersion)]).toString()}`,
+  )
 }
 
-/** v3 形态 GET：?v=3 + 仅 X-Client-* 头（零版本头），错误语义与 apiGet 一致。 */
+/** v3 形态 GET：?v=<selectedWireVersion> + 仅 X-Client-* 头（零版本头）。 */
 async function v3Get<T>(url: string): Promise<T> {
   const response = await v3Fetch(url)
   if (!response.ok) {
@@ -185,9 +191,8 @@ function isFiniteInteger(value: unknown): value is number {
  * 5. `sidecar.ok === true` (self-reported unhealthy ⇒ contract
  *    unverifiable ⇒ fail).
  *
- * `clientVersion`（rev-sgpt F2）：调用方按模式传 wire 版本——v2 模式传
- * SLIMAPI_PROTOCOL_VERSION(2)（缺省），v3 模式传 V3_WIRE_VERSION(3)；
- * 语义不变（整数字典序区间比较）。
+ * `clientVersion`：调用方传本次请求协商出的 selectedWireVersion；未传时
+ * 保留 legacy v2 wire=2 默认值。语义不变（整数字典序区间比较）。
  *
  * `slimapi_contract` / `schema` / `features` deep structure is deliberately
  * NOT validated — feature flags are consumed from M1 on, by which point each
@@ -316,16 +321,21 @@ export interface ProbeOutcome {
  * - any other 4xx/5xx, or network unreachable → warn (normal in M0)
  * Never rejects; each endpoint's failure is isolated into its result row.
  *
- * rev-sgpt F2 模式参数化：v3（缺省 'v2' 保持既有行为）时每路径加 `?v=3`
+ * 模式参数化：v3（缺省 'v2' 保持既有行为）时每路径加
+ * `?v=<selectedWireVersion>`
  * 且**零版本头**（X-Client-* 照发）；v2 现状（X-Slimapi-Version 头）。
- * `path` 字段记录完整请求 URL（v3 含 ?v=3）。
+ * `path` 字段记录完整请求 URL（v3 含 selected wire query）。
  */
-export async function probeEndpoints(mode: ApiMode = 'v2', baseUrl = ''): Promise<ProbeOutcome> {
+export async function probeEndpoints(
+  mode: ApiMode = 'v2',
+  baseUrl = '',
+  wireVersion: number = V3_WIRE_VERSION,
+): Promise<ProbeOutcome> {
   const results: EndpointProbeResult[] = []
   for (const path of PROBE_ENDPOINT_PATHS) {
     const url =
       mode === 'v3'
-        ? `${baseUrl}${path}?${V3_QUERY.version}=${V3_QUERY.versionValue}`
+        ? `${baseUrl}${path}?${new URLSearchParams([wireVersionParam(wireVersion)]).toString()}`
         : `${baseUrl}${path}`
     results.push(await probeEndpoint(url, mode))
   }

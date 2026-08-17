@@ -9,8 +9,8 @@
 //               ├─ 含 fail（404+thin_route_not_found）→ probe-failed：不挂 SSE
 //               └─ ok / 含 warn → ready：此刻才建 SSE 连接 + 会话列表
 //
-//   版本承载分叉（rev-sgpt F2）：v2 → X-Slimapi-Version 头；v3 → ?v=3 零版本头，
-//   wire 版本 checkVersionGate 第二参：v3 传 V3_WIRE_VERSION(3)，v2 缺省(2)。
+//   版本承载由 detectApiMode 统一协商：v2 → X-Slimapi-Version 头；v3 → ?v= query，
+//   checkVersionGate 与所有 v3 HTTP/SSE 请求跟随 selectedWireVersion（B5a 恒 3）。
 //   recheck 从 detectApiMode 重跑（成功态被 API 层模块级缓存；失败不缓存可重探）。
 //
 // M1/M2：ready 态 ReadyShell（内联 defineComponent + h()——useControlSse /
@@ -30,7 +30,7 @@ import {
   questionReject,
   questionReply,
 } from '../api/endpoints'
-import { SSE_EVENTS, V3_WIRE_VERSION, type ApiMode } from '../api/protocol'
+import { SSE_EVENTS, type ApiMode } from '../api/protocol'
 import type {
   DigestPayload,
   PermissionEntry,
@@ -81,6 +81,7 @@ const ReadyShell = defineComponent({
   name: 'ReadyShell',
   props: {
     mode: { type: String as PropType<ApiMode>, required: true },
+    selectedWireVersion: { type: Number, required: true },
   },
   emits: {
     selectSession: (s: SessionSkeleton) => typeof s === 'object' && s !== null,
@@ -300,8 +301,13 @@ const ReadyShell = defineComponent({
         }
       }
     }
-    // rev-sgpt F2：SSE 连接随模式分叉（v2 头 / v3 ?v=3 零版本头）。
-    const sse = useControlSse(props.mode, undefined, handleSseFrame)
+    // SSE 连接跟随统一 selectedWireVersion（v2 头 / v3 ?v= query）。
+    const sse = useControlSse(
+      props.mode,
+      undefined,
+      handleSseFrame,
+      props.selectedWireVersion,
+    )
 
     /**
      * M3 Wave2 Lane B（重连 UX）：控制面断开可见性——lastError 非空（至少失败
@@ -409,6 +415,7 @@ const phase = ref<Phase>('checking')
 /** true while the startup chain is in flight (guards re-entry, disables button). */
 const running = ref(false)
 const mode = ref<ApiMode>('v2')
+const selectedWireVersion = ref(2)
 const health = ref<HealthResponse | null>(null)
 const healthError = ref<string | null>(null)
 const versionGate = ref<VersionGateResult | null>(null)
@@ -461,22 +468,23 @@ async function runStartup(): Promise<void> {
     const info = await detectApiMode()
     modeDetected = true
     mode.value = info.mode
-    // 步骤 1：health + 版本门闩（wire 版本随模式：v3 → 3）。
-    health.value = await getHealth(info.mode)
+    selectedWireVersion.value = info.selectedWireVersion
+    // 步骤 1：health + 版本门闩（比较统一协商出的 selectedWireVersion）。
+    health.value = await getHealth(info.mode, '', info.selectedWireVersion)
     // M3 Wave2 Lane B：能力探测结果存档（Lane A useMessages 参数数据源）。
     serverMerge.value = health.value.features.serverMerge === true
     const gate = checkVersionGate(
       health.value,
-      info.mode === 'v3' ? V3_WIRE_VERSION : undefined,
+      info.selectedWireVersion,
     )
     versionGate.value = gate
     if (gate.status !== 'pass') {
       phase.value = 'gate-failed'
       return
     }
-    // 步骤 2：能力探测（v3 路径 ?v=3 零版本头）。
+    // 步骤 2：能力探测（v3 路径跟随 selectedWireVersion）。
     phase.value = 'probing'
-    probe.value = await probeEndpoints(info.mode)
+    probe.value = await probeEndpoints(info.mode, '', info.selectedWireVersion)
     phase.value = probe.value.ok ? 'ready' : 'probe-failed'
   } catch (error) {
     // 网络 / HTTP 错误一律 fail-closed：模式未定 → mode-failed；其后 → gate-failed。
@@ -520,6 +528,7 @@ onMounted(() => {
       <ReadyShell
         v-if="phase === 'ready'"
         :mode="mode"
+        :selected-wire-version="selectedWireVersion"
         @select-session="onSelectSession"
         @digest="onSseDigest"
         @resync="onSseResync"

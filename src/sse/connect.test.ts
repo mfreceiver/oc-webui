@@ -100,9 +100,10 @@ afterEach(() => {
 function start(
   mode: 'v2' | 'v3' = 'v2',
   onFrame?: (frame: SseFrame) => void,
+  wireVersion?: number,
 ): { scope: EffectScope; state: Ref<SseState> } {
   const scope = effectScope()
-  const state = scope.run(() => useControlSse(mode, undefined, onFrame))!
+  const state = scope.run(() => useControlSse(mode, undefined, onFrame, wireVersion))!
   return { scope, state }
 }
 
@@ -294,6 +295,14 @@ describe('useControlSse', () => {
       Accept: 'text/event-stream',
     })
     expect('X-Slimapi-Version' in calls[0].headers).toBe(false)
+    scope.stop()
+  })
+
+  it('v3 mode: follows an injected wireVersion=4 in the SSE URL', async () => {
+    respond = () => sseResponse(['data: hi\n\n'])
+    const { scope } = start('v3', undefined, 4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls[0].url).toBe('/slimapi/events?v=4')
     scope.stop()
   })
 

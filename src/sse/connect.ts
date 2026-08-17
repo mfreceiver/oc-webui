@@ -26,7 +26,7 @@
  */
 
 import { onScopeDispose, ref } from 'vue'
-import type { ApiMode } from '../api/protocol'
+import { V3_WIRE_VERSION, wireVersionParam, type ApiMode } from '../api/protocol'
 import { createSseParser, type SseFrame } from './parse'
 
 export interface SseFrameSummary {
@@ -76,12 +76,13 @@ const CLIENT_HEADERS: Record<string, string> = {
   Accept: 'text/event-stream',
 }
 
-/** v2：+ X-Slimapi-Version wire 版本头；v3：零版本头（版本走 ?v=3 query）。 */
+/** v2：+ X-Slimapi-Version wire 版本头；v3：零版本头（版本走 ?v= query）。 */
 const V2_HEADERS: Record<string, string> = { ...CLIENT_HEADERS, 'X-Slimapi-Version': '2' }
 
 /**
  * rev-sgpt F2 模式参数化：v2（缺省）→ `/slimapi/events` + X-Slimapi-Version 头；
- * v3 → `/slimapi/events?v=3`，零版本头（X-Client-* / Accept / Last-Event-ID 照发）。
+ * v3 → `/slimapi/events?v=<selectedWireVersion>`，零版本头（X-Client-* /
+ * Accept / Last-Event-ID 照发）。
  *
  * F1（rev-sgpt M2 终审）onFrame：业务事件直递回调——在 handleFrame（解析器
  * 派发处）同步逐帧调用，每帧恰一次、不受 frames 诊断缓冲淘汰影响；回调抛错
@@ -91,8 +92,13 @@ export function useControlSse(
   mode: ApiMode = 'v2',
   urlOverride?: string,
   onFrame?: (frame: SseFrame) => void,
+  wireVersion: number = V3_WIRE_VERSION,
 ) {
-  const url = urlOverride ?? (mode === 'v3' ? `${EVENTS_PATH}?v=3` : EVENTS_PATH)
+  const url =
+    urlOverride ??
+    (mode === 'v3'
+      ? `${EVENTS_PATH}?${new URLSearchParams([wireVersionParam(wireVersion)]).toString()}`
+      : EVENTS_PATH)
   const baseHeaders = mode === 'v3' ? CLIENT_HEADERS : V2_HEADERS
   const state = ref<SseState>({
     connected: false,
