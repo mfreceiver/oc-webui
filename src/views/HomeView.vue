@@ -43,6 +43,7 @@ import { usePendingCards } from '../composables/usePendingCards'
 import { useProjectFavorites } from '../composables/useProjectFavorites'
 import { useRecentSessions } from '../composables/useRecentSessions'
 import { useSessionList } from '../composables/useSessionList'
+import { recordSidDirectory } from '../composables/sidDirectoryCache'
 import { useControlSse, type SseState } from '../sse/connect'
 import type { SseFrame } from '../sse/parse'
 import HealthPanel from '../components/HealthPanel.vue'
@@ -275,6 +276,7 @@ const ReadyShell = defineComponent({
       if (frame.event === SSE_EVENTS.digest) {
         try {
           const payload = JSON.parse(frame.data) as DigestPayload
+          if (typeof payload.sessionID === 'string' && typeof payload.directory === 'string' && payload.directory !== '') recordSidDirectory(payload.sessionID, payload.directory)
           list.onDigest(payload)
           recent.onDigest() // M4A：近期任务 5s trailing 节流刷新
           lightRefreshSignal.value++ // F2：展开收藏行同窗刷新

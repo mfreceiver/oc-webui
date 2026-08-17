@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, type Ref } from 'vue'
 import { getSessions, getSessionStatus } from '../api/endpoints'
-import type { SessionSkeleton, SessionStatusEntry } from '../api/protocol'
+import type { SessionSkeleton } from '../api/protocol'
 import { useRecentSessions } from './useRecentSessions'
 import { normalizeDirKey } from './useProjectFavorites'
 
@@ -249,16 +249,16 @@ describe('useRecentSessions', () => {
     vi.mocked(getSessions).mockImplementation(async (q) =>
       page(q.directory === '/p/a' ? [sess('sid-1', '/p/a')] : [sess('sid-2', '/p/b')]),
     )
-    vi.mocked(getSessionStatus).mockImplementation(
-      async (d): Promise<Record<string, SessionStatusEntry>> =>
-        d === '/p/a' ? { 'sid-1': { type: 'busy' } } : { 'sid-2': { type: 'retry' } },
-    )
+    vi.mocked(getSessionStatus).mockResolvedValue({
+      'sid-1': { type: 'busy' },
+      'sid-2': { type: 'retry' },
+    })
     const { favorites, api } = setup(['/p/a', '/p/b'])
     await vi.waitFor(() => expect(api.sessions.value).toHaveLength(2))
     expect(api.statuses.value['/p/a\u0000sid-1']).toEqual({ type: 'busy' })
     expect(api.statuses.value['/p/b\u0000sid-2']).toEqual({ type: 'retry' })
-    expect(getSessionStatus).toHaveBeenCalledWith('/p/a')
-    expect(getSessionStatus).toHaveBeenCalledWith('/p/b')
+    expect(getSessionStatus).toHaveBeenCalledTimes(1)
+    expect(getSessionStatus).toHaveBeenCalledWith()
 
     // 换代 → 旧键作废（不残留）
     vi.mocked(getSessions).mockResolvedValue(page([sess('sid-3', '/p/c')]))
@@ -273,6 +273,8 @@ describe('useRecentSessions', () => {
     expect(api.sessions.value.map((s) => s.id)).toEqual(['sid-3'])
     expect(api.statuses.value).toEqual({})
     expect(api.error.value).toBeNull()
+    expect(getSessionStatus).toHaveBeenCalledTimes(3)
+    expect(getSessionStatus).toHaveBeenCalledWith()
   })
 
   it('M4A-004 部分失败：partial=[失败目录] 且成功目录照常落地；全成刷新后 partial 复位', async () => {

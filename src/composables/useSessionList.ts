@@ -134,11 +134,10 @@ export function useSessionList(): UseSessionListReturn {
 
   /** F5：失败时剥除乐观 busy（未知态=无徽标）；成功时权威表整体覆盖。 */
   async function refreshStatuses(): Promise<void> {
-    const dir = directory.value ?? undefined
     const seq = ++statusSeq
     lastStatusFetchAt = Date.now()
     try {
-      const st = await getSessionStatus(dir)
+      const st = await getSessionStatus()
       if (seq !== statusSeq) return
       statuses.value = st
       optimisticBusy.clear()

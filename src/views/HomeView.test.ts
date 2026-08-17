@@ -416,7 +416,7 @@ describe('HomeView M1 workspace (sidebar + SSE wiring)', () => {
 
     expect(getSessions).toHaveBeenCalledTimes(2)
     expect(vi.mocked(getSessions).mock.calls[1][0]).toMatchObject({ directory: '/p/beta', roots: true })
-    expect(getSessionStatus).toHaveBeenLastCalledWith('/p/beta')
+    expect(getSessionStatus).toHaveBeenLastCalledWith()
   })
 
   it('F1 e2e：>80 字 digest 帧经 connect→frames→JSON.parse(data)→onDigest（乐观 busy + 节流重拉）', async () => {
@@ -1448,7 +1448,7 @@ describe('HomeView M4 Lane A（收藏 / 近期任务 / projects 折叠树）', (
     expect(getSessions).toHaveBeenLastCalledWith(
       expect.objectContaining({ directory: '/p/beta', roots: true, limit: 100 }),
     )
-    expect(getSessionStatus).toHaveBeenLastCalledWith('/p/beta')
+    expect(getSessionStatus).toHaveBeenLastCalledWith()
     // beta 已收藏且为当前目录 → 由置顶当前行承载（不重复出现），当前徽标可见
     expect(w.findAll('[data-testid="project-row"]')).toHaveLength(1)
     expect(w.text()).toContain('当前')
@@ -1575,8 +1575,7 @@ describe('HomeView M4 Lane A（收藏 / 近期任务 / projects 折叠树）', (
   it('M4A-003 近期任务徽标：跨目录 statusMap 透传（busy 徽标显示）', async () => {
     localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
     vi.mocked(getSessionStatus).mockImplementation(
-      async (d): Promise<Record<string, SessionStatusEntry>> =>
-        d === '/p/alpha' ? { 'sess-1': { type: 'busy' } } : {},
+      async (): Promise<Record<string, SessionStatusEntry>> => ({ 'sess-1': { type: 'busy' } }),
     )
     const w = await mountHome()
 

@@ -1,7 +1,7 @@
 /**
  * 「近期任务」聚合（m4-plan §2 M4A，D11 客户端聚合；rev-1 修复版）：
  * 收藏集（useProjectFavorites.favorites）→ 并收藏目录并行
- * getSessions(directory=, limit=20) + getSessionStatus(directory=) → 过滤
+ * getSessions(directory=, limit=20) + one global getSessionStatus() → 过滤
  * archived → 合并按 time.updated desc（平局按 id desc，对齐服务端
  * desc(time_updated),desc(id)）→ 取前 10。
  *
@@ -19,9 +19,9 @@
  *
  * 部分失败（M4A-004）：任一目录失败但 anyOk → partial=[失败目录原始路径]，
  * error 清空、成功目录照常落地（视图层给「部分目录加载失败」细提示）；全部
- * 失败才置 error。status 拉取失败仅静默降级该目录徽标（不进 partial/error）。
+ * 失败才置 error。全局 status 拉取失败仅静默降级徽标（不进 partial/error）。
  *
- * 跨目录状态（M4A-003，NOTE-007 双拉接受）：statuses 键 = `directory\0sid`
+ * 跨目录状态（M4A-003）：statuses 键 = `directory\0sid`
  * （目录隔离，防同 sid 冲突），随 sessions 同代落地/作废；与 useSessionList
  * 的当前目录 status 各自独立。
  */
@@ -130,32 +130,32 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     loading.value = true
     lastFetchAt = Date.now()
     try {
-      // 逐目录隔离失败：sessions 失败进 partial/error；status 失败仅静默降级。
-      const results = await Promise.all(
+      // 逐目录隔离失败：sessions 失败进 partial/error；全局 status 失败仅静默降级。
+      const statusP = (async () => {
+        try {
+          return { ok: true as const, map: await getSessionStatus() }
+        } catch {
+          return { ok: false as const } // 徽标缺省即可，不阻塞会话列表
+        }
+      })()
+      const pagesP = Promise.all(
         dirs.map(async (d) => {
-          const pageP = (async () => {
-            try {
-              const page = await getSessions({
-                directory: d,
-                roots: true, // 排除 subagent/task（v2 契约 §2）
-                limit: perDirectoryLimit,
-              })
-              return { ok: true as const, items: page.items }
-            } catch (err) {
-              return { ok: false as const, message: err instanceof Error ? err.message : String(err) }
+          try {
+            const page = await getSessions({
+              directory: d,
+              roots: true, // 排除 subagent/task（v2 契约 §2）
+              limit: perDirectoryLimit,
+            })
+            return { dir: d, page: { ok: true as const, items: page.items } }
+          } catch (err) {
+            return {
+              dir: d,
+              page: { ok: false as const, message: err instanceof Error ? err.message : String(err) },
             }
-          })()
-          const statusP = (async () => {
-            try {
-              return { ok: true as const, map: await getSessionStatus(d) }
-            } catch {
-              return { ok: false as const } // 徽标缺省即可，不阻塞会话列表
-            }
-          })()
-          const [page, status] = await Promise.all([pageP, statusP])
-          return { dir: d, page, status }
+          }
         }),
       )
+      const [results, status] = await Promise.all([pagesP, statusP])
       if (myGen !== gen) return // 收藏集已变（或新 refresh 已发）→ 在途作废
       const failedDirs = results.filter((r) => !r.page.ok).map((r) => r.dir)
       const anyOk = failedDirs.length < results.length
@@ -185,9 +185,12 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
         sessions.value = merged.slice(0, top)
         const statusMap: Record<string, SessionStatusEntry> = {}
         for (const r of results) {
-          if (!r.status.ok) continue
-          for (const [sid, entry] of Object.entries(r.status.map)) {
-            statusMap[`${r.dir}\u0000${sid}`] = entry // 目录隔离键（M4A-003）
+          if (!status.ok) continue
+          for (const session of r.page.ok ? r.page.items : []) {
+            const entry = status.map[session.id]
+            if (entry !== undefined) {
+              statusMap[`${r.dir}\u0000${session.id}`] = entry // 目录隔离键（M4A-003）
+            }
           }
         }
         statuses.value = statusMap
