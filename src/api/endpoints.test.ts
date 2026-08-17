@@ -411,6 +411,74 @@ describe('v3 模式', () => {
   })
 })
 
+/* --------------------------- slimapi 3.1.0 expand --------------------------- */
+
+describe('getExpand', () => {
+  it('text fragment：返回 message/part envelope，并使用 v3 query + directory', async () => {
+    const fragment = {
+      category: 'part_text',
+      messageID: 'msg_1',
+      partID: 'part_1',
+      data: { text: 'expanded text' },
+    }
+    installFetch(route(versionsV3, () => jsonResponse(fragment)))
+    const { getExpand } = await loadEndpoints()
+    await expect(getExpand('ses_1', 'part_text', 'msg_1', 'part_1', { directory: '/work' }))
+      .resolves.toEqual(fragment)
+    expect(pathOf(calls[1].url)).toBe('/slimapi/messages/ses_1/expand/part_text/msg_1/part_1')
+    expect(queryOf(calls[1].url).get('v')).toBe('3')
+    expect(queryOf(calls[1].url).get('directory')).toBe('/work')
+  })
+
+  it('state input fragment：保留 object|null data 形态', async () => {
+    const fragment = {
+      category: 'part_state_input_full',
+      messageID: 'msg_1',
+      partID: 'tool_1',
+      data: { input: { command: 'pwd' } },
+    }
+    installFetch(route(versionsV3, () => jsonResponse(fragment)))
+    const { getExpand } = await loadEndpoints()
+    await expect(getExpand('ses_1', 'part_state_input_full', 'msg_1', 'tool_1')).resolves.toEqual(fragment)
+  })
+
+  it.each([
+    [404, 'expand_target_not_found'],
+    [400, 'expand_category_mismatch'],
+    [413, 'expand_fragment_too_large'],
+    [502, 'upstream_invalid_shape'],
+  ])('maps %s expand error without changing its code', async (status, code) => {
+    installFetch(route(versionsV3, () => jsonResponse({ code }, { status })))
+    const { getExpand } = await loadEndpoints()
+    await expect(getExpand('ses_1', 'part_text', 'msg_1', 'part_1')).rejects.toMatchObject({
+      code,
+      httpStatus: status,
+    })
+  })
+
+  it('fail-closed：fragment envelope/data 形态非法 → malformed_response', async () => {
+    installFetch(
+      route(versionsV3, () =>
+        jsonResponse({ category: 'part_text', messageID: 'msg_1', partID: 'part_1', data: { text: 42 } }),
+      ),
+    )
+    const { getExpand } = await loadEndpoints()
+    await expect(getExpand('ses_1', 'part_text', 'msg_1', 'part_1')).rejects.toMatchObject({
+      code: 'malformed_response',
+    })
+  })
+
+  it('v2 显式调用拒绝，不发起请求', async () => {
+    installFetch(() => jsonResponse({}))
+    const { getExpand } = await loadEndpoints()
+    await expect(getExpand('ses_1', 'part_text', 'msg_1', 'part_1', { mode: 'v2' })).rejects.toMatchObject({
+      code: 'unsupported_version',
+      httpStatus: 400,
+    })
+    expect(calls).toHaveLength(0)
+  })
+})
+
 /* ------------------------------ v2 模式请求 ------------------------------ */
 
 describe('v2 模式', () => {

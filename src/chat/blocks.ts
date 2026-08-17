@@ -26,7 +26,12 @@
  * liveParts 走既有直渲路径），折叠只作用于已完成消息的 parts 渲染管线。
  */
 import { ref } from 'vue'
-import { PLACEHOLDER_PART_PREFIX, type MessageSkeleton } from '../api/protocol'
+import {
+  PLACEHOLDER_PART_PREFIX,
+  type ExpandCategory,
+  type ExpandRef,
+  type MessageSkeleton,
+} from '../api/protocol'
 
 /** thin skeleton 投影的 part（宽松透传：{ id?, [key: string]: unknown }）。 */
 export type RawPart = MessageSkeleton['parts'][number]
@@ -59,6 +64,8 @@ export interface ConversationBlock {
   text: string
   /** thin_placeholder_* part（占位行 + 加载全文按钮）。 */
   placeholder: boolean
+  /** sidecar 3.1.0 omitted text; the reference is retained for the UI card. */
+  omitted?: ExpandRef
   /**
    * rev 修复（MINOR-1）：assistant 展开态 markdown HTML 由调用方在 computed
    * 中预计算填入（renderer 输出已 sanitize），模板 v-html 直用——避免模板内
@@ -71,6 +78,7 @@ export interface ReasoningBlock {
   kind: 'reasoning'
   key: string
   part: RawPart
+  omitted?: ExpandRef
 }
 
 export interface ToolRunBlock {
@@ -143,6 +151,48 @@ export interface BuildBlocksOptions {
    * 后漂移会导致展开记忆丢失/串键，故无 id 时禁用折叠分组）。
    */
   messageId: string | null
+  /** Message-level references (for categories projected on info). */
+  expandRefs?: ExpandRef[]
+}
+
+function refsOf(part: RawPart, messageRefs: ExpandRef[] = []): ExpandRef[] {
+  const own = Array.isArray(part['expandRefs']) ? part['expandRefs'] : []
+  return [...own, ...messageRefs].filter(
+    (ref): ref is ExpandRef =>
+      typeof ref === 'object' && ref !== null &&
+      typeof (ref as unknown as Record<string, unknown>)['category'] === 'string' &&
+      typeof (ref as unknown as Record<string, unknown>)['messageID'] === 'string' &&
+      typeof (ref as unknown as Record<string, unknown>)['href'] === 'string',
+  )
+}
+
+/** A ref is actionable only when the projected field is actually omitted. */
+export function omittedRefForPart(part: RawPart, messageRefs: ExpandRef[] = []): ExpandRef | undefined {
+  const refs = refsOf(part, messageRefs)
+  const type = part['type']
+  const category: ExpandCategory | undefined =
+    type === 'text' ? 'part_text' : type === 'reasoning' ? 'part_reasoning' : undefined
+  if (category !== undefined && part['text'] === null) {
+    return refs.find((ref) => ref.category === category)
+  }
+  const state = typeof part['state'] === 'object' && part['state'] !== null
+    ? (part['state'] as Record<string, unknown>)
+    : {}
+  const fieldByCategory: Partial<Record<ExpandCategory, string>> = {
+    part_state_output: 'output',
+    part_state_error: 'error',
+    part_state_input_full: 'input',
+    part_state_metadata_full: 'metadata',
+    part_state_attachments: 'attachments',
+  }
+  for (const ref of refs) {
+    const field = fieldByCategory[ref.category]
+    if (field !== undefined && state[field] === null) return ref
+    if (ref.category === 'part_url' && part['url'] === null) return ref
+    if (ref.category === 'part_source' && part['source'] === null) return ref
+    if (ref.category === 'part_snapshot' && part['snapshot'] === null) return ref
+  }
+  return undefined
 }
 
 /** part 的稳定 id（string 非空）；无 id → null（不参与折叠分组）。 */
@@ -210,6 +260,7 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
       return
     }
     const cls = classifyPart(part)
+    const omitted = omittedRefForPart(part, opts.expandRefs)
     switch (cls.kind) {
       case 'hidden':
         return
@@ -220,11 +271,12 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
           key: `text-${i}`,
           text: part['text'] as string,
           placeholder: false,
+          ...(omitted === undefined ? {} : { omitted }),
         })
         return
       case 'reasoning':
         flush()
-        blocks.push({ kind: 'reasoning', key: `think-${i}`, part })
+        blocks.push({ kind: 'reasoning', key: `think-${i}`, part, ...(omitted === undefined ? {} : { omitted }) })
         return
       case 'tag':
         flush()

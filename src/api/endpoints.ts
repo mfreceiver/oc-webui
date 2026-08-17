@@ -47,6 +47,8 @@ import type {
   SessionStatusEntry,
   TextPromptInput,
   VersionsResponse,
+  ExpandCategory,
+  ExpandFragmentResponse,
 } from './protocol'
 import {
   API_PATHS,
@@ -401,6 +403,39 @@ export async function getMessageFull(
   return body as MessageSkeleton
 }
 
+/**
+ * Fetch one slimapi 3.1.0 expand fragment. Expand is v3-only: an explicitly
+ * selected v2 mode fails before issuing a request rather than silently using
+ * the legacy /full path.
+ */
+export async function getExpand<C extends ExpandCategory>(
+  sessionId: string,
+  category: C,
+  messageId: string,
+  partId?: string,
+  opts: { directory?: string; mode?: ApiMode } = {},
+): Promise<ExpandFragmentResponse<C>> {
+  const selectedMode = opts.mode
+    ? { mode: opts.mode }
+    : await detectApiMode()
+  if (selectedMode.mode === 'v2') {
+    throw new ApiError({
+      code: 'unsupported_version',
+      message: 'expand 片段端点仅支持 v3（slimapi 3.1.0）',
+      httpStatus: 400,
+      fields: { supported: [3] },
+    })
+  }
+
+  const path = `${messagesPath(sessionId)}/expand/${encodeURIComponent(category)}/${encodeURIComponent(messageId)}${
+    partId === undefined ? '' : `/${encodeURIComponent(partId)}`
+  }`
+  const response = await modeGet(selectedMode, { path, directory: opts.directory })
+  const body = await readJsonBody(response, 'expand fragment')
+  assertExpandFragment(body, category, messageId, partId)
+  return body as ExpandFragmentResponse<C>
+}
+
 /* ---------------------------------------------------------------------------
  * 归一 helpers
  * ------------------------------------------------------------------------- */
@@ -571,6 +606,91 @@ function malformed(what: string): ApiError {
     message: `${what}（fail-closed）`,
     httpStatus: 200,
   })
+}
+
+/** Strict envelope/data validation for the v3.1.0 fragment endpoint. */
+function assertExpandFragment(
+  body: unknown,
+  requestedCategory: ExpandCategory,
+  requestedMessageId: string,
+  requestedPartId: string | undefined,
+): asserts body is ExpandFragmentResponse {
+  if (!isRecord(body) || Array.isArray(body)) {
+    throw malformed('expand fragment 响应非对象')
+  }
+  if (body['category'] !== requestedCategory) {
+    throw malformed('expand fragment category 不匹配')
+  }
+  if (body['messageID'] !== requestedMessageId) {
+    throw malformed('expand fragment messageID 不匹配')
+  }
+  const isMessageLevel = requestedCategory === 'info_summary_diffs'
+  if (isMessageLevel) {
+    if ('partID' in body) throw malformed('expand fragment 消息级响应含 partID')
+  } else if (typeof body['partID'] !== 'string' || body['partID'] === '') {
+    throw malformed('expand fragment partID 缺失或非法')
+  } else if (requestedPartId !== undefined && body['partID'] !== requestedPartId) {
+    throw malformed('expand fragment partID 不匹配')
+  }
+  if (!isRecord(body['data']) || Array.isArray(body['data'])) {
+    throw malformed('expand fragment data 非对象')
+  }
+  const data = body['data']
+  const nullableString = (key: string): boolean =>
+    data[key] === null || typeof data[key] === 'string'
+  const nullableObject = (key: string): boolean =>
+    data[key] === null || (isRecord(data[key]) && !Array.isArray(data[key]))
+  const nullableObjectArray = (key: string): boolean =>
+    data[key] === null ||
+    (Array.isArray(data[key]) && data[key].every((item) => isRecord(item) && !Array.isArray(item)))
+
+  switch (requestedCategory) {
+    case 'info_summary_diffs':
+      if (
+        !('diffs' in data) ||
+        !(data['diffs'] === null ||
+          (Array.isArray(data['diffs']) &&
+            data['diffs'].every((item) => isRecord(item) && !Array.isArray(item))))
+      ) {
+        throw malformed('expand fragment diffs 形态非法')
+      }
+      break
+    case 'part_text':
+    case 'part_reasoning':
+    case 'part_snapshot':
+      if (!('text' in data || 'snapshot' in data) ||
+          !nullableString(requestedCategory === 'part_snapshot' ? 'snapshot' : 'text')) {
+        throw malformed('expand fragment 字符串 data 形态非法')
+      }
+      break
+    case 'part_state_output':
+      if (!('output' in data) || !nullableString('output')) throw malformed('expand fragment output 形态非法')
+      break
+    case 'part_state_error':
+      if (!('error' in data) || !nullableString('error')) throw malformed('expand fragment error 形态非法')
+      break
+    case 'part_url':
+      if (!('url' in data) || !nullableString('url')) throw malformed('expand fragment url 形态非法')
+      break
+    case 'part_state_input_full':
+      if (!('input' in data) || !nullableObject('input')) throw malformed('expand fragment input 形态非法')
+      break
+    case 'part_state_metadata_full':
+      if (!('metadata' in data) || !nullableObject('metadata')) throw malformed('expand fragment metadata 形态非法')
+      break
+    case 'part_source':
+      if (!('source' in data) || !nullableObject('source')) throw malformed('expand fragment source 形态非法')
+      break
+    case 'part_state_attachments':
+      if (!('attachments' in data) || !nullableObjectArray('attachments')) {
+        throw malformed('expand fragment attachments 形态非法')
+      }
+      break
+    case 'compaction_full':
+      // The complete compaction part is intentionally opaque, but its data
+      // envelope is still required to be an object.
+      break
+  }
 }
 
 /* ---------------------------------------------------------------------------

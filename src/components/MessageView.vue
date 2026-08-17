@@ -15,7 +15,7 @@
 //  - 终态权威覆盖：流无明确 end 帧——digest → refresh → 权威列表落地，
 //    liveMessageID 出现在权威列表时 live 区块消失（liveInList）。
 import { computed, nextTick, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
-import { type ApiMode, type MessageSkeleton } from '../api/protocol'
+import { type ApiMode, type ExpandFragmentResponse, type ExpandRef, type MessageSkeleton } from '../api/protocol'
 import { abortSession, sendPrompt } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
 import { useMessages } from '../composables/useMessages'
@@ -26,12 +26,14 @@ import {
   buildRenderBlocks,
   isFoldExpanded,
   toggleFold,
+  omittedRefForPart,
   type RenderBlock,
 } from '../chat/blocks'
 import MessageInput from './MessageInput.vue'
 import AgentCommandPicker from './AgentCommandPicker.vue'
 import PartCards from './chat/PartCards.vue'
 import ToolFoldBar from './chat/ToolFoldBar.vue'
+import ExpandCard from './ExpandCard.vue'
 
 const props = defineProps<{
   sessionId: string
@@ -165,7 +167,82 @@ interface MessageRow {
   isExpanded: boolean
   expanding: boolean
   error: string | null
+  expandRefs: ExpandRef[]
 }
+
+interface CachedExpand {
+  signature: string
+  response: ExpandFragmentResponse
+}
+
+const expandedFragments = ref(new Map<string, CachedExpand>())
+
+function refKey(expandRef: ExpandRef): string {
+  return `${expandRef.messageID}|${expandRef.partID ?? ''}|${expandRef.category}`
+}
+
+function refSignature(expandRef: ExpandRef): string {
+  return `${expandRef.category}|${expandRef.href}`
+}
+
+function responseText(response: ExpandFragmentResponse): string | null {
+  const data = response.data as unknown as Record<string, unknown>
+  for (const key of ['text', 'output', 'error', 'snapshot', 'url']) {
+    if (typeof data[key] === 'string') return data[key] as string
+  }
+  return null
+}
+
+function expandedPart(part: { [key: string]: unknown }, expandRefs: ExpandRef[]): { [key: string]: unknown } {
+  const ref = omittedRefForPart(part, expandRefs)
+  if (ref === undefined) return part
+  const cached = expandedFragments.value.get(refKey(ref))
+  if (cached === undefined || cached.signature !== refSignature(ref)) return part
+  const value = responseText(cached.response)
+  if (value === null) return part
+  if (ref.category === 'part_text' || ref.category === 'part_reasoning') return { ...part, text: value }
+  const stateFields: Record<string, string> = {
+    part_state_output: 'output', part_state_error: 'error', part_state_input_full: 'input',
+    part_state_metadata_full: 'metadata', part_state_attachments: 'attachments',
+  }
+  const field = stateFields[ref.category]
+  if (field !== undefined) {
+    const state = typeof part.state === 'object' && part.state !== null ? part.state as Record<string, unknown> : {}
+    const data = cached.response.data as unknown as Record<string, unknown>
+    return { ...part, state: { ...state, [field]: data[field] } }
+  }
+  return part
+}
+
+function onExpanded(expandRef: ExpandRef, response: ExpandFragmentResponse): void {
+  const next = new Map(expandedFragments.value)
+  next.set(refKey(expandRef), { signature: refSignature(expandRef), response })
+  expandedFragments.value = next
+}
+
+function requiredOmittedRef(part: { [key: string]: unknown }, refs: ExpandRef[]): ExpandRef {
+  const result = omittedRefForPart(part, refs)
+  if (result === undefined) throw new Error('expand ref missing')
+  return result
+}
+
+function invalidateExpandCache(current: MessageSkeleton[]): void {
+  const valid = new Map<string, string>()
+  for (const message of current) {
+    const messageRefs = Array.isArray(message.info?.expandRefs) ? message.info.expandRefs : []
+    for (const part of partsOf(message)) {
+      const ref = omittedRefForPart(part, messageRefs)
+      if (ref !== undefined) valid.set(refKey(ref), refSignature(ref))
+    }
+  }
+  const next = new Map<string, CachedExpand>()
+  for (const [key, cached] of expandedFragments.value) {
+    if (valid.get(key) === cached.signature) next.set(key, cached)
+  }
+  expandedFragments.value = next
+}
+
+watch(messages, invalidateExpandCache, { deep: true })
 
 /** 缺省角色（info.role 缺失时不空白）。 */
 function roleOf(m: MessageSkeleton): string {
@@ -222,11 +299,24 @@ const rows = computed<MessageRow[]>(() => {
     // M2：assistant 展开态走 markdown（renderMarkdown sanitize 后 v-html）；
     // user 消息与摘要态保持纯文本插值（{{ }} 天然转义）。
     const mdEnabled = isExpanded && role === 'assistant'
-    const blocks = buildRenderBlocks(partsOf(m), { messageId: id }).map((block) =>
-      block.kind === 'conversation' && mdEnabled && !block.placeholder
-        ? { ...block, html: renderMarkdown(block.text) }
-        : block,
-    )
+    const messageRefs = Array.isArray(m.info?.expandRefs) ? m.info.expandRefs : []
+    const blocks = buildRenderBlocks(partsOf(m), { messageId: id, expandRefs: messageRefs }).map((block) => {
+      if (block.kind === 'conversation') {
+        const ref = block.omitted
+        const cached = ref === undefined ? undefined : expandedFragments.value.get(refKey(ref))
+        const text = ref !== undefined && cached !== undefined && cached.signature === refSignature(ref) ? responseText(cached.response) : block.text
+        const next = cached !== undefined && text !== null ? { ...block, text, omitted: undefined } : block
+        return mdEnabled && !next.placeholder && next.omitted === undefined
+          ? { ...next, html: renderMarkdown(next.text) }
+          : next
+      }
+      if (block.kind === 'reasoning' && block.omitted !== undefined) {
+        const cached = expandedFragments.value.get(refKey(block.omitted))
+        const text = cached !== undefined && cached.signature === refSignature(block.omitted) ? responseText(cached.response) : null
+        return text === null ? block : { ...block, part: expandedPart(block.part, messageRefs), omitted: undefined }
+      }
+      return block
+    })
     return {
       key: id ?? `idx${i}`,
       id,
@@ -236,6 +326,7 @@ const rows = computed<MessageRow[]>(() => {
       isExpanded,
       expanding: id !== null && expanding.value.has(id),
       error: id !== null ? (expandErrors.value[id] ?? null) : null,
+      expandRefs: messageRefs,
     }
   })
 })
@@ -752,8 +843,17 @@ const liveHtml = computed(() => {
                  自然重分组。 -->
             <template v-for="block in row.blocks" :key="block.key">
               <template v-if="block.kind === 'conversation'">
+                <ExpandCard
+                  v-if="block.omitted"
+                  :session-id="sessionId"
+                  :directory="directory"
+                  :mode="mode"
+                  :expand-ref="block.omitted!"
+                  :streaming="false"
+                  @expanded="onExpanded(block.omitted!, $event)"
+                />
                 <p
-                  v-if="block.placeholder && !row.isExpanded"
+                  v-else-if="block.placeholder && !row.isExpanded"
                   class="message-view__placeholder"
                   data-testid="message-placeholder"
                 >
@@ -794,16 +894,30 @@ const liveHtml = computed(() => {
                 data-testid="message-part-tag"
                 >{{ block.text }}</p
               >
-              <PartCards
-                v-else-if="block.kind === 'reasoning'"
-                :part="block.part"
-                category="THINKING"
-              />
-              <PartCards
-                v-else-if="block.kind === 'tool-run'"
-                :part="block.part"
-                :category="block.category"
-              />
+              <template v-else-if="block.kind === 'reasoning'">
+                <ExpandCard
+                  v-if="block.omitted"
+                  :session-id="sessionId"
+                  :directory="directory"
+                  :mode="mode"
+                  :expand-ref="block.omitted!"
+                  :streaming="false"
+                  @expanded="onExpanded(block.omitted!, $event)"
+                />
+                <PartCards v-else :part="block.part" category="THINKING" />
+              </template>
+              <template v-else-if="block.kind === 'tool-run'">
+                <ExpandCard
+                  v-if="omittedRefForPart(block.part, row.expandRefs)"
+                  :session-id="sessionId"
+                  :directory="directory"
+                  :mode="mode"
+                  :expand-ref="requiredOmittedRef(block.part, row.expandRefs)"
+                  :streaming="false"
+                  @expanded="onExpanded(omittedRefForPart(block.part, row.expandRefs)!, $event)"
+                />
+                <PartCards v-else :part="block.part" :category="block.category" />
+              </template>
               <template v-else>
                 <!-- Fold：折叠条（类别 icon+计数）；展开态记忆在模块级 Map
                      （key=foldKey，组件重建不重置）。 -->

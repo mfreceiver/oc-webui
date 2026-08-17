@@ -27,6 +27,117 @@ export function messageFullPath(sid: string, mid: string): string {
   return `${messagesPath(sid)}/full/${encodeURIComponent(mid)}`
 }
 
+/** slimapi 3.1.0 expand fragment categories (wire remains v3). */
+export type ExpandCategory =
+  | 'info_summary_diffs'
+  | 'part_text'
+  | 'part_reasoning'
+  | 'part_state_output'
+  | 'part_state_error'
+  | 'part_state_input_full'
+  | 'part_state_metadata_full'
+  | 'part_state_attachments'
+  | 'part_url'
+  | 'part_source'
+  | 'part_snapshot'
+  | 'compaction_full'
+
+/** Sidecar-owned reference emitted on message.info or an individual part. */
+export interface ExpandRef {
+  category: ExpandCategory
+  messageID: string
+  partID?: string
+  href: string
+}
+
+export interface FileDiff {
+  [key: string]: unknown
+}
+
+export interface InfoSummaryDiffsFragmentData {
+  diffs: FileDiff[] | null
+}
+export interface TextFragmentData {
+  text: string | null
+}
+export interface StateOutputFragmentData {
+  output: string | null
+}
+export interface StateErrorFragmentData {
+  error: string | null
+}
+export interface StateInputFragmentData {
+  input: Record<string, unknown> | null
+}
+export interface StateMetadataFragmentData {
+  metadata: Record<string, unknown> | null
+}
+export interface StateAttachmentsFragmentData {
+  attachments: Array<Record<string, unknown>> | null
+}
+export interface UrlFragmentData {
+  url: string | null
+}
+export interface SourceFragmentData {
+  source: Record<string, unknown> | null
+}
+export interface SnapshotFragmentData {
+  snapshot: string | null
+}
+
+/** Complete compaction part, with the sidecar-owned expandRefs key removed. */
+export interface CompactionFragmentData {
+  [key: string]: unknown
+}
+
+export interface ExpandFragmentDataMap {
+  info_summary_diffs: InfoSummaryDiffsFragmentData
+  part_text: TextFragmentData
+  part_reasoning: TextFragmentData
+  part_state_output: StateOutputFragmentData
+  part_state_error: StateErrorFragmentData
+  part_state_input_full: StateInputFragmentData
+  part_state_metadata_full: StateMetadataFragmentData
+  part_state_attachments: StateAttachmentsFragmentData
+  part_url: UrlFragmentData
+  part_source: SourceFragmentData
+  part_snapshot: SnapshotFragmentData
+  compaction_full: CompactionFragmentData
+}
+
+export interface ExpandMessageFragmentResponse {
+  category: 'info_summary_diffs'
+  messageID: string
+  data: InfoSummaryDiffsFragmentData
+}
+
+export type ExpandPartCategory = Exclude<ExpandCategory, 'info_summary_diffs'>
+
+export type ExpandPartFragmentResponse<C extends ExpandPartCategory = ExpandPartCategory> = {
+  category: C
+  messageID: string
+  partID: string
+  data: ExpandFragmentDataMap[C]
+}
+
+export type ExpandFragmentResponse<C extends ExpandCategory = ExpandCategory> =
+  C extends 'info_summary_diffs'
+    ? ExpandMessageFragmentResponse
+    : C extends ExpandPartCategory
+      ? ExpandPartFragmentResponse<C>
+      : never
+
+/** GET /slimapi/versions capabilities["3"].expand (slimapi 3.1.0). */
+export interface ExpandCapabilities {
+  categories: ExpandCategory[]
+  fragmentMaxBytes: number
+}
+
+export interface VersionCapabilities {
+  expand?: ExpandCapabilities
+  [key: string]: unknown
+}
+
 /** v3 请求级版本选取（契约 §1 [草案]：?v=3；§4 [稳定]：?directory=）。 */
 export const V3_QUERY = {
   version: 'v',
@@ -82,7 +193,7 @@ export type ApiMode = 'v3' | 'v2'
 export interface VersionsResponse {
   current: number
   available: number[]
-  capabilities?: Record<string, Record<string, unknown>>
+  capabilities?: Record<string, VersionCapabilities>
   sidecarVersion?: string
 }
 
@@ -112,8 +223,15 @@ export interface SessionSkeleton {
 
 /** skeleton_message 投影（{info: 原样, parts: 投影后}；无 renderable part 时 parts 含 thin_placeholder_{mid}）。 */
 export interface MessageSkeleton {
-  info: { id?: string; role?: string; [key: string]: unknown }
-  parts: Array<{ id?: string; [key: string]: unknown }>
+  info: { id?: string; role?: string; expandRefs?: ExpandRef[]; [key: string]: unknown }
+  parts: MessagePartSkeleton[]
+  [key: string]: unknown
+}
+
+/** Projected message part; expandRefs is present only when a field was thinned. */
+export interface MessagePartSkeleton {
+  id?: string
+  expandRefs?: ExpandRef[]
   [key: string]: unknown
 }
 
