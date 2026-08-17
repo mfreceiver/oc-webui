@@ -107,6 +107,9 @@ beforeEach(() => {
   // M3：catalog 默认空成功（个别测试自行 override）。
   vi.mocked(getAgents).mockReset().mockResolvedValue([])
   vi.mocked(getCommands).mockReset().mockResolvedValue([])
+  // rev-1 MINOR-2：Wave 2 用例共享模块级 Fold 状态——顶层统一重置，
+  // 消除 anchor-fold 等跨用例键的顺序依赖（独立运行/随机排序安全）。
+  resetFoldExpansionForTests()
   // MessageView 挂载即开 token 流（useTokenStream → fetch）：stub 为挂起响应，
   // 既有 M1 测试不受流式影响；需要推帧的 M2 测试自行 override。
   vi.stubGlobal(
@@ -2008,8 +2011,22 @@ describe('MessageView #2：限高内滚（滚动容器与跟底）', () => {
     while (rafs.length > 0) rafs.shift()!(0)
     expect(scroll.scrollTop).toBe(1100)
 
+    // —— rev-1 MINOR-1：真实验证切会话使挂起补偿失效 ——
+    // 前段结束后 rafs 已排空、scrollTop=1100（解锁态）。再发起一次 toggle 但
+    // **不排空 rafs**（制造在途补偿），改变锚元素 top 使 Δ≠0，随后切会话：
+    // 代次 bump + 取消挂起回调。
+    top = 300
+    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
+    await flushPromises()
+    expect(rafs.length).toBeGreaterThan(0) // 存在挂起的 nextTick/rAF 补偿链
+    top = 250 // Δ = -50：若代次校验失效，drain 时将写入 scrollTop-50
     await wrapper.setProps({ sessionId: 'sess-reset' })
     await flushPromises()
+    // 切会话后新数据与旧同构（rows.length 不变→初始滚底 watch 不触发），
+    // scrollTop 停留在 1100。排空迟到的补偿回调——代次校验必须丢弃，
+    // 否则 1100-50=1050。
+    while (rafs.length > 0) rafs.shift()!(0)
+    expect(scroll.scrollTop).toBe(1100)
     expect(rafs).toHaveLength(0)
     wrapper.unmount()
   })
