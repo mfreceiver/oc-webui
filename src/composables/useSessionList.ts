@@ -116,6 +116,8 @@ export function useSessionList(): UseSessionListReturn {
   let pendingResync = false
   /** F4：sessionID → watermark（严格前进才消费）。 */
   const watermarks = new Map<string, Watermark>()
+  /** B5a-5：sessionID → skeleton 精拉请求代次；新请求会使旧响应失效。 */
+  const skeletonRequestGenerations = new Map<string, number>()
   /** F5：乐观 busy 的 sid 集合（status 拉取失败时清除）。 */
   const optimisticBusy = new Set<string>()
   /** 节流窗口内待执行的恢复级别；null = 无待执行动作。 */
@@ -242,8 +244,9 @@ export function useSessionList(): UseSessionListReturn {
   /**
    * B5a-5：对 changed 集合做 per-sid skeleton 精拉。
    *
-   * 入口必须保持同步；请求 fire-and-forget。每个请求捕获发起时的 loadSeq，
-   * 目录切换/搜索重载后 loadSeq 变化，迟到响应一律丢弃。
+   * 入口必须保持同步；请求 fire-and-forget。每个请求捕获发起时的 loadSeq 与
+   * sid 请求代次；目录切换/搜索重载后 loadSeq 变化，或同 sid 新请求发起后，
+   * 迟到响应一律丢弃。
    */
   function discoverChanged(changed: string[], frameDirectory?: string): void {
     const uniqueSids = [...new Set(changed)]
@@ -267,12 +270,18 @@ export function useSessionList(): UseSessionListReturn {
       }
     }
 
+    const targetsWithGeneration = targets.map((target) => {
+      const gen = (skeletonRequestGenerations.get(target.sid) ?? 0) + 1
+      skeletonRequestGenerations.set(target.sid, gen)
+      return { ...target, gen }
+    })
     const seq = loadSeq
     void Promise.allSettled(
-      targets.map(({ sid, directory: targetDirectory }) =>
+      targetsWithGeneration.map(({ sid, directory: targetDirectory, gen }) =>
         getSessionSkeleton(sid, { directory: targetDirectory }).then((skeleton) => ({
           sid,
           targetDirectory,
+          gen,
           skeleton,
         })),
       ),
@@ -280,6 +289,9 @@ export function useSessionList(): UseSessionListReturn {
       if (seq !== loadSeq) return
 
       results.forEach((result, index) => {
+        const target = targetsWithGeneration[index]
+        if (target === undefined || skeletonRequestGenerations.get(target.sid) !== target.gen) return
+
         if (result.status === 'fulfilled') {
           const { skeleton, targetDirectory } = result.value
           recordSidDirectory(skeleton.id, skeleton.directory)
@@ -305,10 +317,7 @@ export function useSessionList(): UseSessionListReturn {
         // 404 表示 skeleton 已删除，成员/非成员统一 remove；其它失败只隔离
         // 当前 sid，不改变列表和整体 error/loading 状态。
         if (result.reason instanceof ApiError && result.reason.httpStatus === 404) {
-          const sid = targets[index]?.sid
-          if (sid !== undefined) {
-            sessions.value = sessions.value.filter((session) => session.id !== sid)
-          }
+          sessions.value = sessions.value.filter((session) => session.id !== target.sid)
         }
       })
     })

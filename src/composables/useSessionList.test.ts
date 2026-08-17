@@ -623,4 +623,61 @@ describe('useSessionList digest changed 定向发现', () => {
 
     expect(list.sessions.value).toEqual([{ id: 'p2', directory: '/p2', title: '新目录' }])
   })
+
+  it('同 sid 连续 changed 精拉逆序返回时，旧 skeleton 不覆盖新 skeleton', async () => {
+    let resolveOld!: (s: SessionSkeleton) => void
+    let resolveNew!: (s: SessionSkeleton) => void
+    vi.mocked(getSessionSkeleton)
+      .mockImplementationOnce(
+        () => new Promise<SessionSkeleton>((resolve) => { resolveOld = resolve }),
+      )
+      .mockImplementationOnce(
+        () => new Promise<SessionSkeleton>((resolve) => { resolveNew = resolve }),
+      )
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 's1', directory: '/p1', changed: ['s1'], updatedAt: 20 })
+    list.onDigest({ sessionID: 's1', directory: '/p1', changed: ['s1'], updatedAt: 21 })
+    expect(getSessionSkeleton).toHaveBeenCalledTimes(2)
+
+    resolveNew({ id: 's1', directory: '/p1', title: '新标题', time: { updated: '2026-08-18T04:00:00Z' } })
+    await vi.advanceTimersByTimeAsync(0)
+    resolveOld({ id: 's1', directory: '/p1', title: '旧标题', time: { updated: '2026-08-18T03:00:00Z' } })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(list.sessions.value.find((s) => s.id === 's1')).toEqual({
+      id: 's1',
+      directory: '/p1',
+      title: '新标题',
+      time: { updated: '2026-08-18T04:00:00Z' },
+    })
+  })
+
+  it('同 sid 新 200 先落地后，旧精拉 404 不删除条目', async () => {
+    let rejectOld!: (reason: unknown) => void
+    let resolveNew!: (s: SessionSkeleton) => void
+    vi.mocked(getSessionSkeleton)
+      .mockImplementationOnce(
+        () => new Promise<SessionSkeleton>((_, reject) => { rejectOld = reject }),
+      )
+      .mockImplementationOnce(
+        () => new Promise<SessionSkeleton>((resolve) => { resolveNew = resolve }),
+      )
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 's1', directory: '/p1', changed: ['s1'], updatedAt: 22 })
+    list.onDigest({ sessionID: 's1', directory: '/p1', changed: ['s1'], updatedAt: 23 })
+    resolveNew({ id: 's1', directory: '/p1', title: '仍存在' })
+    await vi.advanceTimersByTimeAsync(0)
+    rejectOld(new ApiError({ code: 'not_found', message: 'missing', httpStatus: 404 }))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(list.sessions.value.find((s) => s.id === 's1')).toEqual({
+      id: 's1',
+      directory: '/p1',
+      title: '仍存在',
+    })
+  })
 })
