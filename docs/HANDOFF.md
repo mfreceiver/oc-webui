@@ -1,11 +1,11 @@
-# HANDOFF — oc-webui 交接（M0–M4 全部完成，M4 终审 PASS）
+# HANDOFF — oc-webui 交接（M0–M5 全部完成，M5 终审 PASS）
 
 > 交接时间：2026-08-17（M0–M3 MVP 收官 + M4 平板/PC 布局重构完成）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
 > 新会话从本文件 + `docs/mvp-plan.md`（v1.5）+ `docs/m4-plan.md` 即可冷启动，无需其它上下文。
 
 ## 0. 当前状态（一句话）
 
-**M0–M3 MVP 收官 + M4 布局重构终审 PASS（2026-08-17）：M4A 侧栏 project 组织（近期任务=收藏过滤+相对时间+状态徽标；projects=收藏树+折叠+三态排序+轻量会话缓存——十八轮评审打磨的三表所有权模型：请求代次 moduleLightSeq/缓存代次 moduleCacheSeq/实例 pending lightPendingRefresh，跨实例交错收敛于 ensureIfStale 读取闸门+finally 消费出口）+ M4B 消息卡片折叠（ocdroid 三层架构移植：blocks.ts 纯函数 groupper 连续 tool≥2 折叠+硬缝+placeholder 先识别；ToolFoldBar/ToolCardShell/PartCards；MessageView 仅渲染段接线）——787 tests / build 0 / gzip 232.48KB（预算 300KB）/ HEAD df71b97 已推 vectory。M4C（/file 右侧栏）延后待用户（D12）。**
+**M0–M5 全部完成且终审 PASS（2026-08-17）：M0–M3 MVP（接入/只读/写路径/收尾）+ M4 布局重构（侧栏 project 组织三表所有权模型+消息卡片折叠 ocdroid 三层架构）+ M5 显示简化（移除 command 清单 UI+请求；会话区限高内滚 app-shell——100dvh/左栏自滚/中栏内滚/自动跟底（nextTick guard 复查）/移动端二态；lazy load——首屏 20+content-visibility 屏外跳渲染）——790 tests / build 0 / HEAD 2cf2fe9 已推 vectory，线上已部署（serve 挂 dist 即时生效）。M4C（/file 右侧栏）延后待用户（D12）。**
 
 ## 1. 用户已拍板的决策（不得擅自更改）
 
@@ -103,6 +103,16 @@
 - **遗留（非阻塞）**：M4C（/file 右侧栏）延后待用户（D12，三前置见 m4-plan §6）；测试注释代次数值笔误（rev NOTE，不影响断言）。
 - **用户指令**：后续开发 lane 用 fixer-ds（m00908）。
 
+## 4e. M5 执行记录（已完成 2026-08-17，双 lane 终审 PASS）
+
+1. ✅ **移除 command 清单**（用户 m00979 #1，Lane A）：useCatalogs 删 getCommands/CommandEntry/narrowCommand/commands（load 仅 getAgents，代次/目录守卫保留）；AgentCommandPicker 改 agent-only（组件名保留+头注释）；MessageView 删 `/{name}` 预填/模板绑定；**getCommands 端点在 api 层保留**（仅 UI 层零引用）。
+2. ✅ **会话区限高内滚**（#2，Lane B）：app-shell 化——`.home--ready`（仅 ready 相位）100dvh+overflow:hidden；左栏自滚；中栏 `.message-view__scroll`（flex:1/min-height:0/overflow-y:auto）内滚，header/输入区钉住；非 ready 相位（gate/probe 检查页）恢复文档流 body 滚动；**自动跟底**：atBottom（距底<80px 锁定）+watch([rows.length, liveText]) 锁底时 nextTick 滚底——**guard 复查**（回调内再验 atBottom，用户异步间隙上滚解锁则放弃）；「回到底部」悬浮按钮（解锁+有消息时）；切会话重置底；前插锚定依赖原生 overflow-anchor；**移动端 <60rem 二态**（home--selected 选中聊天全屏/back 回侧栏，`.home--ready.home--selected .workspace{display:none}`）。
+3. ✅ **lazy load**（#3，Lane B）：INITIAL_LIMIT=20（仅 loadInitial 首屏；PAGE_LIMIT=50 供 loadMore/resyncRecovery drain——页预算语义不变）+`.message-view__item` content-visibility:auto+contain-intrinsic-size:auto 320px（屏外跳渲染，DOM 保留）。
+4. ✅ **验收**：790 tests / build 0；线上已部署（index-ChH0UQjp.js）。
+- **评审链**：rev-2 评 Lane A **PASS**（移除彻底性/语义保留/并行零误伤均核实）；rev-1 评 Lane B FAIL（F1 跟底 nextTick 竞态/F2 非 ready 相位被 100dvh 裁剪/F3 测试未锁竞态）→ fix-3 修 F1/F2（guard 复查+app-shell 约束改 `.home--ready` 前缀化仅 ready 生效）+编排者修 F3（二分测试→终判再 FAIL：nextTick(cb) 时序假设不成立→**确定性窗口方案**：vi.mock('vue') hold 模式冻结 guard 于受控 deferred，窗口内注入解锁再释放；**回归区分力构造性实证**：临时删 guard→测试红（expected 1500 to be 600）→恢复→全绿）→ rev-1 终判 **PASS**。
+- **提交链**：d1793fd（两 lane 产物）→e8c7bd5（F1/F2 修复）→aa5a33b（NOTE-1 选择器前缀）→2cf2fe9（F3 确定性测试）。
+- **测试基建沉淀**：nextTickControl hold-mock 模式（受控 deferred 冻结异步回调，构造确定性竞态窗口）；WeakMap 每元素几何 stub+prototype getter/setter 组合。
+
 ## 5. 风险与红线（摘要，全表 plan §7 R1–R10）
 
 - **R7 证书供应**是 E3 唯一环境不确定项（停下再议，D5）；R3 SSE 缓冲源码级风险低但 M0 必实测；R9 vite dev proxy 行为 M1 实证（勿拿生产结论覆盖 dev 回路）；**R1 无客户端降级**（`Accept-Encoding` 是 fetch forbidden header，M2 强制实测门，失败停下再议）；R8 Markdown 安全（markdown-it `html:false` + **禁用 image 规则** + DOMPurify `FORBID_TAGS:['img','picture','source']` 终检 / `validateLink` http/https 白名单 / 外链 `noopener noreferrer`）；R10 = markdown 图片绕过 D9（渲染层双保险 + `/file` mount 屏蔽纵深防御）。
@@ -125,3 +135,4 @@
 - **M2 执行评审**（2026-08-17，同 session）：写路径契约按 slimapi v3 rev11 正式版源码修正 4 处（v3 写路径 /slimapi 前缀/permissionReply 含 sid/v2 q/p 应答必带 directory 头/PermissionReplyValue 枚举）。rev-gpt 分 lane 评审（W/R/Q/T1 各 1-2 轮 FAIL→修复：envelope 元素校验/image 规则三形态/编码混淆矩阵/generation fencing/迟到帧校验/visibility 停开/partial envelope 语义/custom 自由文本）；rev-sgpt stage **9 轮迭代**（F1 onFrame 直递 → F2 session_idle 终态 → F10 恢复作废/F11 expanded 陈旧覆盖/F12 loadInitial 漏补发/F13 freshIds 证据 → F14 idle 代次/F15 深页预算 → F16 漏补发 → F17 timer 清理 → F18 退避绕过），最终 **终审 PASS**（591 tests / vue-tsc 0 / 113.45KB gz，HEAD 757596b）。F7 dot-segment 由编排者修复+Chrome 点击级验证。
 - **M3 执行评审**（2026-08-17，同 session）：rev-gpt 分 lane（Wave1 API/UI、Wave2 merged+errorCopy、Wave3 shiki 各 1 轮）→ rev-sgpt stage FAIL 4 条（F4 catalog 跨目录所有权 MAJOR/F9 流量验收 MAJOR/F2 style 注释+白名单/F6 文案虚假承诺）→ 修复（fix-3 跨目录数据所有权+编排者 isSafeShikiStyle 白名单+文案）→ 终审 FAIL N1/N2（白名单漏 text-decoration 变量值域/验收文档口径不可复现）→ 修订（193228d：值域补 underline|line-through+真实 Shiki 变量形态回归测试+验收窗口 02:31–02:35+versions 裸发分母例外+plan §8/§9 口径同步）→ **终审 PASS，M0–M3 全部放行**（659 tests / build 226.36KB gz，HEAD 193228d）。
 - **M4 执行评审**（2026-08-17，rev-sgpt 同 session + rev-gpt 新会话 rev-1/rev-2）：rev-gpt 分 lane（M4A 4 MAJOR+2 MINOR：收藏换代残留/trailing timer/跨目录徽标/部分失败静默/身份键 normalize/archived 过滤；M4B BLOCKER placeholder 丢失展开入口/无 id part 键漂移/死代码）→ 修复 0f0ec16（772 tests）→ rev-sgpt stage **10 轮迭代**（F1-F3 project 树动态语义：切走不加载/缓存无新鲜度/排序不更新 → N1-N6 刷新义务+代次所有权+fixture 判别力+原型键 → N7 目标失删除保失效 → N8 删缓存所有权门控 → N9 缓存代次 cacheSeq → N10 测试判别力）→ **终审 PASS，M4 收官**（787 tests / build 0 / gzip 232.48KB，HEAD df71b97）。修复链：58817ff→0f0ec16→d506193→a55311a→d36e720→579c0df→56e5fc1→df71b97；fixer-ds 自 N1 轮接任修复（用户 m00908 指令）。
+- **M5 执行评审**（2026-08-17，rev-1/rev-2 同 M4 会话复用）：rev-2 评 Lane A（command 移除）**PASS** 一轮过（移除彻底性/agent 语义保留/与 Lane B 并行零误伤均核实）；rev-1 评 Lane B（限高内滚+lazy load）FAIL 3 条（F1 跟底 nextTick 竞态 MAJOR/F2 非 ready 相位被 app-shell 100dvh 裁剪 MAJOR/F3 竞态测试无回归区分力 MINOR）→ fix-3 修 F1/F2（guard 复查+`.home--ready` 前缀化约束仅 ready 相位生效）→ 编排者修 F3 两轮（二分测试→终判指出 nextTick(cb) 时序假设不成立→**hold-mock 确定性窗口**：vi.mock('vue') 冻结 guard 于受控 deferred，窗口内注入解锁再释放；回归区分力构造性实证：临时删 guard→红（expected 1500 to be 600）→恢复→全绿）→ rev-1 终判 **PASS，M5 收官**（790 tests / build 0，链 d1793fd→e8c7bd5→aa5a33b→2cf2fe9，线上已部署）。
