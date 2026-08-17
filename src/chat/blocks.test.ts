@@ -1,0 +1,261 @@
+/**
+ * blocks.ts 纯函数测试（M4B §3 出口标准：grouper 100% 单测）。
+ * 边界：空 parts / 全 tool / 硬缝（text、reasoning）/ text 夹缝 / 单 tool 不折叠 /
+ * 占位 part / question 隐藏不打断 / task 独立 / 计数 / foldKey / 展开记忆。
+ */
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+  buildRenderBlocks,
+  classifyPart,
+  isFoldExpanded,
+  resetFoldExpansionForTests,
+  toggleFold,
+  type RawPart,
+} from './blocks'
+
+function textPart(id: string, text: string): RawPart {
+  return { id, type: 'text', text }
+}
+
+function reasoningPart(id: string, text: string): RawPart {
+  return { id, type: 'reasoning', text }
+}
+
+function toolPart(id: string, tool: string, extra: Record<string, unknown> = {}): RawPart {
+  return { id, type: 'tool', tool, state: { status: 'success' }, ...extra }
+}
+
+describe('classifyPart', () => {
+  it('read/glob/grep → READS（可折叠）', () => {
+    for (const tool of ['read', 'glob', 'grep']) {
+      expect(classifyPart(toolPart('p1', tool))).toEqual({
+        kind: 'tool',
+        category: 'READS',
+        foldable: true,
+      })
+    }
+  })
+
+  it('write/edit → EDITS（可折叠）', () => {
+    for (const tool of ['write', 'edit']) {
+      expect(classifyPart(toolPart('p1', tool))).toEqual({
+        kind: 'tool',
+        category: 'EDITS',
+        foldable: true,
+      })
+    }
+  })
+
+  it('bash → SHELL；todowrite → CONTROL（均折叠）', () => {
+    expect(classifyPart(toolPart('p1', 'bash'))).toEqual({
+      kind: 'tool',
+      category: 'SHELL',
+      foldable: true,
+    })
+    expect(classifyPart(toolPart('p1', 'todowrite'))).toEqual({
+      kind: 'tool',
+      category: 'CONTROL',
+      foldable: true,
+    })
+  })
+
+  it('task → OTHER 不折叠（独立 ToolRun）', () => {
+    expect(classifyPart(toolPart('p1', 'task'))).toEqual({
+      kind: 'tool',
+      category: 'OTHER',
+      foldable: false,
+    })
+  })
+
+  it('未知工具 → OTHER 折叠（保守默认）', () => {
+    expect(classifyPart(toolPart('p1', 'mystery_tool'))).toEqual({
+      kind: 'tool',
+      category: 'OTHER',
+      foldable: true,
+    })
+  })
+
+  it('question part 隐藏（type=question 与 tool 名 question 两种形态）', () => {
+    expect(classifyPart({ id: 'p1', type: 'question' })).toEqual({ kind: 'hidden' })
+    expect(classifyPart(toolPart('p1', 'question'))).toEqual({ kind: 'hidden' })
+  })
+
+  it('text（含 string 文本）→ Conversation；非 string 文本 → Tag', () => {
+    expect(classifyPart(textPart('p1', 'hi'))).toEqual({ kind: 'conversation' })
+    expect(classifyPart({ id: 'p1', type: 'text', text: undefined })).toEqual({ kind: 'tag' })
+  })
+
+  it('reasoning → Reasoning；patch → EDITS 折叠；其余 type → Tag', () => {
+    expect(classifyPart(reasoningPart('p1', '想'))).toEqual({ kind: 'reasoning' })
+    expect(classifyPart({ id: 'p1', type: 'patch', files: [] })).toEqual({
+      kind: 'tool',
+      category: 'EDITS',
+      foldable: true,
+    })
+    expect(classifyPart({ id: 'p1', type: 'step-start' })).toEqual({ kind: 'tag' })
+    expect(classifyPart({ id: 'p1' })).toEqual({ kind: 'tag' })
+  })
+})
+
+describe('buildRenderBlocks', () => {
+  const opts = { messageId: 'msg_1' }
+
+  it('空 parts → 空块序列', () => {
+    expect(buildRenderBlocks([], opts)).toEqual([])
+  })
+
+  it('单个 tool → 独立 ToolRun，不折叠', () => {
+    const blocks = buildRenderBlocks([toolPart('p0', 'read')], opts)
+    expect(blocks).toEqual([
+      { kind: 'tool-run', key: 'tool-0', part: toolPart('p0', 'read'), category: 'READS' },
+    ])
+  })
+
+  it('连续 tool ≥2 → Fold（foldKey=messageId|首part id，计数按类别）', () => {
+    const parts = [
+      toolPart('p0', 'read'),
+      toolPart('p1', 'bash'),
+      toolPart('p2', 'read'),
+      toolPart('p3', 'todowrite'),
+    ]
+    const blocks = buildRenderBlocks(parts, opts)
+    expect(blocks).toHaveLength(1)
+    const fold = blocks[0]!
+    expect(fold.kind).toBe('fold')
+    if (fold.kind !== 'fold') return
+    expect(fold.foldKey).toBe('msg_1|p0')
+    expect(fold.entries.map((e) => e.category)).toEqual(['READS', 'SHELL', 'READS', 'CONTROL'])
+    expect(fold.counts).toEqual({ READS: 2, SHELL: 1, CONTROL: 1 })
+  })
+
+  it('全 tool（无任何缝）→ 单个 Fold', () => {
+    const parts = [toolPart('a', 'read'), toolPart('b', 'glob'), toolPart('c', 'grep')]
+    const blocks = buildRenderBlocks(parts, opts)
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]!.kind).toBe('fold')
+  })
+
+  it('text 硬缝：text 打断折叠段，两侧各成独立块', () => {
+    const parts = [
+      toolPart('p0', 'read'),
+      textPart('p1', '中间说明'),
+      toolPart('p2', 'bash'),
+    ]
+    const blocks = buildRenderBlocks(parts, opts)
+    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'conversation', 'tool-run'])
+  })
+
+  it('reasoning 硬缝：reasoning 打断折叠段且自身成 THINKING 块', () => {
+    const parts = [
+      toolPart('p0', 'read'),
+      reasoningPart('p1', '先想想'),
+      toolPart('p2', 'bash'),
+    ]
+    const blocks = buildRenderBlocks(parts, opts)
+    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'reasoning', 'tool-run'])
+  })
+
+  it('question 隐藏不打断折叠段：跨 hidden 连续折叠', () => {
+    const parts = [
+      toolPart('p0', 'read'),
+      toolPart('p1', 'question'),
+      { id: 'pq', type: 'question' },
+      toolPart('p2', 'bash'),
+    ]
+    const blocks = buildRenderBlocks(parts, opts)
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]!.kind).toBe('fold')
+    if (blocks[0]!.kind !== 'fold') return
+    expect(blocks[0]!.entries).toHaveLength(2)
+    expect(blocks[0]!.counts).toEqual({ READS: 1, SHELL: 1 })
+  })
+
+  it('task 独立 ToolRun：打断折叠段', () => {
+    const parts = [toolPart('p0', 'read'), toolPart('p1', 'task'), toolPart('p2', 'bash')]
+    const blocks = buildRenderBlocks(parts, opts)
+    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tool-run', 'tool-run'])
+  })
+
+  it('text 夹缝在两条 Fold 之间：顺序与块类型保持 part 顺序', () => {
+    const parts = [
+      toolPart('p0', 'read'),
+      toolPart('p1', 'glob'),
+      textPart('p2', '缝'),
+      toolPart('p3', 'bash'),
+      toolPart('p4', 'edit'),
+    ]
+    const blocks = buildRenderBlocks(parts, opts)
+    expect(blocks.map((b) => b.kind)).toEqual(['fold', 'conversation', 'fold'])
+    if (blocks[0]!.kind !== 'fold' || blocks[2]!.kind !== 'fold') return
+    expect(blocks[0]!.foldKey).toBe('msg_1|p0')
+    expect(blocks[2]!.foldKey).toBe('msg_1|p3')
+  })
+
+  it('conversation 块携带已收窄文本与占位标记（live 占位 part）', () => {
+    const placeholder = {
+      id: 'thin_placeholder_msg1',
+      type: 'text',
+      text: '[内容已折叠，点开查看]',
+      hasFull: true,
+      omitted: ['parts'],
+    }
+    const blocks = buildRenderBlocks([placeholder, textPart('p1', '正文')], opts)
+    expect(blocks[0]).toMatchObject({ kind: 'conversation', placeholder: true })
+    expect(blocks[1]).toMatchObject({ kind: 'conversation', placeholder: false, text: '正文' })
+  })
+
+  it('非 text/reasoning/tool part → Tag 块 `[type]`，并打断折叠段', () => {
+    const parts = [toolPart('p0', 'read'), { id: 'p1', type: 'step-start' }, toolPart('p2', 'bash')]
+    const blocks = buildRenderBlocks(parts, opts)
+    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tag', 'tool-run'])
+    expect(blocks[1]).toMatchObject({ kind: 'tag', text: '[step-start]' })
+  })
+
+  it('part 缺 id → foldKey 用索引回退，保持稳定且不与其它消息冲突', () => {
+    const parts = [toolPart('', 'read'), toolPart('', 'bash')]
+    // id 为空串（非 string 有效值场景）：classify 仍按 tool 处理。
+    const blocks = buildRenderBlocks(parts, opts)
+    const fold = blocks[0]!
+    if (fold.kind !== 'fold') throw new Error('expected fold')
+    // 首部分组起始于索引 0：回退键 idx0。
+    expect(fold.foldKey).toBe('msg_1|idx0')
+  })
+
+  it('不同 messageId → foldKey 不同（展开记忆按消息隔离）', () => {
+    const parts = [toolPart('p0', 'read'), toolPart('p1', 'bash')]
+    const a = buildRenderBlocks(parts, { messageId: 'msg_A' })
+    const b = buildRenderBlocks(parts, { messageId: 'msg_B' })
+    const keyOf = (bs: typeof a): string => {
+      const fold = bs[0]!
+      if (fold.kind !== 'fold') throw new Error('expected fold')
+      return fold.foldKey
+    }
+    expect(keyOf(a)).toBe('msg_A|p0')
+    expect(keyOf(b)).toBe('msg_B|p0')
+  })
+})
+
+describe('折叠展开记忆（模块级）', () => {
+  beforeEach(() => {
+    resetFoldExpansionForTests()
+  })
+
+  it('缺省折叠；toggle 展开再 toggle 收起', () => {
+    expect(isFoldExpanded('m|p0')).toBe(false)
+    toggleFold('m|p0')
+    expect(isFoldExpanded('m|p0')).toBe(true)
+    toggleFold('m|p0')
+    expect(isFoldExpanded('m|p0')).toBe(false)
+  })
+
+  it('跨“组件重建”保持（模块级状态不随组件生命周期重置）', () => {
+    toggleFold('m|p0')
+    // 模拟组件卸载重建：仅再次查询（无重置调用）。
+    expect(isFoldExpanded('m|p0')).toBe(true)
+  })
+
+  it('不同 foldKey 互不影响', () => {
+    toggleFold('m|p0')
+    expect(isFoldExpanded('m|p1')).toBe(false)
+  })
+})

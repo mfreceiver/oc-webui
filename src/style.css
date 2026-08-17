@@ -61,3 +61,154 @@ pre {
   line-height: 1.45;
   margin: 0;
 }
+
+/* ---------------------------------------------------------------------------
+ * M4B（m4-plan §3）：工具卡片折叠。折叠条透明背景（弱化为时间线噪音）；
+ * 卡片 surface 底 + 边框 + chevron 旋转（展开态）。
+ * ------------------------------------------------------------------------- */
+:root {
+  --surface: #f6f8fa;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #22242c; /* 与 --code-bg 同族（暗色下 #f6f8fa 过亮） */
+  }
+}
+
+.tool-fold-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.15rem 0;
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent; /* 折叠态：透明背景 */
+  color: var(--text);
+  font: 12px/1.4 var(--sans);
+  cursor: pointer;
+}
+
+.tool-fold-bar:hover:not(:disabled) {
+  border-color: var(--text);
+  color: var(--text-h);
+}
+
+.tool-fold-bar:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.tool-fold-bar__cat {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.tool-fold-bar__icon {
+  font-size: 11px;
+}
+
+.tool-fold-bar__count {
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-fold-bar__chevron {
+  display: inline-block;
+  transform: rotate(0deg);
+  transition: transform 0.15s ease;
+}
+
+.tool-fold-bar--expanded .tool-fold-bar__chevron {
+  transform: rotate(90deg);
+}
+
+.tool-card {
+  margin: 0.15rem 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface, #f6f8fa); /* 展开态卡片本体：surface 底 + 边框 */
+  overflow: hidden;
+}
+
+.tool-card__head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  padding: 0.3rem 0.6rem;
+  font-size: 12.5px;
+}
+
+.tool-card__icon {
+  flex: none;
+}
+
+.tool-card__title {
+  color: var(--text-h);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-card__subtitle {
+  flex: none;
+  color: var(--text);
+  font-size: 11px;
+}
+
+.tool-card__status {
+  flex: none;
+  margin-left: auto;
+  padding: 0 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11px;
+}
+
+.tool-card__status--success {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.tool-card__status--running {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.tool-card__status--error {
+  color: var(--fail);
+  border-color: var(--fail);
+}
+
+.tool-card__chevron {
+  flex: none;
+  display: inline-block;
+  transform: rotate(0deg);
+  transition: transform 0.15s ease;
+}
+
+.tool-card--expanded .tool-card__chevron {
+  transform: rotate(90deg);
+}
+
+.tool-card__body {
+  padding: 0 0.6rem 0.35rem;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.tool-card__body:empty {
+  display: none;
+}
+
+.part-card__line {
+  margin: 0.1rem 0;
+  overflow-wrap: anywhere;
+}
+
+.part-card__line--mono {
+  font-family: var(--mono);
+  color: var(--text-h);
+}

@@ -1,0 +1,205 @@
+<script setup lang="ts">
+// M4B（m4-plan §3）：单 part 摘要卡片——按类别渲染 READS/EDITS/SHELL/THINKING/
+// CONTROL/OTHER 摘要（文件名 / ±行数 / $cmd 首行 / 思考摘要 / 待办计数等），
+// 外壳统一 ToolCardShell。纯展示组件：数据源是 sidecar thin skeleton 投影的
+// 安全字段（tool part 工具名在顶层 `tool`；输入在 `state.input` 白名单
+// path/filePath/file_path/command/agent/description/subagent_type/todos；
+// diffStats 在 `state.metadata`；小 output/error 阈值内联），全部做运行时
+// 类型守卫，异常形状降级为类别 label + 工具名，不抛错。
+import { computed } from 'vue'
+import {
+  CATEGORY_ICONS,
+  CATEGORY_LABELS,
+  type FoldCategory,
+  type RawPart,
+} from '../../chat/blocks'
+import ToolCardShell from './ToolCardShell.vue'
+
+const props = defineProps<{
+  part: RawPart
+  category: FoldCategory
+}>()
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined
+}
+
+function asNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+const state = computed(() => asRecord(props.part['state']))
+const input = computed(() => asRecord(state.value['input']))
+const metadata = computed(() => asRecord(state.value['metadata']))
+const toolName = computed(
+  () =>
+    asString(props.part['tool']) ?? (props.part['type'] === 'patch' ? 'patch' : 'tool'),
+)
+const status = computed(() => asString(state.value['status']) ?? null)
+const stateTitle = computed(() => asString(state.value['title']))
+/** 首选文件路径：state.input.path/filePath/file_path（skeleton 白名单）。 */
+const path = computed(
+  () =>
+    asString(input.value['path']) ??
+    asString(input.value['filePath']) ??
+    asString(input.value['file_path']),
+)
+const command = computed(() => asString(input.value['command']))
+const description = computed(() => asString(input.value['description']))
+/** patch part：files[] 白名单投影 {path, additions, deletions, status}。 */
+const files = computed(() => {
+  const raw = props.part['files']
+  if (!Array.isArray(raw)) return [] as Array<{ path: string; additions: number; deletions: number }>
+  return raw.flatMap((item) => {
+    const rec = asRecord(item)
+    const p = asString(rec['path'])
+    if (p === undefined) return []
+    return [
+      {
+        path: p,
+        additions: asNumber(rec['additions']) ?? 0,
+        deletions: asNumber(rec['deletions']) ?? 0,
+      },
+    ]
+  })
+})
+/** diffStats：tool（上游 filediff 换算注入）与 patch（files[] 汇总）均落
+ *  state.metadata.diffStats = {additions, deletions, files}。 */
+const diffStats = computed(() => {
+  const rec = asRecord(metadata.value['diffStats'])
+  const additions = asNumber(rec['additions'])
+  const deletions = asNumber(rec['deletions'])
+  const fileCount = asNumber(rec['files'])
+  if (additions === null && deletions === null && fileCount === null) return null
+  return { additions, deletions, fileCount }
+})
+const todos = computed(() => {
+  const raw = input.value['todos']
+  return Array.isArray(raw) ? raw.map(asRecord) : []
+})
+/** 阈值内联的小 error 残留（大 error 被 omitted——/full 展开）。 */
+const errorText = computed(() => asString(state.value['error']))
+
+function firstLine(text: string): string {
+  const idx = text.indexOf('\n')
+  return (idx === -1 ? text : text.slice(0, idx)).trim()
+}
+
+function clip(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length <= max ? flat : `${flat.slice(0, max)}…`
+}
+
+const icon = computed(() => CATEGORY_ICONS[props.category])
+
+function diffSuffix(): string {
+  if (diffStats.value === null) return ''
+  const parts: string[] = []
+  if (diffStats.value.additions !== null) parts.push(`+${diffStats.value.additions}`)
+  if (diffStats.value.deletions !== null) parts.push(`−${diffStats.value.deletions}`)
+  return parts.length > 0 ? ` · ${parts.join(' ')}` : ''
+}
+
+const title = computed<string>(() => {
+  switch (props.category) {
+    case 'READS':
+      return path.value ?? (clip(stateTitle.value ?? '', 80) || CATEGORY_LABELS.READS)
+    case 'EDITS':
+      if (files.value.length > 0) return files.value[0]!.path
+      return path.value ?? (clip(stateTitle.value ?? '', 80) || CATEGORY_LABELS.EDITS)
+    case 'SHELL':
+      return (
+        clip(command.value !== undefined ? firstLine(command.value) : '', 80) ||
+        clip(stateTitle.value ?? '', 80) ||
+        CATEGORY_LABELS.SHELL
+      )
+    case 'THINKING':
+      return CATEGORY_LABELS.THINKING
+    case 'CONTROL':
+      return `${todos.value.length} 项待办`
+    case 'OTHER':
+      return (
+        clip(stateTitle.value ?? '', 80) ||
+        clip(description.value ?? '', 80) ||
+        toolName.value
+      )
+  }
+})
+
+const subtitle = computed<string>(() => {
+  switch (props.category) {
+    case 'READS':
+    case 'EDITS':
+    case 'SHELL':
+    case 'CONTROL':
+      return toolName.value + diffSuffix()
+    case 'THINKING':
+      return ''
+    case 'OTHER':
+      return toolName.value
+  }
+})
+
+const bodyLines = computed<string[]>(() => {
+  const lines: string[] = []
+  switch (props.category) {
+    case 'READS':
+      if (stateTitle.value !== undefined && path.value !== undefined) {
+        lines.push(clip(stateTitle.value, 160))
+      }
+      break
+    case 'EDITS':
+      if (files.value.length > 0) {
+        const shown = files.value.slice(0, 3).map((f) => f.path)
+        if (files.value.length > 3) shown.push(`等 ${files.value.length} 个文件`)
+        lines.push(...shown)
+        if (diffSuffix() === '') {
+          const sum = files.value.reduce(
+            (acc, f) => ({ a: acc.a + f.additions, d: acc.d + f.deletions }),
+            { a: 0, d: 0 },
+          )
+          lines.push(`+${sum.a} −${sum.d}`)
+        }
+      }
+      break
+    case 'SHELL':
+      if (command.value !== undefined) lines.push(`$ ${firstLine(command.value)}`)
+      break
+    case 'THINKING': {
+      const text = asString(props.part['text'])
+      if (text !== undefined && clip(text, 1) !== '') lines.push(clip(text, 120))
+      break
+    }
+    case 'CONTROL': {
+      const first = todos.value.find((t) => asString(t['content']) !== undefined)
+      const content = first !== undefined ? asString(first['content']) : undefined
+      if (content !== undefined) lines.push(clip(content, 120))
+      break
+    }
+    case 'OTHER':
+      break
+  }
+  if (status.value === 'error' && errorText.value !== undefined) {
+    lines.push(`错误：${clip(errorText.value, 160)}`)
+  }
+  return lines
+})
+</script>
+
+<template>
+  <ToolCardShell :icon="icon" :title="title" :subtitle="subtitle" :status="status" data-testid="part-card">
+    <p
+      v-for="(line, k) in bodyLines"
+      :key="k"
+      class="part-card__line"
+      :class="{ 'part-card__line--mono': category === 'SHELL' }"
+      data-testid="part-card-line"
+    >
+      {{ line }}
+    </p>
+  </ToolCardShell>
+</template>

@@ -1,6 +1,8 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import HomeView from './HomeView.vue'
+import { __resetSidebarMemory } from '../components/Sidebar.vue'
+import { __resetFavoritesFromStorage } from '../composables/useProjectFavorites'
 import { checkVersionGate, getHealth, probeEndpoints } from '../api/health'
 import type {
   EndpointProbeResult,
@@ -164,6 +166,7 @@ function sseFetchCount(): number {
 }
 
 async function mountHome(): Promise<VueWrapper> {
+  __resetFavoritesFromStorage() // 用例内 seed localStorage 后、挂载前重读（模块单例）
   wrapper = mount(HomeView)
   await flushPromises()
   await flushPromises()
@@ -172,6 +175,7 @@ async function mountHome(): Promise<VueWrapper> {
 
 /** fake timers 下的挂载+冲刷（advanceTimersByTimeAsync 会顺带 flush 微任务链）。 */
 async function mountHomeFake(): Promise<VueWrapper> {
+  __resetFavoritesFromStorage()
   wrapper = mount(HomeView)
   await vi.advanceTimersByTimeAsync(0)
   await vi.advanceTimersByTimeAsync(0)
@@ -187,6 +191,10 @@ async function clickRecheck(w: VueWrapper): Promise<void> {
 
 beforeEach(() => {
   vi.useRealTimers()
+  // M4A：收藏（localStorage）与侧栏模块级折叠记忆均为跨用例持久 → 每用例复位。
+  localStorage.clear()
+  __resetSidebarMemory()
+  __resetFavoritesFromStorage()
   vi.mocked(getHealth).mockReset().mockResolvedValue(health)
   vi.mocked(checkVersionGate).mockReset().mockReturnValue(gatePass)
   vi.mocked(probeEndpoints).mockReset().mockResolvedValue(allOk)
@@ -377,13 +385,20 @@ describe('HomeView M1 workspace (sidebar + SSE wiring)', () => {
   it('ready 态渲染侧栏：目录切换器（默认 + 各目录）与会话列表 + SSE 状态条', async () => {
     const w = await mountHome()
 
-    const options = w.findAll('[data-testid="directory-switcher"] option')
+    // M4A：行式菜单（默认收起）——展开后断言行
+    await w.get('[data-testid="dir-switcher-toggle"]').trigger('click')
+    const options = w.findAll('[data-testid="dir-option"]')
     expect(options).toHaveLength(3) // 默认目录 + Alpha + Beta
     expect(options[0].text()).toContain('默认目录')
     expect(options[1].text()).toContain('Alpha 项目')
+    // 当前目录行（默认目录）缺省展开 → SessionList 即时可见
     const items = w.findAll('[data-testid="session-item"]')
     expect(items).toHaveLength(1)
     expect(items[0].text()).toContain('调试会话')
+    // 两区结构：近期任务 + projects（空收藏引导）
+    expect(w.get('[data-testid="recent-section"]').text()).toContain('近期任务')
+    expect(w.get('[data-testid="projects-section"]').text()).toContain('projects')
+    expect(w.get('[data-testid="projects-empty"]').text()).toContain('在目录切换器中收藏')
     expect(w.get('[data-testid="sse-strip"]').text()).toContain('已连接')
     expect(w.get('[data-testid="sse-strip"]').text()).toContain('心跳 0')
   })
@@ -392,9 +407,9 @@ describe('HomeView M1 workspace (sidebar + SSE wiring)', () => {
     const w = await mountHome()
     expect(getSessions).toHaveBeenCalledTimes(1)
 
-    const select = w.get('[data-testid="directory-switcher"] select')
-    ;(select.element as HTMLSelectElement).selectedIndex = 2 // Beta
-    await select.trigger('change')
+    // M4A：行式菜单选择 Beta（收藏为空 → 无额外近期任务/轻量拉取）
+    await w.get('[data-testid="dir-switcher-toggle"]').trigger('click')
+    await w.findAll('[data-testid="dir-option"]')[2].trigger('click') // Beta
     await flushPromises()
 
     expect(getSessions).toHaveBeenCalledTimes(2)
@@ -1299,5 +1314,159 @@ describe('HomeView M3 Wave2 Lane B（errorCopy / serverMerge / 重连横幅）',
   it('重连 UX：正常已连接态无横幅', async () => {
     const w = await mountHome()
     expect(w.find('[data-testid="reconnect-banner"]').exists()).toBe(false)
+  })
+})
+
+/* ------------------------------------------------------------------------- *
+ * M4 Lane A（M4A）：project 收藏 / 近期任务聚合 / projects 折叠树 / 排序。
+ * ------------------------------------------------------------------------- */
+describe('HomeView M4 Lane A（收藏 / 近期任务 / projects 折叠树）', () => {
+  it('星标收藏：切换器内点星 → localStorage 持久化 + projects 区出现该目录行 + 近期任务按收藏目录拉取', async () => {
+    const w = await mountHome()
+
+    await w.get('[data-testid="dir-switcher-toggle"]').trigger('click')
+    await w.findAll('[data-testid="dir-star"]')[0].trigger('click') // Alpha
+    await flushPromises()
+    await flushPromises()
+
+    expect(JSON.parse(localStorage.getItem('oc-webui:project-favorites')!)).toEqual(['/p/alpha'])
+    expect(w.find('[data-testid="project-row"][data-dir="/p/alpha"]').exists()).toBe(true)
+    // 近期任务按收藏集并行拉取（directory + limit 20）
+    expect(getSessions).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: '/p/alpha', roots: true, limit: 20 }),
+    )
+  })
+
+  it('project 点击=切换目录：useSessionList 按新 directory 重拉 + 当前行切换并自动展开', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/beta']))
+    const w = await mountHome()
+    expect(getSessions).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: '/p/beta', limit: 20 }),
+    )
+
+    await w.get('[data-testid="project-row"][data-dir="/p/beta"] [data-testid="project-name"]').trigger('click')
+    await flushPromises()
+
+    expect(getSessions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ directory: '/p/beta', roots: true, limit: 100 }),
+    )
+    expect(getSessionStatus).toHaveBeenLastCalledWith('/p/beta')
+    // beta 已收藏且为当前目录 → 由置顶当前行承载（不重复出现），当前徽标可见
+    expect(w.findAll('[data-testid="project-row"]')).toHaveLength(1)
+    expect(w.text()).toContain('当前')
+  })
+
+  it('近期任务：跨收藏目录合并 desc 前 10，archived 过滤；点击项打开 MessageView', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha', '/p/beta']))
+    const mk = (id: string, dir: string, updated?: string, archived?: string): SessionSkeleton => ({
+      id,
+      directory: dir,
+      title: id,
+      time: { updated, ...(archived ? { archived } : {}) },
+    })
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.directory === '/p/alpha')
+        return { items: [mk('sess-a1', '/p/alpha', '2026-08-17T10:00:00Z'), mk('sess-a2', '/p/alpha', '2026-08-15T10:00:00Z')], nextCursor: null, complete: true }
+      if (q.directory === '/p/beta')
+        return {
+          items: [
+            mk('sess-arch', '/p/beta', '2026-08-18T09:00:00Z', '2026-08-18T10:00:00Z'),
+            mk('sess-b1', '/p/beta', '2026-08-16T10:00:00Z'),
+          ],
+          nextCursor: null,
+          complete: true,
+        }
+      return { items: [{ id: 'sess-1', title: '调试会话', directory: '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } }], nextCursor: null, complete: true }
+    })
+    const w = await mountHome()
+
+    const recent = w.findAll('[data-testid="recent-item"]')
+    expect(recent).toHaveLength(3)
+    expect(recent.map((r) => r.text())).toEqual([
+      expect.stringContaining('sess-a1'),
+      expect.stringContaining('sess-b1'),
+      expect.stringContaining('sess-a2'),
+    ]) // 合并 desc：a1(08-17) > b1(08-16) > a2(08-15)
+    expect(recent[0].text()).toContain('sess-a1') // 最新在前
+    expect(w.text()).not.toContain('sess-arch') // archived 过滤
+
+    await recent[0].trigger('click')
+    await flushPromises()
+    expect(w.getComponent({ name: 'MessageView' }).props('sessionId')).toBe('sess-a1')
+    expect(w.getComponent({ name: 'MessageView' }).props('directory')).toBe('/p/alpha')
+  })
+
+  it('digest 帧 → 近期任务 5s trailing 节流刷新', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+    await mountHomeFake()
+    const recentCalls = () =>
+      vi.mocked(getSessions).mock.calls.filter((c) => c[0]?.directory === '/p/alpha' && c[0]?.limit === 20)
+    expect(recentCalls()).toHaveLength(1)
+
+    pushFrame('session.digest', JSON.stringify({ sessionID: 'sess-1', directory: '/p/alpha', updatedAt: 5, turn: 1 }))
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(recentCalls()).toHaveLength(1) // 窗口内合并
+    await vi.advanceTimersByTimeAsync(1)
+    expect(recentCalls()).toHaveLength(2) // trailing 一次
+  })
+
+  it('projects 排序三态循环：最近活动倒序 → 名称↑ → 名称↓', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/beta', '/p/alpha']))
+    vi.mocked(getDirectories).mockReset().mockResolvedValue([
+      { directory: '/p/alpha', title: 'Alpha 项目', rootSessionCount: 2, lastUpdated: '2026-08-16T00:00:00Z' },
+      { directory: '/p/beta', title: 'Beta 项目', rootSessionCount: 0, lastUpdated: '2026-08-17T00:00:00Z' },
+    ])
+    const w = await mountHome()
+    const favDirs = () =>
+      w.findAll('[data-testid="project-row"][data-dir]').map((r) => r.attributes('data-dir'))
+
+    expect(favDirs()).toEqual(['/p/beta', '/p/alpha']) // 最近活动：beta(08-17) > alpha(08-16)
+    expect(w.get('[data-testid="projects-sort"]').text()).toContain('最近活动')
+
+    await w.get('[data-testid="projects-sort"]').trigger('click')
+    expect(w.get('[data-testid="projects-sort"]').text()).toContain('名称 ↑')
+    expect(favDirs()).toEqual(['/p/alpha', '/p/beta'])
+
+    await w.get('[data-testid="projects-sort"]').trigger('click')
+    expect(w.get('[data-testid="projects-sort"]').text()).toContain('名称 ↓')
+    expect(favDirs()).toEqual(['/p/beta', '/p/alpha'])
+  })
+
+  it('收藏目录展开 → 轻量拉取该目录会话（limit 50）；ReadyShell 重建后展开记忆与缓存保留', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+    const w = await mountHome()
+
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    await flushPromises()
+    const lightCalls = () =>
+      vi.mocked(getSessions).mock.calls.filter((c) => c[0]?.directory === '/p/alpha' && c[0]?.limit === 50)
+    expect(lightCalls()).toHaveLength(1)
+    expect(
+      w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="session-item"]').text(),
+    ).toContain('调试会话')
+
+    // recheck → ReadyShell 卸载重建：折叠记忆（模块级 Map）+ 轻量缓存保留
+    await clickRecheck(w)
+    await flushPromises()
+    await flushPromises()
+    expect(lightCalls()).toHaveLength(1) // 未重展开 → 不重拉
+    expect(
+      w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="session-item"]').text(),
+    ).toContain('调试会话')
+  })
+
+  it('取消收藏：星标再点 → 行移除 + localStorage 同步', async () => {
+    const w = await mountHome()
+    await w.get('[data-testid="dir-switcher-toggle"]').trigger('click')
+    await w.findAll('[data-testid="dir-star"]')[0].trigger('click') // 收藏 Alpha
+    await flushPromises()
+    expect(w.find('[data-testid="project-row"][data-dir="/p/alpha"]').exists()).toBe(true)
+
+    await w.findAll('[data-testid="dir-star"]')[0].trigger('click') // 取消
+    await flushPromises()
+    expect(w.find('[data-testid="project-row"][data-dir="/p/alpha"]').exists()).toBe(false)
+    expect(JSON.parse(localStorage.getItem('oc-webui:project-favorites')!)).toEqual([])
+    expect(w.find('[data-testid="projects-empty"]').exists()).toBe(true)
   })
 })

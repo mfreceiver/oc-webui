@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MessageView from './MessageView.vue'
 import { abortSession, getAgents, getCommands, getMessageFull, getMessages, sendPrompt } from '../api/endpoints'
 import type { AgentEntry, MessageSkeleton, Page } from '../api/protocol'
+import { resetFoldExpansionForTests } from '../chat/blocks'
 
 vi.mock('../api/endpoints', () => ({
   getMessages: vi.fn(),
@@ -1649,6 +1650,192 @@ describe('MessageView M3 Wave2：serverMerge 透传（doMock useMessages 契约�
       expect.anything(),
       expect.objectContaining({ serverMerge: false, directory: expect.anything() }),
     )
+    wrapper.unmount()
+  })
+})
+
+/* ---------------------------------------------------------------------------
+ * M4B（m4-plan §3）：工具卡片折叠——MessageView 接线（grouper 驱动渲染）。
+ * ------------------------------------------------------------------------- */
+
+/** 工具消息骨架（parts 由用例给全量 part 形状，assistant 轮）。 */
+function toolMsg(id: string, parts: Array<Record<string, unknown>>): MessageSkeleton {
+  return {
+    info: { id, role: 'assistant', time: { created: isoAgo(3 * 60_000), updated: isoAgo(3 * 60_000) } },
+    parts: parts as MessageSkeleton['parts'],
+  }
+}
+
+function toolRun(id: string, tool: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id, type: 'tool', tool, state: { status: 'success' }, ...extra }
+}
+
+describe('MessageView M4B：工具卡片折叠', () => {
+  beforeEach(() => {
+    // 模块级展开记忆跨用例隔离。
+    resetFoldExpansionForTests()
+  })
+
+  it('连续 tool ≥2 折叠为折叠条（类别+计数），缺省不显示卡片', async () => {
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([
+        toolMsg('mt', [
+          toolRun('p0', 'read', { state: { status: 'success', input: { path: '/w/a.ts' } } }),
+          toolRun('p1', 'bash', { state: { status: 'success', input: { command: 'pnpm test' } } }),
+          toolRun('p2', 'read', { state: { status: 'success', input: { path: '/w/b.ts' } } }),
+        ]),
+      ]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(0)
+    expect(wrapper.find('[data-testid="tool-fold-cat-READS"]').text()).toContain('2')
+    expect(wrapper.find('[data-testid="tool-fold-cat-SHELL"]').text()).toContain('1')
+    wrapper.unmount()
+  })
+
+  it('点击折叠条展开 → 逐 part 卡片（含摘要）；再点收起', async () => {
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([
+        toolMsg('mt', [
+          toolRun('p0', 'read', { state: { status: 'success', input: { path: '/w/a.ts' } } }),
+          toolRun('p1', 'bash', { state: { status: 'success', input: { command: 'pnpm test' } } }),
+        ]),
+      ]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    const bar = wrapper.find('[data-testid="tool-fold-bar"]')
+    await bar.trigger('click')
+    const cards = wrapper.findAll('[data-testid="part-card"]')
+    expect(cards.length).toBe(2)
+    const titles = cards.map((c) => c.find('[data-testid="tool-card-title"]').text())
+    expect(titles).toEqual(['/w/a.ts', 'pnpm test'])
+    await wrapper.find('[data-testid="tool-fold-bar"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('单 tool 不折叠：直接渲染一张工具卡片（无折叠条）', async () => {
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([
+        toolMsg('mt', [toolRun('p0', 'read', { state: { input: { path: '/w/only.ts' } } })]),
+      ]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(false)
+    const cards = wrapper.findAll('[data-testid="part-card"]')
+    expect(cards.length).toBe(1)
+    expect(cards[0]!.find('[data-testid="tool-card-title"]').text()).toBe('/w/only.ts')
+    wrapper.unmount()
+  })
+
+  it('text 硬缝：text 打断折叠段，两侧各自独立卡片', async () => {
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([
+        toolMsg('mt', [
+          toolRun('p0', 'read'),
+          { id: 'p1', type: 'text', text: '中间说明' },
+          toolRun('p2', 'bash'),
+        ]),
+      ]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(2)
+    expect(wrapper.find('[data-testid="message-text"]').text()).toBe('中间说明')
+    wrapper.unmount()
+  })
+
+  it('reasoning 硬缝：独立 THINKING 卡片且打断折叠段', async () => {
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([
+        toolMsg('mt', [
+          toolRun('p0', 'read'),
+          { id: 'p1', type: 'reasoning', text: '先想想' },
+          toolRun('p2', 'bash'),
+        ]),
+      ]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(false)
+    const cards = wrapper.findAll('[data-testid="part-card"]')
+    expect(cards.length).toBe(3)
+    expect(cards[1]!.find('[data-testid="tool-card-title"]').text()).toBe('思考')
+    expect(cards[1]!.text()).toContain('先想想')
+    wrapper.unmount()
+  })
+
+  it('question tool part 隐藏且不打断折叠（跨 hidden 连续折叠）', async () => {
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([
+        toolMsg('mt', [
+          toolRun('p0', 'read'),
+          toolRun('p1', 'question'),
+          toolRun('p2', 'bash'),
+        ]),
+      ]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="tool-fold-bar"]').trigger('click')
+    // question 隐藏：展开后只有 read/bash 两张卡
+    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('task 独立 ToolRun：不折叠（与相邻 tool 各自成卡）', async () => {
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([
+        toolMsg('mt', [
+          toolRun('p0', 'read'),
+          toolRun('p1', 'task', {
+            state: { status: 'running', input: { description: '分析代码库' } },
+          }),
+          toolRun('p2', 'bash'),
+        ]),
+      ]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(false)
+    const cards = wrapper.findAll('[data-testid="part-card"]')
+    expect(cards.length).toBe(3)
+    expect(cards[1]!.find('[data-testid="tool-card-title"]').text()).toBe('分析代码库')
+    wrapper.unmount()
+  })
+
+  it('展开记忆跨组件重建：卸载重挂后仍展开', async () => {
+    const msg = toolMsg('mt', [
+      toolRun('p0', 'read', { state: { input: { path: '/w/a.ts' } } }),
+      toolRun('p1', 'bash', { state: { input: { command: 'ls' } } }),
+    ])
+    vi.mocked(getMessages).mockResolvedValue(pageOf([msg]))
+    const first = mountView()
+    await flushPromises()
+    await first.find('[data-testid="tool-fold-bar"]').trigger('click')
+    expect(first.findAll('[data-testid="part-card"]').length).toBe(2)
+    first.unmount()
+
+    // 组件重建（同消息 → 同 foldKey）不重置展开记忆。
+    const second = mountView()
+    await flushPromises()
+    expect(second.findAll('[data-testid="part-card"]').length).toBe(2)
+    second.unmount()
+  })
+
+  it('既有弱标签行为保留：非 tool/text/reasoning part 渲染 [type]', async () => {
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([toolMsg('mt', [{ id: 'p0', type: 'step-start' }])]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-part-tag"]').text()).toBe('[step-start]')
     wrapper.unmount()
   })
 })

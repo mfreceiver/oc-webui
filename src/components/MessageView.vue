@@ -22,8 +22,11 @@ import { useMessages } from '../composables/useMessages'
 import { useTokenStream } from '../composables/useTokenStream'
 import { ensureHighlighter, renderMarkdown } from '../markdown/renderer'
 import { useCatalogs, type CommandEntry } from '../composables/useCatalogs'
+import { buildRenderBlocks, isFoldExpanded, toggleFold } from '../chat/blocks'
 import MessageInput from './MessageInput.vue'
 import AgentCommandPicker from './AgentCommandPicker.vue'
+import PartCards from './chat/PartCards.vue'
+import ToolFoldBar from './chat/ToolFoldBar.vue'
 
 const props = defineProps<{
   sessionId: string
@@ -677,7 +680,7 @@ const liveHtml = computed(() => {
       </p>
       <ol class="message-view__list">
         <li
-          v-for="row in rows"
+          v-for="(row, i) in rows"
           :key="row.key"
           class="message-view__item"
           :class="{ 'message-view__item--expanded': row.isExpanded }"
@@ -688,41 +691,87 @@ const liveHtml = computed(() => {
             <span class="message-view__time" data-testid="message-time">{{ row.time }}</span>
           </div>
           <div class="message-view__parts">
-            <template v-for="part in row.parts" :key="part.key">
-              <p
-                v-if="part.kind === 'placeholder' && !row.isExpanded"
-                class="message-view__placeholder"
-                data-testid="message-placeholder"
-              >
-                [未展开消息]
-                <button
-                  v-if="row.id"
-                  type="button"
-                  class="message-view__expand"
-                  data-testid="message-expand"
-                  :disabled="row.expanding || authorityBusy"
-                  @click="row.id && expand(row.id)"
+            <!-- M4B（m4-plan §3）：parts 渲染段由 buildRenderBlocks 驱动——
+                 Conversation（text/placeholder 直渲）/ Reasoning（THINKING 卡）/
+                 ToolRun（单 tool 与 task 独立卡）/ Fold（连续 tool≥2 折叠条+展开）/
+                 Tag（其余 `[type]` 弱标签）。live 流不走此管线（useTokenStream
+                 liveParts 既有直渲路径不变）；/full 展开逻辑（expandMessage）
+                 不变——full parts 落地后本管线自然重分组。 -->
+            <template
+              v-for="block in buildRenderBlocks(partsOf(messages[i]), {
+                messageId: row.id ?? row.key,
+              })"
+              :key="block.key"
+            >
+              <template v-if="block.kind === 'conversation'">
+                <p
+                  v-if="block.placeholder && !row.isExpanded"
+                  class="message-view__placeholder"
+                  data-testid="message-placeholder"
                 >
-                  {{ row.expanding ? '加载中…' : '加载全文' }}
-                </button>
-              </p>
-              <!-- M2：assistant 展开态 markdown（sanitize 输出）；其余纯文本插值转义。 -->
-              <!-- eslint-disable-next-line vue/no-v-html -->
-              <div
-                v-else-if="part.kind === 'text' && part.html !== undefined"
-                class="message-view__md"
-                data-testid="message-md"
-                v-html="part.html"
-              ></div>
+                  [未展开消息]
+                  <button
+                    v-if="row.id"
+                    type="button"
+                    class="message-view__expand"
+                    data-testid="message-expand"
+                    :disabled="row.expanding || authorityBusy"
+                    @click="row.id && expand(row.id)"
+                  >
+                    {{ row.expanding ? '加载中…' : '加载全文' }}
+                  </button>
+                </p>
+                <!-- 展开在途的 placeholder：维持既有行为（空占位行，full 落地后整体替换）。 -->
+                <p
+                  v-else-if="block.placeholder"
+                  class="message-view__text message-view__text--muted"
+                  data-testid="message-part-tag"
+                ></p>
+                <!-- M2：assistant 展开态 markdown（sanitize 输出）；其余纯文本插值转义。 -->
+                <!-- eslint-disable-next-line vue/no-v-html -->
+                <div
+                  v-else-if="row.isExpanded && row.role === 'assistant'"
+                  class="message-view__md"
+                  data-testid="message-md"
+                  v-html="renderMarkdown(block.text)"
+                ></div>
+                <p v-else class="message-view__text" data-testid="message-text"
+                  >{{ summarize(block.text, row.isExpanded) }}</p
+                >
+              </template>
               <p
-                v-else-if="part.kind === 'text'"
-                class="message-view__text"
-                data-testid="message-text"
-                >{{ part.text }}</p
+                v-else-if="block.kind === 'tag'"
+                class="message-view__text message-view__text--muted"
+                data-testid="message-part-tag"
+                >{{ block.text }}</p
               >
-              <p v-else class="message-view__text message-view__text--muted" data-testid="message-part-tag"
-                >{{ part.text }}</p
-              >
+              <PartCards
+                v-else-if="block.kind === 'reasoning'"
+                :part="block.part"
+                category="THINKING"
+              />
+              <PartCards
+                v-else-if="block.kind === 'tool-run'"
+                :part="block.part"
+                :category="block.category"
+              />
+              <template v-else>
+                <!-- Fold：折叠条（类别 icon+计数）；展开态记忆在模块级 Map
+                     （key=foldKey，组件重建不重置）。 -->
+                <ToolFoldBar
+                  :counts="block.counts"
+                  :expanded="isFoldExpanded(block.foldKey)"
+                  @toggle="toggleFold(block.foldKey)"
+                />
+                <template v-if="isFoldExpanded(block.foldKey)">
+                  <PartCards
+                    v-for="(entry, k) in block.entries"
+                    :key="`${block.key}-${k}`"
+                    :part="entry.part"
+                    :category="entry.category"
+                  />
+                </template>
+              </template>
             </template>
           </div>
           <p v-if="row.error" class="message-view__expand-error" data-testid="message-expand-error">

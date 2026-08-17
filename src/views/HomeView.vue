@@ -40,6 +40,8 @@ import type {
   SessionSkeleton,
 } from '../api/protocol'
 import { usePendingCards } from '../composables/usePendingCards'
+import { useProjectFavorites } from '../composables/useProjectFavorites'
+import { useRecentSessions } from '../composables/useRecentSessions'
 import { useSessionList } from '../composables/useSessionList'
 import { useControlSse, type SseState } from '../sse/connect'
 import type { SseFrame } from '../sse/parse'
@@ -89,6 +91,10 @@ const ReadyShell = defineComponent({
     // F3（rev-gpt）：列表先于 SSE 创建——冷启动请求先行，SSE 帧若早到由
     // useSessionList 的 pendingDigest 补偿路径兜住（onDigest/onResync 内部处理）。
     const list = useSessionList()
+    // M4A：project 收藏（模块级单例状态）+ 近期任务聚合（收藏集并行拉取，
+    // digest/resync 节流刷新；随 ready 门控创建/销毁，onScopeDispose 清理节流器）。
+    const favs = useProjectFavorites()
+    const recent = useRecentSessions({ favorites: favs.favorites })
     // Wave3：q/p 待办卡片数据层（随 ready 门控创建/销毁；mode 注入每次读取）。
     const cards = usePendingCards(toRef(props, 'mode'))
     /**
@@ -229,12 +235,14 @@ const ReadyShell = defineComponent({
         try {
           const payload = JSON.parse(frame.data) as DigestPayload
           list.onDigest(payload)
+          recent.onDigest() // M4A：近期任务 5s trailing 节流刷新
           emit('digest', payload)
         } catch {
           // data 非法 JSON → 忽略该帧，等权威 status 刷新纠正。
         }
       } else if (frame.event === SSE_EVENTS.connected || frame.event === SSE_EVENTS.resync) {
         list.onResync()
+        recent.onResync() // M4A：重连恢复与侧栏共用节流窗口
         emit('resync')
       } else if (frame.event === 'message') {
         try {
@@ -285,14 +293,21 @@ const ReadyShell = defineComponent({
           error: list.error.value,
           truncated: list.truncated.value,
           search: list.search.value,
+          recentSessions: recent.sessions.value,
+          recentLoading: recent.loading.value,
+          recentError: recent.error.value,
+          favorites: favs.favorites.value,
+          favoriteKeys: favs.favoriteKeys.value,
           'onUpdate:directory': (d: string | null) => list.selectDirectory(d),
           'onUpdate:search': (v: string) => {
             list.search.value = v
           },
           onSelect: (s: SessionSkeleton) => emit('selectSession', s),
+          onToggleFavorite: (d: string) => favs.toggleFavorite(d),
           onRefresh: () => {
             void list.loadDirectories()
             void list.load()
+            void recent.refresh()
           },
         }),
         h('div', { class: 'sse-strip', 'data-testid': 'sse-strip' }, [

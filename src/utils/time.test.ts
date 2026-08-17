@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest'
+import { formatRelativeTime } from './time'
+
+/** 本地时区安全的时刻构造（避免 CI 时区差异）。 */
+function at(y: number, mo: number, d: number, h = 12, mi = 0): number {
+  return new Date(y, mo - 1, d, h, mi, 0, 0).getTime()
+}
+
+describe('formatRelativeTime', () => {
+  it('无效/缺失输入 → —', () => {
+    expect(formatRelativeTime(null)).toBe('—')
+    expect(formatRelativeTime(undefined)).toBe('—')
+    expect(formatRelativeTime('')).toBe('—')
+    expect(formatRelativeTime('not-a-date')).toBe('—')
+    expect(formatRelativeTime(Number.NaN)).toBe('—')
+  })
+
+  it('<60s → 刚刚（含轻微未来时钟偏移）', () => {
+    const now = at(2026, 8, 17)
+    expect(formatRelativeTime(now - 59_000, now)).toBe('刚刚')
+    expect(formatRelativeTime(now - 1_000, now)).toBe('刚刚')
+    expect(formatRelativeTime(now + 30_000, now)).toBe('刚刚')
+  })
+
+  it('1-59 分钟 → N 分钟前', () => {
+    const now = at(2026, 8, 17)
+    expect(formatRelativeTime(now - 60_000, now)).toBe('1 分钟前')
+    expect(formatRelativeTime(now - 90_000, now)).toBe('1 分钟前')
+    expect(formatRelativeTime(now - 59 * 60_000, now)).toBe('59 分钟前')
+  })
+
+  it('1-23 小时 → N 小时前', () => {
+    const now = at(2026, 8, 17)
+    expect(formatRelativeTime(now - 3_600_000, now)).toBe('1 小时前')
+    expect(formatRelativeTime(now - 3.5 * 3_600_000, now)).toBe('3 小时前')
+    expect(formatRelativeTime(now - 23 * 3_600_000, now)).toBe('23 小时前')
+  })
+
+  it('>24h 且为上一日历日 → 昨天', () => {
+    const now = at(2026, 8, 17, 12)
+    // 25h 前 = 昨天 11:00（本地）
+    expect(formatRelativeTime(now - 25 * 3_600_000, now)).toBe('昨天')
+  })
+
+  it('2-7 天 → M-D', () => {
+    const now = at(2026, 8, 17, 12)
+    expect(formatRelativeTime(at(2026, 8, 15, 12), now)).toBe('8-15')
+    expect(formatRelativeTime(at(2026, 8, 10, 12), now)).toBe('8-10')
+  })
+
+  it('>7 天 → YYYY-M-D 绝对日期', () => {
+    const now = at(2026, 8, 17, 12)
+    expect(formatRelativeTime(at(2026, 8, 9, 12), now)).toBe('2026-8-9')
+    expect(formatRelativeTime(at(2025, 12, 31, 12), now)).toBe('2025-12-31')
+    expect(formatRelativeTime(at(2026, 1, 2, 12), now)).toBe('2026-1-2')
+  })
+
+  it('接受 Date 实例；now 缺省取 Date.now()', () => {
+    expect(formatRelativeTime(new Date(Date.now() - 30_000))).toBe('刚刚')
+    expect(formatRelativeTime(new Date('2026-08-16T00:00:00Z'), new Date('2026-08-16T00:00:30Z'))).toBe(
+      '刚刚',
+    )
+  })
+
+  it('跨月/跨年边界走日历日差（非 24h 倍数）', () => {
+    // 8-1 07:00 → 8-31 09:00：30 天 → 绝对
+    expect(formatRelativeTime(at(2026, 8, 1, 7), at(2026, 8, 31, 9))).toBe('2026-8-1')
+    // 7-31 23:00 → 8-2 01:00：2 个日历日 → M-D
+    expect(formatRelativeTime(at(2026, 7, 31, 23), at(2026, 8, 2, 1))).toBe('7-31')
+  })
+})
