@@ -55,9 +55,12 @@ import {
   V2_HEADERS,
   V3_ENVELOPE,
   V3_QUERY,
+  V3_WIRE_VERSION,
   VERSIONS_FIELDS,
   messageFullPath,
   messagesPath,
+  sessionPath,
+  wireVersionParam,
 } from './protocol'
 import {
   ApiError,
@@ -160,9 +163,10 @@ async function modeGet(mode: ModeInfo, req: ModeGetRequest): Promise<Response> {
   if (mode.mode === 'v2') {
     response = await apiRequest(req.path + toQueryString(business), { directory: req.directory })
   } else {
+    // micro-PR URL 收敛：?v= 统一经 wireVersionParam（B5a-1 起传 selectedWireVersion）。
     const params: Array<[string, string]> = [
       ...business,
-      [V3_QUERY.version, V3_QUERY.versionValue],
+      wireVersionParam(V3_WIRE_VERSION),
     ]
     if (req.directory) {
       params.push([V3_QUERY.directory, req.directory])
@@ -311,6 +315,33 @@ export async function getSessions(q: SessionsQuery): Promise<Page<SessionSkeleto
     nextCursor: null,
     complete,
   }
+}
+
+/**
+ * 单会话 skeleton 精拉（micro-PR 预置，B5a-5 digest changed 定向发现消费）：
+ * v3 = `GET /slimapi/session/{sid}?v=3&directory=`（F10 read_groups session_single，
+ * skeleton_session 投影）；v2 = catch-all legacy `GET /session/{sid}` + directory 头。
+ * 200 逐条校验 id/directory 非空（directory 供 B5a-5 移组判定——assertSessionSkeletons
+ * 同规 fail-closed）；404/4xx/5xx 由 apiErrorFromResponse 抛 ApiError（调用方按
+ * 404→remove / 其余→隔离失败语义处理）。
+ */
+export async function getSessionSkeleton(
+  sid: string,
+  opts: { directory?: string } = {},
+): Promise<SessionSkeleton> {
+  const mode = await detectApiMode()
+  // v2 catch-all legacy 无 /slimapi 前缀（与写路径 writePath 同款分叉）。
+  const path =
+    mode.mode === 'v3'
+      ? sessionPath(sid)
+      : `/session/${encodeURIComponent(sid)}`
+  const response = await modeGet(mode, { path, directory: opts.directory })
+  const body = await readJsonBody(response, 'session single')
+  if (!isRecord(body) || Array.isArray(body)) {
+    throw malformed('session single 响应非对象')
+  }
+  assertSessionSkeletons([body], 'session single')
+  return body as SessionSkeleton
 }
 
 /**
@@ -747,7 +778,7 @@ async function modePost(mode: ApiMode, req: ModePostRequest): Promise<Response> 
     response = await postFetch(path, headers, req.body)
   } else {
     const params = new URLSearchParams()
-    params.set(V3_QUERY.version, V3_QUERY.versionValue)
+    params.set(...wireVersionParam(V3_WIRE_VERSION))
     params.set(V3_QUERY.directory, req.directory)
     const headers: Record<string, string> = {
       'X-Client-Name': CLIENT_NAME,
@@ -920,7 +951,7 @@ async function qpGet(path: string, mode: ApiMode): Promise<Response> {
     response = await apiRequest(path)
   } else {
     const params = new URLSearchParams()
-    params.set(V3_QUERY.version, V3_QUERY.versionValue)
+    params.set(...wireVersionParam(V3_WIRE_VERSION))
     response = await bareFetch(`${path}?${params.toString()}`, {
       'X-Client-Name': CLIENT_NAME,
       'X-Client-Version': CLIENT_VERSION,
