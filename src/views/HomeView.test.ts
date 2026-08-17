@@ -1544,4 +1544,164 @@ describe('HomeView M4 Lane A（收藏 / 近期任务 / projects 折叠树）', (
     expect(items).toHaveLength(1)
     expect(items[0].text()).toContain('活跃会话')
   })
+
+  /* ---------------- stage 修复回归（F1 / F2 / F3：project 树动态语义） ---------------- */
+
+  it('F1 切走的当前目录以展开态重现并自动加载其会话（非「暂无会话」）', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha', '/p/beta']))
+    const w = await mountHome()
+
+    // 当前目录 → alpha（其行变当前行置顶展开，SessionList 供给；无 light cache）
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-name"]').trigger('click')
+    await flushPromises()
+    // 再切 → beta：alpha 行以收藏行重现，携带既有展开态 → 应自动补载 light 列表
+    await w.get('[data-testid="project-row"][data-dir="/p/beta"] [data-testid="project-name"]').trigger('click')
+    await flushPromises()
+
+    const alphaRow = w.get('[data-testid="project-row"][data-dir="/p/alpha"]')
+    expect(alphaRow.get('[data-testid="project-chevron"]').attributes('aria-expanded')).toBe('true')
+    expect(alphaRow.text()).not.toContain('暂无会话')
+    expect(alphaRow.get('[data-testid="session-item"]').text()).toContain('调试会话')
+    expect(getSessions).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: '/p/alpha', roots: true, limit: 50 }),
+    )
+  })
+
+  it('F2 ReadyShell 重建：旧实例在途响应迟到，不覆盖新实例已落地的缓存', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+    type ResolvePage = (p: { items: SessionSkeleton[]; nextCursor: string | null; complete: boolean }) => void
+    const pending: ResolvePage[] = []
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.limit === 50) {
+        return new Promise((res) => pending.push(res as ResolvePage))
+      }
+      return {
+        items: [{ id: 'sess-1', title: '调试会话', directory: '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } }],
+        nextCursor: null,
+        complete: true,
+      }
+    })
+    const w = await mountHome()
+
+    // 展开 alpha → light 请求 #1（旧实例，挂起在途）
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    expect(pending).toHaveLength(1)
+
+    // recheck → ReadyShell 卸载重建 → 新实例恢复展开（记忆）→ F1 自动补载 → 请求 #2 在途
+    await clickRecheck(w)
+    await flushPromises()
+    await flushPromises()
+    expect(pending).toHaveLength(2)
+
+    // 新实例响应先回 → 新数据落地
+    pending[1]({
+      items: [{ id: 'fresh-1', title: '重建后会话', directory: '/p/alpha', time: { updated: '2026-08-17T00:00:00Z' } }],
+      nextCursor: null,
+      complete: true,
+    })
+    await flushPromises()
+    expect(w.get('[data-testid="project-row"][data-dir="/p/alpha"]').text()).toContain('重建后会话')
+
+    // 旧实例响应迟到 → 代次落后 → 丢弃，不回退
+    pending[0]({
+      items: [{ id: 'stale-1', title: '旧实例会话', directory: '/p/alpha', time: { updated: '2026-08-01T00:00:00Z' } }],
+      nextCursor: null,
+      complete: true,
+    })
+    await flushPromises()
+    await flushPromises()
+    const rowText = w.get('[data-testid="project-row"][data-dir="/p/alpha"]').text()
+    expect(rowText).toContain('重建后会话')
+    expect(rowText).not.toContain('旧实例会话')
+  })
+
+  it('F2 digest → 展开收藏行 5s trailing 重拉（新增会话反映）；resync → 立即重拉', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+    let extraNew = false
+    const lightCalls = () =>
+      vi.mocked(getSessions).mock.calls.filter((c) => c[0]?.limit === 50 && c[0]?.directory === '/p/alpha')
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.limit === 50) {
+        return {
+          items: [
+            { id: 'sess-1', title: '调试会话', directory: '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } },
+            ...(extraNew
+              ? [{ id: 'new-1', title: 'digest 新会话', directory: '/p/alpha', time: { updated: '2026-08-17T00:00:00Z' } }]
+              : []),
+          ],
+          nextCursor: null,
+          complete: true,
+        }
+      }
+      return {
+        items: [{ id: 'sess-1', title: '调试会话', directory: '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } }],
+        nextCursor: null,
+        complete: true,
+      }
+    })
+    const w = await mountHomeFake()
+
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lightCalls()).toHaveLength(1)
+    expect(
+      w.findAll('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="session-item"]'),
+    ).toHaveLength(1)
+
+    // digest → 信号递增；窗口内不拉，5s trailing 到期重拉 → 新增会话反映
+    extraNew = true
+    pushFrame('session.digest', JSON.stringify({ sessionID: 'sess-1', updatedAt: 2, turn: 1 }))
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(lightCalls()).toHaveLength(1) // 窗口内合并
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lightCalls()).toHaveLength(2)
+    expect(
+      w.findAll('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="session-item"]'),
+    ).toHaveLength(2)
+
+    // resync（重连欢迎帧）→ 立即全量重拉，不等待窗口
+    pushFrame('server.connected', '{}')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lightCalls()).toHaveLength(3)
+  })
+
+  it('F3 digest → 非当前收藏目录新活动即时升至「最近活动」排序首位（零新增请求）', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha', '/p/beta']))
+    vi.mocked(getDirectories).mockResolvedValue([
+      { directory: '/p/alpha', title: 'Alpha 项目', rootSessionCount: 2, lastUpdated: '2026-08-16T00:00:00Z' },
+      { directory: '/p/beta', title: 'Beta 项目', rootSessionCount: 0, lastUpdated: '2026-08-10T00:00:00Z' },
+    ])
+    let betaUpdated = '2026-08-09T00:00:00Z'
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.directory === '/p/beta') {
+        return {
+          items: [{ id: 'beta-s', title: 'Beta 会话', directory: '/p/beta', time: { updated: betaUpdated } }],
+          nextCursor: null,
+          complete: true,
+        }
+      }
+      if (q.directory === '/p/alpha') {
+        return {
+          items: [{ id: 'sess-1', title: '调试会话', directory: '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } }],
+          nextCursor: null,
+          complete: true,
+        }
+      }
+      return { items: [], nextCursor: null, complete: true }
+    })
+    const w = await mountHomeFake()
+    const favDirs = () =>
+      w.findAll('[data-testid="project-row"][data-dir]').map((r) => r.attributes('data-dir'))
+
+    expect(favDirs()).toEqual(['/p/alpha', '/p/beta']) // lastUpdated：alpha 08-16 > beta 08-10
+
+    // beta 产生新活动（updated 08-17）→ digest → recent 5s trailing 刷新 → 排序即时更新
+    betaUpdated = '2026-08-17T00:00:00Z'
+    pushFrame('session.digest', JSON.stringify({ sessionID: 'beta-s', updatedAt: 2, turn: 1 }))
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(favDirs()).toEqual(['/p/beta', '/p/alpha']) // beta 升至首位
+  })
 })

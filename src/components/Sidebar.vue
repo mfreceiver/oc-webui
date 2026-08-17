@@ -8,11 +8,17 @@ import { normalizeDirKey } from '../composables/useProjectFavorites'
 const moduleExpanded = new Map<string, boolean>()
 /** 非当前目录的 project 会话轻量缓存（键 = normalize 目录键）。 */
 const moduleLightSessions = new Map<string, SessionSkeleton[]>()
+/**
+ * F2（rev stage）：每目录轻量请求代次（键 = normalize 目录键）。ReadyShell 重建
+ * 期旧实例的迟到响应代次落后 → 写缓存前丢弃，不覆盖新实例已落地的新数据。
+ */
+const moduleLightSeq = new Map<string, number>()
 
 /** 仅供测试复位模块级记忆（HomeView.test / 组件测试 beforeEach 调用）。 */
 export function __resetSidebarMemory(): void {
   moduleExpanded.clear()
   moduleLightSessions.clear()
+  moduleLightSeq.clear()
 }
 </script>
 
@@ -58,6 +64,13 @@ const props = defineProps<{
   favorites: string[]
   /** 收藏 normalize 键集合（DirectorySwitcher 星标态）。 */
   favoriteKeys: Set<string>
+  /**
+   * F2（rev stage）：digest / 手动刷新信号（递增计数）。变化 → 展开收藏行
+   * 5s trailing 重拉（新鲜度；resync 之外的慢路径）。
+   */
+  refreshSignal?: number
+  /** F2（rev stage）：resync 信号（递增计数）。变化 → 展开收藏行立即全量重拉。 */
+  resyncSignal?: number
 }>()
 
 const emit = defineEmits<{
@@ -101,14 +114,23 @@ function hydrateExpanded(keys: string[]): void {
 hydrateExpanded([rowKey(null), ...props.favorites.map(rowKey)])
 
 // 收藏增删 → 新行按记忆（无记忆=折叠）恢复；切目录 → 该行自动展开。
+// F1（rev stage）：折叠/收藏/目录任一变化后扫描展开收藏行——cache 无效即自动
+// 拉取（切走的当前目录以展开态重现时不再错显「暂无会话」）。
 watch(
   () => props.favorites,
-  (favs) => hydrateExpanded(favs.map(rowKey)),
+  (favs) => {
+    hydrateExpanded(favs.map(rowKey))
+    ensureOpenFavoriteRows()
+  },
 )
 watch(
   () => props.directory,
-  (d) => setExpanded(rowKey(d), true),
+  (d) => {
+    setExpanded(rowKey(d), true)
+    ensureOpenFavoriteRows()
+  },
 )
+watch(expandedRows, ensureOpenFavoriteRows)
 
 /* ----- 近期任务：相对时间 60s 心跳（lib-1：递增粒度 + 60s 刷新） ----- */
 
@@ -152,13 +174,6 @@ function countOf(dir: string): number | null {
   const e = dirByPath.value.get(normalizeDirKey(dir))
   if (e === undefined) return null
   return e.activeRootSessionCount ?? e.rootSessionCount ?? null
-}
-
-function activityTs(dir: string): number {
-  const u = dirByPath.value.get(normalizeDirKey(dir))?.lastUpdated
-  if (typeof u !== 'string') return 0
-  const t = Date.parse(u)
-  return Number.isNaN(t) ? 0 : t
 }
 
 /** 当前目录行（置顶）：directory=null 即 sidecar 默认目录。 */
@@ -219,12 +234,18 @@ async function ensureLightSessions(dir: string): Promise<void> {
   const key = rowKey(dir)
   if (lightLoading.get(key) === true) return
   lightLoading.set(key, true)
+  // F2（rev stage）：领取本目录请求代次；结算时代次落后（新实例/新请求已发起）
+  // → 整体丢弃，迟到旧响应不回写缓存/错误态。
+  const mySeq = (moduleLightSeq.get(key) ?? 0) + 1
+  moduleLightSeq.set(key, mySeq)
   try {
     const page = await getSessions({ directory: dir, roots: true, limit: LIGHT_LIMIT })
+    if ((moduleLightSeq.get(key) ?? 0) !== mySeq) return
     // M4A-006：与近期任务同规过滤 archived（v2 契约 archived 会话不出现在任务列表）。
     moduleLightSessions.set(key, page.items.filter((s) => !s.time?.archived))
     lightError.delete(key)
   } catch (err) {
+    if ((moduleLightSeq.get(key) ?? 0) !== mySeq) return
     // 失败保留旧缓存；无缓存才展示错误（空列表 + 错误行）。
     if (!moduleLightSessions.has(key)) {
       lightError.set(key, err instanceof Error ? err.message : String(err))
@@ -234,9 +255,104 @@ async function ensureLightSessions(dir: string): Promise<void> {
   }
 }
 
+/** F1（rev stage）：cache 无效（无缓存且不在途）才自动拉取——展开重现即补载。 */
+function ensureIfStale(dir: string): void {
+  const key = rowKey(dir)
+  if (!moduleLightSessions.has(key) && lightLoading.get(key) !== true) {
+    void ensureLightSessions(dir)
+  }
+}
+
+/** 扫描展开的收藏行：cache 无效即自动拉取（watch 驱动，离散事件 + 在途去重防抖）。 */
+function ensureOpenFavoriteRows(): void {
+  for (const row of favoriteRows.value) {
+    if (isExpanded(row.key)) ensureIfStale(row.dir)
+  }
+}
+
 function lightSessionsOf(dir: string): SessionSkeleton[] {
   return moduleLightSessions.get(rowKey(dir)) ?? []
 }
+
+/* ----- F2（rev stage）：展开行新鲜度——digest/手动刷新 5s trailing，resync 全量 ----- */
+
+const REFRESH_TRAILING_MS = 5_000
+let refreshTrailingTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 无条件重拉展开收藏行（覆盖缓存；在途去重由 ensureLightSessions 承担）。 */
+function refreshOpenLightRows(): void {
+  for (const row of favoriteRows.value) {
+    if (isExpanded(row.key)) void ensureLightSessions(row.dir)
+  }
+}
+
+function scheduleRefreshOpenRows(): void {
+  if (refreshTrailingTimer !== null) return // 窗口内多次信号合并为一次拉取
+  refreshTrailingTimer = setTimeout(() => {
+    refreshTrailingTimer = null
+    refreshOpenLightRows()
+  }, REFRESH_TRAILING_MS)
+}
+
+watch(
+  () => props.refreshSignal,
+  (n, o) => {
+    if ((n ?? 0) > (o ?? 0)) scheduleRefreshOpenRows()
+  },
+)
+watch(
+  () => props.resyncSignal,
+  (n, o) => {
+    if ((n ?? 0) > (o ?? 0)) refreshOpenLightRows() // 重连恢复：立即全量
+  },
+)
+onUnmounted(() => {
+  if (refreshTrailingTimer !== null) {
+    clearTimeout(refreshTrailingTimer)
+    refreshTrailingTimer = null
+  }
+})
+
+/* ----- F3（rev stage）：project 活动时间合并视图 ----- */
+// 排序不再静态取 DirectoryEntry.lastUpdated：合并 recentSessions（useRecentSessions
+// 已随 digest 5s 刷新）与当前目录 sessions（useSessionList 现有数据）的会话
+// time.updated——digest 后非当前收藏目录的活动即时反映到排序，零新增请求。
+const recentActivityByKey = computed(() => {
+  const m = new Map<string, number>()
+  for (const s of props.recentSessions) {
+    const t = Date.parse(s.time?.updated ?? '')
+    if (Number.isNaN(t)) continue
+    const k = rowKey(s.directory)
+    m.set(k, Math.max(m.get(k) ?? 0, t))
+  }
+  return m
+})
+
+const currentSessionsActivity = computed(() => {
+  let max = 0
+  for (const s of props.sessions) {
+    const t = Date.parse(s.time?.updated ?? '')
+    if (!Number.isNaN(t) && t > max) max = t
+  }
+  return max
+})
+
+function activityTs(dir: string): number {
+  const key = rowKey(dir)
+  let ts = 0
+  const u = dirByPath.value.get(key)?.lastUpdated
+  if (typeof u === 'string') {
+    const t = Date.parse(u)
+    if (!Number.isNaN(t)) ts = t
+  }
+  ts = Math.max(ts, recentActivityByKey.value.get(key) ?? 0)
+  if (key === rowKey(props.directory)) ts = Math.max(ts, currentSessionsActivity.value)
+  return ts
+}
+
+// F1 初始扫描：mount 即展开的收藏行（记忆恢复）同样补载——须在 favoriteRows
+// 定义之后（const TDZ），函数声明本身提升无碍。
+ensureOpenFavoriteRows()
 
 function toggleRow(key: string, dir: string, isCurrent: boolean): void {
   const open = !isExpanded(key)

@@ -230,12 +230,21 @@ const ReadyShell = defineComponent({
     //     hub_types.py:71-76 直推 {directory,type,properties}）→
     //     cards.onEvent（question/permission 前缀过滤；.v2 归一与节流重拉在
     //     usePendingCards 内）；其余（server.heartbeat 等）不触发重拉。
+    /**
+     * F2（rev stage）：project 树新鲜度信号。digest / 手动刷新 → 递增
+     * refreshSignal（Sidebar 对展开收藏行 5s trailing 重拉）；resync/重连 →
+     * 递增 resyncSignal（立即全量重拉）。展开态在 Sidebar 内部，信号解耦。
+     */
+    const lightRefreshSignal = ref(0)
+    const lightResyncSignal = ref(0)
+
     function handleSseFrame(frame: SseFrame): void {
       if (frame.event === SSE_EVENTS.digest) {
         try {
           const payload = JSON.parse(frame.data) as DigestPayload
           list.onDigest(payload)
           recent.onDigest() // M4A：近期任务 5s trailing 节流刷新
+          lightRefreshSignal.value++ // F2：展开收藏行同窗刷新
           emit('digest', payload)
         } catch {
           // data 非法 JSON → 忽略该帧，等权威 status 刷新纠正。
@@ -243,6 +252,7 @@ const ReadyShell = defineComponent({
       } else if (frame.event === SSE_EVENTS.connected || frame.event === SSE_EVENTS.resync) {
         list.onResync()
         recent.onResync() // M4A：重连恢复与侧栏共用节流窗口
+        lightResyncSignal.value++ // F2：重连恢复 → 展开行立即全量重拉
         emit('resync')
       } else if (frame.event === 'message') {
         try {
@@ -300,6 +310,8 @@ const ReadyShell = defineComponent({
           recentError: recent.error.value,
           favorites: favs.favorites.value,
           favoriteKeys: favs.favoriteKeys.value,
+          refreshSignal: lightRefreshSignal.value, // F2：digest/手动刷新 → 5s trailing
+          resyncSignal: lightResyncSignal.value, // F2：resync → 立即全量
           'onUpdate:directory': (d: string | null) => list.selectDirectory(d),
           'onUpdate:search': (v: string) => {
             list.search.value = v
@@ -310,6 +322,7 @@ const ReadyShell = defineComponent({
             void list.loadDirectories()
             void list.load()
             void recent.refresh()
+            lightRefreshSignal.value++ // F2：手动刷新含展开收藏行
           },
         }),
         h('div', { class: 'sse-strip', 'data-testid': 'sse-strip' }, [
