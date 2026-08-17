@@ -7,19 +7,23 @@
  */
 import { effectScope, type EffectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '../api/client'
 import {
   getDirectories,
   getSessionStatus,
+  getSessionSkeleton,
   getSessions,
   type SessionsQuery,
 } from '../api/endpoints'
 import type { Page, SessionSkeleton } from '../api/protocol'
+import { clearSidDirectoryCache, recordSidDirectory } from './sidDirectoryCache'
 import { useSessionList, type UseSessionListReturn } from './useSessionList'
 
 vi.mock('../api/endpoints', () => ({
   getDirectories: vi.fn(),
   getSessions: vi.fn(),
   getSessionStatus: vi.fn(),
+  getSessionSkeleton: vi.fn(),
 }))
 
 const PAGE: Page<SessionSkeleton> = {
@@ -43,6 +47,8 @@ beforeEach(() => {
   vi.mocked(getDirectories).mockReset().mockResolvedValue([])
   vi.mocked(getSessions).mockReset().mockResolvedValue(PAGE)
   vi.mocked(getSessionStatus).mockReset().mockResolvedValue({ s1: { type: 'idle' } })
+  vi.mocked(getSessionSkeleton).mockReset()
+  clearSidDirectoryCache()
 })
 
 afterEach(() => {
@@ -440,5 +446,181 @@ describe('useSessionList', () => {
     resolveSlow([{ directory: '/slow-stale' }]) // 旧响应晚到
     await vi.advanceTimersByTimeAsync(0)
     expect(list.directories.value).toEqual([{ directory: '/fast' }]) // 未被旧响应覆盖
+  })
+})
+
+describe('useSessionList digest changed 定向发现', () => {
+  it('新 sid 入列且不等待 resync', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValue({
+      id: 'new',
+      directory: '/p1',
+      title: '新会话',
+      time: { updated: '2026-08-18T02:00:00Z' },
+    })
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 'new', directory: '/p1', changed: ['new'], updatedAt: 1 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(getSessionSkeleton).toHaveBeenCalledWith('new', { directory: '/p1' })
+    expect(list.sessions.value.some((s) => s.id === 'new')).toBe(true)
+  })
+
+  it('已成员 sid upsert skeleton，标题和更新时间即时刷新', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValue({
+      id: 's1',
+      directory: '/p1',
+      title: '更新后的标题',
+      time: { updated: '2026-08-18T03:00:00Z' },
+    })
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 's1', directory: '/p1', changed: ['s1'], updatedAt: 2 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(list.sessions.value.find((s) => s.id === 's1')).toEqual({
+      id: 's1',
+      directory: '/p1',
+      title: '更新后的标题',
+      time: { updated: '2026-08-18T03:00:00Z' },
+    })
+  })
+
+  it('已成员 sid 返回 404 时移除', async () => {
+    vi.mocked(getSessionSkeleton).mockRejectedValue(
+      new ApiError({ code: 'not_found', message: 'missing', httpStatus: 404 }),
+    )
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 's1', directory: '/p1', changed: ['s1'], updatedAt: 3 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(list.sessions.value.some((s) => s.id === 's1')).toBe(false)
+  })
+
+  it('非成员 sid 返回 200 时入列', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValue({ id: 'ghost', directory: '/p1', title: '发现' })
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 'ghost', directory: '/p1', changed: ['ghost'], updatedAt: 4 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(list.sessions.value.some((s) => s.id === 'ghost')).toBe(true)
+  })
+
+  it('非成员 sid 返回 404 时无副作用', async () => {
+    vi.mocked(getSessionSkeleton).mockRejectedValue(
+      new ApiError({ code: 'not_found', message: 'missing', httpStatus: 404 }),
+    )
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 'ghost', directory: '/p1', changed: ['ghost'], updatedAt: 5 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(list.sessions.value).toEqual(PAGE.items)
+  })
+
+  it('skeleton 返回不同 directory 时移组', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValue({ id: 's1', directory: '/p2', title: '移组' })
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 's1', directory: '/p1', changed: ['s1'], updatedAt: 6 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(list.sessions.value.some((s) => s.id === 's1')).toBe(false)
+  })
+
+  it('单 sid 精拉失败不影响其它 sid 落地', async () => {
+    vi.mocked(getSessionSkeleton).mockImplementation(async (sid) => {
+      if (sid === 'bad') throw new Error('单 sid 失败')
+      return { id: 'good', directory: '/p1', title: '正常落地' }
+    })
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 'frame', directory: '/p1', changed: ['bad', 'good'], updatedAt: 7 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(list.sessions.value.some((s) => s.id === 'good')).toBe(true)
+    expect(list.sessions.value.some((s) => s.id === 'bad')).toBe(false)
+  })
+
+  it('去重后超过 20 个 sid 时退化为全量 load，不发 per-sid 精拉', async () => {
+    const changed = Array.from({ length: 21 }, (_, i) => `s${i}`)
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 'frame', directory: '/p1', changed, updatedAt: 8 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(getSessionSkeleton).not.toHaveBeenCalled()
+    expect(getSessions).toHaveBeenCalledTimes(2)
+  })
+
+  it('digest 缺 directory 且任一 sid 无缓存时回退全量 load', async () => {
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 'uncached', changed: ['uncached'], updatedAt: 9 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(getSessionSkeleton).not.toHaveBeenCalled()
+    expect(getSessions).toHaveBeenCalledTimes(2)
+  })
+
+  it('digest 缺 directory 但缓存命中时按缓存目录精拉', async () => {
+    recordSidDirectory('cached', '/p1')
+    vi.mocked(getSessionSkeleton).mockResolvedValue({ id: 'cached', directory: '/p1', title: '缓存命中' })
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 'cached', changed: ['cached'], updatedAt: 10 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(getSessionSkeleton).toHaveBeenCalledWith('cached', { directory: '/p1' })
+    expect(getSessions).toHaveBeenCalledTimes(1)
+  })
+
+  it('changed 内重复 sid 只触发一次 getSessionSkeleton', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValue({ id: 'dup', directory: '/p1', title: '去重' })
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 'dup', directory: '/p1', changed: ['dup', 'dup'], updatedAt: 11 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(getSessionSkeleton).toHaveBeenCalledTimes(1)
+  })
+
+  it('精拉在途时切换目录，旧结果不落地', async () => {
+    let resolveSkeleton!: (s: SessionSkeleton) => void
+    vi.mocked(getSessionSkeleton).mockImplementation(
+      () => new Promise<SessionSkeleton>((resolve) => { resolveSkeleton = resolve }),
+    )
+    vi.mocked(getSessions)
+      .mockReset()
+      .mockResolvedValueOnce(PAGE)
+      .mockResolvedValueOnce({
+        ...PAGE,
+        items: [{ id: 'p2', directory: '/p2', title: '新目录' }],
+      })
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest({ sessionID: 's1', directory: '/p1', changed: ['s1'], updatedAt: 12 })
+    expect(getSessionSkeleton).toHaveBeenCalledTimes(1)
+    list.selectDirectory('/p2')
+    await vi.advanceTimersByTimeAsync(0)
+
+    resolveSkeleton({ id: 's1', directory: '/p1', title: '过期结果' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(list.sessions.value).toEqual([{ id: 'p2', directory: '/p2', title: '新目录' }])
   })
 })

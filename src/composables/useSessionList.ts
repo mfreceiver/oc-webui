@@ -7,14 +7,15 @@
  * SSE 驱动（由上层接线，HomeView）：
  *  - onDigest(payload)：session.digest 帧。
  *      · F6：帧携带 directory 且与显式选中的目录不同 → 忽略（选中为 null =
- *        sidecar 默认目录时无法在客户端比对路径，交由列表成员守卫兜底）；
+ *        sidecar 默认目录时无法在客户端比对路径）；changed 集合另行按帧/缓存目录
+ *        做 per-sid skeleton 精拉；
  *      · F4（R5 watermark）：按 sessionID 维护 (updatedAt, messageID) 水位，
  *        仅严格前进的 digest 触发乐观 busy + 节流重拉；重复/回退/相等抑制；
  *      · digest 不含 type：出现 turnIncarnation/turn ⇒ 会话在跑 turn →
  *        乐观标 busy，权威 status 表随后覆盖；
- *      · 列表里不存在的 sessionID → 不处理且**不消耗 watermark**（成员判定
- *        先于 watermark 推进，rev-sgpt F3 复审；被截断/过滤的会话被后续列表
- *        代次纳入后，相同 digest 重放仍能正常触发）；列表刷新走用户操作或 resync；
+ *      · 列表里不存在的 sessionID → 旧 digest 不处理且**不消耗 watermark**（成员
+ *        判定先于 watermark 推进，rev-sgpt F3 复审）；带 changed 的 digest 绕过
+ *        该成员守卫以发现新会话；列表刷新走用户操作或 resync；
  *      · F5（加载代次）：digest 到达时若列表不在 ready 态（load 在途）→
  *        不推进 watermark、无副作用，缓冲到 pendingDigests；load() 成功落地
  *        后重放判定（watermark + 乐观 busy）并立刻补偿 refreshStatuses 一次。
@@ -31,8 +32,10 @@
  * 旧响应丢弃。
  */
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
+import { ApiError } from '../api/client'
 import {
   getDirectories,
+  getSessionSkeleton,
   getSessionStatus,
   getSessions,
   type SessionsQuery,
@@ -44,12 +47,27 @@ import type {
   SessionStatusEntry,
 } from '../api/protocol'
 import { advanceWatermark, type Watermark } from '../sse/watermark'
+import { lookupSidDirectory, recordSidDirectory } from './sidDirectoryCache'
 
 const SEARCH_DEBOUNCE_MS = 300
 const STATUS_THROTTLE_MS = 5_000
 const SESSION_LIMIT = 100
+const CHANGED_DISCOVERY_LIMIT = 20
 
 type RecoveryLevel = 'status' | 'full'
+
+function sessionUpdatedAt(session: SessionSkeleton): number {
+  const updated = session.time?.updated
+  if (typeof updated !== 'string') return 0
+  const timestamp = Date.parse(updated)
+  return Number.isNaN(timestamp) ? 0 : timestamp
+}
+
+function compareSessions(a: SessionSkeleton, b: SessionSkeleton): number {
+  const byUpdated = sessionUpdatedAt(b) - sessionUpdatedAt(a)
+  if (byUpdated !== 0) return byUpdated
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0
+}
 
 export interface UseSessionListReturn {
   directories: Ref<DirectoryEntry[]>
@@ -223,13 +241,97 @@ export function useSessionList(): UseSessionListReturn {
   }
 
   /**
+   * B5a-5：对 changed 集合做 per-sid skeleton 精拉。
+   *
+   * 入口必须保持同步；请求 fire-and-forget。每个请求捕获发起时的 loadSeq，
+   * 目录切换/搜索重载后 loadSeq 变化，迟到响应一律丢弃。
+   */
+  function discoverChanged(changed: string[], frameDirectory?: string): void {
+    const uniqueSids = [...new Set(changed)]
+    if (uniqueSids.length > CHANGED_DISCOVERY_LIMIT) {
+      void load()
+      return
+    }
+
+    const targets: Array<{ sid: string; directory: string }> = []
+    if (typeof frameDirectory === 'string') {
+      for (const sid of uniqueSids) targets.push({ sid, directory: frameDirectory })
+    } else {
+      for (const sid of uniqueSids) {
+        const cachedDirectory = lookupSidDirectory(sid)
+        if (cachedDirectory === null) {
+          // fail-open：缓存不完整时以权威全量列表恢复，不猜 sid 的目录。
+          void load()
+          return
+        }
+        targets.push({ sid, directory: cachedDirectory })
+      }
+    }
+
+    const seq = loadSeq
+    void Promise.allSettled(
+      targets.map(({ sid, directory: targetDirectory }) =>
+        getSessionSkeleton(sid, { directory: targetDirectory }).then((skeleton) => ({
+          sid,
+          targetDirectory,
+          skeleton,
+        })),
+      ),
+    ).then((results) => {
+      if (seq !== loadSeq) return
+
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') {
+          const { skeleton, targetDirectory } = result.value
+          recordSidDirectory(skeleton.id, skeleton.directory)
+
+          // 缺 directory 的 digest 只能经缓存定位；若当前显式目录与缓存目标
+          // 不同，保持 F6 的当前视图不变。默认目录视图（null）不做此比较。
+          if (typeof directory.value === 'string' && targetDirectory !== directory.value) {
+            return
+          }
+
+          if (skeleton.directory !== targetDirectory) {
+            sessions.value = sessions.value.filter((session) => session.id !== skeleton.id)
+            return
+          }
+
+          const next = sessions.value.filter((session) => session.id !== skeleton.id)
+          next.push(skeleton)
+          next.sort(compareSessions)
+          sessions.value = next
+          return
+        }
+
+        // 404 表示 skeleton 已删除，成员/非成员统一 remove；其它失败只隔离
+        // 当前 sid，不改变列表和整体 error/loading 状态。
+        if (result.reason instanceof ApiError && result.reason.httpStatus === 404) {
+          const sid = targets[index]?.sid
+          if (sid !== undefined) {
+            sessions.value = sessions.value.filter((session) => session.id !== sid)
+          }
+        }
+      })
+    })
+  }
+
+  /**
    * 消费一条 digest（已过 ready 门 / 落地重放共用）：
-   * F6 目录过滤 → F4 watermark 幂等 → 列表成员 → 乐观 busy → 节流调度。
+   * F6 目录过滤 → 帧 sid 的 F4 watermark/乐观 busy/节流调度；changed 集合
+   * 另行做 per-sid skeleton 精拉（不受成员守卫影响）。
    * deferSchedule：落地重放时为 true（紧跟的立即补偿刷新已覆盖调度需求）。
    */
   function consumeDigest(payload: DigestPayload, deferSchedule = false): void {
-    // F6：显式选中目录时，异目录 digest 直接忽略（null=默认目录无法比对，
-    // 由下方列表成员守卫兜底——异目录会话本就不在当前列表里）。
+    const sid = payload.sessionID
+    if (!sid) return
+
+    // digest 帧是确定性 sid→directory 事实来源；即使当前显式目录过滤掉了
+    // 该帧，也可以安全回填缓存，供后续缺 directory 帧使用。
+    if (typeof payload.directory === 'string') {
+      recordSidDirectory(sid, payload.directory)
+    }
+
+    // F6：显式选中目录时，异目录 digest 直接忽略（null=默认目录无法比对）。
     if (
       typeof payload.directory === 'string' &&
       typeof directory.value === 'string' &&
@@ -237,30 +339,39 @@ export function useSessionList(): UseSessionListReturn {
     ) {
       return
     }
-    const sid = payload.sessionID
-    if (!sid) return
-    // rev-sgpt F3 复审：成员判定先于 watermark 推进——被过滤 / 截断（limit）/
-    // 未列出的会话不消耗 watermark；否则该会话被后续列表代次纳入后，相同
-    // digest 重放会被 watermark 误抑制。pendingDigests 落地重放路径（F5）
-    // 同经此处，语义一致：重放时按落地后的新列表做成员判定。
-    if (!sessions.value.some((s) => s.id === sid)) return
-    // F4（R5）：watermark 幂等——重复/回退/相等 payload 一律抑制。
-    const wm = advanceWatermark(watermarks.get(sid) ?? null, payload)
-    if (wm === null) return
-    watermarks.set(sid, wm)
-    if (payload.turnIncarnation !== undefined || payload.turn !== undefined) {
-      const prev = statuses.value[sid]
-      optimisticBusy.add(sid)
-      statuses.value = {
-        ...statuses.value,
-        [sid]: {
-          type: 'busy',
-          turnIncarnation: payload.turnIncarnation ?? prev?.turnIncarnation,
-          turn: payload.turn ?? prev?.turn,
-        },
+
+    const changed = Array.isArray(payload.changed)
+      ? [...new Set(payload.changed.filter((changedSid): changedSid is string => typeof changedSid === 'string' && changedSid !== ''))]
+      : []
+    const hasChanged = changed.length > 0
+    const isMember = sessions.value.some((s) => s.id === sid)
+
+    // 旧 digest 的成员守卫保持不变；changed 路径本身不受该守卫阻断，因而能
+    // 发现尚未进入当前列表的新 sid。
+    if (!isMember && !hasChanged) return
+
+    if (isMember) {
+      // F4（R5）：watermark 幂等——重复/回退/相等 payload 一律抑制旧副作用。
+      const wm = advanceWatermark(watermarks.get(sid) ?? null, payload)
+      if (wm !== null) {
+        watermarks.set(sid, wm)
+        if (payload.turnIncarnation !== undefined || payload.turn !== undefined) {
+          const prev = statuses.value[sid]
+          optimisticBusy.add(sid)
+          statuses.value = {
+            ...statuses.value,
+            [sid]: {
+              type: 'busy',
+              turnIncarnation: payload.turnIncarnation ?? prev?.turnIncarnation,
+              turn: payload.turn ?? prev?.turn,
+            },
+          }
+        }
+        if (!deferSchedule) scheduleRecovery('status')
       }
     }
-    if (!deferSchedule) scheduleRecovery('status')
+
+    if (hasChanged) discoverChanged(changed, payload.directory)
   }
 
   function onDigest(payload: DigestPayload): void {
