@@ -1,11 +1,11 @@
-# HANDOFF — oc-webui MVP 交接（M0–M3 全部完成，MVP 收官）
+# HANDOFF — oc-webui 交接（M0–M4 全部完成，M4 终审 PASS）
 
-> 交接时间：2026-08-17（M0/M1/M2/M3 全部完成且终审 PASS，MVP 放行）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
-> 新会话从本文件 + `docs/mvp-plan.md`（v1.5）即可冷启动，无需其它上下文。
+> 交接时间：2026-08-17（M0–M3 MVP 收官 + M4 平板/PC 布局重构完成）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
+> 新会话从本文件 + `docs/mvp-plan.md`（v1.5）+ `docs/m4-plan.md` 即可冷启动，无需其它上下文。
 
 ## 0. 当前状态（一句话）
 
-**MVP M0–M3 全部完成且 rev-sgpt 终审 PASS（2026-08-17）：M0 接入（5 mount serve/双模探测）+ M1 只读（会话列表/消息骨架分页/展开/SSE digest 增量+18 轮并发评审打磨的 reconciler）+ M2 写路径全套（prompt_async/abort/q·p 应答）+markdown 安全渲染（R8/R10+dot-segment+Chrome 点击级验证）+token 流+q/p 卡片+session_idle 权威交接门闩 + M3（agent/command 选择器（command 仅文本预填）/merged 首屏省流/errorCopy 中文文案/重连 UX/shiki 双主题高亮+style 白名单）——**659 tests / vue-tsc -b 0 / build 226.36KB gz（预算 300KB）/ 生产流量验收四项全绿（docs/m3-acceptance.md：51/51 client 标识、0 非法路径、0 /file、0 command 执行、merged 首屏 2×~110KB、全程 274.3KB）**，HEAD 193228d 已推 vectory。MVP 收官。**
+**M0–M3 MVP 收官 + M4 布局重构终审 PASS（2026-08-17）：M4A 侧栏 project 组织（近期任务=收藏过滤+相对时间+状态徽标；projects=收藏树+折叠+三态排序+轻量会话缓存——十八轮评审打磨的三表所有权模型：请求代次 moduleLightSeq/缓存代次 moduleCacheSeq/实例 pending lightPendingRefresh，跨实例交错收敛于 ensureIfStale 读取闸门+finally 消费出口）+ M4B 消息卡片折叠（ocdroid 三层架构移植：blocks.ts 纯函数 groupper 连续 tool≥2 折叠+硬缝+placeholder 先识别；ToolFoldBar/ToolCardShell/PartCards；MessageView 仅渲染段接线）——787 tests / build 0 / gzip 232.48KB（预算 300KB）/ HEAD df71b97 已推 vectory。M4C（/file 右侧栏）延后待用户（D12）。**
 
 ## 1. 用户已拍板的决策（不得擅自更改）
 
@@ -93,6 +93,16 @@
 - **评审链**：rev-gpt 分 lane（Wave1/2/3 各 lane FAIL→修复）→ rev-sgpt stage（F4 catalog 跨目录所有权 MAJOR+F9 验收 MAJOR+F2/F6 MINOR 修复）→ 终审 N1/N2 修订（193228d）→ **PASS，M0–M3 全部放行**。
 - **遗留（非阻塞）**：composable 内部错误串（catalogsError/initialError 等）仍是英文原文透传——errorCopy 只接视图层自有 catch 点，全量中文化需 composable 侧改造（后续迭代）；SseState 未暴露 retryMs（重连横幅无秒数提示）。
 
+## 4d. M4 执行记录（已完成 2026-08-17，终审 PASS）
+
+1. ✅ **M4A 侧栏 project 组织**（决策 D10/D11，m00847 用户拍板）：`useProjectFavorites`（localStorage `oc-webui:project-favorites` MRU/normalize 键 `trim().replace(/^\/+|\/+$/g,'')` 去重/上限 30/损坏容错）+`useRecentSessions`（收藏→并行 getSessions(directory,limit 20)→过滤 archived→合并 time.updated desc→前 10；digest/resync 5s trailing；代次 seq+dirsSignature 收藏换代清空）+`utils/time`（formatRelativeTime 递增粒度）+`utils/path`（dirBasename+disambiguateByParent 重名父路径消歧）+Sidebar 两区（近期任务+projects 收藏树：排序三态「最近活动⇄名称正/倒序」/折叠 chevron/展开记忆模块 Map/轻量会话缓存）+DirectorySwitcher 行式菜单（内嵌星标）+HomeView 接线（useSessionList 并发内核零改动；lightRefreshSignal/lightResyncSignal props 透传）。**跨目录状态徽标**：每目录并行 getSessionStatus（键 `directory\0sid`）。
+2. ✅ **M4A 轻量会话缓存三表所有权模型**（评审链 N1–N10 打磨结晶，Sidebar.vue）：**请求代次** `moduleLightSeq`（写入权——结算 seq≠mySeq 不写；卸载/切走 bump 作废在途）；**缓存代次** `moduleCacheSeq`（读取权——ensureIfStale 判 `cacheSeq===当前 seq`，旧代缓存强制重验不永久滞留；删缓存点同步清理）；**实例 pending** `lightPendingRefresh`（刷新义务——digest/resync 置位，finally 唯一消费出口：目标在→force 补拉领新代次；目标失→经 `seq===mySeq` 所有权门控删缓存保失效事实）。所有跨实例交错（ReadyShell 重建/目录切换/折叠/取消收藏）收敛于同一对闸门，无旁路。
+3. ✅ **M4B 消息卡片折叠**（ocdroid 三层架构移植）：`chat/blocks.ts` 纯函数 grouper（Conversation/ToolRun/Fold 连续 tool≥2；硬缝 text/reasoning；placeholder 前缀识别先于分类——无 type 占位 part 保留 /full 展开入口；无 id part 用平铺 idx 键+messageId:null 不产 Fold 防 prepend 漂移；foldKey=`messageId|首part id` 稳定 ID）+分类表（read/glob/grep→READS，write/edit/patch→EDITS，bash→SHELL，reasoning→THINKING，todowrite→CONTROL，task 独立不折叠，question 隐藏不打断）+`ToolFoldBar`（类别 icon+计数）/`ToolCardShell`（统一外壳）/`PartCards`（分类摘要：文件名/±行数/$cmd 首行/摘要）+MessageView **仅 template 渲染段接线**（script 零改动；rows computed 预计算 markdown 防重复渲染）。**live 流不受影响**（liveParts 走既有直渲，折叠只作用已完成消息）。
+4. ✅ **验收**：787 tests / build 0 / gzip 232.48KB（预算 300KB）。
+- **评审链**：rev-gpt 分 lane（M4A 4 MAJOR+2 MINOR / M4B BLOCKER+MAJOR+MINOR→修复 0f0ec16）→ rev-sgpt stage **10 轮迭代**（F1-F3 project 树动态语义→N1-N6 刷新义务/代次/fixture 判别/原型键→N7 失效事实→N8 删缓存所有权→N9 缓存代次→N10 测试判别力）→ **终审 PASS**。修复链提交：58817ff→0f0ec16→d506193→a55311a→d36e720→579c0df→56e5fc1→df71b97。
+- **遗留（非阻塞）**：M4C（/file 右侧栏）延后待用户（D12，三前置见 m4-plan §6）；测试注释代次数值笔误（rev NOTE，不影响断言）。
+- **用户指令**：后续开发 lane 用 fixer-ds（m00908）。
+
 ## 5. 风险与红线（摘要，全表 plan §7 R1–R10）
 
 - **R7 证书供应**是 E3 唯一环境不确定项（停下再议，D5）；R3 SSE 缓冲源码级风险低但 M0 必实测；R9 vite dev proxy 行为 M1 实证（勿拿生产结论覆盖 dev 回路）；**R1 无客户端降级**（`Accept-Encoding` 是 fetch forbidden header，M2 强制实测门，失败停下再议）；R8 Markdown 安全（markdown-it `html:false` + **禁用 image 规则** + DOMPurify `FORBID_TAGS:['img','picture','source']` 终检 / `validateLink` http/https 白名单 / 外链 `noopener noreferrer`）；R10 = markdown 图片绕过 D9（渲染层双保险 + `/file` mount 屏蔽纵深防御）。
@@ -114,3 +124,4 @@
 - **v1.5 + M1 执行评审**（2026-08-16，同 session）：v3-first 双模设计并入（slimapi v3 契约 rev4，`docs/specs/v3-contract.md`）。rev-gpt 分 lane 评审（Lane A/B 各 1 轮 FAIL→修复：versions 严格校验/envelope 显式字段/status entry 校验/SSE 帧消费竞态/watermark 接入/乐观 busy 清理）；rev-sgpt stage 评审 **11 轮迭代**——每轮挖出真实并发缺陷并修复（F1 消息主视图缺失/F2 双模孤岛 → resync 非权威恢复 → directory fail-closed → 代次污染/闸门泄漏 → 展开竞争死态/刷新饥饿 → resync 接管阻塞 → 时间吸收窗语义错误 → digest 因果混并），最终轮全 NOTE **终审 PASS**（302 tests / vue-tsc 0 / 47.18KB gz，HEAD b57c3ba）。
 - **M2 执行评审**（2026-08-17，同 session）：写路径契约按 slimapi v3 rev11 正式版源码修正 4 处（v3 写路径 /slimapi 前缀/permissionReply 含 sid/v2 q/p 应答必带 directory 头/PermissionReplyValue 枚举）。rev-gpt 分 lane 评审（W/R/Q/T1 各 1-2 轮 FAIL→修复：envelope 元素校验/image 规则三形态/编码混淆矩阵/generation fencing/迟到帧校验/visibility 停开/partial envelope 语义/custom 自由文本）；rev-sgpt stage **9 轮迭代**（F1 onFrame 直递 → F2 session_idle 终态 → F10 恢复作废/F11 expanded 陈旧覆盖/F12 loadInitial 漏补发/F13 freshIds 证据 → F14 idle 代次/F15 深页预算 → F16 漏补发 → F17 timer 清理 → F18 退避绕过），最终 **终审 PASS**（591 tests / vue-tsc 0 / 113.45KB gz，HEAD 757596b）。F7 dot-segment 由编排者修复+Chrome 点击级验证。
 - **M3 执行评审**（2026-08-17，同 session）：rev-gpt 分 lane（Wave1 API/UI、Wave2 merged+errorCopy、Wave3 shiki 各 1 轮）→ rev-sgpt stage FAIL 4 条（F4 catalog 跨目录所有权 MAJOR/F9 流量验收 MAJOR/F2 style 注释+白名单/F6 文案虚假承诺）→ 修复（fix-3 跨目录数据所有权+编排者 isSafeShikiStyle 白名单+文案）→ 终审 FAIL N1/N2（白名单漏 text-decoration 变量值域/验收文档口径不可复现）→ 修订（193228d：值域补 underline|line-through+真实 Shiki 变量形态回归测试+验收窗口 02:31–02:35+versions 裸发分母例外+plan §8/§9 口径同步）→ **终审 PASS，M0–M3 全部放行**（659 tests / build 226.36KB gz，HEAD 193228d）。
+- **M4 执行评审**（2026-08-17，rev-sgpt 同 session + rev-gpt 新会话 rev-1/rev-2）：rev-gpt 分 lane（M4A 4 MAJOR+2 MINOR：收藏换代残留/trailing timer/跨目录徽标/部分失败静默/身份键 normalize/archived 过滤；M4B BLOCKER placeholder 丢失展开入口/无 id part 键漂移/死代码）→ 修复 0f0ec16（772 tests）→ rev-sgpt stage **10 轮迭代**（F1-F3 project 树动态语义：切走不加载/缓存无新鲜度/排序不更新 → N1-N6 刷新义务+代次所有权+fixture 判别力+原型键 → N7 目标失删除保失效 → N8 删缓存所有权门控 → N9 缓存代次 cacheSeq → N10 测试判别力）→ **终审 PASS，M4 收官**（787 tests / build 0 / gzip 232.48KB，HEAD df71b97）。修复链：58817ff→0f0ec16→d506193→a55311a→d36e720→579c0df→56e5fc1→df71b97；fixer-ds 自 N1 轮接任修复（用户 m00908 指令）。
