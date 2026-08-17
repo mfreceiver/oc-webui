@@ -543,6 +543,7 @@ onMounted(() => {
         :session-id="selected.id"
         :directory="selected.directory"
         :mode="mode"
+        :selected-wire-version="selectedWireVersion"
         :server-merge="serverMerge"
         @back="selected = null"
       />

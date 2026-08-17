@@ -475,6 +475,27 @@ describe('getExpand', () => {
     expect(queryOf(calls[1].url).get('directory')).toBe('/work')
   })
 
+  it('v3 注入 wireVersion=4：expand URL 跟随 selectedWireVersion', async () => {
+    const fragment = {
+      category: 'part_text',
+      messageID: 'msg_1',
+      partID: 'part_1',
+      data: { text: 'expanded text' },
+    }
+    installFetch(route(versionsV3, () => jsonResponse(fragment)))
+    const { getExpand } = await loadEndpoints()
+    await expect(
+      getExpand('ses_1', 'part_text', 'msg_1', 'part_1', {
+        directory: '/work',
+        mode: 'v3',
+        wireVersion: 4,
+      }),
+    ).resolves.toEqual(fragment)
+    expect(pathOf(calls[0].url)).toBe('/slimapi/messages/ses_1/expand/part_text/msg_1/part_1')
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/work')
+  })
+
   it('state input fragment：保留 object|null data 形态', async () => {
     const fragment = {
       category: 'part_state_input_full',

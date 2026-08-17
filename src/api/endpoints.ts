@@ -485,10 +485,13 @@ export async function getExpand<C extends ExpandCategory>(
   category: C,
   messageId: string,
   partId?: string,
-  opts: { directory?: string; mode?: ApiMode } = {},
+  opts: { directory?: string; mode?: ApiMode; wireVersion?: number } = {},
 ): Promise<ExpandFragmentResponse<C>> {
   const selectedMode = opts.mode
-    ? { mode: opts.mode, selectedWireVersion: opts.mode === 'v3' ? V3_WIRE_VERSION : 2 }
+    ? {
+        mode: opts.mode,
+        selectedWireVersion: opts.mode === 'v3' ? opts.wireVersion ?? V3_WIRE_VERSION : 2,
+      }
     : await detectApiMode()
   if (selectedMode.mode === 'v2') {
     throw new ApiError({

@@ -36,7 +36,7 @@
  */
 
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
-import type { ApiMode } from '../api/protocol'
+import { V3_WIRE_VERSION, wireVersionParam, type ApiMode } from '../api/protocol'
 import { createSseParser, type SseFrame } from '../sse/parse'
 
 export type TokenStreamStatus = 'idle' | 'connecting' | 'connected' | 'error'
@@ -55,6 +55,8 @@ export interface UseTokenStreamOptions {
   onSessionIdle?: () => void
   /** 测试注入（退避 sleep 走真实 setTimeout，默认）。 */
   urlOverride?: string
+  /** 请求级统一 wire 版本；缺省为 v3，B5a 行为不变。 */
+  wireVersion?: number
 }
 
 const INITIAL_RETRY_MS = 1_000
@@ -69,10 +71,12 @@ const CLIENT_HEADERS: Record<string, string> = {
 }
 const V2_HEADERS: Record<string, string> = { ...CLIENT_HEADERS, 'X-Slimapi-Version': '2' }
 
-function streamUrl(sid: string, mode: ApiMode, override?: string): string {
+function streamUrl(sid: string, mode: ApiMode, wireVersion: number, override?: string): string {
   if (override) return override
   const base = `/slimapi/sessions/${encodeURIComponent(sid)}/stream`
-  return mode === 'v3' ? `${base}?v=3` : base
+  return mode === 'v3'
+    ? `${base}?${new URLSearchParams([wireVersionParam(wireVersion)]).toString()}`
+    : base
 }
 
 interface Loose {
@@ -314,7 +318,7 @@ export function useTokenStream(
           : V2_HEADERS
       try {
         status.value = 'connecting'
-        const res = await fetch(streamUrl(sid, mode.value, opts.urlOverride), {
+        const res = await fetch(streamUrl(sid, mode.value, opts.wireVersion ?? V3_WIRE_VERSION, opts.urlOverride), {
           headers,
           signal: controller.signal,
           cache: 'no-store',

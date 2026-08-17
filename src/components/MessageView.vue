@@ -15,7 +15,7 @@
 //  - 终态权威覆盖：流无明确 end 帧——digest → refresh → 权威列表落地，
 //    liveMessageID 出现在权威列表时 live 区块消失（liveInList）。
 import { computed, nextTick, onMounted, onScopeDispose, onUnmounted, ref, toRef, watch } from 'vue'
-import { type ApiMode, type ExpandCategory, type ExpandFragmentResponse, type ExpandRef, type MessageSkeleton } from '../api/protocol'
+import { V3_WIRE_VERSION, type ApiMode, type ExpandCategory, type ExpandFragmentResponse, type ExpandRef, type MessageSkeleton } from '../api/protocol'
 import { abortSession, sendPrompt } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
 import { expandEnvelopeMatches, expandRefKey as refKey, expandRefSignature as refSignature, upsertExpandCache, type CachedExpand } from '../chat/expandCache'
@@ -37,15 +37,17 @@ import PartCards from './chat/PartCards.vue'
 import ToolFoldBar from './chat/ToolFoldBar.vue'
 import ExpandCard from './ExpandCard.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   sessionId: string
   directory: string
   /** 双模（v2/v3）：写端点与 token 流 URL/头分叉，由 HomeView 检测后下传。 */
   mode: ApiMode
+  /** Request-level selected wire version shared by token stream and expand requests. */
+  selectedWireVersion?: number
   /** M3 Wave2 Lane B：serverMerge 能力探测结果（health.features.serverMerge === true），
    *  由 HomeView 检测后下传，本组件透传 useMessages（缺省 false 等价现状）。 */
   serverMerge?: boolean
-}>()
+}>(), { selectedWireVersion: V3_WIRE_VERSION })
 
 // 预留：返回会话列表（集成层接线）。
 const emit = defineEmits<{
@@ -129,6 +131,7 @@ const {
 // {reason, sessionID}，useMessages 恢复无需 payload——帧到达即要求权威冷启动）。
 const token = useTokenStream(toRef(props, 'sessionId'), toRef(props, 'mode'), {
   onResync: () => onResync(),
+  wireVersion: props.selectedWireVersion,
   // F2：session_idle 是正常 generation 完成，不走 onResync 冷启动；但它
   // 必须立即取权威终稿，交接门槛在 refreshImmediate 成功后才打开。
   onSessionIdle: () => onSessionIdle(),
@@ -940,9 +943,10 @@ const liveHtml = computed(() => {
                 <ExpandCard
                   v-if="block.omitted"
                   :session-id="sessionId"
-                  :directory="directory"
-                  :mode="mode"
-                  :expand-ref="block.omitted!"
+                   :directory="directory"
+                   :mode="mode"
+                   :selected-wire-version="selectedWireVersion"
+                   :expand-ref="block.omitted!"
                   :streaming="tokenStreaming"
                   @expanded="onExpanded(block.omitted!, $event)"
                 />
@@ -992,9 +996,10 @@ const liveHtml = computed(() => {
                 <ExpandCard
                   v-if="block.omitted"
                   :session-id="sessionId"
-                  :directory="directory"
-                  :mode="mode"
-                  :expand-ref="block.omitted!"
+                   :directory="directory"
+                   :mode="mode"
+                   :selected-wire-version="selectedWireVersion"
+                   :expand-ref="block.omitted!"
                   :streaming="tokenStreaming"
                   @expanded="onExpanded(block.omitted!, $event)"
                 />
@@ -1014,9 +1019,10 @@ const liveHtml = computed(() => {
                 <ExpandCard
                   v-if="omittedRefForPart(block.part, row.expandRefs)"
                   :session-id="sessionId"
-                  :directory="directory"
-                  :mode="mode"
-                  :expand-ref="requiredOmittedRef(block.part, row.expandRefs)"
+                   :directory="directory"
+                   :mode="mode"
+                   :selected-wire-version="selectedWireVersion"
+                   :expand-ref="requiredOmittedRef(block.part, row.expandRefs)"
                   :streaming="tokenStreaming"
                   @expanded="onExpanded(omittedRefForPart(block.part, row.expandRefs)!, $event)"
                 />

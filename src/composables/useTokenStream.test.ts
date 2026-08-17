@@ -74,13 +74,13 @@ interface Setup {
   scope: ReturnType<typeof effectScope>
 }
 
-function setup(sid: string | null = 'sess-1', mode: 'v2' | 'v3' = 'v2'): Setup {
+function setup(sid: string | null = 'sess-1', mode: 'v2' | 'v3' = 'v2', wireVersion?: number): Setup {
   const scope = effectScope()
   const sidRef = ref<string | null>(sid)
   const modeRef = ref<'v2' | 'v3'>(mode)
   const onResync = vi.fn()
   const onSessionIdle = vi.fn()
-  const stream = scope.run(() => useTokenStream(sidRef, modeRef, { onResync, onSessionIdle }))!
+  const stream = scope.run(() => useTokenStream(sidRef, modeRef, { onResync, onSessionIdle, wireVersion }))!
   return { sid: sidRef, stream, onResync, onSessionIdle, scope }
 }
 
@@ -243,6 +243,13 @@ describe('useTokenStream 连接行为', () => {
     bundle = setup('sess-1', 'v3')
     await openFirst(bundle)
     expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream?v=3')
+    expect(handles[0]!.request.headers['X-Slimapi-Version']).toBeUndefined()
+  })
+
+  it('v3 注入 wireVersion=4：token stream URL 跟随 selectedWireVersion', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    await openFirst(bundle)
+    expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream?v=4')
     expect(handles[0]!.request.headers['X-Slimapi-Version']).toBeUndefined()
   })
 
