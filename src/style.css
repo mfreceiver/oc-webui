@@ -276,7 +276,9 @@ pre {
 /* #2 移动端 <60rem：单列二态——选中会话时聊天区全屏（左栏隐藏）；返回
    （MessageView back emit → selected=null）移除 class → 左栏恢复。 */
 @media (max-width: 60rem) {
-  .home--selected .workspace {
+  /* home--ready 前缀与 app-shell 段保持一致（rev-1 NOTE-1）：selected 只能
+     由 ReadyShell 产生（ready 子集），行为等价但选择器语义显式。 */
+  .home--ready.home--selected .workspace {
     display: none;
   }
 }

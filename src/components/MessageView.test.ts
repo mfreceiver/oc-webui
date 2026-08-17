@@ -5,6 +5,7 @@
  * loading/empty/error 态（含重试）、directory 透传、back 预留 emit。
  */
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MessageView from './MessageView.vue'
 import { abortSession, getAgents, getCommands, getMessageFull, getMessages, sendPrompt } from '../api/endpoints'
@@ -2056,6 +2057,45 @@ describe('MessageView #2：限高内滚（滚动容器与跟底）', () => {
       await flushPromises()
       expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(3)
       expect(el.scrollTop).toBe(500) // 解锁中 → 不滚底（F1 防御生效）
+      expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+
+      // —— 竞态组（rev-1 复审 MINOR-1）：watcher 已确认锁底并调度 nextTick，
+      // 在 guard 微任务执行**之前**注入用户上滚解锁 → guard 复查放弃滚底。
+      // 注入点：nextTick(cb) 的 cb 与 watch 内 nextTick().then(guard) 挂同一
+      // currentFlushPromise 链，cb 注册更早故先执行——恰好复现竞态窗口
+      //（删除组件内 guard 复查后本组必红：scrollTop 会被拉回底部）。
+      let resolveRace!: (p: Page<MessageSkeleton>) => void
+      vi.mocked(getMessages).mockImplementationOnce(
+        () => new Promise<Page<MessageSkeleton>>((resolve) => (resolveRace = resolve)),
+      )
+      ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({
+        sessionID: 'sess-abcdef123456',
+      })
+      await vi.advanceTimersByTimeAsync(5_000) // trailing 到期 → refresh 发起
+      el.scrollTop = 1400 // 先回到底部重新锁底（距底 3200-1400-500=1300>80 未锁）
+      // —— 重新锁底：滚到当前底
+      el.scrollTop = 3200 - 500
+      el.dispatchEvent(new Event('scroll'))
+      await flushPromises()
+      expect((wrapper.find('[data-testid="message-jump"]').exists() ? false : true)).toBe(true) // 已锁底，无 jump 按钮
+      resolveRace(
+        pageOf([
+          textMsg('m1', '你好，世界'),
+          textMsg('m2', '第二条'),
+          textMsg('m3', '又一条'),
+          textMsg('m4', '第四条'),
+        ]),
+      )
+      // 竞态注入：rows watcher 将在 flush 中确认锁底并调度 guard；本 cb 在
+      // guard 之前执行——模拟用户在 guard 异步间隙上滚解锁。
+      await nextTick(() => {
+        geom.set(el, { sh: 4100, ch: 500, st: 3200 })
+        el.scrollTop = 600 // 距底 4100-600-500=3000 ≥ 80 → 解锁
+        el.dispatchEvent(new Event('scroll'))
+      })
+      await flushPromises()
+      expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(4)
+      expect(el.scrollTop).toBe(600) // guard 复查 atBottom=false → 放弃滚底（停留原位）
       expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
       wrapper.unmount()
     } finally {
