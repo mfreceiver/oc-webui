@@ -1,19 +1,34 @@
 /**
- * 「近期任务」聚合（m4-plan §2 M4A，D11 客户端聚合）：
- * 收藏集（useProjectFavorites.favorites）→ 并行 getSessions(directory=, limit=20)
- * → 过滤 archived → 合并按 time.updated desc（平局按 id desc，对齐服务端
+ * 「近期任务」聚合（m4-plan §2 M4A，D11 客户端聚合；rev-1 修复版）：
+ * 收藏集（useProjectFavorites.favorites）→ 并收藏目录并行
+ * getSessions(directory=, limit=20) + getSessionStatus(directory=) → 过滤
+ * archived → 合并按 time.updated desc（平局按 id desc，对齐服务端
  * desc(time_updated),desc(id)）→ 取前 10。
  *
- * 刷新触发：
- * - 收藏集变化（增删）→ 立刻重拉，代次 seq 守卫（在途旧收藏集响应作废）；
- * - digest / resync → 5s trailing 节流（复用 useSessionList 同款窗口模式）。
+ * 数据所有权（M4A-001，F4 跨目录模式）：sessions/statuses/partial 只属于最近
+ * 一次**成功落地**的收藏集（按 normalize 键集合签名）。收藏集变化的新代拉取
+ * 发起时立即清空旧代数据（诚实空 + loading）；新代全部失败 → 保留清空态并置
+ * error（不展示旧收藏数据）。同一收藏集的刷新失败 → 保留旧列表 + error
+ * （面板不空白）。
  *
- * 部分目录失败不阻塞：成功目录的会话照常落地；全部失败才置 error（保留旧列表，
- * 面板不空白）。本 composable 只读 getSessions，会话点击由视图层接线。
+ * 刷新触发：
+ * - 收藏集变化（增删）→ 立刻重拉（先取消在途 trailing timer，M4A-002）；
+ * - digest / resync → 5s trailing 节流（复用 useSessionList 同款窗口模式）。
+ * 强制 refresh 会取消已排定的节流 timer——refresh 后到达的 digest 重新走
+ * 完整 5s 窗口（不重复拉取）。
+ *
+ * 部分失败（M4A-004）：任一目录失败但 anyOk → partial=[失败目录原始路径]，
+ * error 清空、成功目录照常落地（视图层给「部分目录加载失败」细提示）；全部
+ * 失败才置 error。status 拉取失败仅静默降级该目录徽标（不进 partial/error）。
+ *
+ * 跨目录状态（M4A-003，NOTE-007 双拉接受）：statuses 键 = `directory\0sid`
+ * （目录隔离，防同 sid 冲突），随 sessions 同代落地/作废；与 useSessionList
+ * 的当前目录 status 各自独立。
  */
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
-import { getSessions } from '../api/endpoints'
-import type { SessionSkeleton } from '../api/protocol'
+import { getSessions, getSessionStatus } from '../api/endpoints'
+import type { SessionSkeleton, SessionStatusEntry } from '../api/protocol'
+import { normalizeDirKey } from './useProjectFavorites'
 
 const THROTTLE_MS = 5_000
 const PER_DIRECTORY_LIMIT = 20
@@ -29,9 +44,13 @@ export interface UseRecentSessionsOptions {
 
 export interface UseRecentSessionsReturn {
   sessions: Ref<SessionSkeleton[]>
+  /** 跨目录状态表：键 `directory\0sid`（M4A-003）。 */
+  statuses: Ref<Record<string, SessionStatusEntry>>
   loading: Ref<boolean>
   error: Ref<string | null>
-  /** 立刻重拉（代次守卫内；收藏集空 → 清空状态）。 */
+  /** 部分失败目录（原始路径；anyOk 时非空，M4A-004）。 */
+  partial: Ref<string[]>
+  /** 立刻重拉（代次守卫内；收藏集空 → 清空状态）。取消在途节流 timer。 */
   refresh(): Promise<void>
   /** digest 帧入口：5s trailing 节流合并。 */
   onDigest(): void
@@ -46,58 +65,105 @@ function updatedTs(s: SessionSkeleton): number {
   return Number.isNaN(t) ? 0 : t
 }
 
+/** 收藏集签名：normalize 键去重排序（顺序无关——MRU 头插不改变集合语义）。 */
+function dirsSignature(dirs: string[]): string {
+  return [...new Set(dirs.map(normalizeDirKey))].sort().join('\u0001')
+}
+
 export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSessionsReturn {
   const perDirectoryLimit = opts.perDirectoryLimit ?? PER_DIRECTORY_LIMIT
   const top = opts.top ?? RECENT_TOP
 
   const sessions = ref<SessionSkeleton[]>([])
+  const statuses = ref<Record<string, SessionStatusEntry>>({})
   const loading = ref(false)
   const error = ref<string | null>(null)
+  const partial = ref<string[]>([])
 
   /** 代次守卫：每次 refresh 自增；收藏集变化在途的旧响应按代次丢弃。 */
   let gen = 0
   let pendingRefresh = false
   let timer: ReturnType<typeof setTimeout> | null = null
   let lastFetchAt = 0
+  /** 最近一次成功落地的收藏集签名（数据所有权判据，M4A-001）。 */
+  let lastSuccessKey: string | null = null
+
+  /** 取消在途 trailing timer（强制 refresh 前置，M4A-002）。 */
+  function cancelScheduled(): void {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    pendingRefresh = false
+  }
 
   async function refresh(): Promise<void> {
     const myGen = ++gen
-    pendingRefresh = false
+    cancelScheduled() // M4A-002：强制刷新作废已排定的节流触发
     const dirs = opts.favorites.value
+    const myKey = dirsSignature(dirs)
     if (dirs.length === 0) {
       sessions.value = []
+      statuses.value = {}
+      partial.value = []
       loading.value = false
       error.value = null
       return
     }
+    if (myKey !== lastSuccessKey) {
+      // M4A-001：新收藏集与旧数据解绑——发起即清空（诚实空 + loading）。
+      sessions.value = []
+      statuses.value = {}
+      partial.value = []
+      error.value = null
+    }
     loading.value = true
     lastFetchAt = Date.now()
     try {
-      // 逐目录隔离失败：Promise.all + 内层 try（部分失败不拖垮整体）。
+      // 逐目录隔离失败：sessions 失败进 partial/error；status 失败仅静默降级。
       const results = await Promise.all(
         dirs.map(async (d) => {
-          try {
-            const page = await getSessions({
-              directory: d,
-              roots: true, // 排除 subagent/task（v2 契约 §2）
-              limit: perDirectoryLimit,
-            })
-            return { ok: true as const, items: page.items }
-          } catch (err) {
-            return { ok: false as const, message: err instanceof Error ? err.message : String(err) }
-          }
+          const pageP = (async () => {
+            try {
+              const page = await getSessions({
+                directory: d,
+                roots: true, // 排除 subagent/task（v2 契约 §2）
+                limit: perDirectoryLimit,
+              })
+              return { ok: true as const, items: page.items }
+            } catch (err) {
+              return { ok: false as const, message: err instanceof Error ? err.message : String(err) }
+            }
+          })()
+          const statusP = (async () => {
+            try {
+              return { ok: true as const, map: await getSessionStatus(d) }
+            } catch {
+              return { ok: false as const } // 徽标缺省即可，不阻塞会话列表
+            }
+          })()
+          const [page, status] = await Promise.all([pageP, statusP])
+          return { dir: d, page, status }
         }),
       )
       if (myGen !== gen) return // 收藏集已变（或新 refresh 已发）→ 在途作废
-      const anyOk = results.some((r) => r.ok)
+      const failedDirs = results.filter((r) => !r.page.ok).map((r) => r.dir)
+      const anyOk = failedDirs.length < results.length
       if (!anyOk) {
-        // 全部失败：保留旧列表（面板不空白），置错误提示。
-        const first = results.find((r) => !r.ok)
-        error.value = first && !first.ok ? first.message : '近期任务拉取失败'
+        // 全部失败（M4A-001/M4A-004）：新收藏集 → 诚实空；同集刷新 → 保留旧列表。
+        if (myKey !== lastSuccessKey) {
+          sessions.value = []
+          statuses.value = {}
+        }
+        partial.value = []
+        const first = results.find((r) => !r.page.ok)
+        error.value = first && !first.page.ok ? first.page.message : '近期任务拉取失败'
       } else {
+        // 部分失败（M4A-004）：成功目录照常落地，失败目录进 partial 细提示。
+        partial.value = failedDirs
         error.value = null
         const merged = results
-          .flatMap((r) => (r.ok ? r.items : []))
+          .flatMap((r) => (r.page.ok ? r.page.items : []))
           .filter((s) => !s.time?.archived)
         merged.sort((a, b) => {
           const d = updatedTs(b) - updatedTs(a)
@@ -105,6 +171,15 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
           return a.id < b.id ? 1 : a.id > b.id ? -1 : 0 // 服务端平局规则 desc(id)
         })
         sessions.value = merged.slice(0, top)
+        const statusMap: Record<string, SessionStatusEntry> = {}
+        for (const r of results) {
+          if (!r.status.ok) continue
+          for (const [sid, entry] of Object.entries(r.status.map)) {
+            statusMap[`${r.dir}\u0000${sid}`] = entry // 目录隔离键（M4A-003）
+          }
+        }
+        statuses.value = statusMap
+        lastSuccessKey = myKey
       }
     } finally {
       if (myGen === gen) loading.value = false
@@ -137,5 +212,14 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     }
   })
 
-  return { sessions, loading, error, refresh, onDigest: scheduleThrottled, onResync: scheduleThrottled }
+  return {
+    sessions,
+    statuses,
+    loading,
+    error,
+    partial,
+    refresh,
+    onDigest: scheduleThrottled,
+    onResync: scheduleThrottled,
+  }
 }

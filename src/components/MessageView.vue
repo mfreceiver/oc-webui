@@ -15,14 +15,19 @@
 //  - 终态权威覆盖：流无明确 end 帧——digest → refresh → 权威列表落地，
 //    liveMessageID 出现在权威列表时 live 区块消失（liveInList）。
 import { computed, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
-import { PLACEHOLDER_PART_PREFIX, type ApiMode, type MessageSkeleton } from '../api/protocol'
+import { type ApiMode, type MessageSkeleton } from '../api/protocol'
 import { abortSession, sendPrompt } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
 import { useMessages } from '../composables/useMessages'
 import { useTokenStream } from '../composables/useTokenStream'
 import { ensureHighlighter, renderMarkdown } from '../markdown/renderer'
 import { useCatalogs, type CommandEntry } from '../composables/useCatalogs'
-import { buildRenderBlocks, isFoldExpanded, toggleFold } from '../chat/blocks'
+import {
+  buildRenderBlocks,
+  isFoldExpanded,
+  toggleFold,
+  type RenderBlock,
+} from '../chat/blocks'
 import MessageInput from './MessageInput.vue'
 import AgentCommandPicker from './AgentCommandPicker.vue'
 import PartCards from './chat/PartCards.vue'
@@ -161,23 +166,17 @@ defineExpose({ onDigest, onResync })
 
 const TEXT_SUMMARY_LIMIT = 200
 
-interface PartRow {
-  key: string
-  kind: 'text' | 'placeholder' | 'other'
-  text: string
-  /**
-   * M2：assistant 消息展开态的 markdown 渲染 HTML（renderer 输出已 sanitize）；
-   * user 消息与摘要态保持纯文本插值（{{ }} 天然转义）。
-   */
-  html?: string
-}
-
 interface MessageRow {
   key: string
   id: string | null
   role: string
   time: string
-  parts: PartRow[]
+  /**
+   * M4B（m4-plan §3）：parts → 渲染块（buildRenderBlocks 输出，含 assistant
+   * 展开态 markdown 预计算 html 字段——rev 修复 MINOR-1：预计算挪回 computed，
+   * 模板不再直调 renderMarkdown/buildRenderBlocks，避免每次重渲染重复计算）。
+   */
+  blocks: RenderBlock[]
   isExpanded: boolean
   expanding: boolean
   error: string | null
@@ -211,10 +210,6 @@ function relTime(iso?: string): string {
   return `${Math.floor(diff / 86_400_000)} 天前`
 }
 
-function isPlaceholderPart(part: { id?: string; [key: string]: unknown }): boolean {
-  return typeof part.id === 'string' && part.id.startsWith(PLACEHOLDER_PART_PREFIX)
-}
-
 /** 骨架文本摘要截断 ~200 字；已展开的 full 消息渲染全文。 */
 function summarize(text: string, isExpanded: boolean): string {
   return isExpanded || text.length <= TEXT_SUMMARY_LIMIT
@@ -226,32 +221,33 @@ function partsOf(m: MessageSkeleton): Array<{ id?: string; [key: string]: unknow
   return Array.isArray(m.parts) ? m.parts : []
 }
 
+/**
+ * M4B：rows computed 同时完成分组（buildRenderBlocks）与 markdown 预计算
+ * （live 流不经过此管线——useTokenStream liveParts 既有直渲路径不变）。
+ * 消息无 id → messageId=null → 折叠分组关闭（rev 修复 MAJOR-1：展开记忆键
+ * 只对跨分页稳定的 id 启用；旧 idx 回退键在 prepend 后漂移会丢展开记忆）。
+ */
 const rows = computed<MessageRow[]>(() => {
   void highlighterReady.value
   return messages.value.map((m, i) => {
     const rawId = m.info?.id
     const id = typeof rawId === 'string' && rawId !== '' ? rawId : null
     const isExpanded = id !== null && expanded.value.has(id)
-    const parts: PartRow[] = partsOf(m).map((part, j) => {
-      if (isPlaceholderPart(part)) return { key: `p${j}`, kind: 'placeholder', text: '' }
-      if (typeof part.text === 'string') {
-        const text = summarize(part.text, isExpanded)
-        // M2：assistant 展开态走 markdown（renderMarkdown sanitize 后 v-html）。
-        const html =
-          isExpanded && roleOf(m) === 'assistant' ? renderMarkdown(part.text) : undefined
-        return html === undefined
-          ? { key: `p${j}`, kind: 'text', text }
-          : { key: `p${j}`, kind: 'text', text, html }
-      }
-      const type = typeof part.type === 'string' && part.type !== '' ? part.type : 'part'
-      return { key: `p${j}`, kind: 'other', text: `[${type}]` }
-    })
+    const role = roleOf(m)
+    // M2：assistant 展开态走 markdown（renderMarkdown sanitize 后 v-html）；
+    // user 消息与摘要态保持纯文本插值（{{ }} 天然转义）。
+    const mdEnabled = isExpanded && role === 'assistant'
+    const blocks = buildRenderBlocks(partsOf(m), { messageId: id }).map((block) =>
+      block.kind === 'conversation' && mdEnabled && !block.placeholder
+        ? { ...block, html: renderMarkdown(block.text) }
+        : block,
+    )
     return {
       key: id ?? `idx${i}`,
       id,
-      role: roleOf(m),
+      role,
       time: relTime(updatedOf(m)),
-      parts,
+      blocks,
       isExpanded,
       expanding: id !== null && expanding.value.has(id),
       error: id !== null ? (expandErrors.value[id] ?? null) : null,
@@ -680,7 +676,7 @@ const liveHtml = computed(() => {
       </p>
       <ol class="message-view__list">
         <li
-          v-for="(row, i) in rows"
+          v-for="row in rows"
           :key="row.key"
           class="message-view__item"
           :class="{ 'message-view__item--expanded': row.isExpanded }"
@@ -691,18 +687,15 @@ const liveHtml = computed(() => {
             <span class="message-view__time" data-testid="message-time">{{ row.time }}</span>
           </div>
           <div class="message-view__parts">
-            <!-- M4B（m4-plan §3）：parts 渲染段由 buildRenderBlocks 驱动——
-                 Conversation（text/placeholder 直渲）/ Reasoning（THINKING 卡）/
-                 ToolRun（单 tool 与 task 独立卡）/ Fold（连续 tool≥2 折叠条+展开）/
-                 Tag（其余 `[type]` 弱标签）。live 流不走此管线（useTokenStream
-                 liveParts 既有直渲路径不变）；/full 展开逻辑（expandMessage）
-                 不变——full parts 落地后本管线自然重分组。 -->
-            <template
-              v-for="block in buildRenderBlocks(partsOf(messages[i]), {
-                messageId: row.id ?? row.key,
-              })"
-              :key="block.key"
-            >
+            <!-- M4B（m4-plan §3）：parts 渲染段由 buildRenderBlocks 驱动（rev
+                 修复 MINOR-1：分组与 markdown 预计算都挪进 rows computed，
+                 模板只消费 row.blocks——Conversation（text/placeholder）/
+                 Reasoning（THINKING 卡）/ToolRun（单 tool 与 task 独立卡）/
+                 Fold（连续 tool≥2 折叠条+展开）/Tag（其余 `[type]` 弱标签）。
+                 live 流不走此管线（useTokenStream liveParts 既有直渲路径不变）；
+                 /full 展开逻辑（expandMessage）不变——full parts 落地后本管线
+                 自然重分组。 -->
+            <template v-for="block in row.blocks" :key="block.key">
               <template v-if="block.kind === 'conversation'">
                 <p
                   v-if="block.placeholder && !row.isExpanded"
@@ -727,13 +720,14 @@ const liveHtml = computed(() => {
                   class="message-view__text message-view__text--muted"
                   data-testid="message-part-tag"
                 ></p>
-                <!-- M2：assistant 展开态 markdown（sanitize 输出）；其余纯文本插值转义。 -->
+                <!-- M2：assistant 展开态 markdown（rows computed 预计算，sanitize 输出）；
+                     其余纯文本插值转义。 -->
                 <!-- eslint-disable-next-line vue/no-v-html -->
                 <div
-                  v-else-if="row.isExpanded && row.role === 'assistant'"
+                  v-else-if="block.html !== undefined"
                   class="message-view__md"
                   data-testid="message-md"
-                  v-html="renderMarkdown(block.text)"
+                  v-html="block.html"
                 ></div>
                 <p v-else class="message-view__text" data-testid="message-text"
                   >{{ summarize(block.text, row.isExpanded) }}</p

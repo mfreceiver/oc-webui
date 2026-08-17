@@ -1,10 +1,12 @@
 <script lang="ts">
 // 模块级状态（组件重建不重置——ocdroid 展开记忆模式 + 轻量列表缓存）。
+// 键统一为 normalize 后的目录键（M4A-005）；原始路径仅展示与 API 扇出。
 // SessionSkeleton 类型来自下方 <script setup> 的 import（两块共享模块作用域）。
+import { normalizeDirKey } from '../composables/useProjectFavorites'
 
-/** 目录级折叠记忆：键 = 原始 directory（默认目录 = DEFAULT_ROW_KEY）。 */
+/** 目录级折叠记忆：键 = normalize 目录键（默认目录 = DEFAULT_ROW_KEY）。 */
 const moduleExpanded = new Map<string, boolean>()
-/** 非当前目录的 project 会话轻量缓存（展开即显，重展开后台刷新）。 */
+/** 非当前目录的 project 会话轻量缓存（键 = normalize 目录键）。 */
 const moduleLightSessions = new Map<string, SessionSkeleton[]>()
 
 /** 仅供测试复位模块级记忆（HomeView.test / 组件测试 beforeEach 调用）。 */
@@ -46,6 +48,10 @@ const props = defineProps<{
   search: string
   /** 近期任务（useRecentSessions.sessions，跨收藏目录合并）。 */
   recentSessions: SessionSkeleton[]
+  /** 近期任务状态表（useRecentSessions.statuses；键 `directory\0sid`，M4A-003）。 */
+  recentStatuses?: Record<string, SessionStatusEntry>
+  /** 近期任务部分失败目录（useRecentSessions.partial，原始路径，M4A-004）。 */
+  recentPartial?: string[]
   recentLoading?: boolean
   recentError?: string | null
   /** 收藏原始路径（MRU 序，useProjectFavorites.favorites）。 */
@@ -62,11 +68,11 @@ const emit = defineEmits<{
   toggleFavorite: [d: string]
 }>()
 
-/* ----- 折叠记忆：模块级 Map 持久 + 本地响应式镜像 ----- */
+/* ----- 折叠记忆：模块级 Map 持久 + 本地响应式镜像（键 = normalize 目录键） ----- */
 
 const DEFAULT_ROW_KEY = '\u0000default'
 function rowKey(dir: string | null): string {
-  return dir ?? DEFAULT_ROW_KEY
+  return dir === null ? DEFAULT_ROW_KEY : normalizeDirKey(dir)
 }
 
 const expandedRows = ref(new Set<string>())
@@ -91,7 +97,8 @@ function hydrateExpanded(keys: string[]): void {
   }
 }
 
-hydrateExpanded([rowKey(null), ...props.favorites])
+// M4A-005：统一 normalize 键（map 内为 normalize 键，favorites 需先 rowKey——原 setup 路径漏 map 致重建后折叠）。
+hydrateExpanded([rowKey(null), ...props.favorites.map(rowKey)])
 
 // 收藏增删 → 新行按记忆（无记忆=折叠）恢复；切目录 → 该行自动展开。
 watch(
@@ -115,6 +122,11 @@ function titleOf(s: SessionSkeleton): string {
   return s.title && s.title.length > 0 ? s.title : s.id.slice(0, 12)
 }
 
+/** 近期任务徽标源：跨目录 statusMap（`directory\0sid` 键，M4A-003）。 */
+function recentStatusType(s: SessionSkeleton): string | null {
+  return props.recentStatuses?.[`${s.directory}\u0000${s.id}`]?.type ?? null
+}
+
 /* ----- projects 区：行模型 + 排序 ----- */
 
 type SortMode = 'activity' | 'name-asc' | 'name-desc'
@@ -132,18 +144,18 @@ function cycleSort(): void {
 
 const dirByPath = computed(() => {
   const m = new Map<string, DirectoryEntry>()
-  for (const d of props.directories) m.set(d.directory, d)
+  for (const d of props.directories) m.set(normalizeDirKey(d.directory), d)
   return m
 })
 
 function countOf(dir: string): number | null {
-  const e = dirByPath.value.get(dir)
+  const e = dirByPath.value.get(normalizeDirKey(dir))
   if (e === undefined) return null
   return e.activeRootSessionCount ?? e.rootSessionCount ?? null
 }
 
 function activityTs(dir: string): number {
-  const u = dirByPath.value.get(dir)?.lastUpdated
+  const u = dirByPath.value.get(normalizeDirKey(dir))?.lastUpdated
   if (typeof u !== 'string') return 0
   const t = Date.parse(u)
   return Number.isNaN(t) ? 0 : t
@@ -170,10 +182,16 @@ interface FavoriteRow {
 }
 
 const favoriteRows = computed<FavoriteRow[]>(() => {
+  // 当前目录已收藏时由置顶行承载，不在重复列出（normalize 键等价判定，M4A-005）。
   const curKey = rowKey(props.directory)
   const favs = props.favorites.filter((d) => rowKey(d) !== curKey)
   const displays = disambiguateByParent(favs)
-  return favs.map((d, i) => ({ key: d, dir: d, display: displays[i] ?? dirBasename(d), count: countOf(d) }))
+  return favs.map((d, i) => ({
+    key: rowKey(d),
+    dir: d,
+    display: displays[i] ?? dirBasename(d),
+    count: countOf(d),
+  }))
 })
 
 const sortedFavoriteRows = computed<FavoriteRow[]>(() => {
@@ -198,24 +216,26 @@ const lightLoading = reactive(new Map<string, boolean>())
 const lightError = reactive(new Map<string, string>())
 
 async function ensureLightSessions(dir: string): Promise<void> {
-  if (lightLoading.get(dir) === true) return
-  lightLoading.set(dir, true)
+  const key = rowKey(dir)
+  if (lightLoading.get(key) === true) return
+  lightLoading.set(key, true)
   try {
     const page = await getSessions({ directory: dir, roots: true, limit: LIGHT_LIMIT })
-    moduleLightSessions.set(dir, page.items)
-    lightError.delete(dir)
+    // M4A-006：与近期任务同规过滤 archived（v2 契约 archived 会话不出现在任务列表）。
+    moduleLightSessions.set(key, page.items.filter((s) => !s.time?.archived))
+    lightError.delete(key)
   } catch (err) {
     // 失败保留旧缓存；无缓存才展示错误（空列表 + 错误行）。
-    if (!moduleLightSessions.has(dir)) {
-      lightError.set(dir, err instanceof Error ? err.message : String(err))
+    if (!moduleLightSessions.has(key)) {
+      lightError.set(key, err instanceof Error ? err.message : String(err))
     }
   } finally {
-    lightLoading.set(dir, false)
+    lightLoading.set(key, false)
   }
 }
 
 function lightSessionsOf(dir: string): SessionSkeleton[] {
-  return moduleLightSessions.get(dir) ?? []
+  return moduleLightSessions.get(rowKey(dir)) ?? []
 }
 
 function toggleRow(key: string, dir: string, isCurrent: boolean): void {
@@ -254,6 +274,14 @@ function selectDirectory(d: string | null): void {
     <!-- §近期任务：跨收藏目录合并（D11 客户端聚合） -->
     <section class="sidebar__section" data-testid="recent-section">
       <h3 class="sidebar__section-title">近期任务</h3>
+      <!-- M4A-004：部分目录失败细提示（成功目录已展示，不伪装完整） -->
+      <p
+        v-if="recentPartial && recentPartial.length > 0"
+        class="sidebar__hint"
+        data-testid="recent-partial"
+      >
+        部分目录加载失败：{{ recentPartial.map(dirBasename).join('、') }}
+      </p>
       <p
         v-if="recentLoading && recentSessions.length === 0"
         class="sidebar__state"
@@ -275,8 +303,8 @@ function selectDirectory(d: string | null): void {
           >
             <span class="sidebar__item-title">{{ titleOf(s) }}</span>
             <span class="sidebar__item-meta">
-              <span v-if="statuses[s.id]?.type === 'busy'" class="badge badge--busy">忙</span>
-              <span v-else-if="statuses[s.id]?.type === 'retry'" class="badge badge--retry">重试</span>
+              <span v-if="recentStatusType(s) === 'busy'" class="badge badge--busy">忙</span>
+              <span v-else-if="recentStatusType(s) === 'retry'" class="badge badge--retry">重试</span>
               <span class="sidebar__item-time">{{ formatRelativeTime(s.time?.updated, nowTick) }}</span>
             </span>
           </button>
@@ -369,11 +397,11 @@ function selectDirectory(d: string | null): void {
             </button>
           </div>
           <div v-if="isExpanded(row.key)" class="project__body">
-            <p v-if="lightLoading.get(row.dir) && lightSessionsOf(row.dir).length === 0">
+            <p v-if="lightLoading.get(row.key) && lightSessionsOf(row.dir).length === 0">
               加载中…
             </p>
-            <p v-else-if="lightError.get(row.dir) && lightSessionsOf(row.dir).length === 0">
-              加载失败：{{ lightError.get(row.dir) }}
+            <p v-else-if="lightError.get(row.key) && lightSessionsOf(row.dir).length === 0">
+              加载失败：{{ lightError.get(row.key) }}
             </p>
             <p v-else-if="lightSessionsOf(row.dir).length === 0" class="sidebar__hint">
               暂无会话

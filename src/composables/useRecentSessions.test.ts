@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, type Ref } from 'vue'
-import { getSessions } from '../api/endpoints'
-import type { SessionSkeleton } from '../api/protocol'
+import { getSessions, getSessionStatus } from '../api/endpoints'
+import type { SessionSkeleton, SessionStatusEntry } from '../api/protocol'
 import { useRecentSessions } from './useRecentSessions'
 
-vi.mock('../api/endpoints', () => ({ getSessions: vi.fn() }))
+vi.mock('../api/endpoints', () => ({ getSessions: vi.fn(), getSessionStatus: vi.fn() }))
 
 function sess(id: string, dir: string, updated?: string, archived?: string): SessionSkeleton {
   return {
@@ -33,6 +33,7 @@ function setup(favs: string[]) {
 beforeEach(() => {
   vi.useRealTimers()
   vi.mocked(getSessions).mockReset()
+  vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
 })
 
 afterEach(() => {
@@ -190,5 +191,102 @@ describe('useRecentSessions', () => {
     scope.stop()
     await vi.advanceTimersByTimeAsync(10_000)
     expect(getSessions).toHaveBeenCalledTimes(1) // 销毁后零新请求
+  })
+
+  /* ---------------- rev-1 修复回归 ---------------- */
+
+  it('M4A-001 收藏换代：新代发起即清空旧数据；新代全败 → 诚实空 + error（不展示旧收藏数据）', async () => {
+    vi.mocked(getSessions).mockResolvedValueOnce(page([sess('old', '/p/a', '2026-08-17T10:00:00Z')]))
+    const { favorites, api } = setup(['/p/a'])
+    await vi.waitFor(() => expect(api.sessions.value.map((s) => s.id)).toEqual(['old']))
+
+    let rejectB!: (reason: Error) => void
+    vi.mocked(getSessions).mockImplementation(
+      (q) =>
+        new Promise((_, reject) => {
+          if (q.directory === '/p/b') rejectB = reject
+          else reject(new Error('不应再拉 /p/a')) // 新代只扇出 /p/b
+        }),
+    )
+    favorites.value = ['/p/b'] // 换代（旧代成功数据属 /p/a）
+    await nextTick()
+    // 发起即解绑：loading 中旧列表已清空（诚实空）
+    await vi.waitFor(() => expect(api.loading.value).toBe(true))
+    expect(api.sessions.value).toEqual([])
+
+    rejectB(new Error('目录 B 不可达')) // 新代全部失败
+    await vi.waitFor(() => expect(api.error.value).toBe('目录 B 不可达'))
+    expect(api.sessions.value).toEqual([]) // 不回填旧收藏数据
+    expect(api.loading.value).toBe(false)
+  })
+
+  it('M4A-002 强制 refresh 取消在途 trailing timer：digest 后收藏变化 → 窗口到点不重复拉取', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { favorites, api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessions).toHaveBeenCalledTimes(1)
+
+    favorites.value = ['/p/b'] // 立即 refresh（应取消 timer；此处尚无 timer）
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessions).toHaveBeenCalledTimes(2)
+    api.onDigest() // refresh 之后到达的 digest → 重排完整 5s 窗口
+    await vi.advanceTimersByTimeAsync(5_000)
+    // 未修复时：refresh 不清 pendingRefresh，timer 到点再拉一次（3 次）
+    expect(getSessions).toHaveBeenCalledTimes(3) // 窗口到点 trailing 一次
+
+    // 再验取消路径：digest 排定 → 收藏变化 refresh 吞掉 pending → 到点零拉取
+    api.onDigest()
+    favorites.value = ['/p/c']
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessions).toHaveBeenCalledTimes(4) // 仅收藏变化的立即拉取
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessions).toHaveBeenCalledTimes(4) // timer 被 refresh 取消
+  })
+
+  it('M4A-003 跨目录 statusMap：键 directory\\0sid 合并落地；换代后旧键作废；status 失败静默', async () => {
+    vi.mocked(getSessions).mockImplementation(async (q) =>
+      page(q.directory === '/p/a' ? [sess('sid-1', '/p/a')] : [sess('sid-2', '/p/b')]),
+    )
+    vi.mocked(getSessionStatus).mockImplementation(
+      async (d): Promise<Record<string, SessionStatusEntry>> =>
+        d === '/p/a' ? { 'sid-1': { type: 'busy' } } : { 'sid-2': { type: 'retry' } },
+    )
+    const { favorites, api } = setup(['/p/a', '/p/b'])
+    await vi.waitFor(() => expect(api.sessions.value).toHaveLength(2))
+    expect(api.statuses.value['/p/a\u0000sid-1']).toEqual({ type: 'busy' })
+    expect(api.statuses.value['/p/b\u0000sid-2']).toEqual({ type: 'retry' })
+    expect(getSessionStatus).toHaveBeenCalledWith('/p/a')
+    expect(getSessionStatus).toHaveBeenCalledWith('/p/b')
+
+    // 换代 → 旧键作废（不残留）
+    vi.mocked(getSessions).mockResolvedValue(page([sess('sid-3', '/p/c')]))
+    vi.mocked(getSessionStatus).mockResolvedValue({ 'sid-3': { type: 'idle' } })
+    favorites.value = ['/p/c']
+    await vi.waitFor(() => expect(api.sessions.value.map((s) => s.id)).toEqual(['sid-3']))
+    expect(Object.keys(api.statuses.value)).toEqual(['/p/c\u0000sid-3'])
+
+    // status 拉取失败 → 静默降级：sessions 照常、statuses 空、无 error
+    vi.mocked(getSessionStatus).mockRejectedValue(new Error('status 5xx'))
+    await api.refresh()
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['sid-3'])
+    expect(api.statuses.value).toEqual({})
+    expect(api.error.value).toBeNull()
+  })
+
+  it('M4A-004 部分失败：partial=[失败目录] 且成功目录照常落地；全成刷新后 partial 复位', async () => {
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.directory === '/p/bad') throw new Error('目录不可达')
+      return page([sess('ok1', '/p/good', '2026-08-17T10:00:00Z')])
+    })
+    const { api } = setup(['/p/bad', '/p/good'])
+    await vi.waitFor(() => expect(api.sessions.value.map((s) => s.id)).toEqual(['ok1']))
+    expect(api.partial.value).toEqual(['/p/bad'])
+    expect(api.error.value).toBeNull() // 部分失败不伪装完整：partial 已披露
+
+    vi.mocked(getSessions).mockResolvedValue(page([sess('ok1', '/p/good', '2026-08-17T10:00:00Z')]))
+    await api.refresh()
+    expect(api.partial.value).toEqual([])
+    expect(api.error.value).toBeNull()
   })
 })

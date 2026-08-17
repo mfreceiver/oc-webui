@@ -1838,4 +1838,65 @@ describe('MessageView M4B：工具卡片折叠', () => {
     expect(wrapper.find('[data-testid="message-part-tag"]').text()).toBe('[step-start]')
     wrapper.unmount()
   })
+
+  it('无 type 的 thin placeholder：渲染 [未展开消息]+加载全文且可展开（rev BLOCKER-1）', async () => {
+    // fixture 对齐 useMessages.test.ts placeholderMsg：parts 无 type/text，
+    // 仅 {id:'thin_placeholder_*', messageID}——按 type 判定会落 [part] 弱标签。
+    vi.mocked(getMessages).mockReset().mockResolvedValue(
+      pageOf([toolMsg('m1', [{ id: 'thin_placeholder_m1', messageID: 'm1' }])]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    // 不落弱标签；渲染占位行 + 展开入口。
+    const tags = wrapper.findAll('[data-testid="message-part-tag"]')
+    expect(tags.map((t) => t.text())).not.toContain('[part]')
+    const ph = wrapper.get('[data-testid="message-placeholder"]')
+    expect(ph.text()).toContain('[未展开消息]')
+    // 按钮可点 → 触发 /full 拉取（beforeEach 默认 getMessageFull→textMsg('m1','全文')）。
+    await wrapper.get('[data-testid="message-expand"]').trigger('click')
+    expect(getMessageFull).toHaveBeenCalledWith('sess-abcdef123456', 'm1', '/work')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-placeholder"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-text"]').text()).toBe('全文')
+    wrapper.unmount()
+  })
+
+  it('消息无 id：连续 tool 平铺不折叠（rev MAJOR-1：展开记忆键不稳定的消息禁用折叠）', async () => {
+    const noIdMsg = {
+      info: { role: 'assistant', time: { created: isoAgo(60_000), updated: isoAgo(60_000) } },
+      parts: [
+        toolRun('p0', 'read', { state: { status: 'success', input: { path: '/w/a.ts' } } }),
+        toolRun('p1', 'bash', { state: { status: 'success', input: { command: 'ls' } } }),
+      ],
+    } as MessageSkeleton
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([noIdMsg]))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('展开记忆跨分页前插稳定：prepend 旧消息后 fold 仍展开（rev MAJOR-1）', async () => {
+    const msg = toolMsg('mt', [
+      toolRun('p0', 'read', { state: { input: { path: '/w/a.ts' } } }),
+      toolRun('p1', 'bash', { state: { input: { command: 'ls' } } }),
+    ])
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([msg], 'cur-1'))
+      .mockResolvedValueOnce(pageOf([textMsg('m0', '更早')], null))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-testid="tool-fold-bar"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(2)
+    // 加载更早：旧消息前插（行索引整体后移），foldKey=mt|p0 不受影响。
+    await wrapper.get('[data-testid="message-load-more"]').trigger('click')
+    await flushPromises()
+    const items = wrapper.findAll('[data-testid="message-item"]')
+    expect(items).toHaveLength(2) // m0 前插成功
+    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(2) // 仍展开
+    wrapper.unmount()
+  })
 })

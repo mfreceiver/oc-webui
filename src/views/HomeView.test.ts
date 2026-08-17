@@ -29,6 +29,7 @@ import type {
   PermissionEntry,
   QuestionEntry,
   SessionSkeleton,
+  SessionStatusEntry,
 } from '../api/protocol'
 
 // 门闩/探测/列表数据源/模式判定全部 mock 在模块层——组件树里不存在任何真实业务网络路径。
@@ -1468,5 +1469,79 @@ describe('HomeView M4 Lane A（收藏 / 近期任务 / projects 折叠树）', (
     expect(w.find('[data-testid="project-row"][data-dir="/p/alpha"]').exists()).toBe(false)
     expect(JSON.parse(localStorage.getItem('oc-webui:project-favorites')!)).toEqual([])
     expect(w.find('[data-testid="projects-empty"]').exists()).toBe(true)
+  })
+
+  /* ---------------- rev-1 修复回归（M4A-003/004/005/006） ---------------- */
+
+  it('M4A-003 近期任务徽标：跨目录 statusMap 透传（busy 徽标显示）', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+    vi.mocked(getSessionStatus).mockImplementation(
+      async (d): Promise<Record<string, SessionStatusEntry>> =>
+        d === '/p/alpha' ? { 'sess-1': { type: 'busy' } } : {},
+    )
+    const w = await mountHome()
+
+    const item = w.get('[data-testid="recent-item"]')
+    expect(item.text()).toContain('调试会话')
+    expect(item.find('.badge--busy').exists()).toBe(true) // 非当前目录 status 也能点亮徽标
+  })
+
+  it('M4A-004 部分失败细提示：失败目录 basename 披露，成功目录照常展示', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha', '/p/beta']))
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.directory === '/p/beta') throw new Error('HTTP 503')
+      return {
+        items: [{ id: 'sess-1', title: '调试会话', directory: '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } }],
+        nextCursor: null,
+        complete: true,
+      }
+    })
+    const w = await mountHome()
+
+    expect(w.get('[data-testid="recent-partial"]').text()).toContain('部分目录加载失败：beta')
+    expect(w.findAll('[data-testid="recent-item"]')).toHaveLength(1) // 成功目录照常
+  })
+
+  it('M4A-005 normalize 身份键等价：尾斜杠收藏与无尾斜杠目录视为同一（不重复行、计数可达）', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha/']))
+    const w = await mountHome()
+
+    // 通过切换器选择 '/p/alpha'（DirectoryEntry 原始形态，无尾斜杠）
+    await w.get('[data-testid="dir-switcher-toggle"]').trigger('click')
+    await w.findAll('[data-testid="dir-option"]')[1].trigger('click') // Alpha
+    await flushPromises()
+
+    // 当前行承载该收藏（normalize 键相等）→ 收藏行不重复出现
+    expect(w.findAll('[data-testid="project-row"]')).toHaveLength(1)
+    expect(w.findAll('[data-testid="project-row"][data-dir]')).toHaveLength(0)
+    // 计数经 normalize 匹配 DirectoryEntry（rootSessionCount=2）
+    expect(w.get('[data-testid="project-row"]').text()).toContain('2')
+  })
+
+  it('M4A-006 project 展开过滤 archived：轻量列表不显示已归档会话', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+    vi.mocked(getSessions).mockImplementation(async (q) =>
+      q.limit === 50
+        ? {
+            items: [
+              { id: 'live-s', title: '活跃会话', directory: '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } },
+              { id: 'arch-s', title: '归档会话', directory: '/p/alpha', time: { updated: '2026-08-17T00:00:00Z', archived: '2026-08-17T00:00:00Z' } },
+            ],
+            nextCursor: null,
+            complete: true,
+          }
+        : {
+            items: [{ id: 'sess-1', title: '调试会话', directory: '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } }],
+            nextCursor: null,
+            complete: true,
+          },
+    )
+    const w = await mountHome()
+
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    await flushPromises()
+    const items = w.findAll('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="session-item"]')
+    expect(items).toHaveLength(1)
+    expect(items[0].text()).toContain('活跃会话')
   })
 })

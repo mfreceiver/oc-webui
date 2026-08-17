@@ -55,10 +55,16 @@ export const CATEGORY_LABELS: Record<FoldCategory, string> = {
 export interface ConversationBlock {
   kind: 'conversation'
   key: string
-  /** 已验证为 string 的 text part 文本（分类时收窄）。 */
+  /** 已验证为 string 的 text part 文本（分类时收窄；占位块可能为空串）。 */
   text: string
   /** thin_placeholder_* part（占位行 + 加载全文按钮）。 */
   placeholder: boolean
+  /**
+   * rev 修复（MINOR-1）：assistant 展开态 markdown HTML 由调用方在 computed
+   * 中预计算填入（renderer 输出已 sanitize），模板 v-html 直用——避免模板内
+   * 直调 renderMarkdown 在每次重渲染时重复计算。grouper 本身不依赖该字段。
+   */
+  html?: string
 }
 
 export interface ReasoningBlock {
@@ -82,7 +88,7 @@ export interface FoldEntry {
 export interface FoldBlock {
   kind: 'fold'
   key: string
-  /** 展开记忆键：`${messageId}|${首 part id}`（缺 id 回退索引）。 */
+  /** 展开记忆键：`${messageId}|${首 part id}`（两段均为稳定 id——无 id 不成 Fold）。 */
   foldKey: string
   entries: FoldEntry[]
   /** 折叠条计数（按类别）。 */
@@ -131,8 +137,30 @@ export function classifyPart(part: RawPart): PartClass {
 }
 
 export interface BuildBlocksOptions {
-  /** 所属消息 id（foldKey 组成部分；缺省由调用方给稳定回退如行 key）。 */
-  messageId: string
+  /**
+   * 所属消息 id（foldKey 组成部分）。null = 消息无 id → 全部平铺不折叠：
+   * 折叠仅对跨分页稳定的键启用（rev 修复 MAJOR-1——idx 回退键在 prepend
+   * 后漂移会导致展开记忆丢失/串键，故无 id 时禁用折叠分组）。
+   */
+  messageId: string | null
+}
+
+/** part 的稳定 id（string 非空）；无 id → null（不参与折叠分组）。 */
+function stablePartId(part: RawPart): string | null {
+  const id = part['id']
+  return typeof id === 'string' && id !== '' ? id : null
+}
+
+/**
+ * thin placeholder 判定：按 part ID 前缀（PLACEHOLDER_PART_PREFIX），先于
+ * type 分类——rev 修复 BLOCKER-1：协议允许无 type/text 的占位 part
+ * （useMessages.test.ts fixture：`{id:'thin_placeholder_x',messageID}`），
+ * 按 type==='text' 判定会把它落成 [part] 弱标签，丢失「[未展开消息]+加载
+ * 全文」展开入口。
+ */
+export function isPlaceholderPart(part: RawPart): boolean {
+  const id = stablePartId(part)
+  return id !== null && id.startsWith(PLACEHOLDER_PART_PREFIX)
 }
 
 /**
@@ -147,14 +175,12 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
   const flush = (): void => {
     if (buffer.length === 0) return
     if (buffer.length >= 2) {
-      const first = buffer[0]!.part
-      const firstId = first['id']
-      const idKey =
-        typeof firstId === 'string' && firstId !== '' ? firstId : `idx${bufferStart}`
+      // buffer 只收「消息有 id + part 有 id」的折叠 tool——foldKey 两段均稳定。
+      const firstId = stablePartId(buffer[0]!.part)!
       blocks.push({
         kind: 'fold',
         key: `fold-${bufferStart}`,
-        foldKey: `${opts.messageId}|${idKey}`,
+        foldKey: `${opts.messageId}|${firstId}`,
         entries: buffer,
         counts: countCategories(buffer),
       })
@@ -170,6 +196,19 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
   }
 
   parts.forEach((part, i) => {
+    // BLOCKER-1（rev 修复）：占位判定按 ID 前缀且先于 type 分类——协议允许
+    // 无 type/text 的占位 part，按 type 判定会落 Tag 弱标签丢展开入口。
+    if (isPlaceholderPart(part)) {
+      // 占位是可见块：硬缝（flush 折叠段），text 缺省收窄为空串。
+      flush()
+      blocks.push({
+        kind: 'conversation',
+        key: `text-${i}`,
+        text: typeof part['text'] === 'string' ? (part['text'] as string) : '',
+        placeholder: true,
+      })
+      return
+    }
     const cls = classifyPart(part)
     switch (cls.kind) {
       case 'hidden':
@@ -180,9 +219,7 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
           kind: 'conversation',
           key: `text-${i}`,
           text: part['text'] as string,
-          placeholder:
-            typeof part['id'] === 'string' &&
-            (part['id'] as string).startsWith(PLACEHOLDER_PART_PREFIX),
+          placeholder: false,
         })
         return
       case 'reasoning':
@@ -198,8 +235,11 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
         })
         return
       case 'tool': {
-        if (!cls.foldable) {
-          // task 等独立工具：独立 ToolRun，打断折叠段。
+        // MAJOR-1（rev 修复）：折叠仅对稳定键启用——消息无 id（messageId
+        // =null）或 part 无 id 时不参与折叠分组，平铺为独立 ToolRun
+        // （idx 键在分页 prepend 后漂移 → 展开记忆丢失/串键）。
+        if (!cls.foldable || opts.messageId === null || stablePartId(part) === null) {
+          // task 等独立工具 / 键不稳定：独立 ToolRun，打断折叠段（保持顺序）。
           flush()
           blocks.push({ kind: 'tool-run', key: `tool-${i}`, part, category: cls.category })
           return

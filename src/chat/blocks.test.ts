@@ -1,7 +1,9 @@
 /**
  * blocks.ts 纯函数测试（M4B §3 出口标准：grouper 100% 单测）。
- * 边界：空 parts / 全 tool / 硬缝（text、reasoning）/ text 夹缝 / 单 tool 不折叠 /
- * 占位 part / question 隐藏不打断 / task 独立 / 计数 / foldKey / 展开记忆。
+ * 边界：空 parts / 全 tool / 硬缝（text、reasoning、placeholder）/ text 夹缝 /
+ * 单 tool 不折叠 / 占位 part（含无 type 形态——rev BLOCKER-1）/ question 隐藏
+ * 不打断 / task 独立 / 计数 / foldKey 稳定性（无 id 不折叠——rev MAJOR-1）/
+ * 展开记忆。
  */
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -204,6 +206,36 @@ describe('buildRenderBlocks', () => {
     expect(blocks[1]).toMatchObject({ kind: 'conversation', placeholder: false, text: '正文' })
   })
 
+  it('无 type/text 的 thin placeholder（useMessages.test.ts fixture 形态）→ 占位 Conversation 块而非 [part] Tag（rev BLOCKER-1）', () => {
+    const blocks = buildRenderBlocks(
+      [{ id: 'thin_placeholder_m1', messageID: 'm1' }],
+      opts,
+    )
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]).toMatchObject({
+      kind: 'conversation',
+      placeholder: true,
+      text: '',
+    })
+    // 不落 Tag 弱标签（丢失展开入口的回归形态）。
+    expect(blocks[0]!.kind).not.toBe('tag')
+  })
+
+  it('placeholder 按 ID 前缀先于 type 判定：占位打断折叠段（硬缝），顺序保持', () => {
+    const parts = [
+      toolPart('p0', 'read'),
+      { id: 'thin_placeholder_m1' },
+      toolPart('p2', 'bash'),
+    ]
+    const blocks = buildRenderBlocks(parts, opts)
+    expect(blocks.map((b) => b.kind)).toEqual([
+      'tool-run',
+      'conversation',
+      'tool-run',
+    ])
+    expect(blocks[1]).toMatchObject({ placeholder: true })
+  })
+
   it('非 text/reasoning/tool part → Tag 块 `[type]`，并打断折叠段', () => {
     const parts = [toolPart('p0', 'read'), { id: 'p1', type: 'step-start' }, toolPart('p2', 'bash')]
     const blocks = buildRenderBlocks(parts, opts)
@@ -211,14 +243,37 @@ describe('buildRenderBlocks', () => {
     expect(blocks[1]).toMatchObject({ kind: 'tag', text: '[step-start]' })
   })
 
-  it('part 缺 id → foldKey 用索引回退，保持稳定且不与其它消息冲突', () => {
+  it('part 缺 id → 不折叠：平铺独立 ToolRun（rev MAJOR-1：idx 键 prepend 后漂移，折叠仅对稳定 id 启用）', () => {
     const parts = [toolPart('', 'read'), toolPart('', 'bash')]
-    // id 为空串（非 string 有效值场景）：classify 仍按 tool 处理。
     const blocks = buildRenderBlocks(parts, opts)
-    const fold = blocks[0]!
-    if (fold.kind !== 'fold') throw new Error('expected fold')
-    // 首部分组起始于索引 0：回退键 idx0。
-    expect(fold.foldKey).toBe('msg_1|idx0')
+    // 两个无 id tool：各自独立 ToolRun，绝不生成 Fold。
+    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tool-run'])
+  })
+
+  it('有 id 与无 id tool 混排 → 无 id 不并入折叠，顺序保持', () => {
+    const parts = [toolPart('p0', 'read'), toolPart('', 'bash'), toolPart('p2', 'edit')]
+    const blocks = buildRenderBlocks(parts, opts)
+    // p0 被 flush 成独立 ToolRun；无 id bash 独立；p2 单独不成 Fold。
+    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tool-run', 'tool-run'])
+  })
+
+  it('messageId=null（消息无 id）→ 全部平铺：连续有 id tool 也不折叠', () => {
+    const parts = [toolPart('p0', 'read'), toolPart('p1', 'bash'), toolPart('p2', 'edit')]
+    const blocks = buildRenderBlocks(parts, { messageId: null })
+    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tool-run', 'tool-run'])
+  })
+
+  it('foldKey 用首 part id 而非索引：前方插入 text 后键不变（prepend 稳定）', () => {
+    const keyOf = (parts: RawPart[]): string => {
+      const fold = buildRenderBlocks(parts, opts).find((b) => b.kind === 'fold')
+      if (!fold || fold.kind !== 'fold') throw new Error('expected fold')
+      return fold.foldKey
+    }
+    expect(keyOf([toolPart('p0', 'read'), toolPart('p1', 'bash')])).toBe('msg_1|p0')
+    // 前方多一条 text（fold 段起点索引后移）：foldKey 不变。
+    expect(keyOf([textPart('t0', '前言'), toolPart('p0', 'read'), toolPart('p1', 'bash')])).toBe(
+      'msg_1|p0',
+    )
   })
 
   it('不同 messageId → foldKey 不同（展开记忆按消息隔离）', () => {
