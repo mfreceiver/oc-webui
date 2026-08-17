@@ -36,7 +36,11 @@ describe('ExpandCard', () => {
     void wrapper.get('[data-testid="expand-action"]').trigger('click')
     await nextTick()
     await flushPromises()
-    expect(getExpand).toHaveBeenCalledWith('ses-1', 'part_text', 'msg-1', 'part-1', { directory: '/work', mode: undefined })
+    expect(getExpand).toHaveBeenCalledWith('ses-1', 'part_text', 'msg-1', 'part-1', {
+      directory: '/work',
+      mode: undefined,
+      wireVersion: 3,
+    })
     expect(wrapper.get('[data-testid="expand-result-text"]').text()).toBe('完整历史内容')
     expect(wrapper.emitted('expanded')?.[0]).toEqual([result])
   })
