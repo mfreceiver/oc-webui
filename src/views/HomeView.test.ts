@@ -2038,4 +2038,70 @@ describe('HomeView M4 Lane A（收藏 / 近期任务 / projects 折叠树）', (
     expect(row.text()).toContain('重拉新会话')
     expect(row.text()).not.toContain('旧快照会话')
   })
+
+  it('N8 代次所有权门控：旧实例 stale finally 不删新实例已写入的权威缓存', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+    type ResolvePage = (p: { items: SessionSkeleton[]; nextCursor: string | null; complete: boolean }) => void
+    let lightCalls = 0
+    const pending: ResolvePage[] = []
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.limit === 50) {
+        lightCalls += 1
+        return new Promise((res) => pending.push(res as ResolvePage))
+      }
+      return { items: [], nextCursor: null, complete: true }
+    })
+    const sidebarProps = {
+      directories: [] as DirectoryEntry[],
+      directory: null,
+      sessions: [] as SessionSkeleton[],
+      statuses: {},
+      search: '',
+      recentSessions: [] as SessionSkeleton[],
+      favorites: ['/p/alpha'],
+      favoriteKeys: new Set<string>(['/p/alpha']),
+      resyncSignal: 0,
+    }
+    // 旧实例：展开 A → 请求 #1 在途（领代次 1）；resync 信号 → pending(A) 置位（不 bump）
+    const w1 = mount(Sidebar, { props: sidebarProps })
+    await w1.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    await flushPromises()
+    expect(pending).toHaveLength(1)
+    await w1.setProps({ resyncSignal: 1 })
+    await flushPromises()
+    expect(lightCalls).toBe(1) // 在途 → 未发新请求（pending 置位）
+
+    // 旧实例卸载（bump 代次 A:1→2；disposed；实例级 pending 残留但 finally 仍会消费）
+    w1.unmount()
+
+    // 新实例挂载 → 展开记忆恢复 → 无缓存 → 请求 #2 在途（领新代次 3）
+    const w2 = mount(Sidebar, { props: sidebarProps })
+    await flushPromises()
+    expect(lightCalls).toBe(2)
+    expect(pending).toHaveLength(2)
+
+    // #2 先结算 → 新权威数据写入模块缓存
+    pending[1]({
+      items: [{ id: 'sess-new', title: '新实例会话', directory: '/p/alpha', time: { updated: '2026-08-17T10:00:00Z' } }],
+      nextCursor: null,
+      complete: true,
+    })
+    await flushPromises()
+    await flushPromises()
+    expect(w2.get('[data-testid="project-row"][data-dir="/p/alpha"]').text()).toContain('新实例会话')
+
+    // #1 后结算（旧快照）→ seq 检查挡写入 → finally 消费 pending（disposed→目标失）：
+    // 删除分支代次校验 seq≠mySeq → 不删——新实例权威缓存保留、旧快照不可见
+    pending[0]({
+      items: [{ id: 'sess-old', title: '旧快照会话', directory: '/p/alpha', time: { updated: '2026-08-01T00:00:00Z' } }],
+      nextCursor: null,
+      complete: true,
+    })
+    await flushPromises()
+    await flushPromises()
+    const row = w2.get('[data-testid="project-row"][data-dir="/p/alpha"]')
+    expect(row.text()).toContain('新实例会话')
+    expect(row.text()).not.toContain('旧快照会话')
+    w2.unmount()
+  })
 })

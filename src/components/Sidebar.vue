@@ -311,8 +311,14 @@ async function ensureLightSessions(dir: string, opts: { force?: boolean } = {}):
       if (isLightRefreshTarget(key)) {
         void ensureLightSessions(dir, { force: true })
       } else {
-        moduleLightSessions.delete(key)
-        lightError.delete(key)
+        // N8（rev-sgpt 终判）：删除前校验代次所有权——moduleLightSeq 与模块缓存跨实例
+        // 共享，而 pending/disposed/loading 是实例局部：旧实例结算进入 finally 时若缓存
+        // 已被新实例请求（新代次）接管（seq ≠ mySeq），不得删除其刚写入的权威缓存；
+        // 相等才说明本次结算仍是该 key 的当前所有者 → 删旧快照保 N7 失效事实。
+        if ((moduleLightSeq.get(key) ?? 0) === mySeq) {
+          moduleLightSessions.delete(key)
+          lightError.delete(key)
+        }
       }
     }
   }
