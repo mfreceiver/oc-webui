@@ -5,7 +5,6 @@
  * loading/empty/error 态（含重试）、directory 透传、back 预留 emit。
  */
 import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MessageView from './MessageView.vue'
 import { abortSession, getAgents, getCommands, getMessageFull, getMessages, sendPrompt } from '../api/endpoints'
@@ -21,6 +20,39 @@ vi.mock('../api/endpoints', () => ({
   getAgents: vi.fn(),
   getCommands: vi.fn(),
 }))
+
+/**
+ * rev-1 终判 F3（确定性竞态窗口）：组件内唯一的 nextTick 调用点是新内容
+ * watcher 的 `.then(guard)`（MessageView.vue watch [rows.length, liveText]）。
+ * 测试将 nextTick 置于 hold 模式——返回受控 deferred promise，guard 冻结
+ * 在微任务队列外；测试在冻结期注入用户上滚解锁，再释放 deferred。此时：
+ * - 带复查（现行实现）：guard 见 atBottom=false → 放弃滚底 → scrollTop 停留；
+ * - 删除复查（回归 `.then(scrollToBottom)`）：释放即滚底 → scrollTop 被拉回
+ *   底部 → 断言必红。回归区分力由此构造性保证，不依赖微任务时序推演。
+ * 默认 'auto' 直通真实 nextTick，对文件内其余 68 个测试零影响。
+ */
+const nextTickControl = vi.hoisted(() => ({
+  mode: 'auto' as 'auto' | 'hold',
+  deferred: null as null | { promise: Promise<void>; resolve: () => void },
+}))
+
+vi.mock('vue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue')>()
+  return {
+    ...actual,
+    nextTick: (() => {
+      if (nextTickControl.mode === 'hold') {
+        let resolve!: () => void
+        const promise = new Promise<void>((r) => {
+          resolve = r
+        })
+        nextTickControl.deferred = { promise, resolve }
+        return promise
+      }
+      return actual.nextTick()
+    }) as typeof actual.nextTick,
+  }
+})
 
 function isoAgo(ms: number): string {
   return new Date(Date.now() - ms).toISOString()
@@ -2058,27 +2090,63 @@ describe('MessageView #2：限高内滚（滚动容器与跟底）', () => {
       expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(3)
       expect(el.scrollTop).toBe(500) // 解锁中 → 不滚底（F1 防御生效）
       expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTop
+    }
+  })
 
-      // —— 竞态组（rev-1 复审 MINOR-1）：watcher 已确认锁底并调度 nextTick，
-      // 在 guard 微任务执行**之前**注入用户上滚解锁 → guard 复查放弃滚底。
-      // 注入点：nextTick(cb) 的 cb 与 watch 内 nextTick().then(guard) 挂同一
-      // currentFlushPromise 链，cb 注册更早故先执行——恰好复现竞态窗口
-      //（删除组件内 guard 复查后本组必红：scrollTop 会被拉回底部）。
-      let resolveRace!: (p: Page<MessageSkeleton>) => void
+  it('rev-1 终判 F3（确定性窗口）：guard 冻结期解锁 → 释放后放弃滚底（删除复查必红）', async () => {
+    vi.useFakeTimers()
+    // 几何 stub 同款（prototype 级；本测试无 remount，但保持一致性）
+    const geom = new WeakMap<object, { sh: number; ch: number; st: number }>()
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return geom.get(this)?.sh ?? 1500
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return geom.get(this)?.ch ?? 500
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return geom.get(this)?.st ?? 0
+      },
+      set(this: HTMLElement, v: number) {
+        const g = geom.get(this) ?? { sh: 1500, ch: 500, st: 0 }
+        geom.set(this, { ...g, st: v })
+      },
+    })
+    try {
+      vi.mocked(getMessages)
+        .mockReset()
+        .mockResolvedValue(pageOf([textMsg('m1', '你好，世界'), textMsg('m2', '第二条')]))
+      const wrapper = mountView()
+      await flushPromises()
+      const el = wrapper.find('[data-testid="message-scroll"]').element as HTMLElement
+      expect(el.scrollTop).toBe(1500) // 初始置底 → 锁底态
+
+      // —— hold 模式：组件内 nextTick() 返回受控 deferred（guard 冻结）
+      nextTickControl.mode = 'hold'
+      nextTickControl.deferred = null
+
+      let resolveNew!: (p: Page<MessageSkeleton>) => void
       vi.mocked(getMessages).mockImplementationOnce(
-        () => new Promise<Page<MessageSkeleton>>((resolve) => (resolveRace = resolve)),
+        () => new Promise<Page<MessageSkeleton>>((resolve) => (resolveNew = resolve)),
       )
       ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({
         sessionID: 'sess-abcdef123456',
       })
       await vi.advanceTimersByTimeAsync(5_000) // trailing 到期 → refresh 发起
-      el.scrollTop = 1400 // 先回到底部重新锁底（距底 3200-1400-500=1300>80 未锁）
-      // —— 重新锁底：滚到当前底
-      el.scrollTop = 3200 - 500
-      el.dispatchEvent(new Event('scroll'))
-      await flushPromises()
-      expect((wrapper.find('[data-testid="message-jump"]').exists() ? false : true)).toBe(true) // 已锁底，无 jump 按钮
-      resolveRace(
+      resolveNew(
         pageOf([
           textMsg('m1', '你好，世界'),
           textMsg('m2', '第二条'),
@@ -2086,19 +2154,28 @@ describe('MessageView #2：限高内滚（滚动容器与跟底）', () => {
           textMsg('m4', '第四条'),
         ]),
       )
-      // 竞态注入：rows watcher 将在 flush 中确认锁底并调度 guard；本 cb 在
-      // guard 之前执行——模拟用户在 guard 异步间隙上滚解锁。
-      await nextTick(() => {
-        geom.set(el, { sh: 4100, ch: 500, st: 3200 })
-        el.scrollTop = 600 // 距底 4100-600-500=3000 ≥ 80 → 解锁
-        el.dispatchEvent(new Event('scroll'))
-      })
+      await flushPromises() // watcher 已执行：锁底确认 → nextTick() 冻结 → guard 挂在 deferred 上
+
+      // 窗口建立铁证：watcher 确实调度了 guard（deferred 已被领取）
+      expect(nextTickControl.deferred).not.toBeNull()
+
+      // —— 竞态窗口内（guard 冻结中）：用户上滚解锁（1500-600-500=400 ≥ 80）
+      el.scrollTop = 600
+      el.dispatchEvent(new Event('scroll'))
+      await flushPromises()
+      expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true) // atBottom=false
+
+      // —— 释放 guard：复查 atBottom=false → 放弃滚底。
+      // 回归区分力（构造性）：若删除组件内复查（回归 .then(scrollToBottom)），
+      // 释放即执行 el.scrollTop = scrollHeight(1500) ≠ 600 → 断言必红。
+      nextTickControl.deferred!.resolve()
       await flushPromises()
       expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(4)
-      expect(el.scrollTop).toBe(600) // guard 复查 atBottom=false → 放弃滚底（停留原位）
-      expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+      expect(el.scrollTop).toBe(600) // 停留原位
       wrapper.unmount()
     } finally {
+      nextTickControl.mode = 'auto'
+      nextTickControl.deferred = null
       vi.useRealTimers()
       delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
       delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
