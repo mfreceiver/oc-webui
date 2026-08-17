@@ -59,6 +59,10 @@ type PendingMutation = {
   lane: MutationLane
   card: QuestionEntry | PermissionEntry
 }
+type PendingRemoval = {
+  sequence: number
+  lane: MutationLane
+}
 
 export interface PendingCardsState {
   questions: Ref<QuestionEntry[]>
@@ -86,6 +90,8 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
   let mutationSeq = 0
   /** 仅保留尚未被一次 refresh 落地处理的直投变更，避免无界增长。 */
   const pendingMutations = new Map<string, PendingMutation>()
+  /** R2 复审：resolved 乐观移除登记（同键直投被清后，在途旧 envelope 不得复活它）。 */
+  const pendingRemovals = new Map<string, PendingRemoval>()
   /** scope 失活标记（dispose 后晚到响应不再写状态）。 */
   let disposed = false
   /** F8：per-lane isolated 错误缓存（rejected 侧本轮保留旧值）。 */
@@ -121,19 +127,36 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
       envelope.authoritativeDirectories === null
         ? null
         : new Set(envelope.authoritativeDirectories)
-    const envelopeKeys = new Set(envelope.items.map(cardKey))
 
+    // R2 复审修复：refresh 发起后的直投变更按 (directory,id) upsert 覆盖——
+    // envelope 含同键旧版本（服务端快照早于直投）时同样以本地直投内容为准，
+    // 而非仅补缺失项。
+    const upserts = new Map<string, T>()
     for (const mutation of pendingMutations.values()) {
       if (mutation.lane !== lane || mutation.sequence <= mutationSeqAtStart) continue
       const card = mutation.card as unknown as T
-      if (
-        (authoritativeDirectories === null || authoritativeDirectories.has(card.directory)) &&
-        !envelopeKeys.has(cardKey(card))
-      ) {
-        next.push(card)
+      if (authoritativeDirectories !== null && !authoritativeDirectories.has(card.directory)) {
+        continue
       }
+      upserts.set(cardKey(card), card)
     }
+    // R2 复审修复：resolved 乐观移除登记——同键条目不被在途旧 envelope 复活；
+    // 若同键存在**更晚**的直投（re-asked），以后发的直投为准，移除作废。
+    const removedKeys = new Set<string>()
+    for (const [key, removal] of pendingRemovals) {
+      if (removal.lane !== lane || removal.sequence <= mutationSeqAtStart) continue
+      const later = pendingMutations.get(key)
+      if (later !== undefined && later.sequence > removal.sequence) continue
+      upserts.delete(key)
+      removedKeys.add(key)
+    }
+    if (upserts.size === 0 && removedKeys.size === 0) return next
     return next
+      .filter((card) => {
+        const key = cardKey(card)
+        return !removedKeys.has(key) && !upserts.has(key)
+      })
+      .concat([...upserts.values()])
   }
 
   function rememberDirectories<T extends { sessionID: string; directory: string }>(
@@ -180,6 +203,7 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
     error.value = failures.length === 0 ? null : failures.join('；')
     loading.value = false
     pendingMutations.clear()
+    pendingRemovals.clear()
   }
 
   function describe(reason: unknown, what: string): string {
@@ -350,7 +374,11 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
           : undefined
       // F6：(directory, canonicalId) 二元组匹配；directory 缺失 / id 冲突或缺失 → 不动本地状态
       if (typeof dir === 'string' && dir !== '' && typeof pid === 'string') {
-        pendingMutations.delete(cardKey({ directory: dir, id: pid }))
+        const key = cardKey({ directory: dir, id: pid })
+        mutationSeq++
+        pendingMutations.delete(key)
+        // R2 复审修复：乐观移除登记——在途旧 envelope 携带同键旧卡时不得复活。
+        pendingRemovals.set(key, { sequence: mutationSeq, lane: 'permissions' })
         permissions.value = permissions.value.filter(
           (c) => !(c.directory === dir && c.id === pid),
         )

@@ -546,4 +546,69 @@ describe('usePendingCards', () => {
     expect(cards.questions.value).toEqual(QUESTIONS)
     expect(getQuestions).toHaveBeenCalledTimes(2) // 冷启动 + 节流 refresh（手动同路径）
   })
+
+  it('R2 复审：在途旧 refresh 的 envelope 含同键旧版本时，直投新内容仍以直投为准', async () => {
+    const questionsRequest = deferred<ReturnType<typeof qEnvelope>>()
+    const permissionsRequest = deferred<ReturnType<typeof pEnvelope>>()
+    vi.mocked(getQuestions).mockReturnValueOnce(questionsRequest.promise)
+    vi.mocked(getPermissions).mockReturnValueOnce(permissionsRequest.promise)
+    const cards = setup()
+
+    cards.onEvent({
+      directory: '/race',
+      type: 'question.asked',
+      properties: {
+        id: 'q_same_key',
+        sessionID: 'ses_same_key',
+        questions: [{ question: '直投新内容', options: [] }],
+      },
+    })
+    // 服务端快照早于直投：envelope 携带同 (directory,id) 的旧 questions 内容
+    const staleCard: QuestionEntry = {
+      id: 'q_same_key',
+      sessionID: 'ses_same_key',
+      directory: '/race',
+      questions: [{ question: 'envelope 旧内容', options: [] }],
+    }
+    questionsRequest.resolve(qEnvelope([staleCard], null))
+    permissionsRequest.resolve(pEnvelope([], null))
+    await vi.advanceTimersByTimeAsync(0)
+
+    const hit = cards.questions.value.find((c) => c.id === 'q_same_key')
+    expect(hit).toBeDefined()
+    expect(hit?.questions[0]?.question).toBe('直投新内容')
+    expect(getQuestions).toHaveBeenCalledTimes(1)
+  })
+
+  it('R2 复审：resolved 乐观移除后，在途旧 envelope 不得复活同键 permission', async () => {
+    const questionsRequest = deferred<ReturnType<typeof qEnvelope>>()
+    const permissionsRequest = deferred<ReturnType<typeof pEnvelope>>()
+    vi.mocked(getQuestions).mockReturnValueOnce(questionsRequest.promise)
+    vi.mocked(getPermissions).mockReturnValueOnce(permissionsRequest.promise)
+    const cards = setup()
+
+    cards.onEvent({
+      directory: '/race',
+      type: 'permission.resolved',
+      properties: { requestID: 'p_res' },
+    })
+    expect(cards.permissions.value.some((c) => c.id === 'p_res' && c.directory === '/race')).toBe(false)
+
+    // 在途旧 envelope 仍携带该卡（服务端快照早于 resolved）
+    const stalePerm: PermissionEntry = {
+      id: 'p_res',
+      sessionID: 'ses_res',
+      directory: '/race',
+      permission: 'bash',
+      patterns: [],
+      metadata: {},
+      always: [],
+    }
+    questionsRequest.resolve(qEnvelope([], null))
+    permissionsRequest.resolve(pEnvelope([stalePerm], null))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(cards.permissions.value.some((c) => c.id === 'p_res' && c.directory === '/race')).toBe(false)
+    expect(getPermissions).toHaveBeenCalledTimes(1)
+  })
 })
