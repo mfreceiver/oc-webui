@@ -112,8 +112,8 @@ export interface TagBlock {
 export type RenderBlock = ConversationBlock | ReasoningBlock | ToolRunBlock | FoldBlock | TagBlock
 
 export type PartClass =
-  | { kind: 'conversation' }
-  | { kind: 'reasoning' }
+  | { kind: 'conversation'; omitted?: ExpandRef }
+  | { kind: 'reasoning'; omitted?: ExpandRef }
   | { kind: 'tool'; category: FoldCategory; foldable: boolean }
   | { kind: 'hidden' }
   | { kind: 'tag' }
@@ -125,10 +125,25 @@ const EDIT_TOOLS = new Set(['write', 'edit'])
 export function classifyPart(part: RawPart): PartClass {
   const type = typeof part['type'] === 'string' ? (part['type'] as string) : ''
   if (type === 'text') {
-    // 文本非 string（异常形状）降级为 [text] 弱标签，与既有渲染段行为一致。
-    return typeof part['text'] === 'string' ? { kind: 'conversation' } : { kind: 'tag' }
+    const ref = Array.isArray(part['expandRefs'])
+      ? (part['expandRefs'] as unknown[]).find((candidate): candidate is ExpandRef => {
+          const item = candidate as Partial<ExpandRef>
+          return item.category === 'part_text' && typeof item.messageID === 'string' && typeof item.href === 'string'
+        })
+      : undefined
+    // null без ref 仍 fail-closed；null + part_text ref 是合法 thin 投影。
+    if (typeof part['text'] === 'string') return { kind: 'conversation' }
+    return ref === undefined ? { kind: 'tag' } : { kind: 'conversation', omitted: ref }
   }
-  if (type === 'reasoning') return { kind: 'reasoning' }
+  if (type === 'reasoning') {
+    const ref = Array.isArray(part['expandRefs'])
+      ? (part['expandRefs'] as unknown[]).find((candidate): candidate is ExpandRef => {
+          const item = candidate as Partial<ExpandRef>
+          return item.category === 'part_reasoning' && typeof item.messageID === 'string' && typeof item.href === 'string'
+        })
+      : undefined
+    return { kind: 'reasoning', ...(ref === undefined ? {} : { omitted: ref }) }
+  }
   if (type === 'question') return { kind: 'hidden' }
   if (type === 'patch') return { kind: 'tool', category: 'EDITS', foldable: true }
   if (type === 'tool') {
@@ -259,8 +274,13 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
       })
       return
     }
-    const cls = classifyPart(part)
     const omitted = omittedRefForPart(part, opts.expandRefs)
+    const classified = classifyPart(part)
+    // Message-level refs are also valid for thin projections; let the build
+    // stage promote the otherwise fail-closed text tag when the ref proves it.
+    const cls: PartClass = classified.kind === 'tag' && omitted?.category === 'part_text'
+      ? { kind: 'conversation', omitted }
+      : classified
     switch (cls.kind) {
       case 'hidden':
         return
@@ -271,7 +291,7 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
           key: `text-${i}`,
           text: part['text'] as string,
           placeholder: false,
-          ...(omitted === undefined ? {} : { omitted }),
+          ...(omitted === undefined ? (cls.omitted === undefined ? {} : { omitted: cls.omitted }) : { omitted }),
         })
         return
       case 'reasoning':

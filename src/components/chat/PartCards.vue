@@ -7,18 +7,29 @@
 // diffStats 在 `state.metadata`；小 output/error 阈值内联），全部做运行时
 // 类型守卫，异常形状降级为类别 label + 工具名，不抛错。
 import { computed } from 'vue'
+import type { ApiMode, ExpandFragmentResponse, ExpandRef } from '../../api/protocol'
 import {
   CATEGORY_ICONS,
   CATEGORY_LABELS,
   type FoldCategory,
   type RawPart,
+  omittedRefForPart,
 } from '../../chat/blocks'
 import ToolCardShell from './ToolCardShell.vue'
+import ExpandCard from '../ExpandCard.vue'
 
 const props = defineProps<{
   part: RawPart
   category: FoldCategory
+  sessionId?: string
+  directory?: string
+  mode?: ApiMode
+  streaming?: boolean
+  expandRefs?: ExpandRef[]
 }>()
+
+const emit = defineEmits<{ expanded: [response: ExpandFragmentResponse] }>()
+const omitted = computed(() => omittedRefForPart(props.part, props.expandRefs ?? []))
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
@@ -191,6 +202,15 @@ const bodyLines = computed<string[]>(() => {
 </script>
 
 <template>
+  <ExpandCard
+    v-if="omitted && sessionId && directory"
+    :session-id="sessionId"
+    :directory="directory"
+    :mode="mode"
+    :expand-ref="omitted"
+    :streaming="streaming"
+    @expanded="emit('expanded', $event)"
+  />
   <ToolCardShell :icon="icon" :title="title" :subtitle="subtitle" :status="status" data-testid="part-card">
     <p
       v-for="(line, k) in bodyLines"

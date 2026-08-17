@@ -50,4 +50,50 @@ describe('ExpandCard', () => {
     expect(wrapper.get('[data-testid="expand-result-text"]').text()).toBe('retry ok')
   })
 
+  it('413 进入 exhausted 终态且不再请求', async () => {
+    getExpand.mockRejectedValueOnce(Object.assign(new Error('too large'), {
+      code: 'expand_fragment_too_large',
+    }))
+    const wrapper = card()
+    await wrapper.get('[data-testid="expand-action"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="expand-exhausted"]').text()).toContain('超过')
+    expect(wrapper.find('[data-testid="expand-action"]').exists()).toBe(false)
+    expect(getExpand).toHaveBeenCalledTimes(1)
+  })
+
+  it('双击只发起一个请求', async () => {
+    let resolve!: (value: unknown) => void
+    getExpand.mockReturnValue(new Promise((r) => { resolve = r }))
+    const wrapper = card()
+    await wrapper.get('[data-testid="expand-action"]').trigger('click')
+    await wrapper.get('[data-testid="expand-action"]').trigger('click')
+    expect(getExpand).toHaveBeenCalledTimes(1)
+    resolve({ data: { text: '一次' } })
+    await flushPromises()
+  })
+
+  it('流式中的 failed 状态也锁定 retry', async () => {
+    getExpand.mockRejectedValueOnce(new Error('nope'))
+    const wrapper = card()
+    await wrapper.get('[data-testid="expand-action"]').trigger('click')
+    await flushPromises()
+    await wrapper.setProps({ streaming: true })
+    expect(wrapper.find('[data-testid="expand-retry"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="expand-skeleton"]').exists()).toBe(true)
+    expect(getExpand).toHaveBeenCalledTimes(1)
+  })
+
+  it('ref 变化时丢弃在途旧响应并回到 idle', async () => {
+    let resolve!: (value: unknown) => void
+    getExpand.mockReturnValue(new Promise((r) => { resolve = r }))
+    const wrapper = card()
+    await wrapper.get('[data-testid="expand-action"]').trigger('click')
+    await wrapper.setProps({ expandRef: { ...expandRef, href: '/expand/new' } })
+    resolve({ data: { text: '旧内容' } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="expand-action"]').exists()).toBe(true)
+    expect(wrapper.emitted('expanded')).toBeUndefined()
+  })
+
 })

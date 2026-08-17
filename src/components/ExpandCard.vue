@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { getExpand } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
 import type { ApiMode, ExpandFragmentResponse, ExpandRef } from '../api/protocol'
@@ -22,7 +22,19 @@ const state = ref<State>('idle')
 const failure = ref<string | null>(null)
 const response = ref<ExpandFragmentResponse | null>(null)
 
-const effectiveState = computed<State>(() => props.streaming && state.value === 'idle' ? 'idle' : state.value)
+const effectiveState = computed<State>(() => props.streaming && (state.value === 'idle' || state.value === 'failed') ? 'idle' : state.value)
+
+function refSnapshot(expandRef: ExpandRef): string {
+  return `${expandRef.category}|${expandRef.messageID}|${expandRef.partID ?? ''}|${expandRef.href}`
+}
+
+watch(() => refSnapshot(props.expandRef), () => {
+  // A digest/resync can replace the href while a request is in flight. Never
+  // let that response paint the new projection; require an explicit retry.
+  state.value = 'idle'
+  failure.value = null
+  response.value = null
+})
 
 function isTooLarge(error: unknown): boolean {
   const candidate = error as { code?: unknown; httpStatus?: unknown }
@@ -33,6 +45,7 @@ async function expand(): Promise<void> {
   if (props.streaming || state.value === 'loading' || state.value === 'expanded' || state.value === 'exhausted') return
   state.value = 'loading'
   failure.value = null
+  const snapshot = refSnapshot(props.expandRef)
   try {
     const result = await getExpand(
       props.sessionId,
@@ -41,10 +54,18 @@ async function expand(): Promise<void> {
       props.expandRef.partID,
       { directory: props.directory, mode: props.mode },
     )
+    if (snapshot !== refSnapshot(props.expandRef)) {
+      state.value = 'idle'
+      return
+    }
     response.value = result
     state.value = 'expanded'
     emit('expanded', result)
   } catch (error) {
+    if (snapshot !== refSnapshot(props.expandRef)) {
+      state.value = 'idle'
+      return
+    }
     if (isTooLarge(error)) {
       state.value = 'exhausted'
       failure.value = '内容超过可展开大小限制，暂时无法展开。'

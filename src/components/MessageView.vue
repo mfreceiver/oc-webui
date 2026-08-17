@@ -176,6 +176,7 @@ interface CachedExpand {
 }
 
 const expandedFragments = ref(new Map<string, CachedExpand>())
+const EXPAND_CACHE_LIMIT = 50
 
 function refKey(expandRef: ExpandRef): string {
   return `${expandRef.messageID}|${expandRef.partID ?? ''}|${expandRef.category}`
@@ -215,7 +216,17 @@ function expandedPart(part: { [key: string]: unknown }, expandRefs: ExpandRef[])
 }
 
 function onExpanded(expandRef: ExpandRef, response: ExpandFragmentResponse): void {
+  if (
+    response.category !== expandRef.category ||
+    response.messageID !== expandRef.messageID ||
+    ('partID' in response && response.partID !== (expandRef.partID ?? ''))
+  ) return
   const next = new Map(expandedFragments.value)
+  while (next.size >= EXPAND_CACHE_LIMIT) {
+    const oldest = next.keys().next().value as string | undefined
+    if (oldest === undefined) break
+    next.delete(oldest)
+  }
   next.set(refKey(expandRef), { signature: refSignature(expandRef), response })
   expandedFragments.value = next
 }
@@ -849,7 +860,7 @@ const liveHtml = computed(() => {
                   :directory="directory"
                   :mode="mode"
                   :expand-ref="block.omitted!"
-                  :streaming="false"
+                  :streaming="tokenStreaming"
                   @expanded="onExpanded(block.omitted!, $event)"
                 />
                 <p
@@ -901,10 +912,20 @@ const liveHtml = computed(() => {
                   :directory="directory"
                   :mode="mode"
                   :expand-ref="block.omitted!"
-                  :streaming="false"
+                  :streaming="tokenStreaming"
                   @expanded="onExpanded(block.omitted!, $event)"
                 />
-                <PartCards v-else :part="block.part" category="THINKING" />
+                <PartCards
+                  v-else
+                  :part="block.part"
+                  category="THINKING"
+                  :session-id="sessionId"
+                  :directory="directory"
+                  :mode="mode"
+                  :streaming="tokenStreaming"
+                  :expand-refs="row.expandRefs"
+                  @expanded="onExpanded(requiredOmittedRef(block.part, row.expandRefs), $event)"
+                />
               </template>
               <template v-else-if="block.kind === 'tool-run'">
                 <ExpandCard
@@ -913,10 +934,20 @@ const liveHtml = computed(() => {
                   :directory="directory"
                   :mode="mode"
                   :expand-ref="requiredOmittedRef(block.part, row.expandRefs)"
-                  :streaming="false"
+                  :streaming="tokenStreaming"
                   @expanded="onExpanded(omittedRefForPart(block.part, row.expandRefs)!, $event)"
                 />
-                <PartCards v-else :part="block.part" :category="block.category" />
+                <PartCards
+                  v-else
+                  :part="block.part"
+                  :category="block.category"
+                  :session-id="sessionId"
+                  :directory="directory"
+                  :mode="mode"
+                  :streaming="tokenStreaming"
+                  :expand-refs="row.expandRefs"
+                  @expanded="onExpanded(requiredOmittedRef(block.part, row.expandRefs), $event)"
+                />
               </template>
               <template v-else>
                 <!-- Fold：折叠条（类别 icon+计数）；展开态记忆在模块级 Map
@@ -932,6 +963,12 @@ const liveHtml = computed(() => {
                     :key="`${block.key}-${k}`"
                     :part="entry.part"
                     :category="entry.category"
+                    :session-id="sessionId"
+                    :directory="directory"
+                    :mode="mode"
+                    :streaming="tokenStreaming"
+                    :expand-refs="row.expandRefs"
+                    @expanded="onExpanded(requiredOmittedRef(entry.part, row.expandRefs), $event)"
                   />
                 </template>
               </template>

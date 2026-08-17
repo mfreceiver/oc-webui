@@ -87,6 +87,17 @@ describe('classifyPart', () => {
     expect(classifyPart({ id: 'p1', type: 'text', text: undefined })).toEqual({ kind: 'tag' })
   })
 
+  it('text:null + part_text ref → omitted Conversation；无 ref 仍为 Tag（F1）', () => {
+    const ref = { category: 'part_text', messageID: 'm1', partID: 'p1', href: '/expand/new' } as const
+    expect(classifyPart({ id: 'p1', type: 'text', text: null, expandRefs: [ref] })).toMatchObject({
+      kind: 'conversation', omitted: ref,
+    })
+    expect(classifyPart({ id: 'p2', type: 'text', text: null })).toEqual({ kind: 'tag' })
+    expect(buildRenderBlocks([{ id: 'p1', type: 'text', text: null, expandRefs: [ref] }], { messageId: 'm1' })[0]).toMatchObject({
+      kind: 'conversation', omitted: ref,
+    })
+  })
+
   it('reasoning → Reasoning；patch → EDITS 折叠；其余 type → Tag', () => {
     expect(classifyPart(reasoningPart('p1', '想'))).toEqual({ kind: 'reasoning' })
     expect(classifyPart({ id: 'p1', type: 'patch', files: [] })).toEqual({
@@ -128,6 +139,17 @@ describe('buildRenderBlocks', () => {
     expect(fold.foldKey).toBe('msg_1|p0')
     expect(fold.entries.map((e) => e.category)).toEqual(['READS', 'SHELL', 'READS', 'CONTROL'])
     expect(fold.counts).toEqual({ READS: 2, SHELL: 1, CONTROL: 1 })
+  })
+
+  it('Fold entry 保留 omitted state.output ref，供折叠内容卡消费（F2）', () => {
+    const ref = { category: 'part_state_output', messageID: 'msg_1', partID: 'p1', href: '/expand/output' }
+    const blocks = buildRenderBlocks([
+      toolPart('p0', 'read'),
+      toolPart('p1', 'bash', { state: { status: 'success', output: null }, expandRefs: [ref] }),
+    ], opts)
+    expect(blocks[0]?.kind).toBe('fold')
+    if (blocks[0]?.kind !== 'fold') return
+    expect(blocks[0].entries[1]?.part).toMatchObject({ state: { output: null }, expandRefs: [ref] })
   })
 
   it('全 tool（无任何缝）→ 单个 Fold', () => {
