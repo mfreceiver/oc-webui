@@ -23,6 +23,11 @@ export const API_PATHS = {
 export function messagesPath(sid: string): string {
   return `/slimapi/messages/${encodeURIComponent(sid)}`
 }
+
+/** 单会话精拉路由（F10 v3 read_groups session_single，B5a-5 digest changed 定向发现用）。 */
+export function sessionPath(sid: string): string {
+  return `/slimapi/session/${encodeURIComponent(sid)}`
+}
 export function messageFullPath(sid: string, mid: string): string {
   return `${messagesPath(sid)}/full/${encodeURIComponent(mid)}`
 }
@@ -147,6 +152,34 @@ export const V3_QUERY = {
 
 /** v3 wire 整数版本（checkVersionGate 按模式传参用；SLIMAPI_PROTOCOL_VERSION=2 不动）。 */
 export const V3_WIRE_VERSION = 3
+
+/* ---------------------------------------------------------------------------
+ * B5a-1 版本协商常量（micro-PR，工单 §1.4/§2.1 B5a-1；单一改动点）：
+ * ------------------------------------------------------------------------- */
+
+/** 客户端支持的 wire 主版本——**B5a 期 [3]，B5b-1 合入时升 [3,4]**（单一改动点）。
+ *  selectedWireVersion = highest(CLIENT_SUPPORTED_WIRE ∩ available)；空交集 → legacy fail-closed。 */
+export const CLIENT_SUPPORTED_WIRE: readonly number[] = [3]
+
+/** v4 capabilities["4"] 能力键全集（v4-contract §3.1 四键；对齐工单 B5a-1 实现要点①）。
+ *  B5a 阶段仅探测（selectedWireVersion 恒 3 不触发 v4 行为）；==4 时逐键生效，
+ *  缺键 = 该功能 fail-closed（禁用 + UI 提示，绝不发 v3 请求——[4] 无 v3 通道）。 */
+export const V4_CAPABILITY_KEYS = [
+  'globalSessions',
+  'auxiliaryFilters',
+  'sseReplay',
+  'qpImmediateFull',
+] as const
+
+export type V4CapabilityKey = (typeof V4_CAPABILITY_KEYS)[number]
+
+/** wire 版本 query 参数对（URL 收敛单一构造点，micro-PR）：所有 /slimapi HTTP 与
+ *  SSE 请求的 `?v=` 统一经此产出，不再散落硬编码。B5a-1 起调用方传
+ *  selectedWireVersion（B5a 期恒 V3_WIRE_VERSION=3；B5b-1 起可为 4——events/token
+ *  stream 与 HTTP 端点同一来源，冻结「选 v4 后不得有端点仍 ?v=3」）。 */
+export function wireVersionParam(wireVersion: number): [string, string] {
+  return [V3_QUERY.version, String(wireVersion)]
+}
 
 /** v3 envelope 字段（契约 §3 [草案]，适用 messages/sessions/sessions/status 三端点）。 */
 export const V3_ENVELOPE = {
@@ -280,6 +313,9 @@ export interface DigestPayload {
   updatedAt?: number
   turnIncarnation?: number
   turn?: number
+  /** sidecar 3.3.0（B1a）加性字段：本帧涉及的 sid 集合，最小语义 = [本帧 sid]
+   *  （帧本 sid）。缺省 = 旧 sidecar，消费端走现状兜底（字段可忽略性保障兼容）。 */
+  changed?: string[]
 }
 
 /* ---------------------------------------------------------------------------
@@ -398,3 +434,7 @@ export interface QpControlFrame {
   type?: unknown
   properties?: unknown
 }
+
+/** B5a-2/B5b-2 单一引用点：q/p 帧与 digest 帧的消费方统一经 protocol 层引用
+ *  SSE 帧类型（sse/parse.ts SseFrame——event 缺省 'message'，data 为完整未截断载荷）。 */
+export type { SseFrame } from '../sse/parse'

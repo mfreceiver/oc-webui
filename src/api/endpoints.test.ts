@@ -1523,3 +1523,62 @@ describe('M3 messages mode=merged', () => {
     expect(queryOf(calls[1].url).get('v')).toBe('3')
   })
 })
+
+/* ------------------- getSessionSkeleton（micro-PR，B5a-5 消费） ------------------- */
+
+describe('getSessionSkeleton', () => {
+  it('v3：路径 /slimapi/session/{sid}?v=3&directory=，头仅 X-Client-*；返回 skeleton', async () => {
+    const skel = { id: 'ses_1', directory: '/w', title: 't' }
+    installFetch(route(versionsV3, () => jsonResponse(skel)))
+    const { getSessionSkeleton } = await loadEndpoints()
+    await expect(getSessionSkeleton('ses_1', { directory: '/w' })).resolves.toEqual(skel)
+    expect(pathOf(calls[1].url)).toBe('/slimapi/session/ses_1')
+    expect(queryOf(calls[1].url).get('v')).toBe('3')
+    expect(queryOf(calls[1].url).get('directory')).toBe('/w')
+    expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBeUndefined()
+  })
+
+  it('v3：sid 编码进路径', async () => {
+    installFetch(
+      route(versionsV3, () => jsonResponse({ id: 's/x', directory: '/w' })),
+    )
+    const { getSessionSkeleton } = await loadEndpoints()
+    await getSessionSkeleton('s/x')
+    expect(pathOf(calls[1].url)).toBe('/slimapi/session/s%2Fx')
+  })
+
+  it('v2：catch-all legacy 路径 /session/{sid} 无 query + 版本头/目录头', async () => {
+    installFetch(
+      route(versions404Thin, () => jsonResponse({ id: 'ses_1', directory: '/w' })),
+    )
+    const { getSessionSkeleton } = await loadEndpoints()
+    await expect(getSessionSkeleton('ses_1', { directory: '/w' })).resolves.toMatchObject({
+      id: 'ses_1',
+    })
+    expect(pathOf(calls[1].url)).toBe('/session/ses_1')
+    expect(queryOf(calls[1].url).get('v')).toBeNull()
+    expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBe('2')
+    expect(headerGet(calls[1].headers, 'x-opencode-directory')).toBe('/w')
+  })
+
+  it('fail-closed：200 缺 directory → malformed_response（移组判定依赖该字段）', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ id: 'ses_1' })))
+    const { getSessionSkeleton } = await loadEndpoints()
+    await expect(getSessionSkeleton('ses_1')).rejects.toMatchObject({
+      code: 'malformed_response',
+    })
+  })
+
+  it('404 → ApiError 抛出（调用方按 remove 语义处理）', async () => {
+    installFetch(
+      route(
+        versionsV3,
+        () => jsonResponse({ code: 'thin_route_not_found', message: 'gone' }, { status: 404 }),
+      ),
+    )
+    const { getSessionSkeleton } = await loadEndpoints()
+    await expect(getSessionSkeleton('ses_gone')).rejects.toMatchObject({
+      httpStatus: 404,
+    })
+  })
+})
