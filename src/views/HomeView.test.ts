@@ -527,6 +527,23 @@ describe('HomeView 消息视图集成（stage F1 收尾）', () => {
     expect(w.findAll('button').some((b) => b.text().includes('重新检测'))).toBe(true)
   })
 
+  it('#2 移动端二态：选中会话时 main.home 挂 home--selected（<60rem CSS 隐藏左栏），back 返回后移除', async () => {
+    const w = await mountHome()
+    const main = w.get('main.home')
+    expect(main.classes()).not.toContain('home--selected')
+
+    await w.findAll('[data-testid="session-item"]')[0].trigger('click')
+    await flushPromises()
+    expect(main.classes()).toContain('home--selected') // 聊天区全屏态（媒体查询消费）
+    // ReadyShell 左列仍渲染（display:none 由 CSS media query 生效，happy-dom
+    // 不做布局/媒体匹配）——class 是唯一可测契约，样式见 style.css app-shell 段。
+    expect(w.find('[data-testid="sidebar"]').exists()).toBe(true)
+
+    await w.get('[data-testid="message-back"]').trigger('click')
+    await flushPromises()
+    expect(main.classes()).not.toContain('home--selected') // 返回侧栏（聊天区隐藏）
+  })
+
   it('M2：检测到的 api mode 下传 MessageView（写端点/token 流按模式分叉）', async () => {
     vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3' })
     const w = await mountHome()

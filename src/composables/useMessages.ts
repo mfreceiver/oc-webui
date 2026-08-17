@@ -6,8 +6,9 @@
  * digest 节流首页刷新（已展开消息不回退为 skeleton）。
  *
  * 分页语义（endpoints.ts MessagesQuery）：
- *  - loadInitial：getMessages {limit:50} 最新一页；
+ *  - loadInitial：getMessages {limit:20} 最新一页（#3 近期优先；INITIAL_LIMIT）；
  *  - loadMore：getMessages {before: nextCursor, limit:50} 更旧一页，前插列表；
+ *  - refresh / resyncRecovery 首页仍 {limit:50}（PAGE_LIMIT——刷新深度与 drain 预算不变）；
  *  - hasMore ≡ nextCursor !== null（Page.complete 同义，推导为准）。
  *
  * onDigest / onResync（由上层接线，HomeView）：
@@ -59,6 +60,10 @@ import { getMessageFull, getMessages, type MessagesQuery } from '../api/endpoint
 import type { DigestPayload, MessageSkeleton, Page } from '../api/protocol'
 
 const PAGE_LIMIT = 50
+/** #3（近期优先 lazy load）：仅 loadInitial 首屏请求用的小分页——进入会话只
+ *  读近期一段，滚到底/恢复 drain 再按 PAGE_LIMIT 预算逐步补全。loadMore 与
+ *  refresh/resyncRecovery 首页仍用 PAGE_LIMIT（drain 预算与首页刷新深度不变）。 */
+const INITIAL_LIMIT = 20
 const REFRESH_THROTTLE_MS = 5_000
 const DIR_MISSING_LIST_MSG = '缺少会话目录，无法加载消息'
 const DIR_MISSING_FULL_MSG = '缺少会话目录，无法加载全文'
@@ -316,7 +321,9 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     refreshing.value = true // 首页在途：阻断翻页（游标未定）
     error.value = null
     lastFetchAt = Date.now()
-    const q = messagesQuery(dir)
+    // #3：首屏 = 近期优先的轻量页（INITIAL_LIMIT=20）；loadMore 仍按 PAGE_LIMIT
+    // 预算向旧翻页，无其它行为变化。
+    const q: MessagesQuery = { ...messagesQuery(dir), limit: INITIAL_LIMIT }
     try {
       let page: Page<MessageSkeleton>
       try {
@@ -325,7 +332,10 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
         // serverMerge 仅在首屏 loadInitial 的这一次请求失败时回退；
         // 复用同一 (gen, seq)，且后续调用仍按 serverMerge=true 乐观重试。
         if (opts?.serverMerge !== true || gen !== epoch || seq !== refreshSeq) throw err
-        page = await getMessages(sessionId.value, messagesQuery(dir, undefined, false))
+        page = await getMessages(
+          sessionId.value,
+          { ...messagesQuery(dir, undefined, false), limit: INITIAL_LIMIT },
+        )
       }
       if (gen !== epoch || seq !== refreshSeq) return
       messages.value = page.items

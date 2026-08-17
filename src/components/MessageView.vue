@@ -14,14 +14,14 @@
 //  - token 流 resync 帧 → useMessages.onResync（重连无 replay → 权威冷启动）；
 //  - 终态权威覆盖：流无明确 end 帧——digest → refresh → 权威列表落地，
 //    liveMessageID 出现在权威列表时 live 区块消失（liveInList）。
-import { computed, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
 import { type ApiMode, type MessageSkeleton } from '../api/protocol'
 import { abortSession, sendPrompt } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
 import { useMessages } from '../composables/useMessages'
 import { useTokenStream } from '../composables/useTokenStream'
 import { ensureHighlighter, renderMarkdown } from '../markdown/renderer'
-import { useCatalogs, type CommandEntry } from '../composables/useCatalogs'
+import { useCatalogs } from '../composables/useCatalogs'
 import {
   buildRenderBlocks,
   isFoldExpanded,
@@ -52,7 +52,7 @@ const emit = defineEmits<{
 const directoryRef = computed<string>(() => props.directory)
 
 /* --------------------------------------------------------------------------
- * M3（Wave 1）：agent/command 选择器接线
+ * M3（Wave 1）：agent 选择器接线（M5 起 command 清单移除——仅 agent）
  * ------------------------------------------------------------------------ */
 
 /** 选中 agent（会话内状态；null = 默认不指定）。选中态持有在本组件——
@@ -62,7 +62,6 @@ const selectedAgent = ref<string | null>(null)
 /** catalog 按需加载（§6.1 红线：directory 跟随会话资源目录；目录切换重拉）。 */
 const {
   agents: catalogAgents,
-  commands: catalogCommands,
   loading: catalogsLoading,
   error: catalogsError,
   loaded: catalogsLoaded,
@@ -90,20 +89,6 @@ function onSelectAgent(name: string | null): void {
 
 function clearAgent(): void {
   selectedAgent.value = null
-}
-
-/**
- * 选择 command → 文本预填草稿。MVP 决策（mvp-plan §2/:128「command 选择器
- * MVP 降级为文本预填……POST /session/{sid}/command 是 CommandPayload 非
- * PromptPayload，留 M3 再议」+ §9/:259「MVP 阶段 command 仅文本预填，不应
- * 出现该 passthrough」）：不调用独立执行端点；sidecar skeleton 投影无
- * template 字段，预填只能是命令名文本。草稿所有权在本组件（F6）——空草稿
- * 直接预填 `/{name}`，非空则换行追加；entry.agent 非空时同步选中对应 agent。
- */
-function onSelectCommand(entry: CommandEntry): void {
-  const prefilled = `/${entry.name}`
-  draft.value = draft.value.trim() === '' ? prefilled : `${draft.value}\n${prefilled}`
-  if (typeof entry.agent === 'string' && entry.agent !== '') selectedAgent.value = entry.agent
 }
 
 
@@ -257,6 +242,65 @@ const rows = computed<MessageRow[]>(() => {
 
 /** 列表为空时的初始加载态（全屏态；loadMore/refresh 不置 loading）。 */
 const initialLoading = computed(() => loading.value)
+
+/* --------------------------------------------------------------------------
+ * #2（用户需求）：限高内滚——消息滚动区跟底。
+ * 滚动容器 = .message-view__scroll（模板 ref）。语义：
+ *  - atBottom：距底 < 80px 视为「锁底」——scroll 事件驱动；初始/切会话为 true；
+ *  - 新内容（rows 长度变化 / token 流 live 文本增长）且 atBottom → 自动滚底；
+ *    用户上翻（scroll 距底 ≥80px）即解锁，不再打扰；
+ *  - 「回到底部」浮动按钮：解锁且有消息时出现，点击回底并重新锁底；
+ *  - 进会话/切会话初始置底：sessionId 变化先重置 atBottom，随后 rows 从空
+ *    加载触发滚底。前插锚定（loadMore 旧消息前插不跳位）依赖浏览器原生
+ *    overflow-anchor（Chrome 默认启用）：happy-dom 无布局引擎，前插场景的
+ *    滚动位置保持属浏览器行为，不在此单测（见 MessageView.test.ts 注释）。
+ * ------------------------------------------------------------------------ */
+const AT_BOTTOM_THRESHOLD = 80
+const scrollEl = ref<HTMLElement | null>(null)
+const atBottom = ref(true)
+
+function updateAtBottom(): void {
+  const el = scrollEl.value
+  if (el === null) return
+  atBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < AT_BOTTOM_THRESHOLD
+}
+
+function scrollToBottom(): void {
+  const el = scrollEl.value
+  if (el === null) return
+  el.scrollTop = el.scrollHeight
+}
+
+function onScroll(): void {
+  updateAtBottom()
+}
+
+/** 解锁且有消息时悬浮「回到底部」。 */
+const showJumpToBottom = computed(() => !atBottom.value && rows.value.length > 0)
+
+function jumpToBottom(): void {
+  atBottom.value = true
+  scrollToBottom()
+}
+
+// 新内容（新消息/深页计数变化/live 流文本增长）且锁底 → 下一帧滚底；
+// 用户在旧内容区上翻（解锁）时完全不打扰。
+watch(
+  [() => rows.value.length, token.liveText],
+  () => {
+    if (!atBottom.value) return
+    void nextTick().then(scrollToBottom)
+  },
+)
+
+// 切会话/重新进入：重置锁底，新列表落地后经上方 watch 置底（避免沿用旧会话
+// 的上翻解锁状态——每次进入会话都从底部看近期内容）。
+watch(
+  () => props.sessionId,
+  () => {
+    atBottom.value = true
+  },
+)
 /**
  * 列表为空时的错误态（含重试）。恢复失败优先于普通错误展示，重试按钮按
  * 状态分派（rev F2）：recoveryError → retryRecovery（完整冷启动），
@@ -312,10 +356,8 @@ async function send(text: string): Promise<void> {
         // M3：选中 agent 随发送透传（protocol.ts TextPromptInput.agent?）。
         // F4（rev-sgpt）：catalog 未就绪（跨目录切换在途/失败——loaded=false）
         // 时 selectedAgent 可能仍是旧目录的陈旧选择，不得附到当前目录的写
-        // 请求——忽略（不传 agent 字段）。注意不能校验「selectedAgent ∈
-        // agents 列表」：command 的 entry.agent 可合法引用 agents catalog
-        // 未列出的 agent（如 hidden），目录数据本身是可信的，只在不可信期
-        //（未落地）拦截。
+        // 请求——忽略（不传 agent 字段）。目录数据本身是可信的，只在不可信期
+        //（未落地）拦截——不校验「selectedAgent ∈ agents 列表」。
         agent:
           catalogsLoaded.value && selectedAgent.value !== null
             ? selectedAgent.value
@@ -638,6 +680,14 @@ const liveHtml = computed(() => {
       <button v-else type="button" data-testid="message-retry" @click="retryInitialLoad()">重试</button>
     </div>
     <template v-else>
+      <!-- #2（限高内滚）：消息内容区滚动容器——header 与输入区固定，此区
+           flex:1 内滚。跟底/锁底逻辑见 setup（AT_BOTTOM_THRESHOLD=80）。 -->
+      <div
+        ref="scrollEl"
+        class="message-view__scroll"
+        data-testid="message-scroll"
+        @scroll="onScroll"
+      >
       <!-- F2（rev 第九轮）：恢复指示与列表并存（非空时过渡显示），空会话时
            「暂无消息」不得吞掉 recovering——横幅与强制重试出口始终可见；
            恢复挂起期间列表内容不可信，空态文案暂不展示。 -->
@@ -809,6 +859,17 @@ const liveHtml = computed(() => {
           实时预览已截断，最终内容将在权威消息落地后显示。
         </p>
       </div>
+      <!-- #2：锁底解除且有消息时，悬浮「回到底部」（sticky 于滚动容器底）。 -->
+      <button
+        v-if="showJumpToBottom"
+        type="button"
+        class="message-view__jump"
+        data-testid="message-jump"
+        @click="jumpToBottom"
+      >
+        ⬇ 回到底部
+      </button>
+      </div>
       <!-- M2：发送失败横幅（F6 rev-3：草稿由父级恢复——见 send() merge 策略）。 -->
       <p v-if="sendError" class="message-view__banner" data-testid="message-send-error">
         发送失败：{{ sendError }}
@@ -819,18 +880,16 @@ const liveHtml = computed(() => {
           {{ aborting ? '重试中…' : '重试中止' }}
         </button>
       </p>
-      <!-- M3：agent/command 选择器（输入区上方）+ catalog 失败重试横幅
+      <!-- M3：agent 选择器（输入区上方）+ catalog 失败重试横幅
             （错误不缓存：重试走 refreshCatalogs 强制重拉）。 -->
       <AgentCommandPicker
         :agents="catalogAgents"
-        :commands="catalogCommands"
         :loading="catalogsLoading"
         :disabled="authorityBusy"
         @select-agent="onSelectAgent"
-        @select-command="onSelectCommand"
       />
       <p v-if="catalogsError" class="message-view__banner" data-testid="message-catalog-error">
-        agent/command 目录加载失败：{{ catalogsError }}
+        agent 目录加载失败：{{ catalogsError }}
         <button type="button" data-testid="message-catalog-retry" @click="refreshCatalogs()">重试</button>
       </p>
       <MessageInput
@@ -858,6 +917,8 @@ const liveHtml = computed(() => {
   display: flex;
   align-items: center;
   gap: 0.6rem;
+  /* #2：header 固定（滚动区 flex:1 收缩时不被压缩）。 */
+  flex-shrink: 0;
 }
 
 .message-view__back {
@@ -957,11 +1018,50 @@ const liveHtml = computed(() => {
   list-style: none;
 }
 
+/* #2（限高内滚）：消息内容区滚动容器——header 上方固定、输入区下方固定，
+   此区独占剩余高度并内滚。flex-basis:0 保证子级按 flex:1 优先收缩到剩余高
+   度内，其它固定元素不被挤爆。 */
+.message-view__scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+/* #2：锁底解除时悬浮「回到底部」（sticky 于滚动容器可视区底部）。 */
+.message-view__jump {
+  position: sticky;
+  bottom: 0.5rem;
+  align-self: flex-end;
+  padding: 0.25rem 0.7rem;
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--text-h);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-bg);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.15);
+  cursor: pointer;
+}
+
+.message-view__jump:hover {
+  background: var(--code-bg);
+}
+
 .message-view__item {
   padding: 0.45rem 0.55rem;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--panel-bg);
+  /* #3（渲染 lazy）：屏外条目跳过渲染/绘制（DOM 保留；滚动回视口即渲染）。
+     Chrome 原生支持；旧浏览器/非 Chromium 自动降级为正常渲染——纯渐进增强。
+     happy-dom（测试）不实现 content-visibility 布局语义，以行为降级断言处理
+     （见 MessageView.test.ts #2 段注释）。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
 }
 
 .message-view__item--expanded {

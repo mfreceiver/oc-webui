@@ -472,7 +472,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <main class="home">
+  <main class="home" :class="{ 'home--selected': selected !== null }">
     <!-- F3：产品名标题，不绑阶段号（原「M2 工作区」标签移除） -->
     <h1>oc-webui</h1>
     <p class="phase" :data-phase="phase">{{ PHASE_LABELS[phase] }}</p>
@@ -530,12 +530,19 @@ h1 {
 .panels {
   display: grid;
   grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+  /* #2（限高内滚）：ready 态两列行高 = 可用视口剩余（flex:1 见 style.css
+     app-shell 段）——grid 行用 minmax(0,1fr) 之后才允许列内滚动区收缩；
+     stretch 让 .workspace / .message-view 撑满行高。 */
+  grid-template-rows: minmax(0, 1fr);
   gap: 1rem;
-  align-items: start;
+  align-items: stretch;
 }
 
 .panels--single {
+  /* 非 ready（gate/probe 检查页）：恢复内容高度行 + 顶端对齐，居中布局不变。 */
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto;
+  align-items: start;
 }
 
 @media (max-width: 60rem) {

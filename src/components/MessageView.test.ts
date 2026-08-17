@@ -222,7 +222,7 @@ describe('MessageView', () => {
     const wrapper = mountView({ directory: '/work' })
     await flushPromises()
     expect(getMessages).toHaveBeenCalledWith('sess-abcdef123456', {
-      limit: 50,
+      limit: 20, // #3（近期优先）：首屏 loadInitial = INITIAL_LIMIT 20
       directory: '/work',
     })
     await wrapper.get('[data-testid="message-expand"]').trigger('click')
@@ -1347,29 +1347,25 @@ describe('MessageView M2：assistant 展开态 markdown', () => {
 })
 
 /* =========================================================================
- * M3（Wave 1）：agent/command 选择器接线
+ * M3（Wave 1）：agent 选择器接线（M5 起 command 清单移除——仅 agent）
  * ======================================================================= */
 
-describe('MessageView M3：agent/command 选择器', () => {
-  it('挂载即按需加载当前目录 catalog；picker 渲染 agent 选项（hidden 过滤）与 command 项', async () => {
+describe('MessageView M3：agent 选择器', () => {
+  it('挂载即按需加载当前目录 agent catalog；picker 渲染 agent 选项（hidden 过滤）；不再请求 command', async () => {
     vi.mocked(getAgents).mockResolvedValue([
       { name: 'build', mode: 'subagent', native: true, description: '构建代理' },
       { name: 'ghost', hidden: true },
-    ])
-    vi.mocked(getCommands).mockResolvedValue([
-      { name: 'task.init', description: '初始化任务', hints: [{ type: 'mcp' }] },
     ])
     const wrapper = mountView()
     await flushPromises()
 
     expect(getAgents).toHaveBeenCalledWith('/work')
-    expect(getCommands).toHaveBeenCalledWith('/work')
+    // M5：command 清单移除——UI 挂载不再发起 /slimapi/command 请求。
+    expect(getCommands).not.toHaveBeenCalled()
     const options = wrapper.get('[data-testid="picker-agent-select"]').findAll('option')
     expect(options).toHaveLength(2) // 默认项 + build（ghost hidden 过滤）
     expect(options[1]!.text()).toContain('build')
-    const items = wrapper.findAll('[data-testid="picker-command-item"]')
-    expect(items).toHaveLength(1)
-    expect(items[0]!.text()).toContain('/task.init')
+    expect(wrapper.find('[data-testid="picker-command-item"]').exists()).toBe(false)
   })
 
   it('选择 agent → MessageInput chip 展示；发送透传 agent；chip 清除后再发送不带 agent', async () => {
@@ -1399,51 +1395,6 @@ describe('MessageView M3：agent/command 选择器', () => {
       '/work',
       'v2',
     )
-  })
-
-  it('选择 command → 文本预填草稿（空稿直填、非空换行追加）；entry.agent 非空同步选中 agent', async () => {
-    vi.mocked(getCommands).mockResolvedValue([
-      { name: 'task.init', description: '初始化任务' },
-      { name: 'review', agent: 'general' },
-    ])
-    const wrapper = mountView()
-    await flushPromises()
-
-    const draft = () =>
-      (wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value
-    const items = wrapper.findAll('[data-testid="picker-command-item"]')
-
-    await items[0]!.trigger('click') // 空草稿 → 直接预填
-    expect(draft()).toBe('/task.init')
-
-    await items[1]!.trigger('click') // 非空 → 换行追加；agent 同步选中
-    expect(draft()).toBe('/task.init\n/review')
-    expect(wrapper.get('[data-testid="message-input-agent-chip"]').text()).toContain('general')
-
-    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
-    expect(sendPrompt).toHaveBeenCalledWith(
-      'sess-abcdef123456',
-      { parts: [{ type: 'text', text: '/task.init\n/review' }], agent: 'general' },
-      '/work',
-      'v2',
-    )
-  })
-
-  it('command 过滤：输入关键字后列表收窄，点击命中项仍 emit 预填', async () => {
-    vi.mocked(getCommands).mockResolvedValue([
-      { name: 'task.init', description: '初始化' },
-      { name: 'plan', description: '规划' },
-    ])
-    const wrapper = mountView()
-    await flushPromises()
-
-    await wrapper.get('[data-testid="picker-command-filter"]').setValue('规划')
-    const items = wrapper.findAll('[data-testid="picker-command-item"]')
-    expect(items).toHaveLength(1)
-    await items[0]!.trigger('click')
-    expect(
-      (wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value,
-    ).toBe('/plan')
   })
 
   it('sessionId 变化重置 selectedAgent（会话边界）', async () => {
@@ -1498,7 +1449,6 @@ describe('MessageView M3：agent/command 选择器', () => {
     vi.mocked(getAgents)
       .mockReset()
       .mockImplementationOnce(() => new Promise<AgentEntry[]>((resolve) => (releaseB = resolve)))
-    vi.mocked(getCommands).mockReset().mockResolvedValue([])
     await wrapper.setProps({ directory: '/repo2' })
     await flushPromises()
     // UI 诚实：A 的选项已清空（仅默认项）+ loading 期间选择器禁用 + chip 消失。
@@ -1898,5 +1848,139 @@ describe('MessageView M4B：工具卡片折叠', () => {
     expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(2) // 仍展开
     wrapper.unmount()
+  })
+})
+
+describe('MessageView #2：限高内滚（滚动容器与跟底）', () => {
+  // happy-dom 无布局引擎：滚动几何（scrollHeight/scrollTop/clientHeight）恒 0。
+  // 跟底相关断言以 mock 三级几何 + 派发原生 scroll 事件驱动状态机（atBottom /
+  // 悬浮按钮 / scrollToBottom 目标值）。content-visibility（#3 渲染 lazy）与
+  // overflow-anchor（前插锚定）为浏览器渲染行为，happy-dom 不支持——前者已
+  // 在样式注释声明降级语义，后者经 Chrome 原生 overflow-anchor 生效，均不在
+  // 此单测（行为依赖运行时浏览器）。
+
+  /** 给滚动容器贴上可写的 mock 几何（原位覆盖原型 getter/setter）。 */
+  function stubScrollGeometry(el: HTMLElement, scrollHeight: number, clientHeight: number, scrollTop: number): void {
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, value: scrollHeight })
+    Object.defineProperty(el, 'clientHeight', { configurable: true, value: clientHeight })
+    Object.defineProperty(el, 'scrollTop', { configurable: true, writable: true, value: scrollTop })
+  }
+
+  it('列表渲染后滚动容器存在，既有 testid 保留；初始 loading 全屏态无滚动容器', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-scroll"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-item"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-input"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-back"]').exists()).toBe(true)
+    wrapper.unmount()
+
+    // 初始加载挂起：全屏「加载中…」态不渲染滚动容器
+    let release!: (p: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages).mockReset().mockImplementationOnce(
+      () => new Promise<Page<MessageSkeleton>>((resolve) => (release = resolve)),
+    )
+    const loading = mountView()
+    await flushPromises()
+    expect(loading.find('[data-testid="message-loading"]').exists()).toBe(true)
+    expect(loading.find('[data-testid="message-scroll"]').exists()).toBe(false)
+    release(pageOf([textMsg('m1', '你好')]))
+    await flushPromises()
+    await flushPromises()
+    expect(loading.find('[data-testid="message-scroll"]').exists()).toBe(true)
+    loading.unmount()
+  })
+
+  it('跟底状态机：距底 <80px 锁底；滚到中部解锁且悬浮「回到底部」；点击即回底并重新锁底', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const el = wrapper.find('[data-testid="message-scroll"]').element as HTMLElement
+    stubScrollGeometry(el, 2000, 500, 1500) // 距底 0 → 锁底（默认 true）
+    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(false)
+
+    el.scrollTop = 1000 // 中部：距底 500 ≥ 80 → 解锁
+    el.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="message-jump"]').trigger('click') // 回底
+    await flushPromises()
+    expect(el.scrollTop).toBe(2000)
+    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('锁底时新消息落地自动滚底；解锁（上翻）后新消息不打扰；回底后恢复跟底', async () => {
+    vi.useFakeTimers()
+    // 切会话会重进 initialLoading 全屏态 → 滚动容器卸载重建：几何 mock 必须挂
+    // 在原型上（每个新节点继承），不能像前两个测试那样打在旧实例上。
+    const geom = new WeakMap<object, { st: number }>()
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get() {
+        return 1500
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get() {
+        return 500
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return geom.get(this)?.st ?? 0
+      },
+      set(this: HTMLElement, v: number) {
+        geom.set(this, { st: v })
+      },
+    })
+    try {
+      const wrapper = mountView()
+      await flushPromises()
+      const scroll0 = wrapper.find('[data-testid="message-scroll"]').element as HTMLElement
+      expect(scroll0.scrollTop).toBe(1500) // 初始列表落地 → 自动置底
+
+      // 切会话（重新进入）→ 新会话列表落地后自动滚到底部
+      vi.mocked(getMessages).mockResolvedValue(
+        pageOf([textMsg('m1', '你好，世界'), textMsg('m2', '第二条')]),
+      )
+      await wrapper.setProps({ sessionId: 'sess-other' })
+      await flushPromises()
+      await flushPromises()
+      const el = wrapper.find('[data-testid="message-scroll"]').element as HTMLElement
+      expect(el).not.toBe(scroll0) // 容器随 loading 全屏态重建（行为契约）
+      expect(el.scrollTop).toBe(1500) // 切会话初始置底
+
+      // 上翻解锁
+      el.scrollTop = 500 // 距底 500 ≥ 80 → 解锁
+      el.dispatchEvent(new Event('scroll'))
+      await flushPromises()
+      expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+      // digest 新消息 → 5s trailing 刷新落地 → 解锁期不自动滚底
+      vi.mocked(getMessages).mockResolvedValue(
+        pageOf([textMsg('m1', '你好，世界'), textMsg('m2', '新消息'), textMsg('m3', '又一条')]),
+      )
+      ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({
+        sessionID: 'sess-other',
+      })
+      await vi.advanceTimersByTimeAsync(6_000)
+      await flushPromises()
+      expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(3)
+      expect(el.scrollTop).toBe(500) // 不打扰：停留原位
+      // 手动回底 → 锁底恢复；接下来的消息会继续自动跟底
+      await wrapper.get('[data-testid="message-jump"]').trigger('click')
+      await flushPromises()
+      expect(el.scrollTop).toBe(1500)
+      expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(false)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+      // 清理原型覆盖，避免污染同文件其它测试
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTop
+    }
   })
 })

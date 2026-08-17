@@ -1,5 +1,6 @@
 /**
  * useCatalogs 测试：mock @/api/endpoints 的 getAgents/getCommands。
+ * M5 起 command 清单移除——load 不再请求 getCommands（/slimapi/command）。
  * 覆盖：惰性（创建不拉取/load 才拉取）、同目录幂等 + refresh 强制、
  * 目录切换重拉（含未 load 前不跟随）、代次守卫（旧响应丢弃）、
  * 失败不缓存（可重试；旧数据保留）、在途去重、
@@ -9,7 +10,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { nextTick, ref } from 'vue'
 import { getAgents, getCommands } from '../api/endpoints'
-import type { AgentEntry, CommandEntry } from '../api/protocol'
+import type { AgentEntry } from '../api/protocol'
 import { useCatalogs } from './useCatalogs'
 
 vi.mock('../api/endpoints', () => ({
@@ -22,17 +23,14 @@ const AGENTS_A: AgentEntry[] = [
   { name: 'ghost', hidden: true },
 ]
 const AGENTS_B: AgentEntry[] = [{ name: 'plan' }]
-const COMMANDS: CommandEntry[] = [
-  { name: 'task.init', description: '初始化任务', hints: [{ type: 'mcp' }] },
-]
 
 beforeEach(() => {
   vi.mocked(getAgents).mockReset().mockResolvedValue(AGENTS_A)
-  vi.mocked(getCommands).mockReset().mockResolvedValue(COMMANDS)
+  vi.mocked(getCommands).mockReset().mockResolvedValue([])
 })
 
 describe('useCatalogs', () => {
-  it('惰性：创建 composable 不拉取；首次 load() 才拉取并落地', async () => {
+  it('惰性：创建 composable 不拉取；首次 load() 才拉取 agent 并落地（不再请求 command）', async () => {
     const dir = ref('/work')
     const c = useCatalogs(dir)
     expect(getAgents).not.toHaveBeenCalled()
@@ -41,9 +39,9 @@ describe('useCatalogs', () => {
 
     await c.load()
     expect(getAgents).toHaveBeenCalledWith('/work')
-    expect(getCommands).toHaveBeenCalledWith('/work')
+    // M5：command 清单移除——load 不再发起 /slimapi/command 请求。
+    expect(getCommands).not.toHaveBeenCalled()
     expect(c.agents.value).toStrictEqual(AGENTS_A)
-    expect(c.commands.value).toStrictEqual(COMMANDS)
     expect(c.loaded.value).toBe(true)
     expect(c.loading.value).toBe(false)
     expect(c.error.value).toBeNull()
@@ -85,7 +83,6 @@ describe('useCatalogs', () => {
     vi.mocked(getAgents)
       .mockImplementationOnce(() => new Promise((resolve) => (resolveA = resolve)))
       .mockResolvedValueOnce(AGENTS_B)
-    vi.mocked(getCommands).mockReset().mockResolvedValue(COMMANDS)
 
     const dir = ref('/a')
     const c = useCatalogs(dir)
@@ -102,7 +99,6 @@ describe('useCatalogs', () => {
 
   it('失败不缓存：error 落地且 loaded=false；再 load() 成功后清 error', async () => {
     vi.mocked(getAgents).mockRejectedValueOnce(new Error('目录服务 503'))
-    vi.mocked(getCommands).mockResolvedValue(COMMANDS)
 
     const c = useCatalogs(ref('/work'))
     await c.load()
@@ -135,7 +131,6 @@ describe('useCatalogs', () => {
     vi.mocked(getAgents).mockImplementationOnce(
       () => new Promise((resolve) => (release = resolve)),
     )
-    vi.mocked(getCommands).mockResolvedValue(COMMANDS)
 
     const c = useCatalogs(ref('/work'))
     const first = c.load()
@@ -173,7 +168,6 @@ describe('useCatalogs', () => {
       .mockImplementationOnce(
         () => new Promise<AgentEntry[]>((_, reject) => (rejectB = reject)),
       ) // /b 挂起
-    vi.mocked(getCommands).mockReset().mockResolvedValue(COMMANDS)
     const dir = ref('/a')
     const c = useCatalogs(dir)
     await c.load()
@@ -184,7 +178,6 @@ describe('useCatalogs', () => {
     await nextTick()
     // B 在途：A 数据已清空（UI 诚实展示空 + loading，而非陈旧可操作数据）。
     expect(c.agents.value).toEqual([])
-    expect(c.commands.value).toEqual([])
     expect(c.loading.value).toBe(true)
     expect(c.loaded.value).toBe(false) // 有效加载态绑定当前目录
     expect(c.error.value).toBeNull()
@@ -192,7 +185,6 @@ describe('useCatalogs', () => {
     rejectB(new Error('B 目录 503'))
     await vi.waitFor(() => expect(c.error.value).toBe('B 目录 503'))
     expect(c.agents.value).toEqual([]) // A 数据不复活
-    expect(c.commands.value).toEqual([])
     expect(c.loaded.value).toBe(false)
     expect(c.loading.value).toBe(false)
   })

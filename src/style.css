@@ -212,3 +212,68 @@ pre {
   font-family: var(--mono);
   color: var(--text-h);
 }
+
+/* ---------------------------------------------------------------------------
+ * #2（用户需求）：限高内滚 app-shell。
+ * 进入会话时聊天界面框在固定视口高度内：外层 .home 100dvh 不滚，页眉/相位行
+ * 固定；.panels 主体 flex:1 收剩余高度（HomeView scoped 给 grid 行
+ * minmax(0,1fr)，列内容撑满后各自内部滚动）。ReadyShell 经 h() 渲染无
+ * scopeId——.workspace/.sidebar 布局放此处全局段（特异性低于组件 scoped，
+ * 仅补充组件未声明的 overflow/flex 属性，不与任何既有规则冲突）。
+ * 非 ready 相位（gate/probe）走 .panels--single（align-items:start），
+ * 高度行 auto —— 检查页保持原居中布局不受影响。
+ * ------------------------------------------------------------------------- */
+.home {
+  height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box; /* 与 max-width/padding 共存：视口内布局，不滚动不溢出 */
+}
+
+.home > h1,
+.home > .phase {
+  flex-shrink: 0; /* 顶栏固定，主体 .panels flex:1 吸收剩余 */
+}
+
+.panels {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden; /* 列内各自滚动，列盒不向外溢出 */
+}
+
+/* 左栏（ReadyShell 渲染的 .workspace）：撑满行高；Sidebar 为唯一纵向滚动面，
+   sse-strip / pending-cards 固定不滚。 */
+.workspace {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace > .sidebar {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.workspace > .sse-strip,
+.workspace > .pending-cards {
+  flex: 0 0 auto;
+}
+
+/* 中栏（MessageView）：撑满行高后内部 flex 列内滚（header 固定 + 消息滚动区
+   flex:1 + 输入区固定，见 MessageView.vue scoped）。grid item 行高由
+   grid-template-rows:minmax(0,1fr) 约束，此处补 min-height 防御。 */
+.message-view {
+  height: 100%;
+  min-height: 0;
+}
+
+/* #2 移动端 <60rem：单列二态——选中会话时聊天区全屏（左栏隐藏）；返回
+   （MessageView back emit → selected=null）移除 class → 左栏恢复。 */
+@media (max-width: 60rem) {
+  .home--selected .workspace {
+    display: none;
+  }
+}

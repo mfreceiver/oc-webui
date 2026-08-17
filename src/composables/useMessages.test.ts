@@ -91,7 +91,7 @@ describe('useMessages 骨架与分页', () => {
     await vi.advanceTimersByTimeAsync(0)
 
     expect(getMessages).toHaveBeenNthCalledWith(1, 'sess-1', {
-      limit: 50,
+      limit: 20, // #3：loadInitial 首屏近期优先（INITIAL_LIMIT）
       directory: '/work',
       mode: 'merged',
     })
@@ -114,7 +114,7 @@ describe('useMessages 骨架与分页', () => {
     setup()
     await vi.advanceTimersByTimeAsync(0)
 
-    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 50, directory: '/work' })
+    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 20, directory: '/work' }) // #3：首屏 20
     expect(vi.mocked(getMessages).mock.calls[0]?.[1]).not.toHaveProperty('mode')
   })
 
@@ -127,12 +127,12 @@ describe('useMessages 骨架与分页', () => {
     await vi.advanceTimersByTimeAsync(0)
 
     expect(getMessages).toHaveBeenNthCalledWith(1, 'sess-1', {
-      limit: 50,
+      limit: 20, // #3：loadInitial 首屏（merged 乐观请求同 20）
       directory: '/work',
       mode: 'merged',
     })
     expect(getMessages).toHaveBeenNthCalledWith(2, 'sess-1', {
-      limit: 50,
+      limit: 20, // #3：skeleton 回退同属首屏（INITIAL_LIMIT）
       directory: '/work',
     })
     expect(getMessages).toHaveBeenCalledTimes(2)
@@ -188,7 +188,7 @@ describe('useMessages 骨架与分页', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(ids(list)).toEqual(['new'])
     expect(getMessages).toHaveBeenNthCalledWith(3, 'sess-2', {
-      limit: 50,
+      limit: 20, // #3：切换会话首页同为首屏 loadInitial
       directory: '/work',
       mode: 'merged',
     })
@@ -198,11 +198,11 @@ describe('useMessages 骨架与分页', () => {
     expect(ids(list)).toEqual(['new'])
   })
 
-  it('loadInitial 拉取最新一页（limit=50）并按游标推导 hasMore', async () => {
+  it('loadInitial 拉取最新一页（limit=20）并按游标推导 hasMore', async () => {
     vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '你好')], 'cur-1'))
     const { list } = setup()
     await vi.advanceTimersByTimeAsync(0)
-    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 50, directory: '/work' })
+    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 20, directory: '/work' }) // #3：首屏近期优先
     expect(ids(list)).toEqual(['m1'])
     expect(list.hasMore.value).toBe(true)
     expect(list.loading.value).toBe(false)
@@ -213,7 +213,7 @@ describe('useMessages 骨架与分页', () => {
     vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('m1', '全文'))
     const { list } = setup()
     await vi.advanceTimersByTimeAsync(0)
-    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 50, directory: '/work' })
+    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 20, directory: '/work' }) // #3：首屏 20
     await list.expandMessage('m1')
     expect(getMessageFull).toHaveBeenCalledWith('sess-1', 'm1', '/work')
     await list.expandMessage('m9', '/explicit')
@@ -930,7 +930,7 @@ describe('useMessages 错误态与会话切换', () => {
     expect(list.expanded.value.size).toBe(1)
     sidRef.value = 'sess-2'
     await vi.advanceTimersByTimeAsync(0)
-    expect(getMessages).toHaveBeenLastCalledWith('sess-2', { limit: 50, directory: '/work' })
+    expect(getMessages).toHaveBeenLastCalledWith('sess-2', { limit: 20, directory: '/work' }) // #3：切换会话首页 20
     expect(list.expanded.value.size).toBe(0) // 展开态重置
     expect(list.messages.value.length).toBe(1) // 新会话首页
   })
