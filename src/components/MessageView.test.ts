@@ -1938,6 +1938,82 @@ describe('MessageView #2：限高内滚（滚动容器与跟底）', () => {
     Object.defineProperty(el, 'scrollTop', { configurable: true, writable: true, value: scrollTop })
   }
 
+  it('手动展开/折叠在非锁底状态补偿 FoldBar 锚点位移', async () => {
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([toolMsg('anchor-fold', [
+      toolRun('p0', 'read', { state: { status: 'success', input: { path: '/a' } } }),
+      toolRun('p1', 'bash', { state: { status: 'success', input: { command: 'ls' } } }),
+    ])]))
+    const wrapper = mountView()
+    await flushPromises()
+    const scroll = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
+    stubScrollGeometry(scroll, 2000, 500, 1000)
+    scroll.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+
+    const anchor = wrapper.get('[data-testid="tool-fold-bar"]').element.parentElement as HTMLElement
+    let top = 400
+    vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => ({ top } as DOMRect))
+    const rafs: Array<FrameRequestCallback> = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { rafs.push(cb); return rafs.length })
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+
+    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
+    top = 300
+    await flushPromises()
+    rafs.shift()!(0)
+    rafs.shift()!(0)
+    expect(scroll.scrollTop).toBe(900)
+
+    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
+    top = 360
+    await flushPromises()
+    rafs.shift()!(0)
+    rafs.shift()!(0)
+    expect(scroll.scrollTop).toBe(960)
+    wrapper.unmount()
+  })
+
+  it('手动 toggle 锁底时跳过补偿，连续 toggle 只应用最新代次，切会话清除挂起回调', async () => {
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([toolMsg('anchor-fold', [
+      toolRun('p0', 'read', { state: { status: 'success', input: { path: '/a' } } }),
+      toolRun('p1', 'bash', { state: { status: 'success', input: { command: 'ls' } } }),
+    ])]))
+    const wrapper = mountView()
+    await flushPromises()
+    const scroll = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
+    stubScrollGeometry(scroll, 2000, 500, 1500)
+    scroll.scrollTop = 1500
+    scroll.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    const anchor = wrapper.find('[data-testid="tool-fold-bar"]').element.parentElement as HTMLElement
+    let top = 400
+    vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => ({ top } as DOMRect))
+    const rafs: Array<FrameRequestCallback> = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { rafs.push(cb); return rafs.length })
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+
+    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
+    top = 250
+    await flushPromises()
+    expect(rafs).toHaveLength(0)
+    expect(scroll.scrollTop).toBe(2000) // 锁底由跟底机制负责，不走锚点补偿
+
+    scroll.scrollTop = 1000
+    scroll.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
+    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
+    top = 350
+    await flushPromises()
+    while (rafs.length > 0) rafs.shift()!(0)
+    expect(scroll.scrollTop).toBe(1100)
+
+    await wrapper.setProps({ sessionId: 'sess-reset' })
+    await flushPromises()
+    expect(rafs).toHaveLength(0)
+    wrapper.unmount()
+  })
+
   it('运行中 fold 自动展开时仅在锁底状态滚动，解锁后不打扰', async () => {
     vi.useFakeTimers()
     const geom = new WeakMap<object, number>()

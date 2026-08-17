@@ -873,6 +873,29 @@ describe('HomeView q/p 待办卡片集成（Wave3）', () => {
     expect(getQuestions).toHaveBeenCalledTimes(1) // 无 refresh
   })
 
+  it('questionReply 5xx ApiError（upstream_unavailable）→ 不判定失效，卡片保留（rev-5 NOTE-2 边界）', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getQuestions).mockReset().mockResolvedValue({
+      items: [Q_CARD],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+    })
+    vi.mocked(questionReply).mockReset().mockRejectedValue(
+      new ApiError({ code: 'upstream_unavailable', message: '上游暂不可用', httpStatus: 503 }),
+    )
+    const w = await mountHomeFake()
+
+    await w.get('input[type="radio"]').setValue(true)
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 5xx 不在 4xx 失效区间 → 卡片保留，无容器级失效提示
+    expect(w.findAll('[data-testid="question-card"]')).toHaveLength(1)
+    expect(w.find('[data-testid="pending-stale"]').exists()).toBe(false)
+  })
+
   it('questionReply 404 not_found → 移除卡片并显示容器级失效提示', async () => {
     vi.useFakeTimers()
     vi.mocked(getQuestions).mockReset().mockResolvedValue({

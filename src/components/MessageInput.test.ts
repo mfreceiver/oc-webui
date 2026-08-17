@@ -8,6 +8,8 @@ import MessageInput from './MessageInput.vue'
 
 afterEach(() => {
   vi.restoreAllMocks()
+  // rev-5 NOTE-1：fake timers 用例（3s 确认回退）显式恢复，防跨用例泄漏。
+  vi.useRealTimers()
 })
 
 function inputOf(wrapper: ReturnType<typeof mount>) {

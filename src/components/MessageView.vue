@@ -14,7 +14,7 @@
 //  - token 流 resync 帧 → useMessages.onResync（重连无 replay → 权威冷启动）；
 //  - 终态权威覆盖：流无明确 end 帧——digest → refresh → 权威列表落地，
 //    liveMessageID 出现在权威列表时 live 区块消失（liveInList）。
-import { computed, nextTick, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onScopeDispose, onUnmounted, ref, toRef, watch } from 'vue'
 import { type ApiMode, type ExpandCategory, type ExpandFragmentResponse, type ExpandRef, type MessageSkeleton } from '../api/protocol'
 import { abortSession, sendPrompt } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
@@ -383,6 +383,49 @@ const initialLoading = computed(() => loading.value)
 const AT_BOTTOM_THRESHOLD = 80
 const scrollEl = ref<HTMLElement | null>(null)
 const atBottom = ref(true)
+const foldAnchors = new Map<string, HTMLElement>()
+let foldToggleGeneration = 0
+let pendingFoldRaf: number | null = null
+
+function setFoldAnchor(foldKey: string, element: unknown): void {
+  const candidate = element instanceof HTMLElement
+    ? element
+    : (element as { $el?: unknown } | null)?.$el
+  if (candidate instanceof HTMLElement) foldAnchors.set(foldKey, candidate)
+  else foldAnchors.delete(foldKey)
+}
+
+function cancelFoldAnchorCompensation(): void {
+  if (pendingFoldRaf !== null) {
+    cancelAnimationFrame(pendingFoldRaf)
+    pendingFoldRaf = null
+  }
+}
+
+/** plan §2.1：仅手动 toggle 做视觉锚定，自动展开和锁底交给跟底逻辑。 */
+function handleFoldToggle(foldKey: string): void {
+  cancelFoldAnchorCompensation()
+  const generation = ++foldToggleGeneration
+  const anchor = foldAnchors.get(foldKey)
+  const scroll = scrollEl.value
+  const locked = atBottom.value
+  const beforeTop = anchor?.getBoundingClientRect().top
+
+  toggleFold(foldKey)
+  if (locked || anchor === undefined || scroll === null || beforeTop === undefined) return
+
+  void nextTick().then(() => {
+    if (generation !== foldToggleGeneration) return
+    pendingFoldRaf = requestAnimationFrame(() => {
+      if (generation !== foldToggleGeneration) return
+      pendingFoldRaf = requestAnimationFrame(() => {
+        pendingFoldRaf = null
+        if (generation !== foldToggleGeneration) return
+        scroll.scrollTop += anchor.getBoundingClientRect().top - beforeTop
+      })
+    })
+  })
+}
 
 function updateAtBottom(): void {
   const el = scrollEl.value
@@ -428,10 +471,18 @@ watch(
 watch(
   () => props.sessionId,
   () => {
+    cancelFoldAnchorCompensation()
+    foldToggleGeneration += 1
     resetFoldState()
     atBottom.value = true
   },
 )
+
+onScopeDispose(() => {
+  cancelFoldAnchorCompensation()
+  foldToggleGeneration += 1
+  foldAnchors.clear()
+})
 
 watch(expandedFoldSignature, (next, previous) => {
   if (next === previous || !atBottom.value) return
@@ -984,11 +1035,13 @@ const liveHtml = computed(() => {
               <template v-else>
                 <!-- Fold：折叠条（类别 icon+计数）；展开态记忆在模块级 Map
                      （key=foldKey，组件重建不重置）。 -->
-                <ToolFoldBar
-                  :counts="block.counts"
-                  :expanded="isFoldExpanded(block.foldKey)"
-                  @toggle="toggleFold(block.foldKey)"
-                />
+                <div :ref="(element) => setFoldAnchor(block.foldKey, element)">
+                  <ToolFoldBar
+                    :counts="block.counts"
+                    :expanded="isFoldExpanded(block.foldKey)"
+                    @toggle="handleFoldToggle(block.foldKey)"
+                  />
+                </div>
                 <template v-if="isFoldExpanded(block.foldKey)">
                   <PartCards
                     v-for="(entry, k) in block.entries"
