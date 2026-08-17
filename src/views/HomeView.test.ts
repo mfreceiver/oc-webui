@@ -1448,14 +1448,16 @@ describe('HomeView M4 Lane A（收藏 / 近期任务 / projects 折叠树）', (
       w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="session-item"]').text(),
     ).toContain('调试会话')
 
-    // recheck → ReadyShell 卸载重建：折叠记忆（模块级 Map）+ 轻量缓存保留
+    // recheck → ReadyShell 卸载重建：折叠记忆（模块级 Map）保留；N9（rev-sgpt 终判）：
+    // 卸载 bump 代次 → 旧缓存代次落后判 stale → 展开行重建扫描重验重拉一次（缓存不
+    // 再被误当有效、刷新义务不丢）——与「重建后仍显示旧缓存」的旧语义相反，此为修复。
     await clickRecheck(w)
     await flushPromises()
     await flushPromises()
-    expect(lightCalls()).toHaveLength(1) // 未重展开 → 不重拉
+    expect(lightCalls()).toHaveLength(2) // N9：重建后展开行重拉（数据经重验落地）
     expect(
       w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="session-item"]').text(),
-    ).toContain('调试会话')
+    ).toContain('调试会话') // 重拉后数据照常显示（展开记忆保留）
   })
 
   it('取消收藏：星标再点 → 行移除 + localStorage 同步', async () => {
@@ -2102,6 +2104,84 @@ describe('HomeView M4 Lane A（收藏 / 近期任务 / projects 折叠树）', (
     const row = w2.get('[data-testid="project-row"][data-dir="/p/alpha"]')
     expect(row.text()).toContain('新实例会话')
     expect(row.text()).not.toContain('旧快照会话')
+
+    // N10（rev-sgpt 终判）：折叠并重新展开——判别独立于已渲染 DOM：门控保留时缓存
+    // （新数据）仍在 → 重展开请求挂起期间「loading 且缓存非空」→ 仍显示列表（新数据）；
+    // 门控被移除（旧实例真删了缓存）→ 缓存空 → 显示「加载中」→ 新数据断言必失败。
+    await w2.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click') // 折叠
+    await flushPromises()
+    expect(lightCalls).toBe(2)
+    await w2.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click') // 重展开 → 展开路径直拉 #3
+    await flushPromises()
+    expect(lightCalls).toBe(3)
+    const rowAfter = w2.get('[data-testid="project-row"][data-dir="/p/alpha"]')
+    expect(rowAfter.text()).toContain('新实例会话') // 缓存仍可用（非「加载中」）
+    expect(rowAfter.text()).not.toContain('旧快照会话')
+    expect(rowAfter.text()).not.toContain('加载中')
+    w2.unmount()
+  })
+
+  it('N9 重建时旧缓存代次失效：resync 在途卸载后新实例必重拉（C0 不误当有效）', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+    type ResolvePage = (p: { items: SessionSkeleton[]; nextCursor: string | null; complete: boolean }) => void
+    let lightCalls = 0
+    const pending: ResolvePage[] = []
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.limit === 50) {
+        lightCalls += 1
+        return new Promise((res) => pending.push(res as ResolvePage))
+      }
+      return { items: [], nextCursor: null, complete: true }
+    })
+    const sidebarProps = {
+      directories: [] as DirectoryEntry[],
+      directory: null,
+      sessions: [] as SessionSkeleton[],
+      statuses: {},
+      search: '',
+      recentSessions: [] as SessionSkeleton[],
+      favorites: ['/p/alpha'],
+      favoriteKeys: new Set<string>(['/p/alpha']),
+      resyncSignal: 0,
+    }
+
+    // 1) 旧实例：展开 A → #0 结算写缓存 C0（cacheSeq=1 记录于写入时的请求代次）
+    const w1 = mount(Sidebar, { props: sidebarProps })
+    await w1.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    await flushPromises()
+    expect(pending).toHaveLength(1)
+    pending[0]({
+      items: [{ id: 'sess-c0', title: '旧缓存会话', directory: '/p/alpha', time: { updated: '2026-08-01T00:00:00Z' } }],
+      nextCursor: null,
+      complete: true,
+    })
+    await flushPromises()
+    await flushPromises()
+    expect(w1.get('[data-testid="project-row"][data-dir="/p/alpha"]').text()).toContain('旧缓存会话')
+
+    // 2) resync 强制刷新 → #1 在途挂起（C0 保留——force 路径不清缓存）→ 卸载（bump seq 1→2，
+    //    cacheSeq 仍为 1 → 缓存代次落后 = stale，刷新义务随代次移交）
+    await w1.setProps({ resyncSignal: 1 })
+    await flushPromises()
+    expect(pending).toHaveLength(2)
+    w1.unmount()
+
+    // 3) 新实例挂载 → 展开记忆恢复 → ensureIfStale 见 C0 stale（cacheSeq≠当前 seq）→ #2 必发起
+    const w2 = mount(Sidebar, { props: sidebarProps })
+    await flushPromises()
+    expect(lightCalls).toBe(3) // #0 + #1 + #2（N9 修复前 C0 被当有效 → 只到 2）
+
+    // 4) #2 新数据落缓存 → 显示；旧缓存会话全程不可见
+    pending[2]({
+      items: [{ id: 'sess-new', title: '新权威会话', directory: '/p/alpha', time: { updated: '2026-08-17T10:00:00Z' } }],
+      nextCursor: null,
+      complete: true,
+    })
+    await flushPromises()
+    await flushPromises()
+    const w2row = w2.get('[data-testid="project-row"][data-dir="/p/alpha"]')
+    expect(w2row.text()).toContain('新权威会话')
+    expect(w2row.text()).not.toContain('旧缓存会话')
     w2.unmount()
   })
 })

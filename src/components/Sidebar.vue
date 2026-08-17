@@ -13,12 +13,21 @@ const moduleLightSessions = new Map<string, SessionSkeleton[]>()
  * 期旧实例的迟到响应代次落后 → 写缓存前丢弃，不覆盖新实例已落地的新数据。
  */
 const moduleLightSeq = new Map<string, number>()
+/**
+ * N9（rev-sgpt 终判）：每目录缓存代次——写入 moduleLightSessions 时记录当时的
+ * moduleLightSeq 值。缓存有效性 = cacheSeq 与当前 moduleLightSeq 一致：某次 bump
+ * （卸载/切走作废在途）后缓存代次落后 → 视为 stale，ensureIfStale 必重拉。
+ * 解 N9 交错：resync 在途期间卸载时旧缓存 C0 不被误当有效（不丢刷新义务），
+ * 同时保留缓存（冷缓存快速重展开体验不受损，仅强制重验）。
+ */
+const moduleCacheSeq = new Map<string, number>()
 
 /** 仅供测试复位模块级记忆（HomeView.test / 组件测试 beforeEach 调用）。 */
 export function __resetSidebarMemory(): void {
   moduleExpanded.clear()
   moduleLightSessions.clear()
   moduleLightSeq.clear()
+  moduleCacheSeq.clear()
 }
 </script>
 
@@ -138,6 +147,7 @@ watch(
     if (typeof oldD === 'string') {
       const oldKey = rowKey(oldD)
       moduleLightSessions.delete(oldKey)
+      moduleCacheSeq.delete(oldKey) // N9：缓存代次随缓存删除同步清
       lightError.delete(oldKey)
       // N3（rev-sgpt stage 复审）：同目录在途请求一并作废——旧请求开始于该目录成为
       // 当前目录之前（或在途期间新活动已发生），其结果不含当前目录期间的新状态；
@@ -291,6 +301,7 @@ async function ensureLightSessions(dir: string, opts: { force?: boolean } = {}):
     if ((moduleLightSeq.get(key) ?? 0) !== mySeq) return
     // M4A-006：与近期任务同规过滤 archived（v2 契约 archived 会话不出现在任务列表）。
     moduleLightSessions.set(key, page.items.filter((s) => !s.time?.archived))
+    moduleCacheSeq.set(key, mySeq) // N9：缓存代次 = 写入时的请求代次
     lightError.delete(key)
   } catch (err) {
     if ((moduleLightSeq.get(key) ?? 0) !== mySeq) return
@@ -317,6 +328,7 @@ async function ensureLightSessions(dir: string, opts: { force?: boolean } = {}):
         // 相等才说明本次结算仍是该 key 的当前所有者 → 删旧快照保 N7 失效事实。
         if ((moduleLightSeq.get(key) ?? 0) === mySeq) {
           moduleLightSessions.delete(key)
+          moduleCacheSeq.delete(key) // N9：缓存代次随缓存删除同步清
           lightError.delete(key)
         }
       }
@@ -324,10 +336,12 @@ async function ensureLightSessions(dir: string, opts: { force?: boolean } = {}):
   }
 }
 
-/** F1（rev stage）：cache 无效（无缓存且不在途）才自动拉取——展开重现即补载。 */
+/** N9（rev-sgpt 终判）：cache 失效判定——缓存新鲜 = 缓存代次与当前请求代次一致
+ * （bump 作废在途后旧缓存代次落后 → stale）。F1 语义保持：none/落后即自动拉取。 */
 function ensureIfStale(dir: string): void {
   const key = rowKey(dir)
-  if (!moduleLightSessions.has(key) && lightLoading.get(key) !== true) {
+  const cacheFresh = moduleCacheSeq.get(key) === (moduleLightSeq.get(key) ?? 0)
+  if (!cacheFresh && lightLoading.get(key) !== true) {
     void ensureLightSessions(dir)
   }
 }
