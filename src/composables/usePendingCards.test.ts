@@ -1,6 +1,6 @@
 /**
  * usePendingCards 数据流测试：mock @/api/endpoints 双聚合端点 + fake timers。
- * 覆盖：冷启动 allSettled 双拉、一败一成、asked 2s trailing 节流合并
+ * 覆盖：冷启动 allSettled 双拉、一败一成、asked 帧直投与三级目录降级
  * （v1/v2 前缀双形态归一）、resolved 乐观移除（F6 (directory,id) 二元组 +
  * 冲突/缺失放弃）、F1 partial envelope 保留合并 + directoryErrors 暴露、
  * F2 刷新代次乱序丢弃 + scope dispose 清 timer/失活、F3 mode 注入。
@@ -9,6 +9,7 @@ import { effectScope, ref, type EffectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getPermissions, getQuestions } from '../api/endpoints'
 import type { PermissionEntry, QpControlFrame, QpDirectoryError, QuestionEntry } from '../api/protocol'
+import { clearSidDirectoryCache, recordSidDirectory } from './sidDirectoryCache'
 import { usePendingCards, type PendingCardsState } from './usePendingCards'
 
 vi.mock('../api/endpoints', () => ({
@@ -48,6 +49,7 @@ function setup(mode: 'v2' | 'v3' = 'v2'): PendingCardsState {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  clearSidDirectoryCache()
   vi.mocked(getQuestions).mockReset().mockResolvedValue(qEnvelope())
   vi.mocked(getPermissions).mockReset().mockResolvedValue(pEnvelope())
 })
@@ -163,53 +165,174 @@ describe('usePendingCards', () => {
     expect(cards.directoryErrors.value).toEqual([])
   })
 
-  it('asked 节流合并：question.asked + question.v2.asked + permission.v2.asked 3 帧 → 2s 后仅一次重拉', async () => {
+  it('asked 帧 L1 直投：question + permission 插卡且聚合端点零重拉，permission v2→v1 映射正确', async () => {
     const cards = setup()
     await vi.advanceTimersByTimeAsync(0)
     vi.mocked(getQuestions).mockClear()
     vi.mocked(getPermissions).mockClear()
 
-    cards.onEvent({ directory: '/w', type: 'question.asked', properties: { id: 'q_9' } })
-    cards.onEvent({ directory: '/w', type: 'question.v2.asked', properties: { id: 'q_10' } })
-    cards.onEvent({ directory: '/unknown-dir', type: 'permission.v2.asked', properties: {} })
+    cards.onEvent({
+      directory: '/direct',
+      type: 'question.v2.asked',
+      properties: {
+        id: 'q_direct',
+        sessionID: 'ses_direct_q',
+        questions: [{ question: '继续？', header: '确认', options: [{ label: '是', description: '继续执行' }], multiple: true, custom: false }],
+        tool: { messageID: 'msg_q', callID: 'call_q' },
+      },
+    })
+    cards.onEvent({
+      directory: '/direct',
+      type: 'permission.v2.asked',
+      properties: {
+        id: 'p_direct',
+        sessionID: 'ses_direct_p',
+        action: 'file.write',
+        resources: ['/tmp/a'],
+        save: ['file.write'],
+        metadata: { reason: 'test' },
+        source: { type: 'tool', messageID: 'msg_p', callID: 'call_p' },
+      },
+    })
 
-    await vi.advanceTimersByTimeAsync(1_999)
-    expect(getQuestions).not.toHaveBeenCalled() // trailing：窗口内不重拉
-    await vi.advanceTimersByTimeAsync(1)
-    expect(getQuestions).toHaveBeenCalledTimes(1)
-    expect(getPermissions).toHaveBeenCalledTimes(1)
-    expect(cards.error.value).toBeNull()
+    expect(getQuestions).not.toHaveBeenCalled()
+    expect(getPermissions).not.toHaveBeenCalled()
+    expect(cards.questions.value.find((card) => card.id === 'q_direct')).toEqual({
+      id: 'q_direct',
+      sessionID: 'ses_direct_q',
+      directory: '/direct',
+      questions: [{ question: '继续？', header: '确认', options: [{ label: '是', description: '继续执行' }], multiple: true, custom: false }],
+      tool: { messageID: 'msg_q', callID: 'call_q' },
+    })
+    expect(cards.permissions.value.find((card) => card.id === 'p_direct')).toEqual({
+      id: 'p_direct',
+      sessionID: 'ses_direct_p',
+      directory: '/direct',
+      permission: 'file.write',
+      patterns: ['/tmp/a'],
+      always: ['file.write'],
+      metadata: { reason: 'test' },
+      tool: { type: 'tool', messageID: 'msg_p', callID: 'call_p' },
+    })
   })
 
-  it('节流窗口滚动：2s 后新帧重新调度（不清零合并语义 = 固定 trailing）', async () => {
+  it('asked L2：帧无 directory 但 sidDirectoryCache 命中时直投且零重拉', async () => {
     const cards = setup()
     await vi.advanceTimersByTimeAsync(0)
     vi.mocked(getQuestions).mockClear()
+    vi.mocked(getPermissions).mockClear()
+    recordSidDirectory('ses_l2', '/cached')
 
-    cards.onEvent({ type: 'permission.asked', properties: {} })
-    await vi.advanceTimersByTimeAsync(2_000)
-    expect(getQuestions).toHaveBeenCalledTimes(1)
-    cards.onEvent({ type: 'permission.asked', properties: {} })
-    await vi.advanceTimersByTimeAsync(2_000)
-    expect(getQuestions).toHaveBeenCalledTimes(2)
+    cards.onEvent({ type: 'permission.asked', properties: { id: 'p_l2', sessionID: 'ses_l2', action: 'bash', resources: [] } })
+    expect(cards.permissions.value.find((card) => card.id === 'p_l2')).toEqual({
+      id: 'p_l2', sessionID: 'ses_l2', directory: '/cached', permission: 'bash', patterns: [], always: [], metadata: {},
+    })
+    expect(getQuestions).not.toHaveBeenCalled()
+    expect(getPermissions).not.toHaveBeenCalled()
   })
 
-  it('F7 六种 IMMEDIATE 帧逐一消费：4×asked（含 .v2 归一）各自调度重拉', async () => {
-    for (const type of [
-      'question.asked',
-      'question.v2.asked',
-      'permission.asked',
-      'permission.v2.asked',
-    ]) {
-      const cards = setup()
-      await vi.advanceTimersByTimeAsync(0)
-      vi.mocked(getQuestions).mockClear()
-      cards.onEvent({ directory: '/w', type, properties: {} })
-      await vi.advanceTimersByTimeAsync(2_000)
-      expect(getQuestions, `${type} 应触发一次重拉`).toHaveBeenCalledTimes(1)
-      scope?.stop()
-      scope = null
-    }
+  it('asked L3：无 directory 且缓存未命中时不插卡并只调度一次权威刷新', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getQuestions).mockClear()
+    vi.mocked(getPermissions).mockClear()
+
+    cards.onEvent({ type: 'permission.asked', properties: { id: 'p_l3', sessionID: 'ses_l3', action: 'bash', resources: [] } })
+    expect(cards.permissions.value.some((p) => p.id === 'p_l3')).toBe(false)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(getQuestions).toHaveBeenCalledTimes(1)
+    expect(getPermissions).toHaveBeenCalledTimes(1)
+  })
+
+  it('asked 低于最小集：permission 缺 action/resources 时不插卡并走权威刷新', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getQuestions).mockClear()
+    vi.mocked(getPermissions).mockClear()
+
+    cards.onEvent({ directory: '/direct', type: 'permission.asked', properties: { id: 'p_low', sessionID: 'ses_low' } })
+    expect(cards.permissions.value.some((p) => p.id === 'p_low')).toBe(false)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(getQuestions).toHaveBeenCalledTimes(1)
+    expect(getPermissions).toHaveBeenCalledTimes(1)
+  })
+
+  it('asked 达最小集但不完整：question 缺 options、permission 缺可选字段仍插卡并填占位', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getQuestions).mockClear()
+    vi.mocked(getPermissions).mockClear()
+
+    cards.onEvent({ directory: '/partial', type: 'question.asked', properties: { id: 'q_partial', sessionID: 'ses_partial', questions: [{ question: '输入？' }] } })
+    cards.onEvent({ directory: '/partial', type: 'permission.asked', properties: { id: 'p_partial', sessionID: 'ses_partial', action: 'bash', resources: [] } })
+    expect(cards.questions.value.find((card) => card.id === 'q_partial')).toMatchObject({ directory: '/partial', questions: [{ question: '输入？', options: [] }] })
+    expect(cards.permissions.value.find((card) => card.id === 'p_partial')).toMatchObject({ directory: '/partial', permission: 'bash', patterns: [], always: [], metadata: {} })
+    expect(getQuestions).not.toHaveBeenCalled()
+    expect(getPermissions).not.toHaveBeenCalled()
+  })
+
+  it('重复 asked 帧幂等：同一 (directory,id) 覆盖更新而不重复插卡', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    cards.onEvent({ directory: '/w', type: 'permission.asked', properties: { id: 'p_same', sessionID: 'ses_same', action: 'bash', resources: ['/a'] } })
+    cards.onEvent({ directory: '/w', type: 'permission.asked', properties: { id: 'p_same', sessionID: 'ses_same', action: 'file.write', resources: ['/b'] } })
+    expect(cards.permissions.value.filter((p) => p.directory === '/w' && p.id === 'p_same')).toEqual([
+      { id: 'p_same', sessionID: 'ses_same', directory: '/w', permission: 'file.write', patterns: ['/b'], always: [], metadata: {} },
+    ])
+  })
+
+  it('refresh 失败不删除已有卡片（F8 对账语义）', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getQuestions).mockRejectedValueOnce(new Error('authoritative down'))
+    await cards.refresh()
+    expect(cards.questions.value).toEqual(QUESTIONS)
+    expect(cards.error.value).toContain('authoritative down')
+  })
+
+  it('权威 refresh 落地回填 sidDirectoryCache，后续无 directory asked 走 L2', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getQuestions).mockClear()
+    vi.mocked(getPermissions).mockClear()
+    cards.onEvent({ type: 'question.asked', properties: { id: 'q_cached', sessionID: 'ses_1', questions: [{ question: '更新？' }] } })
+    expect(cards.questions.value.find((q) => q.id === 'q_cached')?.directory).toBe('/w')
+    expect(getQuestions).not.toHaveBeenCalled()
+    expect(getPermissions).not.toHaveBeenCalled()
+  })
+
+  it('asked .v2 归一仍可直投；无关帧不调度重拉', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getQuestions).mockClear()
+    cards.onEvent({ directory: '/w', type: 'question.v2.asked', properties: { id: 'q_v2', sessionID: 'ses_v2', questions: [{ question: 'x' }] } })
+    cards.onEvent({ type: 'session.digest', properties: { sessionID: 's' } })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(cards.questions.value.some((q) => q.id === 'q_v2')).toBe(true)
+    expect(getQuestions).not.toHaveBeenCalled()
+  })
+
+  it('asked 低于最小集的 question（缺 questions/question）不插卡并调度刷新', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getQuestions).mockClear()
+    vi.mocked(getPermissions).mockClear()
+    cards.onEvent({ directory: '/w', type: 'question.asked', properties: { id: 'q_low', sessionID: 'ses_low', questions: [] } })
+    expect(cards.questions.value.some((q) => q.id === 'q_low')).toBe(false)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(getQuestions).toHaveBeenCalledTimes(1)
+  })
+
+  it('asked 多帧固定 trailing 仅为降级刷新合并一次', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getQuestions).mockClear()
+    vi.mocked(getPermissions).mockClear()
+    cards.onEvent({ type: 'permission.asked', properties: { id: 'p_1', sessionID: 'ses_1' } })
+    cards.onEvent({ type: 'question.asked', properties: { id: 'q_1', sessionID: 'ses_1', questions: [] } })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(getQuestions).toHaveBeenCalledTimes(1)
+    expect(getPermissions).toHaveBeenCalledTimes(1)
   })
 
   it('resolved 乐观移除（F6 二元组）：permission.v2.resolved(directory=/w, requestID=p_1) → 立删 + 节流重拉兜底', async () => {

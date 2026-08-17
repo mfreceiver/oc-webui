@@ -409,6 +409,34 @@ export interface PermissionEntry {
   [key: string]: unknown
 }
 
+/** q asked 帧 properties：保持可选/宽松，最终仍由消费方做最小集校验。 */
+export interface QuestionAskedProperties {
+  id?: string
+  sessionID?: string
+  questions?: Array<{
+    question?: string
+    header?: string
+    options?: Array<{ label?: string; description?: string; [key: string]: unknown }>
+    multiple?: boolean
+    custom?: boolean
+    [key: string]: unknown
+  }>
+  tool?: { messageID?: string; callID?: string; [key: string]: unknown }
+  [key: string]: unknown
+}
+
+/** p asked 帧 properties：v2 字段；映射到 PermissionEntry 时 action/resources/save 等归一为 v1 名称。 */
+export interface PermissionAskedProperties {
+  id?: string
+  sessionID?: string
+  action?: string
+  resources?: string[]
+  save?: string[]
+  metadata?: Record<string, unknown>
+  source?: { type?: string; messageID?: string; callID?: string; [key: string]: unknown }
+  [key: string]: unknown
+}
+
 /** per-directory isolated 失败条目（questions.py:110-115 / permissions.py:123-127 errors）。 */
 export interface QpDirectoryError {
   directory: string

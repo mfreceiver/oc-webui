@@ -365,13 +365,14 @@ describe('v3 模式', () => {
     expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBeUndefined()
   })
 
-  it('getSessionStatus：rev3 裸 Record 直通', async () => {
+  it('getSessionStatus：rev3 裸 Record 直通且不消费 directory', async () => {
     const record = { ses_1: { type: 'busy', turn: 2 }, ses_2: { type: 'idle' } }
     installFetch(route(versionsV3, () => jsonResponse(record)))
     const { getSessionStatus } = await loadEndpoints()
-    await expect(getSessionStatus('/d')).resolves.toEqual(record)
+    await expect(getSessionStatus()).resolves.toEqual(record)
     expect(pathOf(calls[1].url)).toBe('/slimapi/sessions/status')
-    expect(queryOf(calls[1].url).get('directory')).toBe('/d')
+    expect(queryOf(calls[1].url).get('v')).toBe('3')
+    expect(queryOf(calls[1].url).get('directory')).toBeNull()
   })
 
   it('getSessionStatus：旧草案 envelope items=Record 归一', async () => {
@@ -558,12 +559,12 @@ describe('v2 模式', () => {
     expect(queryOf(calls[1].url).get('before')).toBe('cur_7')
   })
 
-  it('getSessionStatus：裸 Record 直通（v2 形态）', async () => {
+  it('getSessionStatus：裸 Record 直通（v2 形态）且无目录头', async () => {
     const record = { ses_1: { type: 'retry', turn: 1 } }
     installFetch(route(versions404Thin, () => jsonResponse(record)))
     const { getSessionStatus } = await loadEndpoints()
-    await expect(getSessionStatus('/proj')).resolves.toEqual(record)
-    expect(headerGet(calls[1].headers, 'x-opencode-directory')).toBe('/proj')
+    await expect(getSessionStatus()).resolves.toEqual(record)
+    expect(headerGet(calls[1].headers, 'x-opencode-directory')).toBeUndefined()
   })
 
   it('getMessageFull：directory 走头；返回裸对象', async () => {

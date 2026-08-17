@@ -52,7 +52,7 @@ afterEach(() => {
 })
 
 describe('useSessionList', () => {
-  it('load() fetches root sessions + statuses with the default (null) directory on creation', async () => {
+  it('load() fetches root sessions + one global status table on creation', async () => {
     const list = setup()
     await vi.advanceTimersByTimeAsync(0)
     expect(getSessions).toHaveBeenCalledTimes(1)
@@ -61,7 +61,7 @@ describe('useSessionList', () => {
     expect(q.roots).toBe(true)
     expect(q.search).toBeUndefined()
     expect(q.limit).toBe(100)
-    expect(getSessionStatus).toHaveBeenCalledWith(undefined)
+    expect(getSessionStatus).toHaveBeenCalledWith()
     expect(list.sessions.value).toEqual(PAGE.items)
     expect(list.statuses.value).toEqual({ s1: { type: 'idle' } })
     expect(list.truncated.value).toBe(false)
@@ -78,7 +78,7 @@ describe('useSessionList', () => {
     const q = vi.mocked(getSessions).mock.calls[1][0] as SessionsQuery
     expect(q.directory).toBe('/p2')
     expect(list.directory.value).toBe('/p2')
-    expect(getSessionStatus).toHaveBeenLastCalledWith('/p2')
+    expect(getSessionStatus).toHaveBeenLastCalledWith()
   })
 
   it('search input debounces for 300ms before reloading', async () => {
@@ -278,7 +278,7 @@ describe('useSessionList', () => {
     // 新列表落地：digest 重放（乐观 busy）+ 立刻补偿一次 status 刷新（不等 5s 节流窗）
     expect(list.sessions.value.map((s) => s.id)).toEqual(['ns'])
     expect(getSessionStatus).toHaveBeenCalledTimes(3)
-    expect(vi.mocked(getSessionStatus).mock.calls[2][0]).toBe('/p2')
+    expect(vi.mocked(getSessionStatus).mock.calls[2]).toEqual([])
     expect(list.statuses.value.ns).toEqual({ type: 'busy', turn: 1 }) // 权威表确认
     // 窗口期已推进 watermark：同 payload 重放被抑制（不再触发任何刷新）
     list.onDigest({ sessionID: 'ns', directory: '/p2', updatedAt: 5, turn: 1 })

@@ -4,7 +4,7 @@
  * onEvent 消费 /slimapi/events 控制流 IMMEDIATE 帧（hub_types.py:71-76 六帧名
  * verbatim 直推 `{directory, type, properties}`）：
  * - question.asked / question.v2.asked / permission.asked / permission.v2.asked
- *   → 2s trailing 节流重拉（多帧合并为一个 refresh）；
+ *   → 规范化后直投卡片；目录未知或载荷低于最小集时才走 2s trailing 权威重拉；
  * - permission.resolved / permission.v2.resolved → 乐观移除本地对应卡片
  *   （F6：按 (directory, canonicalId) 二元组匹配；frame.directory 缺失、无 id
  *   或 requestID/id/permissionID 多字段同现且值冲突 → 放弃乐观删除，仅安排
@@ -28,17 +28,20 @@
  */
 import { onScopeDispose, ref, type Ref } from 'vue'
 import { getPermissions, getQuestions } from '../api/endpoints'
+import { lookupSidDirectory, recordSidDirectory } from './sidDirectoryCache'
 import type { ApiMode } from '../api/protocol'
 import type {
   PermissionEntry,
+  PermissionAskedProperties,
   QpControlFrame,
   QpDirectoryError,
   QpEnvelope,
   QuestionEntry,
+  QuestionAskedProperties,
 } from '../api/protocol'
 
-/** asked → 节流重拉；resolved → 乐观移除 + 节流重拉；其余忽略。 */
-const REFRESH_TYPES: ReadonlySet<string> = new Set([
+/** asked 事件（归一化后）与 resolved 事件。 */
+const ASKED_TYPES: ReadonlySet<string> = new Set([
   'question.asked',
   'permission.asked',
 ])
@@ -92,6 +95,12 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
     return [...kept, ...envelope.items]
   }
 
+  function rememberDirectories<T extends { sessionID: string; directory: string }>(
+    items: T[],
+  ): void {
+    for (const item of items) recordSidDirectory(item.sessionID, item.directory)
+  }
+
   async function refresh(): Promise<void> {
     const mySeq = ++seq
     loading.value = true
@@ -101,9 +110,11 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
     ])
     if (disposed || mySeq !== seq) return // 旧代次/已销毁 → 丢弃
     if (q.status === 'fulfilled') {
+      rememberDirectories(q.value.items)
       questions.value = applyEnvelope(questions.value, q.value)
     }
     if (p.status === 'fulfilled') {
+      rememberDirectories(p.value.items)
       permissions.value = applyEnvelope(permissions.value, p.value)
     }
     // F8：per-dir isolated 失败 per-lane 维护——fulfilled 用本轮 envelope.errors
@@ -151,6 +162,120 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
     return seen.values().next().value as string
   }
 
+  function asRecord(value: unknown): Record<string, unknown> | null {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null
+  }
+
+  function nonEmptyString(value: unknown): string | null {
+    return typeof value === 'string' && value !== '' ? value : null
+  }
+
+  function normalizeQuestion(
+    props: QuestionAskedProperties,
+  ): Pick<QuestionEntry, 'id' | 'sessionID' | 'questions' | 'tool'> | null {
+    const id = nonEmptyString(props.id)
+    const sessionID = nonEmptyString(props.sessionID)
+    if (id === null || sessionID === null || !Array.isArray(props.questions)) return null
+
+    const questions = props.questions.flatMap((raw) => {
+      const question = nonEmptyString(raw?.question)
+      if (question === null) return []
+      const info: QuestionEntry['questions'][number] = { question, options: [] }
+      if (typeof raw.header === 'string') info.header = raw.header
+      if (typeof raw.multiple === 'boolean') info.multiple = raw.multiple
+      if (typeof raw.custom === 'boolean') info.custom = raw.custom
+      if (Array.isArray(raw.options)) {
+        info.options = raw.options.flatMap((option) => {
+          const label = nonEmptyString(option?.label)
+          if (label === null) return []
+          return [
+            {
+              ...option,
+              label,
+              ...(typeof option.description === 'string'
+                ? { description: option.description }
+                : {}),
+            },
+          ]
+        })
+      }
+      return [info]
+    })
+    if (questions.length === 0) return null
+
+    const tool = asRecord(props.tool)
+    return {
+      id,
+      sessionID,
+      questions,
+      ...(tool === null ? {} : { tool }),
+    }
+  }
+
+  function normalizePermission(
+    props: PermissionAskedProperties,
+  ): Pick<PermissionEntry, 'id' | 'sessionID' | 'permission' | 'patterns' | 'metadata' | 'always' | 'tool'> | null {
+    const id = nonEmptyString(props.id)
+    const sessionID = nonEmptyString(props.sessionID)
+    const permission = nonEmptyString(props.action)
+    if (id === null || sessionID === null || permission === null || !Array.isArray(props.resources)) {
+      return null
+    }
+    if (!props.resources.every((resource) => typeof resource === 'string')) return null
+    const always = Array.isArray(props.save) && props.save.every((v) => typeof v === 'string')
+      ? props.save
+      : []
+    const metadata = asRecord(props.metadata) ?? {}
+    const tool = asRecord(props.source)
+    return {
+      id,
+      sessionID,
+      permission,
+      patterns: [...props.resources],
+      metadata,
+      always: [...always],
+      ...(tool === null ? {} : { tool }),
+    }
+  }
+
+  function upsert<T extends { id: string; directory: string }>(items: T[], item: T): T[] {
+    const index = items.findIndex((current) => current.id === item.id && current.directory === item.directory)
+    if (index < 0) return [...items, item]
+    const next = [...items]
+    next[index] = item
+    return next
+  }
+
+  function consumeAsked(normalized: string, frame: QpControlFrame): void {
+    const props = asRecord(frame.properties)
+    if (props === null) {
+      scheduleRefresh()
+      return
+    }
+    const candidate = normalized === 'question.asked'
+      ? normalizeQuestion(props as QuestionAskedProperties)
+      : normalizePermission(props as PermissionAskedProperties)
+    if (candidate === null) {
+      scheduleRefresh()
+      return
+    }
+    const l1 = typeof frame.directory === 'string' && frame.directory !== '' ? frame.directory : null
+    const directory = l1 ?? lookupSidDirectory(candidate.sessionID)
+    if (directory === null) {
+      scheduleRefresh()
+      return
+    }
+    if (l1 !== null) recordSidDirectory(candidate.sessionID, l1)
+    const entry = { ...candidate, directory }
+    if (normalized === 'question.asked') {
+      questions.value = upsert(questions.value, entry as QuestionEntry)
+    } else {
+      permissions.value = upsert(permissions.value, entry as PermissionEntry)
+    }
+  }
+
   /** SSE 控制流帧入口（IMMEDIATE 集合 6 帧；未知/其它帧安全忽略）。 */
   function onEvent(frame: QpControlFrame): void {
     const type = typeof frame?.type === 'string' ? frame.type : ''
@@ -174,8 +299,8 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
       scheduleRefresh()
       return
     }
-    if (REFRESH_TYPES.has(normalized)) {
-      scheduleRefresh()
+    if (ASKED_TYPES.has(normalized)) {
+      consumeAsked(normalized, frame)
     }
   }
 

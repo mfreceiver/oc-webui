@@ -351,11 +351,9 @@ export async function getSessionSkeleton(
  * envelope 及 items 歧义形态（Record / [{sid,…}] / [{sessionID,…}]）；
  * 归一后逐条目 type 强校验（F3：∈ {busy,idle,retry}，非法/缺失 reject）。
  */
-export async function getSessionStatus(
-  directory?: string,
-): Promise<Record<string, SessionStatusEntry>> {
+export async function getSessionStatus(): Promise<Record<string, SessionStatusEntry>> {
   const mode = await detectApiMode()
-  const response = await modeGet(mode, { path: API_PATHS.sessionsStatus, directory })
+  const response = await modeGet(mode, { path: API_PATHS.sessionsStatus })
   const body = await readJsonBody(response, 'sessions/status')
   return normalizeStatusMap(body)
 }
