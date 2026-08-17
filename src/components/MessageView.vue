@@ -15,7 +15,7 @@
 //  - 终态权威覆盖：流无明确 end 帧——digest → refresh → 权威列表落地，
 //    liveMessageID 出现在权威列表时 live 区块消失（liveInList）。
 import { computed, nextTick, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
-import { type ApiMode, type ExpandFragmentResponse, type ExpandRef, type MessageSkeleton } from '../api/protocol'
+import { type ApiMode, type ExpandCategory, type ExpandFragmentResponse, type ExpandRef, type MessageSkeleton } from '../api/protocol'
 import { abortSession, sendPrompt } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
 import { useMessages } from '../composables/useMessages'
@@ -186,12 +186,28 @@ function refSignature(expandRef: ExpandRef): string {
   return `${expandRef.category}|${expandRef.href}`
 }
 
-function responseText(response: ExpandFragmentResponse): string | null {
+const EXPAND_DATA_FIELD: Partial<Record<ExpandCategory, string>> = {
+  part_text: 'text',
+  part_reasoning: 'text',
+  part_state_output: 'output',
+  part_state_error: 'error',
+  part_state_input_full: 'input',
+  part_state_metadata_full: 'metadata',
+  part_state_attachments: 'attachments',
+  part_url: 'url',
+  part_source: 'source',
+  part_snapshot: 'snapshot',
+}
+
+function responsePayload(expandRef: ExpandRef, response: ExpandFragmentResponse): unknown {
   const data = response.data as unknown as Record<string, unknown>
-  for (const key of ['text', 'output', 'error', 'snapshot', 'url']) {
-    if (typeof data[key] === 'string') return data[key] as string
-  }
-  return null
+  const field = EXPAND_DATA_FIELD[expandRef.category]
+  return field === undefined ? undefined : data[field]
+}
+
+function responseText(expandRef: ExpandRef, response: ExpandFragmentResponse): string | null {
+  const value = responsePayload(expandRef, response)
+  return typeof value === 'string' ? value : null
 }
 
 function expandedPart(part: { [key: string]: unknown }, expandRefs: ExpandRef[]): { [key: string]: unknown } {
@@ -199,8 +215,8 @@ function expandedPart(part: { [key: string]: unknown }, expandRefs: ExpandRef[])
   if (ref === undefined) return part
   const cached = expandedFragments.value.get(refKey(ref))
   if (cached === undefined || cached.signature !== refSignature(ref)) return part
-  const value = responseText(cached.response)
-  if (value === null) return part
+  const value = responsePayload(ref, cached.response)
+  if (value === undefined || value === null) return part
   if (ref.category === 'part_text' || ref.category === 'part_reasoning') return { ...part, text: value }
   const stateFields: Record<string, string> = {
     part_state_output: 'output', part_state_error: 'error', part_state_input_full: 'input',
@@ -209,25 +225,36 @@ function expandedPart(part: { [key: string]: unknown }, expandRefs: ExpandRef[])
   const field = stateFields[ref.category]
   if (field !== undefined) {
     const state = typeof part.state === 'object' && part.state !== null ? part.state as Record<string, unknown> : {}
-    const data = cached.response.data as unknown as Record<string, unknown>
-    return { ...part, state: { ...state, [field]: data[field] } }
+    return { ...part, state: { ...state, [field]: value } }
   }
-  return part
+  const partFields: Partial<Record<ExpandCategory, string>> = {
+    part_url: 'url',
+    part_source: 'source',
+    part_snapshot: 'snapshot',
+  }
+  const target = partFields[ref.category]
+  return target === undefined ? part : { ...part, [target]: value }
 }
 
 function onExpanded(expandRef: ExpandRef, response: ExpandFragmentResponse): void {
+  const responsePartID = 'partID' in response ? response.partID : undefined
   if (
     response.category !== expandRef.category ||
     response.messageID !== expandRef.messageID ||
-    ('partID' in response && response.partID !== (expandRef.partID ?? ''))
+    responsePartID !== expandRef.partID
   ) return
   const next = new Map(expandedFragments.value)
-  while (next.size >= EXPAND_CACHE_LIMIT) {
-    const oldest = next.keys().next().value as string | undefined
-    if (oldest === undefined) break
-    next.delete(oldest)
+  const key = refKey(expandRef)
+  if (next.has(key)) {
+    next.delete(key)
+  } else {
+    while (next.size >= EXPAND_CACHE_LIMIT) {
+      const oldest = next.keys().next().value as string | undefined
+      if (oldest === undefined) break
+      next.delete(oldest)
+    }
   }
-  next.set(refKey(expandRef), { signature: refSignature(expandRef), response })
+  next.set(key, { signature: refSignature(expandRef), response })
   expandedFragments.value = next
 }
 
@@ -315,7 +342,7 @@ const rows = computed<MessageRow[]>(() => {
       if (block.kind === 'conversation') {
         const ref = block.omitted
         const cached = ref === undefined ? undefined : expandedFragments.value.get(refKey(ref))
-        const text = ref !== undefined && cached !== undefined && cached.signature === refSignature(ref) ? responseText(cached.response) : block.text
+        const text = ref !== undefined && cached !== undefined && cached.signature === refSignature(ref) ? responseText(ref, cached.response) : block.text
         const next = cached !== undefined && text !== null ? { ...block, text, omitted: undefined } : block
         return mdEnabled && !next.placeholder && next.omitted === undefined
           ? { ...next, html: renderMarkdown(next.text) }
@@ -323,8 +350,17 @@ const rows = computed<MessageRow[]>(() => {
       }
       if (block.kind === 'reasoning' && block.omitted !== undefined) {
         const cached = expandedFragments.value.get(refKey(block.omitted))
-        const text = cached !== undefined && cached.signature === refSignature(block.omitted) ? responseText(cached.response) : null
+        const text = cached !== undefined && cached.signature === refSignature(block.omitted) ? responseText(block.omitted, cached.response) : null
         return text === null ? block : { ...block, part: expandedPart(block.part, messageRefs), omitted: undefined }
+      }
+      if (block.kind === 'tool-run') {
+        return { ...block, part: expandedPart(block.part, messageRefs) }
+      }
+      if (block.kind === 'fold') {
+        return {
+          ...block,
+          entries: block.entries.map((entry) => ({ ...entry, part: expandedPart(entry.part, messageRefs) })),
+        }
       }
       return block
     })

@@ -98,6 +98,13 @@ describe('classifyPart', () => {
     })
   })
 
+  it('part-level ref without partID is rejected fail-closed (slimapi skeleton contract)', () => {
+    expect(classifyPart({
+      id: 'p1', type: 'text', text: null,
+      expandRefs: [{ category: 'part_text', messageID: 'm1', href: '/expand' }],
+    })).toEqual({ kind: 'tag' })
+  })
+
   it('reasoning → Reasoning；patch → EDITS 折叠；其余 type → Tag', () => {
     expect(classifyPart(reasoningPart('p1', '想'))).toEqual({ kind: 'reasoning' })
     expect(classifyPart({ id: 'p1', type: 'patch', files: [] })).toEqual({

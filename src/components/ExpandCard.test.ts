@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ExpandCard from './ExpandCard.vue'
 
@@ -32,7 +33,8 @@ describe('ExpandCard', () => {
     const result = { data: { text: '完整历史内容' } }
     getExpand.mockResolvedValue(result)
     const wrapper = card()
-    await wrapper.get('[data-testid="expand-action"]').trigger('click')
+    void wrapper.get('[data-testid="expand-action"]').trigger('click')
+    await nextTick()
     await flushPromises()
     expect(getExpand).toHaveBeenCalledWith('ses-1', 'part_text', 'msg-1', 'part-1', { directory: '/work', mode: undefined })
     expect(wrapper.get('[data-testid="expand-result-text"]').text()).toBe('完整历史内容')
@@ -92,6 +94,18 @@ describe('ExpandCard', () => {
     await wrapper.setProps({ expandRef: { ...expandRef, href: '/expand/new' } })
     resolve({ data: { text: '旧内容' } })
     await flushPromises()
+    expect(wrapper.find('[data-testid="expand-action"]').exists()).toBe(true)
+    expect(wrapper.emitted('expanded')).toBeUndefined()
+  })
+
+  it('ref 变化后迟到 reject 不进入 failed，也不显示旧错误', async () => {
+    getExpand.mockRejectedValueOnce({ message: '旧请求失败' })
+    const wrapper = card()
+    void wrapper.get('[data-testid="expand-action"]').trigger('click')
+    void wrapper.setProps({ expandRef: { ...expandRef, href: '/expand/new' } })
+    await nextTick()
+    await nextTick()
+    expect(wrapper.find('[data-testid="expand-error"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="expand-action"]').exists()).toBe(true)
     expect(wrapper.emitted('expanded')).toBeUndefined()
   })

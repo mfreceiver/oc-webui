@@ -121,14 +121,21 @@ export type PartClass =
 const READ_TOOLS = new Set(['read', 'glob', 'grep'])
 const EDIT_TOOLS = new Set(['write', 'edit'])
 
+function usablePartExpandRef(candidate: unknown, category: ExpandCategory): candidate is ExpandRef {
+  const item = candidate as Partial<ExpandRef>
+  return item.category === category &&
+    typeof item.messageID === 'string' &&
+    typeof item.partID === 'string' && item.partID !== '' &&
+    typeof item.href === 'string'
+}
+
 /** part 分类（纯函数；形状判定见文件头注释）。 */
 export function classifyPart(part: RawPart): PartClass {
   const type = typeof part['type'] === 'string' ? (part['type'] as string) : ''
   if (type === 'text') {
     const ref = Array.isArray(part['expandRefs'])
       ? (part['expandRefs'] as unknown[]).find((candidate): candidate is ExpandRef => {
-          const item = candidate as Partial<ExpandRef>
-          return item.category === 'part_text' && typeof item.messageID === 'string' && typeof item.href === 'string'
+          return usablePartExpandRef(candidate, 'part_text')
         })
       : undefined
     // null без ref 仍 fail-closed；null + part_text ref 是合法 thin 投影。
@@ -138,8 +145,7 @@ export function classifyPart(part: RawPart): PartClass {
   if (type === 'reasoning') {
     const ref = Array.isArray(part['expandRefs'])
       ? (part['expandRefs'] as unknown[]).find((candidate): candidate is ExpandRef => {
-          const item = candidate as Partial<ExpandRef>
-          return item.category === 'part_reasoning' && typeof item.messageID === 'string' && typeof item.href === 'string'
+          return usablePartExpandRef(candidate, 'part_reasoning')
         })
       : undefined
     return { kind: 'reasoning', ...(ref === undefined ? {} : { omitted: ref }) }
@@ -177,7 +183,11 @@ function refsOf(part: RawPart, messageRefs: ExpandRef[] = []): ExpandRef[] {
       typeof ref === 'object' && ref !== null &&
       typeof (ref as unknown as Record<string, unknown>)['category'] === 'string' &&
       typeof (ref as unknown as Record<string, unknown>)['messageID'] === 'string' &&
-      typeof (ref as unknown as Record<string, unknown>)['href'] === 'string',
+      typeof (ref as unknown as Record<string, unknown>)['href'] === 'string' &&
+      // skeleton.py:_emit_expand_refs only emits part refs with a truthy id.
+      ((ref as unknown as Record<string, unknown>)['category'] === 'info_summary_diffs' ||
+        (typeof (ref as unknown as Record<string, unknown>)['partID'] === 'string' &&
+          (ref as unknown as Record<string, unknown>)['partID'] !== '')),
   )
 }
 

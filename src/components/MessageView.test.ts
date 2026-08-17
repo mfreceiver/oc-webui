@@ -7,13 +7,14 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MessageView from './MessageView.vue'
-import { abortSession, getAgents, getCommands, getMessageFull, getMessages, sendPrompt } from '../api/endpoints'
+import { abortSession, getAgents, getCommands, getExpand, getMessageFull, getMessages, sendPrompt } from '../api/endpoints'
 import type { AgentEntry, MessageSkeleton, Page } from '../api/protocol'
 import { resetFoldExpansionForTests } from '../chat/blocks'
 
 vi.mock('../api/endpoints', () => ({
   getMessages: vi.fn(),
   getMessageFull: vi.fn(),
+  getExpand: vi.fn(),
   sendPrompt: vi.fn(),
   abortSession: vi.fn(),
   // M3：并行 api lane 未合并——运行时由 mock 提供（useCatalogs 经命名空间导入调用）。
@@ -100,6 +101,7 @@ function mountView(props: { sessionId?: string; directory?: string; mode?: 'v2' 
 beforeEach(() => {
   vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '你好，世界')]))
   vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('m1', '全文'))
+  vi.mocked(getExpand).mockReset()
   vi.mocked(sendPrompt).mockReset().mockResolvedValue({}) // PromptAck（Record<string, unknown>）
   vi.mocked(abortSession).mockReset().mockResolvedValue(undefined)
   // M3：catalog 默认空成功（个别测试自行 override）。
@@ -1697,6 +1699,38 @@ describe('MessageView M4B：工具卡片折叠', () => {
     expect(titles).toEqual(['/w/a.ts', 'pnpm test'])
     await wrapper.find('[data-testid="tool-fold-bar"]').trigger('click')
     expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('Fold 内 omitted tool 展开后缓存回填，收起再展开不重复请求（MINOR-1）', async () => {
+    const ref = {
+      category: 'part_state_input_full',
+      messageID: 'mt',
+      partID: 'p1',
+      href: '/expand/input',
+    } as const
+    vi.mocked(getMessages).mockResolvedValue(pageOf([
+      toolMsg('mt', [
+        toolRun('p0', 'read'),
+        toolRun('p1', 'bash', { state: { status: 'success', input: null }, expandRefs: [ref] }),
+      ]),
+    ]))
+    const result = { category: ref.category, messageID: ref.messageID, partID: ref.partID, data: { input: { command: 'pnpm test' } } }
+    vi.mocked(getExpand).mockResolvedValue(result)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
+    expect(wrapper.get('[data-testid="expand-card"]')).toBeTruthy()
+    await wrapper.get('[data-testid="expand-action"]').trigger('click')
+    await flushPromises()
+    expect(getExpand).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="expand-action"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
+    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
+    expect(wrapper.find('[data-testid="expand-action"]').exists()).toBe(false)
+    const titles = wrapper.findAll('[data-testid="tool-card-title"]')
+    expect(titles[titles.length - 1]?.text()).toBe('pnpm test')
+    expect(getExpand).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 
