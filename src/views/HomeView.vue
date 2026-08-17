@@ -304,6 +304,7 @@ const ReadyShell = defineComponent({
           truncated: list.truncated.value,
           search: list.search.value,
           recentSessions: recent.sessions.value,
+          recentActivityByKey: recent.activityByKey.value, // N2：活动排序全量数据源（截断前 merged）
           recentStatuses: recent.statuses.value, // M4A-003：跨目录 statusMap
           recentPartial: recent.partial.value, // M4A-004：部分失败目录
           recentLoading: recent.loading.value,

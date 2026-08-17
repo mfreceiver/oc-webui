@@ -3,6 +3,7 @@ import { effectScope, nextTick, ref, type Ref } from 'vue'
 import { getSessions, getSessionStatus } from '../api/endpoints'
 import type { SessionSkeleton, SessionStatusEntry } from '../api/protocol'
 import { useRecentSessions } from './useRecentSessions'
+import { normalizeDirKey } from './useProjectFavorites'
 
 vi.mock('../api/endpoints', () => ({ getSessions: vi.fn(), getSessionStatus: vi.fn() }))
 
@@ -288,5 +289,47 @@ describe('useRecentSessions', () => {
     await api.refresh()
     expect(api.partial.value).toEqual([])
     expect(api.error.value).toBeNull()
+  })
+
+  /* ---------------- N2 回归（activityByKey：截断前全量 merged 派生） ---------------- */
+
+  it('N2 activityByKey：top-10 截断外的收藏目录仍在表内且值为其真实会话活动', async () => {
+    const dirs = Array.from({ length: 12 }, (_, i) => `/p/d${String(i + 1).padStart(2, '0')}`)
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      const idx = dirs.indexOf(q.directory ?? '')
+      return page([sess('s', q.directory ?? '', `2026-08-17T10:${String(idx).padStart(2, '0')}:00Z`)])
+    })
+    const { api } = setup(dirs)
+    await vi.waitFor(() => expect(api.sessions.value).toHaveLength(10)) // top=10 截断
+
+    // 全量活动表：12 个目录全部在表（截断外 2 个不丢）——排序数据源不依赖 top 10。
+    expect(Object.keys(api.activityByKey.value)).toHaveLength(12)
+    for (let i = 0; i < 12; i++) {
+      expect(api.activityByKey.value[normalizeDirKey(dirs[i])]).toBe(
+        Date.parse(`2026-08-17T10:${String(i).padStart(2, '0')}:00Z`),
+      )
+    }
+  })
+
+  it('N2 activityByKey：随 refresh 同代更新；archived 与非法时间不计入', async () => {
+    vi.mocked(getSessions).mockImplementation(async (q) =>
+      q.directory === '/p/a'
+        ? page([sess('a1', '/p/a', '2026-08-17T10:00:00Z')])
+        : page([sess('b1', '/p/b', '2026-08-16T10:00:00Z')]),
+    )
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.waitFor(() => expect(api.sessions.value).toHaveLength(2))
+    expect(api.activityByKey.value[normalizeDirKey('/p/a')]).toBe(Date.parse('2026-08-17T10:00:00Z'))
+    expect(api.activityByKey.value[normalizeDirKey('/p/b')]).toBe(Date.parse('2026-08-16T10:00:00Z'))
+
+    // 刷新：a 会话更新；b 只有 archived 会话（merged 已过滤）→ b 不再贡献活动
+    vi.mocked(getSessions).mockImplementation(async (q) =>
+      q.directory === '/p/b'
+        ? page([sess('arch', '/p/b', '2026-08-19T10:00:00Z', '2026-08-19T12:00:00Z')])
+        : page([sess('a2', '/p/a', '2026-08-18T10:00:00Z'), sess('bad', '/p/a', 'not-a-date')]),
+    )
+    await api.refresh()
+    expect(api.activityByKey.value[normalizeDirKey('/p/a')]).toBe(Date.parse('2026-08-18T10:00:00Z'))
+    expect(api.activityByKey.value[normalizeDirKey('/p/b')]).toBeUndefined() // archived 过滤
   })
 })

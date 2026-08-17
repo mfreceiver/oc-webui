@@ -71,6 +71,11 @@ const props = defineProps<{
   refreshSignal?: number
   /** F2（rev stage）：resync 信号（递增计数）。变化 → 展开收藏行立即全量重拉。 */
   resyncSignal?: number
+  /**
+   * N2（rev-sgpt stage 复审）：收藏目录最近活动表（useRecentSessions.activityByKey，
+   * 从截断前全量 merged 派生，覆盖 top-10 之外的活跃收藏目录）。键 = normalize 目录键。
+   */
+  recentActivityByKey?: Record<string, number>
 }>()
 
 const emit = defineEmits<{
@@ -125,7 +130,16 @@ watch(
 )
 watch(
   () => props.directory,
-  (d) => {
+  (d, oldD) => {
+    // N1（rev-sgpt stage 复审）：切走的旧当前目录其 light 缓存失效——当前目录期间
+    // digest 可能已产生新会话（当前目录行走 SessionList，不经 light cache，缓存滞留旧
+    // 数据）；切走后该目录若以展开态重现，过期缓存会令 ensureIfStale 拒绝补拉。
+    // 失效后由下方 ensureOpenFavoriteRows 扫描自动补拉（F1 联动）。
+    if (typeof oldD === 'string') {
+      const oldKey = rowKey(oldD)
+      moduleLightSessions.delete(oldKey)
+      lightError.delete(oldKey)
+    }
     setExpanded(rowKey(d), true)
     ensureOpenFavoriteRows()
   },
@@ -229,11 +243,27 @@ const sortedFavoriteRows = computed<FavoriteRow[]>(() => {
 const LIGHT_LIMIT = 50
 const lightLoading = reactive(new Map<string, boolean>())
 const lightError = reactive(new Map<string, string>())
+/**
+ * N1（rev-sgpt stage 复审）：在途压实标记——刷新信号（refreshSignal trailing 到期 /
+ * resyncSignal 立即）到达时目录已有旧请求在途 → 记待补拉（per-dir）；旧请求 finally
+ * 结算后清标记并立即补拉一次（代次照常保护；补拉期间的新信号同理累积，同窗口合并）。
+ */
+const lightPendingRefresh = new Set<string>()
+/** N1：本实例发起过 light 请求的目录键（onUnmounted 对这些键 bump 代次，作废在途响应）。 */
+const lightRequestedDirs = new Set<string>()
+/** N1：本实例已卸载（在途请求结算的 finally 不再发起补拉）。 */
+let disposed = false
 
-async function ensureLightSessions(dir: string): Promise<void> {
+async function ensureLightSessions(dir: string, opts: { force?: boolean } = {}): Promise<void> {
   const key = rowKey(dir)
-  if (lightLoading.get(key) === true) return
+  if (lightLoading.get(key) === true) {
+    // N1：刷新驱动的重拉在旧请求在途时不被吸收——记待补拉；旧请求开始于恢复事件之前，
+    // 其结果不保证包含恢复后状态，须在其结算后补拉一次（懒加载路径不标记）。
+    if (opts.force) lightPendingRefresh.add(key)
+    return
+  }
   lightLoading.set(key, true)
+  lightRequestedDirs.add(key)
   // F2（rev stage）：领取本目录请求代次；结算时代次落后（新实例/新请求已发起）
   // → 整体丢弃，迟到旧响应不回写缓存/错误态。
   const mySeq = (moduleLightSeq.get(key) ?? 0) + 1
@@ -252,6 +282,12 @@ async function ensureLightSessions(dir: string): Promise<void> {
     }
   } finally {
     lightLoading.set(key, false)
+    // N1：结算时若有在途期间抵达的刷新信号 → 清标记并立即补拉（防循环：补拉期间
+    // 新信号重新累积标记；本实例已卸载不作废的标记也不应再发起请求）。
+    if (lightPendingRefresh.has(key)) {
+      lightPendingRefresh.delete(key)
+      if (!disposed) void ensureLightSessions(dir, { force: true })
+    }
   }
 }
 
@@ -279,10 +315,10 @@ function lightSessionsOf(dir: string): SessionSkeleton[] {
 const REFRESH_TRAILING_MS = 5_000
 let refreshTrailingTimer: ReturnType<typeof setTimeout> | null = null
 
-/** 无条件重拉展开收藏行（覆盖缓存；在途去重由 ensureLightSessions 承担）。 */
+/** 无条件重拉展开收藏行（覆盖缓存；在途时记待补拉、结算后补拉一次——N1）。 */
 function refreshOpenLightRows(): void {
   for (const row of favoriteRows.value) {
-    if (isExpanded(row.key)) void ensureLightSessions(row.dir)
+    if (isExpanded(row.key)) void ensureLightSessions(row.dir, { force: true })
   }
 }
 
@@ -307,6 +343,12 @@ watch(
   },
 )
 onUnmounted(() => {
+  disposed = true
+  // N1（rev-sgpt stage 复审）：作废本实例在途请求的迟到响应——新实例若未请求该 key，
+  // 代次不会被自然推进，旧响应仍会写入模块缓存；卸载时对本实例发起过的目录 bump。
+  for (const key of lightRequestedDirs) {
+    moduleLightSeq.set(key, (moduleLightSeq.get(key) ?? 0) + 1)
+  }
   if (refreshTrailingTimer !== null) {
     clearTimeout(refreshTrailingTimer)
     refreshTrailingTimer = null
@@ -314,29 +356,10 @@ onUnmounted(() => {
 })
 
 /* ----- F3（rev stage）：project 活动时间合并视图 ----- */
-// 排序不再静态取 DirectoryEntry.lastUpdated：合并 recentSessions（useRecentSessions
-// 已随 digest 5s 刷新）与当前目录 sessions（useSessionList 现有数据）的会话
-// time.updated——digest 后非当前收藏目录的活动即时反映到排序，零新增请求。
-const recentActivityByKey = computed(() => {
-  const m = new Map<string, number>()
-  for (const s of props.recentSessions) {
-    const t = Date.parse(s.time?.updated ?? '')
-    if (Number.isNaN(t)) continue
-    const k = rowKey(s.directory)
-    m.set(k, Math.max(m.get(k) ?? 0, t))
-  }
-  return m
-})
-
-const currentSessionsActivity = computed(() => {
-  let max = 0
-  for (const s of props.sessions) {
-    const t = Date.parse(s.time?.updated ?? '')
-    if (!Number.isNaN(t) && t > max) max = t
-  }
-  return max
-})
-
+// 排序不静态取 DirectoryEntry.lastUpdated：合并 recentActivityByKey（N2：useRecentSessions
+// 从**截断前**全量 merged 派生，随 digest 5s 刷新更新——top-10 截断外的活跃收藏目录仍
+// 按真实会话活动参与排序，零新增请求）。纯 max 合并：activityByKey 缺失即回退 lastUpdated。
+// （超集方向性：收藏行不含当前目录，currentSessionsActivity 恒不参与——已删除。）
 function activityTs(dir: string): number {
   const key = rowKey(dir)
   let ts = 0
@@ -345,8 +368,7 @@ function activityTs(dir: string): number {
     const t = Date.parse(u)
     if (!Number.isNaN(t)) ts = t
   }
-  ts = Math.max(ts, recentActivityByKey.value.get(key) ?? 0)
-  if (key === rowKey(props.directory)) ts = Math.max(ts, currentSessionsActivity.value)
+  ts = Math.max(ts, props.recentActivityByKey?.[key] ?? 0)
   return ts
 }
 

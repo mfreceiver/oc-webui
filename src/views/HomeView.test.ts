@@ -1,8 +1,8 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import HomeView from './HomeView.vue'
-import { __resetSidebarMemory } from '../components/Sidebar.vue'
 import { __resetFavoritesFromStorage } from '../composables/useProjectFavorites'
+import { __resetSidebarMemory, default as Sidebar } from '../components/Sidebar.vue'
 import { checkVersionGate, getHealth, probeEndpoints } from '../api/health'
 import type {
   EndpointProbeResult,
@@ -25,6 +25,7 @@ import {
   questionReply,
 } from '../api/endpoints'
 import type {
+  DirectoryEntry,
   MessageSkeleton,
   PermissionEntry,
   QuestionEntry,
@@ -1703,5 +1704,210 @@ describe('HomeView M4 Lane A（收藏 / 近期任务 / projects 折叠树）', (
     await vi.advanceTimersByTimeAsync(5_000)
     await vi.advanceTimersByTimeAsync(0)
     expect(favDirs()).toEqual(['/p/beta', '/p/alpha']) // beta 升至首位
+  })
+
+  /* ---------------- N1/N2 修复回归（rev-sgpt stage 复审 MAJOR） ---------------- */
+
+  it('N1 在途吸收修复：light 请求在途时 resync 到达 → 旧请求结算后补拉，缓存为新响应', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+    type ResolvePage = (p: { items: SessionSkeleton[]; nextCursor: string | null; complete: boolean }) => void
+    let lightCalls = 0
+    const pendingFirst: ResolvePage[] = []
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.limit === 50) {
+        lightCalls += 1
+        if (lightCalls === 1) {
+          return new Promise((res) => pendingFirst.push(res as ResolvePage))
+        }
+        return {
+          items: [{ id: 'sess-new', title: '补拉新会话', directory: '/p/alpha', time: { updated: '2026-08-17T10:00:00Z' } }],
+          nextCursor: null,
+          complete: true,
+        }
+      }
+      // 当前目录 / 近期任务路径（非 light）——本用例不断言其内容
+      return {
+        items: [{ id: 'sess-1', title: '调试会话', directory: q.directory ?? '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } }],
+        nextCursor: null,
+        complete: true,
+      }
+    })
+    const w = await mountHomeFake()
+
+    // 展开 alpha → light 请求 #1 在途（响应未回）
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pendingFirst).toHaveLength(1)
+
+    // resync 信号 → 立即全量重拉 → 目录在途 → 记待补拉（不被吸收）
+    pushFrame('server.connected', '{}')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lightCalls).toBe(1) // 在途 → 未发新请求（待补拉标记已记）
+
+    // 旧请求结算（旧数据）→ finally 检到待补拉 → 立即补拉 → 缓存为新响应
+    pendingFirst[0]({
+      items: [{ id: 'sess-old', title: '旧响应会话', directory: '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } }],
+      nextCursor: null,
+      complete: true,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lightCalls).toBe(2) // 补拉发生
+    const row = w.get('[data-testid="project-row"][data-dir="/p/alpha"]')
+    expect(row.text()).toContain('补拉新会话')
+    expect(row.text()).not.toContain('旧响应会话')
+  })
+
+  it('N1 缓存失效：A 有 light 缓存→A 设为当前（digest 新会话）→切 B→A 展开行补拉显示新会话', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha', '/p/beta']))
+    let alphaNew = false
+    const lightCallsAlpha = () =>
+      vi.mocked(getSessions).mock.calls.filter((c) => c[0]?.directory === '/p/alpha' && c[0]?.limit === 50)
+    const alphaItems = (): SessionSkeleton[] => [
+      { id: 'sess-a', title: 'A 旧会话', directory: '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } },
+      ...(alphaNew
+        ? [{ id: 'sess-an', title: 'A 新会话', directory: '/p/alpha', time: { updated: '2026-08-17T00:00:00Z' } }]
+        : []),
+    ]
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.directory === '/p/alpha' && q.limit === 50) {
+        return { items: alphaItems(), nextCursor: null, complete: true }
+      }
+      if (q.directory === '/p/beta' && q.limit === 50) {
+        return {
+          items: [{ id: 'sess-b', title: 'B 会话', directory: '/p/beta', time: { updated: '2026-08-16T00:00:00Z' } }],
+          nextCursor: null,
+          complete: true,
+        }
+      }
+      return {
+        items: [{ id: 'sess-1', title: '调试会话', directory: q.directory ?? '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } }],
+        nextCursor: null,
+        complete: true,
+      }
+    })
+    const w = await mountHomeFake()
+
+    // 1) 展开 alpha → light 缓存 [A 旧会话]
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lightCallsAlpha()).toHaveLength(1)
+    expect(w.get('[data-testid="project-row"][data-dir="/p/alpha"]').text()).toContain('A 旧会话')
+
+    // 2) A 设为当前（当前目录行走 SessionList，不消费/不刷新 light 缓存）
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-name"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 3) 当前目录期间 digest 产生新会话 → 5s trailing 刷新仅覆盖收藏行（A 当前被排除）
+    alphaNew = true
+    pushFrame('session.digest', JSON.stringify({ sessionID: 'sess-an', updatedAt: 3, turn: 1 }))
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lightCallsAlpha()).toHaveLength(1) // 缓存滞留旧数据（正是 N1 缺口 2 的时效窗口）
+
+    // 4) 切 B → A 以展开态重现：缓存已失效（watch(directory) 切走时删除）→ 自动补拉 → 新会话
+    await w.get('[data-testid="project-row"][data-dir="/p/beta"] [data-testid="project-name"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lightCallsAlpha()).toHaveLength(2) // 补拉发生
+    const alphaRow = w.get('[data-testid="project-row"][data-dir="/p/alpha"]')
+    expect(alphaRow.text()).toContain('A 新会话')
+    expect(alphaRow.text()).not.toContain('暂无会话')
+  })
+
+  it('N1 卸载作废代次：旧实例在途请求 + 卸载 → 旧响应不写入缓存（新实例补拉拿新数据）', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+    type ResolvePage = (p: { items: SessionSkeleton[]; nextCursor: string | null; complete: boolean }) => void
+    let lightCalls = 0
+    const pending: ResolvePage[] = []
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.limit === 50) {
+        lightCalls += 1
+        if (lightCalls === 1) {
+          return new Promise((res) => pending.push(res as ResolvePage))
+        }
+        return {
+          items: [{ id: 'fresh-1', title: '新实例会话', directory: '/p/alpha', time: { updated: '2026-08-17T00:00:00Z' } }],
+          nextCursor: null,
+          complete: true,
+        }
+      }
+      return { items: [], nextCursor: null, complete: true }
+    })
+    const sidebarProps = {
+      directories: [] as DirectoryEntry[],
+      directory: null,
+      sessions: [] as SessionSkeleton[],
+      statuses: {},
+      search: '',
+      recentSessions: [] as SessionSkeleton[],
+      favorites: ['/p/alpha'],
+      favoriteKeys: new Set<string>(['/p/alpha']),
+    }
+    // 旧实例：展开 alpha → light 请求 #1 在途
+    const w1 = mount(Sidebar, { props: sidebarProps })
+    await w1.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    await flushPromises()
+    expect(pending).toHaveLength(1)
+    w1.unmount() // 卸载 → bump 代次，作废在途响应（N1 缺口 3 修复点）
+
+    // 旧响应迟到 → 不写入模块缓存
+    pending[0]({
+      items: [{ id: 'stale-1', title: '旧实例会话', directory: '/p/alpha', time: { updated: '2026-08-01T00:00:00Z' } }],
+      nextCursor: null,
+      complete: true,
+    })
+    await flushPromises()
+    await flushPromises()
+
+    // 新实例：展开记忆恢复 → 缓存为空（旧响应未落地）→ 自动补拉 → 新数据
+    const w2 = mount(Sidebar, { props: sidebarProps })
+    await flushPromises()
+    expect(lightCalls).toBe(2) // 新实例补拉（修复前：缓存被旧响应占位 → 拒绝补拉 → 只到 1）
+    const row2 = w2.get('[data-testid="project-row"][data-dir="/p/alpha"]')
+    expect(row2.text()).toContain('新实例会话')
+    expect(row2.text()).not.toContain('旧实例会话')
+    w2.unmount()
+  })
+
+  it('N2 活动排序不依赖 top-10：截断外目录按全量会话活动排序（不退回陈旧 lastUpdated）', async () => {
+    // 12 个收藏目录各有 1 会话（top=10 截断 2 个最旧：d01/d02）。
+    // d01/d02 的 DirectoryEntry.lastUpdated 陈旧且等值 → 修复前排序回退 lastUpdated
+    // （平局按名称升序 d01 在前）；修复后按全量 merged 派生活动（d02 会话更晚 → 在前）。
+    const dirs = Array.from({ length: 12 }, (_, i) => `/p/d${String(i + 1).padStart(2, '0')}`)
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(dirs))
+    vi.mocked(getDirectories).mockResolvedValue(
+      dirs.map((d, i) => ({
+        directory: d,
+        title: d,
+        rootSessionCount: 1,
+        lastUpdated: i < 10 ? `2026-08-15T${String(i).padStart(2, '0')}:00:00Z` : '2026-08-01T00:00:00Z',
+      })),
+    )
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.limit === 20) {
+        const dir = q.directory as string
+        const i = dirs.indexOf(dir)
+        return {
+          items: [{ id: `s-${dir}`, title: `会话-${dir}`, directory: dir, time: { updated: `2026-08-16T${String(i).padStart(2, '0')}:00:00Z` } }],
+          nextCursor: null,
+          complete: true,
+        }
+      }
+      return { items: [], nextCursor: null, complete: true }
+    })
+    const w = await mountHome()
+    const favDirs = () => w.findAll('[data-testid="project-row"][data-dir]').map((r) => r.attributes('data-dir'))
+
+    // d01..d12 会话 = 08-16T00..T11（升序）→ 全量活动倒序 [d12..d03]（top-10 内）+[d02, d01]
+    // （截断外，按会话活动倒序——修复前此处回退 lastUpdated(08-01) 平局按名称升序 [d01, d02]）。
+    expect(favDirs()).toEqual([
+      '/p/d12', '/p/d11', '/p/d10', '/p/d09', '/p/d08', '/p/d07',
+      '/p/d06', '/p/d05', '/p/d04', '/p/d03', '/p/d02', '/p/d01',
+    ])
   })
 })

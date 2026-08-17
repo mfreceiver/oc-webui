@@ -25,7 +25,7 @@
  * （目录隔离，防同 sid 冲突），随 sessions 同代落地/作废；与 useSessionList
  * 的当前目录 status 各自独立。
  */
-import { onScopeDispose, ref, watch, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { getSessions, getSessionStatus } from '../api/endpoints'
 import type { SessionSkeleton, SessionStatusEntry } from '../api/protocol'
 import { normalizeDirKey } from './useProjectFavorites'
@@ -50,6 +50,12 @@ export interface UseRecentSessionsReturn {
   error: Ref<string | null>
   /** 部分失败目录（原始路径；anyOk 时非空，M4A-004）。 */
   partial: Ref<string[]>
+  /**
+   * N2（rev-sgpt stage 复审)：收藏目录最近活动表（normalizeDirKey → max(time.updated)），
+   * 从**截断前**的全量 merged 派生——top-10 截断不再丢活动排序数据源（收藏上限 30，
+   * 超 10 个活跃项目时较早项目仍按真实会话活动排序，零新增请求）。随刷新同代更新。
+   */
+  activityByKey: ComputedRef<Record<string, number>>
   /** 立刻重拉（代次守卫内；收藏集空 → 清空状态）。取消在途节流 timer。 */
   refresh(): Promise<void>
   /** digest 帧入口：5s trailing 节流合并。 */
@@ -75,6 +81,8 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   const top = opts.top ?? RECENT_TOP
 
   const sessions = ref<SessionSkeleton[]>([])
+  /** N2：截断前全量 merged 快照（activityByKey 数据源；随 sessions 同代落地/清空）。 */
+  const fullMerged = ref<SessionSkeleton[]>([])
   const statuses = ref<Record<string, SessionStatusEntry>>({})
   const loading = ref(false)
   const error = ref<string | null>(null)
@@ -104,6 +112,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     const myKey = dirsSignature(dirs)
     if (dirs.length === 0) {
       sessions.value = []
+      fullMerged.value = []
       statuses.value = {}
       partial.value = []
       loading.value = false
@@ -113,6 +122,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     if (myKey !== lastSuccessKey) {
       // M4A-001：新收藏集与旧数据解绑——发起即清空（诚实空 + loading）。
       sessions.value = []
+      fullMerged.value = []
       statuses.value = {}
       partial.value = []
       error.value = null
@@ -153,6 +163,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
         // 全部失败（M4A-001/M4A-004）：新收藏集 → 诚实空；同集刷新 → 保留旧列表。
         if (myKey !== lastSuccessKey) {
           sessions.value = []
+          fullMerged.value = []
           statuses.value = {}
         }
         partial.value = []
@@ -170,6 +181,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
           if (d !== 0) return d
           return a.id < b.id ? 1 : a.id > b.id ? -1 : 0 // 服务端平局规则 desc(id)
         })
+        fullMerged.value = merged // N2：截断前快照（activityByKey 不随 top 截断丢失）
         sessions.value = merged.slice(0, top)
         const statusMap: Record<string, SessionStatusEntry> = {}
         for (const r of results) {
@@ -185,6 +197,18 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       if (myGen === gen) loading.value = false
     }
   }
+
+  /** N2：活动排序数据源——全量 merged（截断前）按目录取最新 time.updated（非法/archived 已排除于 merged）。 */
+  const activityByKey: ComputedRef<Record<string, number>> = computed(() => {
+    const m: Record<string, number> = {}
+    for (const s of fullMerged.value) {
+      const t = updatedTs(s)
+      if (t === 0) continue
+      const k = normalizeDirKey(s.directory)
+      if (t > (m[k] ?? 0)) m[k] = t
+    }
+    return m
+  })
 
   /** 5s trailing 节流（useSessionList.scheduleRecovery 同款窗口）。 */
   function scheduleThrottled(): void {
@@ -218,6 +242,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     loading,
     error,
     partial,
+    activityByKey,
     refresh,
     onDigest: scheduleThrottled,
     onResync: scheduleThrottled,
