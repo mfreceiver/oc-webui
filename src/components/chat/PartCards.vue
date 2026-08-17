@@ -107,13 +107,12 @@ function clip(text: string, max: number): string {
 
 const icon = computed(() => CATEGORY_ICONS[props.category])
 
-function diffSuffix(): string {
-  if (diffStats.value === null) return ''
-  const parts: string[] = []
-  if (diffStats.value.additions !== null) parts.push(`+${diffStats.value.additions}`)
-  if (diffStats.value.deletions !== null) parts.push(`−${diffStats.value.deletions}`)
-  return parts.length > 0 ? ` · ${parts.join(' ')}` : ''
-}
+const hasDiffStats = computed(() =>
+  diffStats.value !== null &&
+  (diffStats.value.additions !== null || diffStats.value.deletions !== null),
+)
+const diffAdditions = computed(() => diffStats.value?.additions ?? null)
+const diffDeletions = computed(() => diffStats.value?.deletions ?? null)
 
 const title = computed<string>(() => {
   switch (props.category) {
@@ -147,7 +146,7 @@ const subtitle = computed<string>(() => {
     case 'EDITS':
     case 'SHELL':
     case 'CONTROL':
-      return toolName.value + diffSuffix()
+      return toolName.value
     case 'THINKING':
       return ''
     case 'OTHER':
@@ -168,7 +167,7 @@ const bodyLines = computed<string[]>(() => {
         const shown = files.value.slice(0, 3).map((f) => f.path)
         if (files.value.length > 3) shown.push(`等 ${files.value.length} 个文件`)
         lines.push(...shown)
-        if (diffSuffix() === '') {
+        if (!hasDiffStats.value) {
           const sum = files.value.reduce(
             (acc, f) => ({ a: acc.a + f.additions, d: acc.d + f.deletions }),
             { a: 0, d: 0 },
@@ -212,6 +211,15 @@ const bodyLines = computed<string[]>(() => {
     @expanded="emit('expanded', $event)"
   />
   <ToolCardShell :icon="icon" :title="title" :subtitle="subtitle" :status="status" data-testid="part-card">
+    <template #meta v-if="hasDiffStats">
+      <span aria-hidden="true"> · </span>
+      <span v-if="diffAdditions !== null" class="part-card__diff-add" data-testid="diff-add">
+        +{{ diffAdditions }}
+      </span>
+      <span v-if="diffDeletions !== null" class="part-card__diff-delete" data-testid="diff-delete">
+        −{{ diffDeletions }}
+      </span>
+    </template>
     <p
       v-for="(line, k) in bodyLines"
       :key="k"
@@ -223,3 +231,8 @@ const bodyLines = computed<string[]>(() => {
     </p>
   </ToolCardShell>
 </template>
+
+<style scoped>
+.part-card__diff-add { color: var(--ok); }
+.part-card__diff-delete { color: var(--fail); }
+</style>

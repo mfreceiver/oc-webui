@@ -35,9 +35,10 @@ function statusLabel(status: string): string {
     <div class="tool-card__head">
       <span class="tool-card__icon" aria-hidden="true">{{ icon }}</span>
       <span class="tool-card__title" data-testid="tool-card-title">{{ title }}</span>
-      <span v-if="subtitle" class="tool-card__subtitle" data-testid="tool-card-subtitle">{{
-        subtitle
-      }}</span>
+      <span v-if="subtitle" class="tool-card__subtitle" data-testid="tool-card-subtitle">{{ subtitle }}</span>
+      <span v-if="$slots.meta" class="tool-card__meta" data-testid="tool-card-meta">
+        <slot name="meta" />
+      </span>
       <span
         v-if="status"
         class="tool-card__status"

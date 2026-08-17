@@ -62,6 +62,13 @@ describe('PendingCards 壳（纯展示 + 事件转发）', () => {
     expect(w.find('[data-testid="pending-empty"]').exists()).toBe(false)
   })
 
+  it('失效待办提示行可见且可关闭', async () => {
+    const w = mountCards({ staleNotice: true })
+    expect(w.get('[data-testid="pending-stale"]').text()).toContain('一条待办已失效')
+    await w.get('[data-testid="pending-stale"] button').trigger('click')
+    expect(w.emitted('dismissStaleNotice')).toEqual([[]])
+  })
+
   it('error / directoryErrors 逐项可见；actionErrors per-card 下传（N2）', () => {
     const w = mountCards({
       error: 'questions：拉取失败',

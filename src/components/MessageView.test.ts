@@ -558,6 +558,8 @@ describe('MessageView M2：发送与 token 流', () => {
     expect(html).toContain('结论')
 
     await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    expect(wrapper.get('[data-testid="message-input-abort"]').text()).toContain('确认停止？')
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
     expect(abortSession).toHaveBeenCalledWith('sess-abcdef123456', '/work', 'v3')
   })
 
@@ -1282,6 +1284,7 @@ describe('MessageView M2：发送与 token 流', () => {
     })
     await flushPromises()
     await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="message-abort-error"]').text()).toContain('HTTP 503')
     expect(wrapper.get('[data-testid="message-abort-retry"]').text()).toContain('重试中止')
@@ -1304,6 +1307,7 @@ describe('MessageView M2：发送与 token 流', () => {
       text: '旧 turn',
     })
     await flushPromises()
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
     await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="message-abort-error"]').exists()).toBe(true)
@@ -1558,6 +1562,7 @@ describe('MessageView M3 Wave2：errorCopy 接线', () => {
     })
     await flushPromises()
 
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
     await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
     await flushPromises()
 
@@ -1932,6 +1937,61 @@ describe('MessageView #2：限高内滚（滚动容器与跟底）', () => {
     Object.defineProperty(el, 'clientHeight', { configurable: true, value: clientHeight })
     Object.defineProperty(el, 'scrollTop', { configurable: true, writable: true, value: scrollTop })
   }
+
+  it('运行中 fold 自动展开时仅在锁底状态滚动，解锁后不打扰', async () => {
+    vi.useFakeTimers()
+    const geom = new WeakMap<object, number>()
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => 2000,
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get: () => 500,
+    })
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
+      configurable: true,
+      get(this: HTMLElement) { return geom.get(this) ?? 0 },
+      set(this: HTMLElement, value: number) { geom.set(this, value) },
+    })
+    try {
+      const folded = toolMsg('running-fold', [
+        toolRun('p0', 'bash', { state: { status: 'success', input: { command: 'old' } } }),
+        toolRun('p1', 'read', { state: { status: 'success', input: { path: '/old' } } }),
+      ])
+      const running = toolMsg('running-fold', [
+        toolRun('p0', 'bash', { state: { status: 'running', input: { command: 'new' } } }),
+        toolRun('p1', 'read', { state: { status: 'success', input: { path: '/new' } } }),
+      ])
+      vi.mocked(getMessages).mockReset()
+        .mockResolvedValueOnce(pageOf([folded]))
+        .mockResolvedValueOnce(pageOf([running]))
+        .mockResolvedValueOnce(pageOf([folded]))
+        .mockResolvedValueOnce(pageOf([running]))
+      const wrapper = mountView()
+      await flushPromises()
+      const el = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
+      el.scrollTop = 1500
+      ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({ sessionID: 'sess-abcdef123456' })
+      await vi.advanceTimersByTimeAsync(6_000)
+      await flushPromises()
+      expect(el.scrollTop).toBe(2000)
+
+      el.scrollTop = 1000
+      el.dispatchEvent(new Event('scroll'))
+      await flushPromises()
+      ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({ sessionID: 'sess-abcdef123456' })
+      await vi.advanceTimersByTimeAsync(6_000)
+      await flushPromises()
+      expect(el.scrollTop).toBe(1000)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTop
+    }
+  })
 
   it('列表渲染后滚动容器存在，既有 testid 保留；初始 loading 全屏态无滚动容器', async () => {
     const wrapper = mountView()

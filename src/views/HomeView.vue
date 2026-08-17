@@ -105,6 +105,7 @@ const ReadyShell = defineComponent({
      * watch 列表清理已消失卡片的残留键）。
      */
     const actionErrors = reactive(new Map<string, string>())
+    const staleNotice = ref(false)
     /** 下发 PendingCards 的普通对象形态（Vue props 传 Map 不惯用）。 */
     const cardErrors = computed(() => Object.fromEntries(actionErrors))
 
@@ -135,6 +136,13 @@ const ReadyShell = defineComponent({
       )
     }
 
+    function isMissingCardError(error: unknown): boolean {
+      if (!(error instanceof ApiError) || error.httpStatus < 400 || error.httpStatus >= 500) {
+        return false
+      }
+      return /not[_-]?found/i.test(error.code)
+    }
+
     /**
      * §6.1 资源目录绑定红线：directory 一律取 card.directory（卡片自带的
      * 资源目录），绝不读 UI 当前选中目录——跨目录卡片对错目录发请求会写错会话。
@@ -154,6 +162,14 @@ const ReadyShell = defineComponent({
         void cards.refresh()
       } catch (error) {
         if (!pendingActions.has(key) || !cardIsAlive(key)) return
+        if (isMissingCardError(error)) {
+          actionErrors.delete(key)
+          staleNotice.value = true
+          cards.questions.value = cards.questions.value.filter(
+            (c) => !(c.directory === card.directory && c.id === card.id),
+          )
+          return
+        }
         actionErrors.set(key, actionErrMsg(error, '提交回答失败'))
       } finally {
         pendingActions.delete(key)
@@ -174,6 +190,14 @@ const ReadyShell = defineComponent({
         void cards.refresh()
       } catch (error) {
         if (!pendingActions.has(key) || !cardIsAlive(key)) return
+        if (isMissingCardError(error)) {
+          actionErrors.delete(key)
+          staleNotice.value = true
+          cards.questions.value = cards.questions.value.filter(
+            (c) => !(c.directory === card.directory && c.id === card.id),
+          )
+          return
+        }
         actionErrors.set(key, actionErrMsg(error, '拒绝提问失败'))
       } finally {
         pendingActions.delete(key)
@@ -199,6 +223,14 @@ const ReadyShell = defineComponent({
         void cards.refresh()
       } catch (error) {
         if (!pendingActions.has(key) || !cardIsAlive(key)) return
+        if (isMissingCardError(error)) {
+          actionErrors.delete(key)
+          staleNotice.value = true
+          cards.permissions.value = cards.permissions.value.filter(
+            (c) => !(c.directory === card.directory && c.id === card.id),
+          )
+          return
+        }
         actionErrors.set(key, actionErrMsg(error, '权限应答失败'))
       } finally {
         pendingActions.delete(key)
@@ -351,6 +383,10 @@ const ReadyShell = defineComponent({
           directoryErrors: cards.directoryErrors.value,
           actionErrors: cardErrors.value,
           pendingKeys: pendingKeys.value,
+          staleNotice: staleNotice.value,
+          onDismissStaleNotice: () => {
+            staleNotice.value = false
+          },
           onQuestionReply: (card: QuestionEntry, answers: string[][]) => {
             void actQuestionReply(card, answers)
           },

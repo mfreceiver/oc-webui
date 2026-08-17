@@ -63,7 +63,11 @@ describe('PartCards', () => {
       },
     })
     expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('/w/src/a.ts')
-    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('edit · +3 −2')
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('edit')
+    expect(wrapper.find('[data-testid="diff-add"]').text()).toBe('+3')
+    expect(wrapper.find('[data-testid="diff-add"]').classes()).toContain('part-card__diff-add')
+    expect(wrapper.find('[data-testid="diff-delete"]').text()).toBe('−2')
+    expect(wrapper.find('[data-testid="diff-delete"]').classes()).toContain('part-card__diff-delete')
   })
 
   it('EDITS（patch part）：files[] 文件列表 + 溢出「等 N 个文件」+ 汇总 ±行数', () => {

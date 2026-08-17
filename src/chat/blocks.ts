@@ -21,7 +21,7 @@
  * user 轮硬缝天然成立：不同消息是不同 parts 流，grouper 只在单消息内分组；
  * 消息内硬缝 = text part 与 reasoning part（flush 折叠段）。
  *
- * 折叠展开记忆：模块级 Set（key = foldKey = `${messageId}|${首 part id}`）——
+ * 折叠展开记忆：模块级三态 Map（key = foldKey = `${messageId}|${首 part id}`）——
  * 组件重建不重置（ocdroid 模式 §1）。live 流不经过本模块（useTokenStream
  * liveParts 走既有直渲路径），折叠只作用于已完成消息的 parts 渲染管线。
  */
@@ -101,6 +101,8 @@ export interface FoldBlock {
   entries: FoldEntry[]
   /** 折叠条计数（按类别）。 */
   counts: Partial<Record<FoldCategory, number>>
+  /** 成员中是否存在 state.status === "running" 的 tool。 */
+  hasRunning: boolean
 }
 
 export interface TagBlock {
@@ -252,12 +254,16 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
     if (buffer.length >= 2) {
       // buffer 只收「消息有 id + part 有 id」的折叠 tool——foldKey 两段均稳定。
       const firstId = stablePartId(buffer[0]!.part)!
+      const foldKey = `${opts.messageId}|${firstId}`
+      const hasRunning = buffer.some((entry) => partIsRunning(entry.part))
+      updateFoldRunning(foldKey, hasRunning)
       blocks.push({
         kind: 'fold',
         key: `fold-${bufferStart}`,
-        foldKey: `${opts.messageId}|${firstId}`,
+        foldKey,
         entries: buffer,
         counts: countCategories(buffer),
+        hasRunning,
       })
     } else {
       blocks.push({
@@ -344,27 +350,56 @@ function countCategories(entries: FoldEntry[]): Partial<Record<FoldCategory, num
   return counts
 }
 
+function partIsRunning(part: RawPart): boolean {
+  const state = part['state']
+  return typeof state === 'object' && state !== null && (state as Record<string, unknown>)['status'] === 'running'
+}
+
 /* ---------------------------------------------------------------------------
  * 折叠展开记忆（模块级 Set + ref 替换触发依赖更新；跨组件重建保持）。
  * ------------------------------------------------------------------------- */
 
-const expandedFoldKeys = ref<ReadonlySet<string>>(new Set<string>())
+export type FoldExpansionState = 'auto-open' | 'user-open' | 'user-closed' | 'unset'
+
+const foldExpansionStates = ref<ReadonlyMap<string, FoldExpansionState>>(new Map())
+const foldRunningStates = new Map<string, boolean>()
+
+function stateFor(foldKey: string): FoldExpansionState {
+  return foldExpansionStates.value.get(foldKey) ?? 'unset'
+}
+
+function updateFoldRunning(foldKey: string, hasRunning: boolean): void {
+  const wasRunning = foldRunningStates.get(foldKey) ?? false
+  if (!wasRunning && hasRunning && stateFor(foldKey) === 'unset') {
+    const next = new Map(foldExpansionStates.value)
+    next.set(foldKey, 'auto-open')
+    foldExpansionStates.value = next
+  }
+  foldRunningStates.set(foldKey, hasRunning)
+}
 
 export function isFoldExpanded(foldKey: string): boolean {
-  return expandedFoldKeys.value.has(foldKey)
+  const state = stateFor(foldKey)
+  return state === 'auto-open' || state === 'user-open'
 }
 
 export function toggleFold(foldKey: string): void {
-  const next = new Set<string>(expandedFoldKeys.value)
-  if (next.has(foldKey)) {
-    next.delete(foldKey)
-  } else {
-    next.add(foldKey)
-  }
-  expandedFoldKeys.value = next
+  const current = stateFor(foldKey)
+  const next = new Map(foldExpansionStates.value)
+  next.set(
+    foldKey,
+    current === 'auto-open' || current === 'user-open' ? 'user-closed' : 'user-open',
+  )
+  foldExpansionStates.value = next
+}
+
+/** 切会话时清空展开状态；保留旧名字供既有测试/调用方兼容。 */
+export function resetFoldState(): void {
+  foldExpansionStates.value = new Map()
+  foldRunningStates.clear()
 }
 
 /** 测试辅助：清空展开记忆（隔离用例；生产代码不得调用）。 */
 export function resetFoldExpansionForTests(): void {
-  expandedFoldKeys.value = new Set<string>()
+  resetFoldState()
 }

@@ -28,12 +28,15 @@ const props = defineProps<{
   actionErrors?: Record<string, string>
   /** F4：写动作在途的卡片键（`${directory}\u0000${id}`）——命中卡片禁用。 */
   pendingKeys?: string[]
+  /** 应答失败后确认卡片已不存在时的容器级提示。 */
+  staleNotice?: boolean
 }>()
 
 const emit = defineEmits<{
   questionReply: [card: QuestionEntry, answers: string[][]]
   questionReject: [card: QuestionEntry]
   permissionReply: [card: PermissionEntry, value: PermissionReplyValue, message?: string]
+  dismissStaleNotice: []
 }>()
 
 function cardKey(directory: string, id: string): string {
@@ -55,6 +58,11 @@ function cardError(directory: string, id: string): string | undefined {
       <h2>待办</h2>
       <span v-if="loading" class="pending-cards__loading" data-testid="pending-loading">刷新中…</span>
     </header>
+
+    <p v-if="staleNotice" class="pending-cards__stale" data-testid="pending-stale">
+      <span class="pending-cards__stale-label">一条待办已失效</span>
+      <button type="button" aria-label="关闭提示" @click="emit('dismissStaleNotice')">×</button>
+    </p>
 
     <p v-if="error" class="pending-cards__error" data-testid="pending-error">{{ error }}</p>
 
@@ -125,6 +133,32 @@ function cardError(directory: string, id: string): string | undefined {
 .pending-cards__error {
   margin: 0;
   color: var(--fail);
+}
+
+.pending-cards__stale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.35rem 0.5rem;
+  border-left: 3px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, var(--panel-bg));
+  color: var(--warn);
+}
+
+.pending-cards__stale-label {
+  font-size: 0.8rem;
+}
+
+.pending-cards__stale button {
+  border: 0;
+  padding: 0 0.2rem;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 1rem;
+  line-height: 1;
 }
 
 .pending-cards__dirs {

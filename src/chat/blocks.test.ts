@@ -342,4 +342,35 @@ describe('折叠展开记忆（模块级）', () => {
     toggleFold('m|p0')
     expect(isFoldExpanded('m|p1')).toBe(false)
   })
+
+  it('running fold 从 unset 自动展开，运行结束保持展开', () => {
+    const running = [
+      toolPart('p0', 'read', { state: { status: 'running' } }),
+      toolPart('p1', 'bash', { state: { status: 'success' } }),
+    ]
+    const blocks = buildRenderBlocks(running, { messageId: 'm' })
+    expect(blocks[0]).toMatchObject({ kind: 'fold', foldKey: 'm|p0', hasRunning: true })
+    expect(isFoldExpanded('m|p0')).toBe(true)
+
+    const completed = running.map((part) => ({ ...part, state: { status: 'success' } }))
+    expect(buildRenderBlocks(completed, { messageId: 'm' })[0]).toMatchObject({ hasRunning: false })
+    expect(isFoldExpanded('m|p0')).toBe(true)
+  })
+
+  it('用户折叠运行中 fold 后，完成保持折叠，再点后保持 user-open', () => {
+    const running = [
+      toolPart('p0', 'read', { state: { status: 'running' } }),
+      toolPart('p1', 'bash', { state: { status: 'running' } }),
+    ]
+    buildRenderBlocks(running, { messageId: 'm' })
+    toggleFold('m|p0')
+    expect(isFoldExpanded('m|p0')).toBe(false)
+
+    buildRenderBlocks(running.map((part) => ({ ...part, state: { status: 'success' } })), { messageId: 'm' })
+    expect(isFoldExpanded('m|p0')).toBe(false)
+    toggleFold('m|p0')
+    expect(isFoldExpanded('m|p0')).toBe(true)
+    buildRenderBlocks(running.map((part) => ({ ...part, state: { status: 'success' } })), { messageId: 'm' })
+    expect(isFoldExpanded('m|p0')).toBe(true)
+  })
 })

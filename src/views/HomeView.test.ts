@@ -873,6 +873,61 @@ describe('HomeView q/p 待办卡片集成（Wave3）', () => {
     expect(getQuestions).toHaveBeenCalledTimes(1) // 无 refresh
   })
 
+  it('questionReply 404 not_found → 移除卡片并显示容器级失效提示', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getQuestions).mockReset().mockResolvedValue({
+      items: [Q_CARD], errors: [], authoritativeDirectories: null, discoveryComplete: true,
+    })
+    vi.mocked(questionReply).mockReset().mockRejectedValue(new ApiError({
+      code: 'question_not_found', message: 'gone', httpStatus: 404,
+    }))
+    const w = await mountHomeFake()
+
+    await w.get('input[type="radio"]').setValue(true)
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(false)
+    expect(w.get('[data-testid="pending-stale"]').text()).toContain('一条待办已失效')
+  })
+
+  it('questionReject 404 not_found → 移除卡片并显示容器级失效提示', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getQuestions).mockReset().mockResolvedValue({
+      items: [Q_CARD], errors: [], authoritativeDirectories: null, discoveryComplete: true,
+    })
+    vi.mocked(questionReject).mockReset().mockRejectedValue(new ApiError({
+      code: 'question_not_found', message: 'gone', httpStatus: 404,
+    }))
+    const w = await mountHomeFake()
+
+    await w.get('[data-testid="q-reject"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(false)
+    expect(w.find('[data-testid="pending-stale"]').exists()).toBe(true)
+  })
+
+  it('permissionReply 404 not_found → 移除卡片并显示容器级失效提示', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getPermissions).mockReset().mockResolvedValue({
+      items: [P_CARD], errors: [], authoritativeDirectories: null, discoveryComplete: true,
+    })
+    vi.mocked(permissionReply).mockReset().mockRejectedValue(new ApiError({
+      code: 'permission_not_found', message: 'gone', httpStatus: 404,
+    }))
+    const w = await mountHomeFake()
+
+    await w.get('[data-testid="p-once"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(w.find('[data-testid="permission-card"]').exists()).toBe(false)
+    expect(w.find('[data-testid="pending-stale"]').exists()).toBe(true)
+  })
+
   it('N2 并发互不清错误：卡 A(question) 失败→错误 A 可见；卡 B(permission) 成功→A 错误仍在、B 无错误；A 重试成功→A 错误清除', async () => {
     vi.useFakeTimers()
     vi.mocked(getQuestions)
@@ -993,6 +1048,7 @@ describe('HomeView q/p 待办卡片集成（Wave3）', () => {
     rejectReply(new Error('HTTP 503'))
     await vi.advanceTimersByTimeAsync(0)
     expect(w.find('[data-testid="card-action-error"]').exists()).toBe(false)
+    expect(w.find('[data-testid="pending-stale"]').exists()).toBe(false)
   })
 
   it('F4 in-flight 门闩：在途卡片禁用（pendingKeys 下发），双击仅发一次请求；第一笔成功移除、无迟到错误', async () => {

@@ -27,6 +27,7 @@ import {
   buildRenderBlocks,
   isFoldExpanded,
   toggleFold,
+  resetFoldState,
   omittedRefForPart,
   type RenderBlock,
 } from '../chat/blocks'
@@ -356,6 +357,14 @@ const rows = computed<MessageRow[]>(() => {
   })
 })
 
+/** Fold 高度变化不会必然改变 rows.length；把展开态与运行态组成签名，
+ * 供跟底逻辑感知自动展开带来的布局变化。 */
+const expandedFoldSignature = computed(() => rows.value
+  .flatMap((row) => row.blocks
+    .filter((block) => block.kind === 'fold')
+    .map((block) => `${block.foldKey}:${block.hasRunning ? 'running' : 'idle'}:${isFoldExpanded(block.foldKey) ? 'open' : 'closed'}`))
+  .join('|'))
+
 /** 列表为空时的初始加载态（全屏态；loadMore/refresh 不置 loading）。 */
 const initialLoading = computed(() => loading.value)
 
@@ -419,9 +428,18 @@ watch(
 watch(
   () => props.sessionId,
   () => {
+    resetFoldState()
     atBottom.value = true
   },
 )
+
+watch(expandedFoldSignature, (next, previous) => {
+  if (next === previous || !atBottom.value) return
+  void nextTick().then(() => {
+    // 自动展开期间用户可能已经上翻，回调内必须再次复查锁底状态。
+    if (atBottom.value) scrollToBottom()
+  })
+})
 /**
  * 列表为空时的错误态（含重试）。恢复失败优先于普通错误展示，重试按钮按
  * 状态分派（rev F2）：recoveryError → retryRecovery（完整冷启动），
@@ -1064,9 +1082,12 @@ const liveHtml = computed(() => {
       </p>
       <MessageInput
         v-model="draft"
+        :session-id="props.sessionId"
         :agent-name="selectedAgent"
         :disabled="authorityBusy"
         :streaming="tokenStreaming"
+        :aborting="aborting"
+        :abort-error="abortError?.message"
         @send="send"
         @abort="abort"
         @clear-agent="clearAgent"

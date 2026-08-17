@@ -11,7 +11,7 @@
  * 上方（选中态所有权在 MessageView，本组件只展示）；点击 chip = emit
  * ('clear-agent')，清除由父级决定。其余受控语义不变。
  */
-import { computed } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 
 const props = defineProps<{
   /** 受控草稿（F6：所有权在父级；缺省视为空串）。 */
@@ -20,6 +20,12 @@ const props = defineProps<{
   disabled?: boolean
   /** 流式进行中：显示 abort 按钮、隐藏发送按钮。 */
   streaming?: boolean
+  /** 中止请求在途：显示不可点击的「停止中…」状态。 */
+  aborting?: boolean
+  /** 中止失败时允许直接重试，跳过二次确认。 */
+  abortError?: string
+  /** 会话边界，用于清理旧会话的停止确认态。 */
+  sessionId?: string
   /** M3：当前选中 agent 名（受控展示；null/undefined = 未选，不显示 chip）。 */
   agentName?: string | null
 }>()
@@ -48,9 +54,50 @@ function send(): void {
   emit('send', text.value)
 }
 
-/** Enter 发送 / Shift+Enter 换行（默认行为，仅拦截裸 Enter）。 */
+const confirmingAbort = ref(false)
+let confirmTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearAbortConfirmation(): void {
+  confirmingAbort.value = false
+  if (confirmTimer !== null) {
+    clearTimeout(confirmTimer)
+    confirmTimer = null
+  }
+}
+
+function requestAbort(): void {
+  if (props.aborting || !props.streaming || props.disabled) return
+  if (props.abortError?.trim()) {
+    emit('abort')
+    return
+  }
+  if (!confirmingAbort.value) {
+    confirmingAbort.value = true
+    confirmTimer = setTimeout(clearAbortConfirmation, 3_000)
+    return
+  }
+  clearAbortConfirmation()
+  emit('abort')
+}
+
+watch(
+  () => props.streaming,
+  (streaming, previousStreaming) => {
+    if (previousStreaming === true && streaming === false) clearAbortConfirmation()
+  },
+)
+watch(
+  () => props.abortError,
+  (abortError, previousAbortError) => {
+    if (abortError?.trim() && abortError !== previousAbortError) clearAbortConfirmation()
+  },
+)
+watch(() => props.sessionId, clearAbortConfirmation)
+onScopeDispose(clearAbortConfirmation)
+
+/** Ctrl/Cmd+Enter 发送；裸 Enter 和 Shift+Enter 保留 textarea 默认换行。 */
 function onKeydown(e: KeyboardEvent): void {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
     e.preventDefault()
     send()
   }
@@ -77,7 +124,7 @@ function onKeydown(e: KeyboardEvent): void {
         class="message-input__textarea"
         data-testid="message-input-text"
         rows="3"
-        placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"
+        placeholder="Ctrl+Enter 发送，Enter 换行"
         :disabled="disabled"
         @keydown="onKeydown"
       ></textarea>
@@ -86,10 +133,11 @@ function onKeydown(e: KeyboardEvent): void {
         type="button"
         class="message-input__abort"
         data-testid="message-input-abort"
-        :disabled="disabled"
-        @click="emit('abort')"
+        :class="{ 'message-input__abort--confirm': confirmingAbort }"
+        :disabled="disabled || aborting"
+        @click="requestAbort"
       >
-        中止生成
+        {{ aborting ? '停止中…' : confirmingAbort ? '确认停止？' : '停止' }}
       </button>
       <button
         v-else
@@ -179,5 +227,10 @@ function onKeydown(e: KeyboardEvent): void {
 
 .message-input__abort {
   color: var(--warn);
+}
+
+.message-input__abort--confirm {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
 }
 </style>
