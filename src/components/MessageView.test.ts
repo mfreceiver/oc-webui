@@ -1983,4 +1983,86 @@ describe('MessageView #2：限高内滚（滚动容器与跟底）', () => {
       delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTop
     }
   })
+
+  it('rev-1 F3 竞态防御：锁底组新内容滚到新底；解锁组新内容停留原位（nextTick 回调复查 atBottom）', async () => {
+    vi.useFakeTimers()
+    // 同上一测试：切会话会重建容器 → prototype 级几何，各元素独立值。
+    // 注：Vue scheduler 的 watch 回调与 nextTick 回调在同一微任务翻车内排
+    // 队执行，测试环境无法在两者之间精确注入用户滚动事件（窗口不可分割）。
+    // 竞态语义以下列二分验证：锁底组（新内容到达 → 滚到新底）与解锁组
+    // （新内容到达 → 停留原位）。生产防御（rev-1 F1）为 nextTick 回调内
+    // 复查 `atBottom` 才滚底——即使回调执行时用户已上滚解锁，也放弃滚底。
+    const geom = new WeakMap<object, { sh: number; ch: number; st: number }>()
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return geom.get(this)?.sh ?? 1500
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return geom.get(this)?.ch ?? 500
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return geom.get(this)?.st ?? 0
+      },
+      set(this: HTMLElement, v: number) {
+        const g = geom.get(this) ?? { sh: 1500, ch: 500, st: 0 }
+        geom.set(this, { ...g, st: v })
+      },
+    })
+    try {
+      const wrapper = mountView()
+      await flushPromises()
+      const el = wrapper.find('[data-testid="message-scroll"]').element as HTMLElement
+      expect(el.scrollTop).toBe(1500) // 初始列表落地 → 自动置底
+
+      // —— 锁底组：新内容撑高 → 自动滚到新底（F1 修复不破坏跟底）
+      let resolveLocked!: (p: Page<MessageSkeleton>) => void
+      vi.mocked(getMessages).mockImplementationOnce(
+        () => new Promise<Page<MessageSkeleton>>((resolve) => (resolveLocked = resolve)),
+      )
+      ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({
+        sessionID: 'sess-abcdef123456',
+      })
+      await vi.advanceTimersByTimeAsync(5_000) // trailing 到期 → refresh 发起，fetch 挂起
+      resolveLocked(pageOf([textMsg('m1', '你好，世界'), textMsg('m2', '第二条')]))
+      geom.set(el, { sh: 2400, ch: 500, st: 1500 }) // 内容变多：scrollHeight 增长
+      await flushPromises()
+      expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(2)
+      expect(el.scrollTop).toBe(2400) // 锁底 → 滚到新底部
+
+      // —— 解锁组：上翻解锁后新内容到达 → 停留原位（回调已调度也放弃滚底）
+      el.scrollTop = 500 // 解锁：距底 1400 ≥ 80
+      el.dispatchEvent(new Event('scroll'))
+      await flushPromises() // 响应式渲染刷新：jump 按钮依 computed 出现
+      expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+      let resolveUnlocked!: (p: Page<MessageSkeleton>) => void
+      vi.mocked(getMessages).mockImplementationOnce(
+        () => new Promise<Page<MessageSkeleton>>((resolve) => (resolveUnlocked = resolve)),
+      )
+      ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({
+        sessionID: 'sess-abcdef123456',
+      })
+      await vi.advanceTimersByTimeAsync(5_000) // trailing 到期 → refresh 发起，fetch 挂起
+      resolveUnlocked(
+        pageOf([textMsg('m1', '你好，世界'), textMsg('m2', '第二条'), textMsg('m3', '又一条')]),
+      )
+      geom.set(el, { sh: 3200, ch: 500, st: 500 }) // 内容继续变多
+      await flushPromises()
+      expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(3)
+      expect(el.scrollTop).toBe(500) // 解锁中 → 不滚底（F1 防御生效）
+      expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTop
+    }
+  })
 })

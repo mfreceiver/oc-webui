@@ -472,7 +472,10 @@ onMounted(() => {
 </script>
 
 <template>
-  <main class="home" :class="{ 'home--selected': selected !== null }">
+  <main
+    class="home"
+    :class="{ 'home--selected': selected !== null, 'home--ready': phase === 'ready' }"
+  >
     <!-- F3：产品名标题，不绑阶段号（原「M2 工作区」标签移除） -->
     <h1>oc-webui</h1>
     <p class="phase" :data-phase="phase">{{ PHASE_LABELS[phase] }}</p>

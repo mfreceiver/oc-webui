@@ -285,11 +285,16 @@ function jumpToBottom(): void {
 
 // 新内容（新消息/深页计数变化/live 流文本增长）且锁底 → 下一帧滚底；
 // 用户在旧内容区上翻（解锁）时完全不打扰。
+// rev-1 F1（MAJOR）：nextTick 回调异步执行，执行时用户可能已上滚解锁——
+// 滚底动作在回调内**复查** atBottom 才执行；若已解锁则放弃本次滚底。
+// jumpToBottom 为显式用户意图（先置 atBottom 再滚底），不经此路径。
 watch(
   [() => rows.value.length, token.liveText],
   () => {
     if (!atBottom.value) return
-    void nextTick().then(scrollToBottom)
+    void nextTick().then(() => {
+      if (atBottom.value) scrollToBottom()
+    })
   },
 )
 
