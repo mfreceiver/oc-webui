@@ -1976,4 +1976,66 @@ describe('HomeView M4 Lane A（收藏 / 近期任务 / projects 折叠树）', (
     expect(alphaRow.text()).not.toContain('旧快照会话')
     expect(alphaRow.text()).not.toContain('暂无会话')
   })
+
+  it('N7 放弃 pending 补拉时缓存失效：折叠后旧快照结算不入缓存，重展开必重拉', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+    type ResolvePage = (p: { items: SessionSkeleton[]; nextCursor: string | null; complete: boolean }) => void
+    let lightCalls = 0
+    const pendingFirst: ResolvePage[] = []
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.limit === 50) {
+        lightCalls += 1
+        if (lightCalls === 1) {
+          return new Promise((res) => pendingFirst.push(res as ResolvePage))
+        }
+        return {
+          items: [{ id: 'sess-new', title: '重拉新会话', directory: '/p/alpha', time: { updated: '2026-08-17T10:00:00Z' } }],
+          nextCursor: null,
+          complete: true,
+        }
+      }
+      return {
+        items: [{ id: 'sess-1', title: '调试会话', directory: q.directory ?? '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } }],
+        nextCursor: null,
+        complete: true,
+      }
+    })
+    const w = await mountHomeFake()
+
+    // 1) 展开 A → light 请求 #1 在途
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pendingFirst).toHaveLength(1)
+
+    // 2) resync 信号 → 目录在途 → pending(A) 置位（不 bump 代次——#1 仍能过代次检查）
+    pushFrame('server.connected', '{}')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lightCalls).toBe(1)
+
+    // 3) #1 结算前折叠 A（目标失：不再是展开收藏行）
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 4) #1 结算（旧快照）→ 通过代次检查写入缓存 → finally 消费 pending：目标已失 →
+    //    清标记 + 删缓存（N7）——旧快照不驻留、也不补拉（N4）
+    pendingFirst[0]({
+      items: [{ id: 'sess-old', title: '旧快照会话', directory: '/p/alpha', time: { updated: '2026-08-01T00:00:00Z' } }],
+      nextCursor: null,
+      complete: true,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lightCalls).toBe(1) // 折叠后无补拉（目标已失，N4 判定）
+
+    // 5) 重新展开 A → 缓存已失效（N7 删除）→ 请求 #2 发起 → 新数据落缓存；旧快照全程不可见
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lightCalls).toBe(2)
+    const row = w.get('[data-testid="project-row"][data-dir="/p/alpha"]')
+    expect(row.text()).toContain('重拉新会话')
+    expect(row.text()).not.toContain('旧快照会话')
+  })
 })

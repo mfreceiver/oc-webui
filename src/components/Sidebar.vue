@@ -302,10 +302,18 @@ async function ensureLightSessions(dir: string, opts: { force?: boolean } = {}):
     lightLoading.set(key, false)
     // N1：结算时若有在途期间抵达的刷新信号 → 清标记并立即补拉（防循环：补拉期间
     // 新信号重新累积标记）。N4（rev-sgpt stage 复审）：补拉前复查目标仍属「本实例
-    // 展开的非当前收藏行」——用户折叠/取消收藏/切为当前/卸载后只清标记不发请求。
+    // 展开的非当前收藏行」。N7（rev-sgpt stage 复审）：目标已失（折叠/取消收藏/切为
+    // 当前/卸载）时刷新义务不能丢——pending 的语义即「缓存即将被不权威旧快照占据 +
+    // 刷新义务」，刚写入的缓存必须剔除，否则目录再次成为展开收藏行时 ensureIfStale
+    // 见缓存存在拒绝补拉、旧快照持续显示。仅 pending 存在时删（正常结算不受影响）。
     if (lightPendingRefresh.has(key)) {
       lightPendingRefresh.delete(key)
-      if (isLightRefreshTarget(key)) void ensureLightSessions(dir, { force: true })
+      if (isLightRefreshTarget(key)) {
+        void ensureLightSessions(dir, { force: true })
+      } else {
+        moduleLightSessions.delete(key)
+        lightError.delete(key)
+      }
     }
   }
 }
