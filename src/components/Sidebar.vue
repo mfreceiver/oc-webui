@@ -139,6 +139,15 @@ watch(
       const oldKey = rowKey(oldD)
       moduleLightSessions.delete(oldKey)
       lightError.delete(oldKey)
+      // N3（rev-sgpt stage 复审）：同目录在途请求一并作废——旧请求开始于该目录成为
+      // 当前目录之前（或在途期间新活动已发生），其结果不含当前目录期间的新状态；
+      // bump 代次使旧请求结算时通过不了 seq 检查、无法回写旧快照。若该目录切走后仍
+      // 以展开收藏行重现，标记待补拉 → 由旧请求 finally 结算触发 force 补拉拿新代
+      // 权威数据（无在途时 ensureOpenFavoriteRows 扫描路径已覆盖）。
+      moduleLightSeq.set(oldKey, (moduleLightSeq.get(oldKey) ?? 0) + 1)
+      if (lightLoading.get(oldKey) === true && isLightRefreshTarget(oldKey)) {
+        lightPendingRefresh.add(oldKey)
+      }
     }
     setExpanded(rowKey(d), true)
     ensureOpenFavoriteRows()
@@ -223,6 +232,15 @@ const favoriteRows = computed<FavoriteRow[]>(() => {
   }))
 })
 
+/**
+ * N3/N4（rev-sgpt stage 复审）：目录当前是否仍是「本实例展开的非当前收藏行」——
+ * 待补拉结算后的 force 补拉目标复查（用户折叠/取消收藏/切为当前后不再是目标；
+ * 卸载后 disposed 亦排除）。
+ */
+function isLightRefreshTarget(key: string): boolean {
+  return !disposed && isExpanded(key) && favoriteRows.value.some((r) => r.key === key)
+}
+
 const sortedFavoriteRows = computed<FavoriteRow[]>(() => {
   const rows = [...favoriteRows.value]
   if (sortMode.value === 'name-asc') {
@@ -283,10 +301,11 @@ async function ensureLightSessions(dir: string, opts: { force?: boolean } = {}):
   } finally {
     lightLoading.set(key, false)
     // N1：结算时若有在途期间抵达的刷新信号 → 清标记并立即补拉（防循环：补拉期间
-    // 新信号重新累积标记；本实例已卸载不作废的标记也不应再发起请求）。
+    // 新信号重新累积标记）。N4（rev-sgpt stage 复审）：补拉前复查目标仍属「本实例
+    // 展开的非当前收藏行」——用户折叠/取消收藏/切为当前/卸载后只清标记不发请求。
     if (lightPendingRefresh.has(key)) {
       lightPendingRefresh.delete(key)
-      if (!disposed) void ensureLightSessions(dir, { force: true })
+      if (isLightRefreshTarget(key)) void ensureLightSessions(dir, { force: true })
     }
   }
 }

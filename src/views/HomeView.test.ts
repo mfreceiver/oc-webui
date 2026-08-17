@@ -1880,12 +1880,16 @@ describe('HomeView M4 Lane A（收藏 / 近期任务 / projects 折叠树）', (
     // （平局按名称升序 d01 在前）；修复后按全量 merged 派生活动（d02 会话更晚 → 在前）。
     const dirs = Array.from({ length: 12 }, (_, i) => `/p/d${String(i + 1).padStart(2, '0')}`)
     localStorage.setItem('oc-webui:project-favorites', JSON.stringify(dirs))
+    // N5（rev-sgpt stage 复审）：全目录 lastUpdated 陈旧且彼此相等——截断外 d01/d02
+    // 同值回退也同值：旧实现（仅 top-10 派生活动）回退 lastUpdated 平局 → 名称升序
+    // [d01, d02]；新实现按全量会话活动（T01 > T00）→ [d02, d01]，顺序断言不同才具
+    // 判别力（旧 fixture 给 d01/d02 次第 T00/T01，新旧实现同序，无法防回退）。
     vi.mocked(getDirectories).mockResolvedValue(
-      dirs.map((d, i) => ({
+      dirs.map((d) => ({
         directory: d,
         title: d,
         rootSessionCount: 1,
-        lastUpdated: i < 10 ? `2026-08-15T${String(i).padStart(2, '0')}:00:00Z` : '2026-08-01T00:00:00Z',
+        lastUpdated: '2026-08-01T00:00:00Z',
       })),
     )
     vi.mocked(getSessions).mockImplementation(async (q) => {
@@ -1909,5 +1913,67 @@ describe('HomeView M4 Lane A（收藏 / 近期任务 / projects 折叠树）', (
       '/p/d12', '/p/d11', '/p/d10', '/p/d09', '/p/d08', '/p/d07',
       '/p/d06', '/p/d05', '/p/d04', '/p/d03', '/p/d02', '/p/d01',
     ])
+  })
+
+  it('N3 切走作废在途：A 展开+请求在途→A 设为当前→切 B→旧响应结算不回写、自动补拉显示新会话', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha', '/p/beta']))
+    type ResolvePage = (p: { items: SessionSkeleton[]; nextCursor: string | null; complete: boolean }) => void
+    let alphaLightCalls = 0
+    const pendingAlpha: ResolvePage[] = []
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.directory === '/p/alpha' && q.limit === 50) {
+        alphaLightCalls += 1
+        if (alphaLightCalls === 1) {
+          return new Promise((res) => pendingAlpha.push(res as ResolvePage))
+        }
+        return {
+          items: [{ id: 'sess-new', title: '新权威会话', directory: '/p/alpha', time: { updated: '2026-08-17T10:00:00Z' } }],
+          nextCursor: null,
+          complete: true,
+        }
+      }
+      if (q.directory === '/p/beta' && q.limit === 50) {
+        return {
+          items: [{ id: 'sess-b', title: 'B 会话', directory: '/p/beta', time: { updated: '2026-08-16T00:00:00Z' } }],
+          nextCursor: null,
+          complete: true,
+        }
+      }
+      return {
+        items: [{ id: 'sess-1', title: '调试会话', directory: q.directory ?? '/p/alpha', time: { updated: '2026-08-16T00:00:00Z' } }],
+        nextCursor: null,
+        complete: true,
+      }
+    })
+    const w = await mountHomeFake()
+
+    // 1) 展开 A → 请求 #1 在途（旧快照数据，未回）
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-chevron"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pendingAlpha).toHaveLength(1)
+
+    // 2) A 设为当前 → 3) 切 B：watch(directory) 对旧当前目录 bump 代次 + 置待补拉
+    //    （A 在途且切走后仍为展开收藏行 → 旧请求结算后由 finally 触发 force 补拉）
+    await w.get('[data-testid="project-row"][data-dir="/p/alpha"] [data-testid="project-name"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await w.get('[data-testid="project-row"][data-dir="/p/beta"] [data-testid="project-name"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(alphaLightCalls).toBe(1) // A 重现时 lightLoading=true → 扫描不立即补拉（等 finally）
+
+    // 4) 旧响应 #1 结算（旧快照）→ seq 已被切走 bump 作废 → 不回写；finally 补拉 #2（新权威）
+    pendingAlpha[0]({
+      items: [{ id: 'sess-old', title: '旧快照会话', directory: '/p/alpha', time: { updated: '2026-08-01T00:00:00Z' } }],
+      nextCursor: null,
+      complete: true,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(alphaLightCalls).toBe(2) // 补拉 #2 已发起
+    const alphaRow = w.get('[data-testid="project-row"][data-dir="/p/alpha"]')
+    expect(alphaRow.text()).toContain('新权威会话')
+    expect(alphaRow.text()).not.toContain('旧快照会话')
+    expect(alphaRow.text()).not.toContain('暂无会话')
   })
 })

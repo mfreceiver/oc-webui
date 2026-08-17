@@ -200,7 +200,9 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
 
   /** N2：活动排序数据源——全量 merged（截断前）按目录取最新 time.updated（非法/archived 已排除于 merged）。 */
   const activityByKey: ComputedRef<Record<string, number>> = computed(() => {
-    const m: Record<string, number> = {}
+    // N6（rev-sgpt stage 复审）：无原型对象——目录键为 `__proto__`/`constructor` 等
+    // 时避免读到继承属性（否则该目录活动丢失 + Math.max 得 NaN），自身属性照常。
+    const m: Record<string, number> = Object.create(null) as Record<string, number>
     for (const s of fullMerged.value) {
       const t = updatedTs(s)
       if (t === 0) continue

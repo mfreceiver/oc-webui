@@ -332,4 +332,31 @@ describe('useRecentSessions', () => {
     expect(api.activityByKey.value[normalizeDirKey('/p/a')]).toBe(Date.parse('2026-08-18T10:00:00Z'))
     expect(api.activityByKey.value[normalizeDirKey('/p/b')]).toBeUndefined() // archived 过滤
   })
+
+  it('N6 activityByKey：原型键目录名（__proto__ 与 constructor）不碰撞，活动时间正确记录', async () => {
+    // normalizeDirKey('/__proto__') === '__proto__'（恰为原型键）：普通 {} 上写入会
+    // 触发 setter/读继承属性 → 活动丢失 + NaN；Object.create(null) 下表为自有属性。
+    const special = ['/__proto__', '/constructor']
+    vi.mocked(getSessions).mockImplementation(async (q) =>
+      page([sess('s1', q.directory ?? '', '2026-08-17T10:00:00Z')]),
+    )
+    const { api } = setup(special)
+    await vi.waitFor(() => expect(api.sessions.value).toHaveLength(2))
+    const t = Date.parse('2026-08-17T10:00:00Z')
+    expect(api.activityByKey.value['__proto__']).toBe(t)
+    expect(api.activityByKey.value['constructor']).toBe(t)
+    expect(Number.isNaN(api.activityByKey.value['__proto__'])).toBe(false)
+    expect(Number.isNaN(api.activityByKey.value['constructor'])).toBe(false)
+
+    // 同目录两条会话（旧 + 新）→ max 取新者，排序消费端 Math.max 不 NaN
+    vi.mocked(getSessions).mockImplementation(async (q) =>
+      page([
+        sess('s1', q.directory ?? '', '2026-08-16T10:00:00Z'),
+        sess('s2', q.directory ?? '', '2026-08-17T10:00:00Z'),
+      ]),
+    )
+    await api.refresh()
+    expect(api.activityByKey.value['__proto__']).toBe(t)
+    expect(api.activityByKey.value['constructor']).toBe(t)
+  })
 })
