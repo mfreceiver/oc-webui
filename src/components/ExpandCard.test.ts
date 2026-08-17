@@ -110,4 +110,29 @@ describe('ExpandCard', () => {
     expect(wrapper.emitted('expanded')).toBeUndefined()
   })
 
+  it('受控在途竞态：ref 变化后 reject 才结算——新卡片保持可展开 idle（终判 MINOR-2）', async () => {
+    // deferred：ref 变化发生在请求**在途**期间，reject 在其之后才到达
+    let rejectOld!: (reason: unknown) => void
+    getExpand.mockImplementationOnce(() => new Promise((_resolve, reject) => (rejectOld = reject)))
+    const wrapper = card()
+    void wrapper.get('[data-testid="expand-action"]').trigger('click')
+    await nextTick()
+    expect(wrapper.get('[data-testid="expand-card"]').attributes('data-state')).toBe('loading') // 已进入在途
+    // 在途期间 ref 变化（watch 清理本地状态）
+    await wrapper.setProps({ expandRef: { ...expandRef, href: '/expand/new' } })
+    await nextTick()
+    // 旧请求此时才 reject——不得把新 ref 卡片置为 failed
+    rejectOld(new Error('旧请求失败'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="expand-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="expand-action"]').exists()).toBe(true)
+    expect(wrapper.emitted('expanded')).toBeUndefined()
+    // 新 ref 仍可正常发起（旧失败不污染）
+    getExpand.mockResolvedValueOnce({ data: { text: '新内容' } })
+    await wrapper.get('[data-testid="expand-action"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="expand-result-text"]').text()).toBe('新内容')
+    wrapper.unmount()
+  })
+
 })

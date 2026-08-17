@@ -18,6 +18,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, toRef, watch } from 'v
 import { type ApiMode, type ExpandCategory, type ExpandFragmentResponse, type ExpandRef, type MessageSkeleton } from '../api/protocol'
 import { abortSession, sendPrompt } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
+import { expandEnvelopeMatches, expandRefKey as refKey, expandRefSignature as refSignature, upsertExpandCache, type CachedExpand } from '../chat/expandCache'
 import { useMessages } from '../composables/useMessages'
 import { useTokenStream } from '../composables/useTokenStream'
 import { ensureHighlighter, renderMarkdown } from '../markdown/renderer'
@@ -170,22 +171,16 @@ interface MessageRow {
   expandRefs: ExpandRef[]
 }
 
-interface CachedExpand {
-  signature: string
-  response: ExpandFragmentResponse
-}
-
+// 缓存纯语义（键/签名/envelope 校验/FIFO 上限）在 src/chat/expandCache.ts
+//（终判 MINOR-1/MINOR-3：抽出为纯函数可直接单测）。
 const expandedFragments = ref(new Map<string, CachedExpand>())
-const EXPAND_CACHE_LIMIT = 50
 
-function refKey(expandRef: ExpandRef): string {
-  return `${expandRef.messageID}|${expandRef.partID ?? ''}|${expandRef.category}`
-}
-
-function refSignature(expandRef: ExpandRef): string {
-  return `${expandRef.category}|${expandRef.href}`
-}
-
+/**
+ * category → fragment data 字段 → 回填目标 part 字段映射。
+ * 规格边界（M6）：part_url/part_source/part_snapshot（file/step part）当前在
+ * blocks.ts 渲染为无内容语义的 tag，无 ExpandCard 入口——映射保留是为未来
+ * file/step 内容渲染升级直接可用；M6 UI 展开承诺范围 = text/reasoning/tool 状态。
+ */
 const EXPAND_DATA_FIELD: Partial<Record<ExpandCategory, string>> = {
   part_text: 'text',
   part_reasoning: 'text',
@@ -237,25 +232,8 @@ function expandedPart(part: { [key: string]: unknown }, expandRefs: ExpandRef[])
 }
 
 function onExpanded(expandRef: ExpandRef, response: ExpandFragmentResponse): void {
-  const responsePartID = 'partID' in response ? response.partID : undefined
-  if (
-    response.category !== expandRef.category ||
-    response.messageID !== expandRef.messageID ||
-    responsePartID !== expandRef.partID
-  ) return
-  const next = new Map(expandedFragments.value)
-  const key = refKey(expandRef)
-  if (next.has(key)) {
-    next.delete(key)
-  } else {
-    while (next.size >= EXPAND_CACHE_LIMIT) {
-      const oldest = next.keys().next().value as string | undefined
-      if (oldest === undefined) break
-      next.delete(oldest)
-    }
-  }
-  next.set(key, { signature: refSignature(expandRef), response })
-  expandedFragments.value = next
+  if (!expandEnvelopeMatches(expandRef, response)) return
+  expandedFragments.value = upsertExpandCache(expandedFragments.value, expandRef, response)
 }
 
 function requiredOmittedRef(part: { [key: string]: unknown }, refs: ExpandRef[]): ExpandRef {
