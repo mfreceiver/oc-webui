@@ -200,7 +200,7 @@ beforeEach(() => {
   vi.mocked(getHealth).mockReset().mockResolvedValue(health)
   vi.mocked(checkVersionGate).mockReset().mockReturnValue(gatePass)
   vi.mocked(probeEndpoints).mockReset().mockResolvedValue(allOk)
-  vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v2' })
+  vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v2', selectedWireVersion: 2 })
   vi.mocked(getDirectories).mockReset().mockResolvedValue([
     { directory: '/p/alpha', title: 'Alpha 项目', rootSessionCount: 2 },
     { directory: '/p/beta', title: 'Beta 项目', rootSessionCount: 0 },
@@ -299,7 +299,7 @@ describe('HomeView startup state machine (rev-sgpt F1)', () => {
     expect(w.text()).toContain('无法判定服务模式')
     expect(w.text()).toContain('fail-closed')
     // 重试：重新检测按钮从模式判定重来
-    vi.mocked(detectApiMode).mockResolvedValue({ mode: 'v2' })
+    vi.mocked(detectApiMode).mockResolvedValue({ mode: 'v2', selectedWireVersion: 2 })
     await clickRecheck(w)
     await flushPromises()
     await flushPromises()
@@ -545,7 +545,7 @@ describe('HomeView 消息视图集成（stage F1 收尾）', () => {
   })
 
   it('M2：检测到的 api mode 下传 MessageView（写端点/token 流按模式分叉）', async () => {
-    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3' })
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3', selectedWireVersion: 3 })
     const w = await mountHome()
     await w.findAll('[data-testid="session-item"]')[0].trigger('click')
     await flushPromises()
@@ -699,7 +699,7 @@ describe('HomeView q/p 待办卡片集成（Wave3）', () => {
   })
 
   it('mode 注入：v3 检测结果下传 → 聚合端点走 v3 参数', async () => {
-    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3' })
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3', selectedWireVersion: 3 })
     await mountHome()
     expect(getQuestions).toHaveBeenCalledWith('v3')
     expect(getPermissions).toHaveBeenCalledWith('v3')

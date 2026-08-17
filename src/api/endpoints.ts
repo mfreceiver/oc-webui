@@ -6,13 +6,14 @@
  * 与版本头门禁——否则鸡生蛋）：
  * - 200 + 形状严格校验（rev4 §3：current 整数、available 唯一升序 number 整数数组；
  *   '3' 字符串/3.5/null/重复/乱序一律 reject，畸形 200 不得误判 v3）后 available 含 3
- *   → v3（ModeInfo 携带完整 versions 体）
- * - 200 + 校验通过但 available 不含 3 → v2（v3-aware sidecar 明示未公告 v3，§0.3 原子上线）
+ *   → 计算 selectedWireVersion 最高交集并进入 v3（ModeInfo 携带完整 versions 体）
+ * - 200 + 无交集且 available 全部 ≤3 → v2，selectedWireVersion=2（legacy 降级）
+ * - 200 + 仅有 >3 版本 → unsupported_version fail-closed，不静默降级 v2
  * - 404（thin_route_not_found 或 FastAPI 默认体）→ v2
  * - 400 code=version_required → v2（生产实测：v1.6.0 门禁中间件先于路由拒裸请求）
  * - 其余（网络错/5xx/其它 4xx/畸形 200）→ reject fail-closed
  *
- * v3 请求形态（契约 rev3 §1/§2/§5 [冻结]）：query ?v=3 + ?directory=（消费集端点），
+ * v3 请求形态（契约 rev3 §1/§2/§5 [冻结]）：query ?v=<selectedWireVersion> + ?directory=（消费集端点），
  * 头仅 X-Client-Name/X-Client-Version——**不发 X-Slimapi-Version**（v3 语义下该头被
  * 忽略，但避免矛盾头的前向风险；client.ts 的 apiRequest/buildApiHeaders 会强注版本
  * 头，故 v3 请求走内部裸 fetch + 导入常量自组头）。
@@ -47,6 +48,8 @@ import type {
   SessionStatusEntry,
   TextPromptInput,
   VersionsResponse,
+  VersionCapabilities,
+  V4CapabilityKey,
   ExpandCategory,
   ExpandFragmentResponse,
 } from './protocol'
@@ -56,6 +59,7 @@ import {
   V3_ENVELOPE,
   V3_QUERY,
   V3_WIRE_VERSION,
+  CLIENT_SUPPORTED_WIRE,
   VERSIONS_FIELDS,
   messageFullPath,
   messagesPath,
@@ -79,8 +83,35 @@ const MALFORMED_RESPONSE_CODE = 'malformed_response'
 /** 启动模式判定（mvp-plan §6 冷启动步骤 0）。裸 GET /slimapi/versions，无任何头/query。 */
 export interface ModeInfo {
   mode: ApiMode
+  /** 请求级统一 wire 版本；所有 HTTP/SSE 端点必须跟随此值。 */
+  selectedWireVersion: number
   /** v3 模式下携带完整 versions 响应（capabilities 供 feature-detection）；v2 模式为 undefined。 */
   versions?: VersionsResponse
+}
+
+/** 选择客户端与 sidecar 可用 wire 版本的最高交集；无交集时返回 null。 */
+export function selectWireVersion(
+  clientSupported: readonly number[],
+  available: readonly number[],
+): number | null {
+  const availableSet = new Set(available)
+  let selected: number | null = null
+  for (const version of clientSupported) {
+    if (availableSet.has(version) && (selected === null || version > selected)) {
+      selected = version
+    }
+  }
+  return selected
+}
+
+/** v4 capability 只在请求已统一选中 v4 时生效；缺键/非 true 均 fail-closed。 */
+export function v4FeatureEnabled(
+  selectedWireVersion: number,
+  capabilities: Record<string, VersionCapabilities> | undefined,
+  key: V4CapabilityKey,
+): boolean {
+  if (selectedWireVersion !== 4) return false
+  return capabilities?.['4']?.[key] === true
 }
 
 /** 模块级缓存：一次页面加载只判一次；失败不缓存（下次调用可重试）。 */
@@ -99,7 +130,7 @@ export function detectApiMode(): Promise<ModeInfo> {
 async function probeApiMode(): Promise<ModeInfo> {
   const response = await bareFetch(API_PATHS.versions)
   if (response.status === 404) {
-    return { mode: 'v2' }
+    return { mode: 'v2', selectedWireVersion: 2 }
   }
   if (response.ok) {
     const body = await readJsonBody(response, 'versions')
@@ -130,15 +161,27 @@ async function probeApiMode(): Promise<ModeInfo> {
     if (!available.includes(current)) {
       throw malformed('versions.current 不在 available 中（违反 current ∈ available 不变量）')
     }
-    if (available.includes(3)) {
-      return { mode: 'v3', versions: body as unknown as VersionsResponse }
+    const selectedWireVersion = selectWireVersion(CLIENT_SUPPORTED_WIRE, available)
+    if (selectedWireVersion !== null) {
+      return {
+        mode: 'v3',
+        selectedWireVersion,
+        versions: body as unknown as VersionsResponse,
+      }
     }
-    return { mode: 'v2' }
+    if (available.every((version) => version <= 3)) {
+      return { mode: 'v2', selectedWireVersion: 2 }
+    }
+    throw new ApiError({
+      code: 'unsupported_version',
+      message: `sidecar wire 版本无交集 available=${JSON.stringify(available)} 客户端支持 ${JSON.stringify(CLIENT_SUPPORTED_WIRE)}`,
+      httpStatus: response.status,
+    })
   }
   if (response.status === 400) {
     const error = await apiErrorFromResponse(response)
     if (error.code === 'version_required') {
-      return { mode: 'v2' }
+      return { mode: 'v2', selectedWireVersion: 2 }
     }
     throw error
   }
@@ -166,7 +209,7 @@ async function modeGet(mode: ModeInfo, req: ModeGetRequest): Promise<Response> {
     // micro-PR URL 收敛：?v= 统一经 wireVersionParam（B5a-1 起传 selectedWireVersion）。
     const params: Array<[string, string]> = [
       ...business,
-      wireVersionParam(V3_WIRE_VERSION),
+      wireVersionParam(mode.selectedWireVersion),
     ]
     if (req.directory) {
       params.push([V3_QUERY.directory, req.directory])
@@ -447,7 +490,7 @@ export async function getExpand<C extends ExpandCategory>(
   opts: { directory?: string; mode?: ApiMode } = {},
 ): Promise<ExpandFragmentResponse<C>> {
   const selectedMode = opts.mode
-    ? { mode: opts.mode }
+    ? { mode: opts.mode, selectedWireVersion: opts.mode === 'v3' ? V3_WIRE_VERSION : 2 }
     : await detectApiMode()
   if (selectedMode.mode === 'v2') {
     throw new ApiError({
@@ -729,7 +772,7 @@ function assertExpandFragment(
  *
  * 契约事实（v3-contract.md rev11 §2/§8/§10.b [冻结] + v2-contract.md:60/:62
  * + opencode-src v1.18.16 + proxy.py:107-165 + versioning.py:32-57）：
- * - v3：写路径 = §10.b 收编路由（legacy 路径 + `/slimapi` 前缀），`?v=3` +
+ * - v3：写路径 = §10.b 收编路由（legacy 路径 + `/slimapi` 前缀），`?v=<selectedWireVersion>` +
  *   `?directory=` query（12 写端点 directory 全消费），零 X-Slimapi-Version /
  *   X-Opencode-Directory 头（X-Client-* 照发）。「不存在 v3 形态 catch-all」。
  * - v2：catch-all 盲转 legacy 路径（无 /slimapi 前缀）+ `X-Opencode-Directory`
@@ -760,6 +803,19 @@ function writePath(mode: ApiMode, legacyPath: string): string {
   return mode === 'v3' ? `/slimapi${legacyPath}` : legacyPath
 }
 
+/**
+ * 写/聚合读端点保留历史 ApiMode 入参；启动已完成协商时跟随其选定版本，
+ * 直接注入 v3 的旧调用点则沿用 B5a 默认 3，避免改变公开签名与 URL 形态。
+ */
+async function selectedWireVersionForMode(mode: ApiMode): Promise<number> {
+  if (mode === 'v2') return 2
+  if (modePromise) {
+    const detected = await modePromise
+    if (detected.mode === mode) return detected.selectedWireVersion
+  }
+  return V3_WIRE_VERSION
+}
+
 async function modePost(mode: ApiMode, req: ModePostRequest): Promise<Response> {
   // rev-3 F2：空目录 fail-closed——v2 会静默退回无目录头（buildApiHeaders 跳过 ''）、
   // v3 会显式发 directory=，同一参数双模路由语义不一致；§6.1 写路径必带资源目录。
@@ -778,7 +834,7 @@ async function modePost(mode: ApiMode, req: ModePostRequest): Promise<Response> 
     response = await postFetch(path, headers, req.body)
   } else {
     const params = new URLSearchParams()
-    params.set(...wireVersionParam(V3_WIRE_VERSION))
+    params.set(...wireVersionParam(await selectedWireVersionForMode(mode)))
     params.set(V3_QUERY.directory, req.directory)
     const headers: Record<string, string> = {
       'X-Client-Name': CLIENT_NAME,
@@ -834,7 +890,7 @@ async function readLooseJson(response: Response, what: string): Promise<unknown>
 
 /**
  * 发消息（新工作回合）。v2: POST /session/{sid}/prompt_async + directory 头；
- * v3: POST /slimapi/session/{sid}/prompt_async?v=3&directory=（§10.b #4）。
+ * v3: POST /slimapi/session/{sid}/prompt_async?v=<selectedWireVersion>&directory=（§10.b #4）。
  * body = PromptPayload（PromptInput omit sessionID，上游 prompt.ts:1499）。
  * ack 逐字透传（动态字段），解析为宽松 Record。
  */
@@ -854,7 +910,7 @@ export async function sendPrompt(
 
 /**
  * 取消当前回合。v2: POST /session/{sid}/abort + directory 头；
- * v3: POST /slimapi/session/{sid}/abort?v=3&directory=（§10.b #5）。
+ * v3: POST /slimapi/session/{sid}/abort?v=<selectedWireVersion>&directory=（§10.b #5）。
  */
 export async function abortSession(
   sid: string,
@@ -873,7 +929,7 @@ export async function abortSession(
  * 上游 question.ts:12-16 `{answers: Array(Question.Answer)}`，Answer=Array(String)）。
  * v2: POST /question/{qid}/reply **带 directory 头**（v2-contract :60——上游
  * per-Location 路由，§6.1 取卡片 directory）；
- * v3: POST /slimapi/question/{qid}/reply?v=3&directory=（§10.b #10）。
+ * v3: POST /slimapi/question/{qid}/reply?v=<selectedWireVersion>&directory=（§10.b #10）。
  */
 export async function questionReply(
   qid: string,
@@ -891,7 +947,7 @@ export async function questionReply(
 
 /**
  * 拒绝 pending question（无 body）。v2: POST /question/{qid}/reject + directory 头；
- * v3: POST /slimapi/question/{qid}/reject?v=3&directory=（§10.b #11）。
+ * v3: POST /slimapi/question/{qid}/reject?v=<selectedWireVersion>&directory=（§10.b #11）。
  */
 export async function questionReject(
   qid: string,
@@ -908,7 +964,7 @@ export async function questionReject(
 /**
  * 应答 pending permission（上游 permission-v1.ts:38 Reply ∈ {once,always,reject}；
  * body `{reply, message?}`，permission.ts:11-14）。
- * **v3 路径含 sid**：POST /slimapi/session/{sid}/permissions/{pid}?v=3&directory=
+ * **v3 路径含 sid**：POST /slimapi/session/{sid}/permissions/{pid}?v=<selectedWireVersion>&directory=
  * （§10.b #9 respondPermission，上游 session.ts:101/:395）——签名因此比任务
  * 简报多 sid 参数；v2: POST /permission/{pid}/reply + directory 头（legacy
  * permission.ts:31，sid 不进路径但保留参数统一双模签名）。
@@ -937,21 +993,21 @@ export async function permissionReply(
 /* ---------------------------------------------------------------------------
  * M2 Wave2-Q：q/p 跨目录聚合读端点（v2-contract.md:60/:62）。
  * 显式 mode 参数（与写端点同款）；无业务参数（sidecar 自发现目录）；
- * v2 版本头（apiRequest）/ v3 ?v=3 零版本头（bareFetch + X-Client-*）。
+ * v2 版本头（apiRequest）/ v3 ?v=<selectedWireVersion> 零版本头（bareFetch + X-Client-*）。
  * 聚合端点不在 directory 消费集——不传 directory。
  * envelope：{items, errors, authoritativeDirectories, discoveryComplete}
  * （routes/questions.py:110-115 / permissions.py:123-127）；errors 为 per-dir
  * 失败（isolated，非整体 fail）——envelope 级不因 errors 非空 reject。
  * ------------------------------------------------------------------------- */
 
-/** 显式 mode 的 GET（无 directory）：v2 → apiRequest（版本头）；v3 → ?v=3 裸头。 */
+/** 显式 mode 的 GET（无 directory）：v2 → apiRequest（版本头）；v3 → ?v=<selectedWireVersion> 裸头。 */
 async function qpGet(path: string, mode: ApiMode): Promise<Response> {
   let response: Response
   if (mode === 'v2') {
     response = await apiRequest(path)
   } else {
     const params = new URLSearchParams()
-    params.set(...wireVersionParam(V3_WIRE_VERSION))
+    params.set(...wireVersionParam(await selectedWireVersionForMode(mode)))
     response = await bareFetch(`${path}?${params.toString()}`, {
       'X-Client-Name': CLIENT_NAME,
       'X-Client-Version': CLIENT_VERSION,

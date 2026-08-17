@@ -325,6 +325,14 @@ describe('version gate', () => {
     expect(checkVersionGate(makeHealth([3, 4])).status).toBe('fail')
   })
 
+  it('uses selectedWireVersion=3 against the accepted [2,3] interval', () => {
+    expect(checkVersionGate(makeHealth([2, 3]), 3).status).toBe('pass')
+  })
+
+  it('keeps the legacy v2 gate at client wire version 2', () => {
+    expect(checkVersionGate(makeHealth([2, 2]), 2).status).toBe('pass')
+  })
+
   it('fails closed on a malformed health response', () => {
     const broken = asHealth({ ...makeHealth([2, 2]), server: { api_version: 2 } })
     expect(checkVersionGate(broken).status).toBe('fail')

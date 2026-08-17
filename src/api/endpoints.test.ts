@@ -85,6 +85,32 @@ const versions404Fastapi = () => jsonResponse({ detail: 'Not Found' }, { status:
 const versions400Required = () =>
   jsonResponse({ code: 'version_required', accepted: [2, 2] }, { status: 400 })
 
+describe('wire version helpers', () => {
+  it.each([
+    { client: [3], available: [3], selected: 3 },
+    { client: [3], available: [3, 4], selected: 3 },
+    { client: [3], available: [4], selected: null },
+    { client: [3, 4], available: [3], selected: 3 },
+    { client: [3, 4], available: [3, 4], selected: 4 },
+    { client: [3, 4], available: [4], selected: 4 },
+  ])(
+    'selectWireVersion($client, $available) => $selected',
+    async ({ client, available, selected }) => {
+      const { selectWireVersion } = await loadEndpoints()
+      expect(selectWireVersion(client, available)).toBe(selected)
+    },
+  )
+
+  it('v4FeatureEnabled：只在 selectedWireVersion=4 时逐键检查 capabilities["4"]', async () => {
+    const { v4FeatureEnabled } = await loadEndpoints()
+    const capabilities = { '4': { globalSessions: true, sseReplay: false } }
+    expect(v4FeatureEnabled(3, capabilities, 'globalSessions')).toBe(false)
+    expect(v4FeatureEnabled(4, capabilities, 'globalSessions')).toBe(true)
+    expect(v4FeatureEnabled(4, capabilities, 'sseReplay')).toBe(false)
+    expect(v4FeatureEnabled(4, capabilities, 'qpImmediateFull')).toBe(false)
+  })
+})
+
 /* ------------------------------ detectApiMode ------------------------------ */
 
 describe('detectApiMode', () => {
@@ -93,6 +119,7 @@ describe('detectApiMode', () => {
     const { detectApiMode } = await loadEndpoints()
     const info = await detectApiMode()
     expect(info.mode).toBe('v3')
+    expect(info.selectedWireVersion).toBe(3)
     expect(info.versions).toEqual(VERSIONS_V3)
     expect(calls.length).toBe(1)
     expect(calls[0].url).toBe('/slimapi/versions')
@@ -158,6 +185,7 @@ describe('detectApiMode', () => {
     const { detectApiMode } = await loadEndpoints()
     const info = await detectApiMode()
     expect(info.mode).toBe('v2')
+    expect(info.selectedWireVersion).toBe(2)
     expect(info.versions).toBeUndefined()
   })
 
@@ -180,7 +208,23 @@ describe('detectApiMode', () => {
     const { detectApiMode } = await loadEndpoints()
     const info = await detectApiMode()
     expect(info.mode).toBe('v2')
+    expect(info.selectedWireVersion).toBe(2)
     expect(info.versions).toBeUndefined()
+  })
+
+  it('fail-closed：available 仅 [4] → reject unsupported_version，不静默降级 v2', async () => {
+    installFetch(route(() => jsonResponse({ current: 4, available: [4] }), () => jsonResponse([])))
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).rejects.toMatchObject({
+      code: 'unsupported_version',
+      message: expect.stringContaining('sidecar wire 版本无交集 available=[4] 客户端支持 [3]'),
+    })
+  })
+
+  it('v3：available [3,4] → selectedWireVersion=3（B5a clientSupported=[3]）', async () => {
+    installFetch(route(() => jsonResponse({ current: 4, available: [3, 4] }), () => jsonResponse({})))
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 3 })
   })
 
   it('fail-closed：500 → reject ApiError', async () => {
@@ -1468,8 +1512,8 @@ describe('M3 catalog endpoints', () => {
   })
 
   it.each([
-    ['agent', () => import('./endpoints').then(({ getAgents }) => getAgents(undefined, { mode: 'v2' }))],
-    ['command', () => import('./endpoints').then(({ getCommands }) => getCommands(undefined, { mode: 'v2' }))],
+    ['agent', () => import('./endpoints').then(({ getAgents }) => getAgents(undefined, { mode: 'v2', selectedWireVersion: 2 }))],
+    ['command', () => import('./endpoints').then(({ getCommands }) => getCommands(undefined, { mode: 'v2', selectedWireVersion: 2 }))],
   ])('%s：非数组响应 reject malformed_response', async (_name, call) => {
     installFetch(() => jsonResponse({ items: [] }))
     await expect(call()).rejects.toMatchObject({ code: 'malformed_response' })
@@ -1478,23 +1522,23 @@ describe('M3 catalog endpoints', () => {
   it('catalog：元素非对象或 name 为空均 reject malformed_response', async () => {
     installFetch(() => jsonResponse([null]))
     const { getAgents } = await loadEndpoints()
-    await expect(getAgents(undefined, { mode: 'v2' })).rejects.toMatchObject({ code: 'malformed_response' })
+    await expect(getAgents(undefined, { mode: 'v2', selectedWireVersion: 2 })).rejects.toMatchObject({ code: 'malformed_response' })
 
     installFetch(() => jsonResponse([{ ...VALID_AGENT_ENTRY, name: '' }]))
-    await expect(getAgents(undefined, { mode: 'v2' })).rejects.toMatchObject({ code: 'malformed_response' })
+    await expect(getAgents(undefined, { mode: 'v2', selectedWireVersion: 2 })).rejects.toMatchObject({ code: 'malformed_response' })
 
     installFetch(() => jsonResponse([{ ...VALID_COMMAND_ENTRY, name: 42 }]))
     const { getCommands } = await loadEndpoints()
-    await expect(getCommands(undefined, { mode: 'v2' })).rejects.toMatchObject({ code: 'malformed_response' })
+    await expect(getCommands(undefined, { mode: 'v2', selectedWireVersion: 2 })).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('catalog：空数组合法，hints 作为 opaque 对象透传', async () => {
     installFetch(() => jsonResponse([]))
     const { getCommands } = await loadEndpoints()
-    await expect(getCommands(undefined, { mode: 'v2' })).resolves.toEqual([])
+    await expect(getCommands(undefined, { mode: 'v2', selectedWireVersion: 2 })).resolves.toEqual([])
 
     installFetch(() => jsonResponse([{ ...VALID_COMMAND_ENTRY, hints: { nested: ['opaque'] } }]))
-    await expect(getCommands(undefined, { mode: 'v2' })).resolves.toMatchObject([{ hints: { nested: ['opaque'] } }])
+    await expect(getCommands(undefined, { mode: 'v2', selectedWireVersion: 2 })).resolves.toMatchObject([{ hints: { nested: ['opaque'] } }])
   })
 })
 
