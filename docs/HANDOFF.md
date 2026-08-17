@@ -1,11 +1,11 @@
-# HANDOFF — oc-webui 交接（M0–M6 全部完成，M6 终审 PASS）
+# HANDOFF — oc-webui 交接（M0–M7 全部完成，M7 双评审 PASS）
 
-> 交接时间：2026-08-17（M0–M5 + M6 expand 适配完成）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
-> 新会话从本文件 + `docs/mvp-plan.md`（v1.5）+ `docs/m4-plan.md` + `docs/DEPLOYMENT.md` 即可冷启动，无需其它上下文。
+> 交接时间：2026-08-17（M0–M5 + M6 expand 适配 + M7 UI polish 完成）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
+> 新会话从本文件 + `docs/mvp-plan.md`（v1.5）+ `docs/m4-plan.md` + `docs/m7-plan.md`（v2）+ `docs/DEPLOYMENT.md` 即可冷启动，无需其它上下文。
 
 ## 0. 当前状态（一句话）
 
-**M0–M6 全部完成且终审 PASS（2026-08-17）：M0–M3 MVP（接入/只读/写路径/收尾）+ M4 布局重构（侧栏 project 组织三表所有权模型+消息卡片折叠）+ M5 显示简化（command 移除/限高内滚/lazy load）+ M6 slimapi 3.1.0 expand 适配（API 层 getExpand 12 类协议契约核对 PASS；UI 层 ExpandCard 五态机+omitted 识别+Fold 内展开+流式锁定+expandCache 纯函数——envelope 校验/FIFO 50/触达重写，修复历史长消息空显；三轮终审 PASS；规格边界=part_url/source/snapshot 留映射待 file/step 渲染升级）——815 tests / build 0 / HEAD 7883299 已推 vectory。M4C（/file 右侧栏）延后待用户（D12）。**
+**M0–M7 全部完成（2026-08-17）：M0–M3 MVP + M4 布局重构 + M5 显示简化 + M6 slimapi 3.1.0 expand 适配 + M7 UI polish（方案 oracle+rev-sgpt 双审后实施：键位反转 Ctrl+Enter 发送/三态停止按钮两击确认+四处 reset/diffStats +N−M 语义色/Fold 三态粘性展开（auto-open/user-open/user-closed/unset+hasRunning 边沿+跟底集成）/失效卡契约化兜底（4xx not_found+cardIsAlive 竞态防护）/手动 toggle 锚点补偿（rect 视口差+双 rAF+代次 token））——Wave 1 三 lane rev-5/rev-1 双 PASS+Wave 2 rev-1 PASS+两轮测试卫生 MINOR 修复，828 tests / build 0 / HEAD 77a0aae 已推 vectory，线上已部署（index-CEegWgMS.js）。M4C（/file 右侧栏）延后待用户（D12）。**
 
 ## 1. 用户已拍板的决策（不得擅自更改）
 
@@ -123,6 +123,15 @@
 - **提交链**：744fd9b（M6 主体）→5d39992（一轮修复）→0a754e7（二轮）→7883299（三轮）。
 - **唤醒丢失处置模式（本里程碑两次生效）**：rev 完成但 task_result 丢失/Board stale→向原会话 task_id 传参发「重述结论」请求即得；**重述请求本身也必须传 task_id**（漏传=新建无上下文会话，M6 期间踩过一次）。
 
+## 4g. M7 执行记录（已完成 2026-08-17，双评审 PASS）
+
+1. ✅ **方案治理**（用户 m01163 指令）：草案 v1（ocdroid P1+P2 学习清单）→ oracle（ora-1）+ rev-sgpt（rev-6）并行审阅 → v2 定稿（docs/m7-plan.md）：双审砍 2.2（无收益复杂度）、1.5 砍半（仅契约化兜底）、1.4 修两漏洞（隐式展开丢失→三态粘性；跟底不感知→展开签名 watch）、1.2 补四处 reset、2.1 收窄 rect 视口差+双 rAF。
+2. ✅ **Wave 1 三 lane 并行**（提交 4267eb0，825 tests）：①键位反转（Ctrl/Meta+Enter 发送，裸 Enter 换行，isComposing 保留）；②三态按钮（idle/stop/aborting 映射现有 ref+两击确认 warn 浅底 3s 回退+四处 reset+abortError 跳过确认）；③diffStats 语义色（ToolCardShell meta slot+`+N`→--ok/`−M`→--fail）；④Fold 三态粘性展开（模块 Map {auto-open,user-open,user-closed,unset}+hasRunning 边沿+粘性不自动收起+展开签名 watch 锁底滚底）；⑤失效卡契约化兜底（HomeView isMissingCardError：ApiError 4xx+not_found 语义+cardIsAlive 竞态防护→移除+PendingCards 行内提示「一条待办已失效」）。
+3. ✅ **Wave 2**（提交 42f94b3，828 tests）：手动 toggle 锚点补偿——FoldBar wrapper 行 getBoundingClientRect().top 视口差+nextTick 双 rAF+代次 token（连续 toggle 只应用最新）+锁底跳过+切会话/卸载清理；自动展开不补偿（跟底集成负责）。
+4. ✅ **验收**：828 tests / build 0；线上部署 index-CEegWgMS.js（HEAD 77a0aae）。
+- **评审链**：Wave 1 rev-5 评 Lane A+C **PASS**（2 NOTE 测试卫生：fake timers 恢复+5xx ApiError 边界用例——已修并入 Wave 2 提交）/rev-1 评 Lane B **PASS**（2 NOTE：buildRenderBlocks 模块级副作用备注+Fold key 生命周期——设计备注不阻塞）；Wave 2 rev-1 **PASS**（2 MINOR 测试区分力：切会话代次失效真验证+顶层 resetFoldExpansionForTests——已修提交 77a0aae，期间编排者修正一次断言假设：切会话后同构数据不触发初始滚底，判别点=迟到回调不写 1050）。
+- **提交链**：54347e5（方案 v2）→4267eb0（Wave 1 三 lane）→42f94b3（Wave 2+测试卫生）→77a0aae（Wave 2 MINOR 修复）。
+
 ## 5. 风险与红线（摘要，全表 plan §7 R1–R10）
 
 - **R7 证书供应**是 E3 唯一环境不确定项（停下再议，D5）；R3 SSE 缓冲源码级风险低但 M0 必实测；R9 vite dev proxy 行为 M1 实证（勿拿生产结论覆盖 dev 回路）；**R1 无客户端降级**（`Accept-Encoding` 是 fetch forbidden header，M2 强制实测门，失败停下再议）；R8 Markdown 安全（markdown-it `html:false` + **禁用 image 规则** + DOMPurify `FORBID_TAGS:['img','picture','source']` 终检 / `validateLink` http/https 白名单 / 外链 `noopener noreferrer`）；R10 = markdown 图片绕过 D9（渲染层双保险 + `/file` mount 屏蔽纵深防御）。
@@ -147,3 +156,4 @@
 - **M4 执行评审**（2026-08-17，rev-sgpt 同 session + rev-gpt 新会话 rev-1/rev-2）：rev-gpt 分 lane（M4A 4 MAJOR+2 MINOR：收藏换代残留/trailing timer/跨目录徽标/部分失败静默/身份键 normalize/archived 过滤；M4B BLOCKER placeholder 丢失展开入口/无 id part 键漂移/死代码）→ 修复 0f0ec16（772 tests）→ rev-sgpt stage **10 轮迭代**（F1-F3 project 树动态语义：切走不加载/缓存无新鲜度/排序不更新 → N1-N6 刷新义务+代次所有权+fixture 判别力+原型键 → N7 目标失删除保失效 → N8 删缓存所有权门控 → N9 缓存代次 cacheSeq → N10 测试判别力）→ **终审 PASS，M4 收官**（787 tests / build 0 / gzip 232.48KB，HEAD df71b97）。修复链：58817ff→0f0ec16→d506193→a55311a→d36e720→579c0df→56e5fc1→df71b97；fixer-ds 自 N1 轮接任修复（用户 m00908 指令）。
 - **M5 执行评审**（2026-08-17，rev-1/rev-2 同 M4 会话复用）：rev-2 评 Lane A（command 移除）**PASS** 一轮过（移除彻底性/agent 语义保留/与 Lane B 并行零误伤均核实）；rev-1 评 Lane B（限高内滚+lazy load）FAIL 3 条（F1 跟底 nextTick 竞态 MAJOR/F2 非 ready 相位被 app-shell 100dvh 裁剪 MAJOR/F3 竞态测试无回归区分力 MINOR）→ fix-3 修 F1/F2（guard 复查+`.home--ready` 前缀化约束仅 ready 相位生效）→ 编排者修 F3 两轮（二分测试→终判指出 nextTick(cb) 时序假设不成立→**hold-mock 确定性窗口**：vi.mock('vue') 冻结 guard 于受控 deferred，窗口内注入解锁再释放；回归区分力构造性实证：临时删 guard→红（expected 1500 to be 600）→恢复→全绿）→ rev-1 终判 **PASS，M5 收官**（790 tests / build 0，链 d1793fd→e8c7bd5→aa5a33b→2cf2fe9，线上已部署）。
 - **M6 执行评审**（2026-08-17，rev-1/rev-2 同会话复用，实现 lane 换 fixer——用户 m01090 指令）：slimapi 3.1.0 expand 适配双 lane。rev-2 评 API 层 **PASS** 一轮过（契约逐项比对：12 类与 traffic.py 逐字一致/ExpandRef 形态/href 自拼与 skeleton.py 一致/各 payload 字段一致/错误映射正确；3 NOTE 均非阻塞）。rev-1 评 UI 层**三轮**：初 FAIL（F1 BLOCKER `text:null+part_text ref` 被 blocks 降级 TagBlock 不可达+F2 Fold 内 omitted 无展开入口+F3 流式锁定未接线+F4 在途请求无 ref 代次校验）→ 修复 5d39992 → 复审 FAIL（MAJOR 缓存回填 responseText 只认字符串字段——input/metadata/attachments 对象类白存+MINOR 集成/FIFO 测试缺口+NOTE partID 语义待核）→ 二轮 0a754e7（全 10 类回填映射+Fold 运行级复用集成测试+partID fail-closed 经 slimapi 源码核实恒带）→ 终判 FAIL 仅剩测试判别力（迟到 reject 伪竞态/envelope 无测/FIFO 无容量测）+新 MAJOR 判定为规格边界（part_url/source/snapshot 当前 tag 渲染无内容语义）→ 三轮 7883299（**expandCache 纯函数抽出**：envelope 三字段校验/FIFO 容量/触达重写全可单测+受控 deferred 真竞态测试+规格边界注释）→ **三判 PASS，M6 收官**（815 tests / build 0，链 744fd9b→5d39992→0a754e7→7883299）。**运维事件**：两次评审报告唤醒丢失（Board stale），均以「原会话+task_id 重述请求」恢复；期间一次重述请求漏传 task_id 误建新会话（返回「结论不存在」后正确重发）。
+- **M7 执行评审**（2026-08-17，方案治理+实现双评审）：**方案层**——草案 v1 送 oracle（ora-1/ses_ff13c826bffee0PzdsYmOQqXHR）+ rev-sgpt（rev-6/ses_ff13c67c7ffem2cvvtcT63SfI3）并行审阅：oracle 挖出 1.4 两逻辑漏洞（隐式展开丢失+跟底不感知）+2.2 砍除建议+1.2 状态机 reset 漏洞；rev-6 挖出 1.4 公式不可兑现（需真三态）+1.5 无时间来源+2.1 offsetTop 双重补偿风险+美学建议（warn 浅底非实心红/不整卡红/--vp-* 收敛）→ v2 定稿（54347e5）。**实现层**——Wave 1 三 lane（fix-3 输入区/fix-2 卡片渲染复用/fix-4 失效卡）：rev-5 评 Lane A+C **PASS**（2 NOTE 测试卫生已修）+rev-1 评 Lane B **PASS**（2 NOTE 设计备注：buildRenderBlocks 模块级副作用+Fold key 生命周期，不阻塞）；Wave 2 rev-1 **PASS**（2 MINOR 测试区分力已修 77a0aae——切会话代次失效改为「在途补偿 drain 必丢」真验证，编排者修正一次断言假设后通过）。**M7 收官 828 tests / build 0**。
