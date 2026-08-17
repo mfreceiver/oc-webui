@@ -8,7 +8,10 @@
 
 ## 1. 架构与路由（拓扑现状）
 
+双入口并行（2026-08-17 起）——tailnet 路径与 LAN 路径互不干扰：
+
 ```
+【tailnet 入口】
 浏览器（tailnet 设备）
   └─ https://mar-ubuntu.taild4b3b5.ts.net/（tailscale serve :443，LE 证书自动管理）
        ├─ /            → dist/（静态文件）
@@ -16,8 +19,17 @@
        ├─ /session     → http://127.0.0.1:4097/session
        ├─ /question    → http://127.0.0.1:4097/question
        └─ /permission  → http://127.0.0.1:4097/permission
+
+【LAN 入口（纯局域网，不经 tailscale）】
+浏览器（192.168.3.0/24，如 192.168.3.3）
+  └─ https://192.168.3.197:14095（caddy，bind 192.168.3.197，tls internal 自签）
+       ├─ /slimapi /session /question /permission → 127.0.0.1:4097（flush_interval -1 保 SSE）
+       ├─ /file/*     → 404（D9 屏蔽与 serve 路径一致）
+       └─ /           → /var/www/oc-webui 静态（encode zstd gzip）
 ```
 
+- **caddy 关键配置**（/etc/caddy/Caddyfile）：`bind 192.168.3.197`（必带——caddy 默认绑通配 :443 会与 tailscale 的 443 冲突）；自签证书首次访问需浏览器点一次例外（彻底消警：把 `/var/lib/caddy/pki/ca.crt` 导入客户端信任库）。
+- **/var/www/oc-webui** 归属 mar:mar——发布用 rsync，无需 sudo。
 - 共 5 条 mount（M0 验收基线）。**`/file` 刻意不挂载**（D9 决策：文件端点屏蔽，落静态 handler 404）——`/file/` 返回 404 是预期行为，不是故障。
 - **`/session` `/question` `/permission` 三条 mount 在 slimapi 3.0.0（v3-only）下是死配置**：v3 写路径全带 `/slimapi` 前缀，且 catch-all 反代已关闭。**刻意保留**：UI 双模设计的 v2 回退分支（detectApiMode 探测到 v2 时代 sidecar 时）写路径走这三条无前缀路径——保留成本为零，保住 sidecar 回滚 2.x 场景的写路径兼容。确认永不回滚 v2 后可移除。
 - slimapi 3.0.0 v3-only 实证（2026-08-17）：UI 零改动——versions 裸探测 200（`versionHeaderOptional:true`，`available=[3]`）→ 自动判 v3 → 全部请求 `?v=3`；Chrome 端到端冒烟（启动/会话列表/消息渲染/merged 首屏/SSE 双流）全绿。
@@ -53,21 +65,27 @@ tailscale serve --bg --set-path=/permission http://127.0.0.1:4097/permission
 cd ~/personal_projects/oc-webui
 git pull
 pnpm build
+rsync -a --delete dist/ /var/www/oc-webui/   # LAN 入口（tailnet 入口挂 dist/ 即时生效）
 ```
 
-完成。serve 挂载的是 `dist/` **目录**而非快照，构建完成即生效，无需 reload/重启。资源文件名带 hash，浏览器刷新自动取新版本。
+tailnet 入口：serve 挂载的是 `dist/` **目录**而非快照，构建完成即生效，无需 reload/重启。资源文件名带 hash，浏览器刷新自动取新版本。LAN 入口：rsync 到 `/var/www/oc-webui`（mar 可写，无 sudo），同样即时生效。
 
-**回滚**：`git checkout <旧提交> && pnpm build`，同样即时生效。
+**回滚**：`git checkout <旧提交> && pnpm build && rsync -a --delete dist/ /var/www/oc-webui/`，同样即时生效。
 
 ## 4. 验收清单（每次发布后）
 
 ```bash
 ORIGIN=https://mar-ubuntu.taild4b3b5.ts.net
+LAN=https://192.168.3.197:14095
 curl -s -o /dev/null -w "root:%{http_code} "  $ORIGIN/                       # 期望 200
 curl -s -o /dev/null -w "file:%{http_code} "  $ORIGIN/file/                  # 期望 404（屏蔽生效）
 curl -s -H "X-Slimapi-Version: 2" -o /dev/null -w "health:%{http_code}\n" \
   $ORIGIN/slimapi/health                                                     # 期望 200
 curl -s $ORIGIN/ | rg -o 'index-[^"]+\.js'                                   # 与 dist/assets/ 一致
+# LAN 入口（caddy，-k 跳过自签校验）
+curl -sk -o /dev/null -w "lan-root:%{http_code} "  $LAN/                     # 期望 200
+curl -sk -o /dev/null -w "lan-file:%{http_code} "  $LAN/file/                # 期望 404
+curl -sk -o /dev/null -w "lan-health:%{http_code}\n" "$LAN/slimapi/health?v=3"  # 期望 200
 ```
 
 版本探测（UI 双模依据）：
@@ -125,6 +143,7 @@ print(Counter(r['bucket'] for r in ui), f'{sum(r[\"downOut\"] for r in ui)/1024:
 | tailscale | 1.98.4（tailscaled 系统 service） |
 | Node / pnpm | v24.13.0 / 11.21.0 |
 | slimapi | 3.0.0（v3-only），`0.0.0.0:4097`（生产 current=3，available=[3]） |
+| caddy（LAN 入口） | 2.6.2（apt），`/etc/caddy/Caddyfile`，bind `192.168.3.197:14095`（自签），根 `/var/www/oc-webui`（mar:mar） |
 | opencode | `127.0.0.1:4096` loopback |
 | git remote | vectory `https://git.vectory.cn:18443/mfreceiver/oc-webui.git`（唯一 remote） |
 | bundle 体积 | ~226KB gzip（预算 300KB，mvp-plan §8） |
