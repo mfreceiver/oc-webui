@@ -160,6 +160,57 @@ md.renderer.rules.image = (tokens, idx) => escapeHtml(tokens[idx].content)
 // 开头，但浏览器导航时按 URL 规则解析为 /file/x（rev-sgpt 复审 F7）。
 const FORBIDDEN_PATH_PREFIXES = ['/file']
 
+// B5b-3（PHASE-5 L7）：/file 通路解禁——legacy /file 前缀维持拦截（sidecar 无 /file
+// 路由，走 catch-all 也 404；「UI 任何 /file 流量都视为异常」不变），唯一放行形态是
+// `/slimapi/file/content?directory=<enc>&path=<enc>`（v3-contract §10.a file 组 query
+// 形态，工单冻结；路径段形态上游 404）。渲染开关 VITE_ENABLE_FILE_LINKS 默认关
+// （工单 §6 R2 回退项「安全缺口时一键回禁」）：关闭时该形态链接一律不渲染为可点击
+// 链接（markdown-it validateLink false → 纯文本），维持现状。
+const FILE_CONTENT_PATH = '/slimapi/file/content'
+
+/** /file 链接渲染开关（工单 §6 R2）：显式置 "true" 才开，缺省/其它值均为关。 */
+function isFileLinksEnabled(): boolean {
+  return import.meta.env.VITE_ENABLE_FILE_LINKS === 'true'
+}
+
+/**
+ * 文件内容链接白名单判定（B5b-3，工单 §2.2 B5b-3 ③「dot-segment 归一化防 ../ 绕过，
+ * renderer.ts:184-200 现逻辑保留扩展」）。注意整串 removeDotSegments 会把 query 里的
+ * `..` 当路径段弹出（`?path=../x` 的 `content?directory=a` 段被 pop），故必须先切分
+ * path 与 query 再分别归一化：
+ * - path 段（decode + 去空白/控制符 + dot-segment 归一化，**不小写化**）必须**严格
+ *   等于**小写规范形态 /slimapi/file/content——大写变体（上游按区分大小写路由会 404）、
+ *   `/slimapi/file/content/../status` 归一化逃逸、路径段携带内容均拒（保守 fail-closed：
+ *   非规范形态一律不放行）；
+ * - 必须是 query 形态且同时携带非空 directory 与 path；
+ * - path 参数值（URLSearchParams 已 decode 一层，覆盖 %2e%2e 编码变体）含 `.`/`..`
+ *   段、反斜杠（浏览器把 `\` 当段分隔符）或前导 `/`（绝对路径逃逸）→ 拒绝；
+ * - 开关关闭 → 一律拒绝。
+ */
+function isAllowedFileContentLink(url: string): boolean {
+  if (!isFileLinksEnabled()) return false
+  const withoutFragment = url.split('#')[0]
+  const queryIndex = withoutFragment.indexOf('?')
+  const rawPath = queryIndex === -1 ? withoutFragment : withoutFragment.slice(0, queryIndex)
+  let decodedPath = rawPath
+  try {
+    decodedPath = decodeURIComponent(rawPath)
+  } catch {
+    // 畸形 % 序列按原样判定（与下方现逻辑同款语义）
+  }
+  const compactPath = `/${decodedPath
+    .replace(WHITESPACE_OR_CONTROL, '')
+    .replace(/^\/+/, '')}`
+  if (removeDotSegments(compactPath) !== FILE_CONTENT_PATH) return false
+  if (queryIndex === -1) return false // 必须是 query 形态（无 query = 路径段形态）
+  const params = new URLSearchParams(withoutFragment.slice(queryIndex + 1))
+  const directory = params.get('directory')
+  const path = params.get('path')
+  if (directory === null || directory === '' || path === null || path === '') return false
+  if (path.includes('\\') || path.startsWith('/')) return false
+  return !path.split('/').some((segment) => segment === '.' || segment === '..')
+}
+
 /**
  * RFC 3986 §5.2.4 remove_dot_segments 简化实现（输入已 decode + 去空白 + 小写化）。
  * 另把 `\` 视作 `/`：浏览器 URL 解析对 path 中的反斜杠做同义处理（`/a\..\file` 可达 /file）。
@@ -192,6 +243,14 @@ md.validateLink = (url: string): boolean => {
     }
     const compact = `/${path.replace(WHITESPACE_OR_CONTROL, '').replace(/^\/+/, '')}`.toLowerCase()
     const normalized = removeDotSegments(compact)
+    // B5b-3：/slimapi/file 路由家族（原始或 dot-segment 归一化/小写化后命中）改走
+    // 独立白名单（含开关判定）——家族内唯一放行形态是规范 query 形态的
+    // /slimapi/file/content；家族其它路由（/slimapi/file、/slimapi/file/status…）、
+    // 非 query 形态、path 参数 dot-segment 逃逸、开关关闭均不得放行（白名单不中即拒）。
+    const familyPath = removeDotSegments(compact.split('?')[0])
+    if (familyPath === '/slimapi/file' || familyPath.startsWith('/slimapi/file/')) {
+      return isAllowedFileContentLink(url)
+    }
     return !FORBIDDEN_PATH_PREFIXES.some(
       (p) => compact.startsWith(p) || normalized.startsWith(p),
     )
