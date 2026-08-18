@@ -51,16 +51,23 @@ function isDecodableBase64(content: string): boolean {
 }
 
 /**
- * 合法 MIME 语法（终审 F6）：RFC 6838 `type/subtype` 结构 + 可选参数段
- * （`; key=value`，value 允许 token 或带引号形式）。任意非空字符串（如
- * "notamime"、"image/"、含未引号空格）不再进入「其它 binary」下载分类，
- * 一律按分类 ④ fail-safe：不预览、不建 Blob、无下载按钮。
+ * 合法 MIME 语法（终审 F6 + rev-2 F6）：`type/subtype` 结构 + 可选参数段
+ * （`; key=value`，value 允许 token 或带引号形式）。
+ * rev-2 修正：type/subtype 用 **RFC 6838 §4.2 restricted-name** 独立校验——
+ * 首字符必须字母/数字，后续仅 alnum + `!#$&^_.+-`，单个 name 总长 ≤127；
+ * 通用 HTTP token（含 `%`、`'`、`*`、反引号、`|`、`~`、标点首字符）仅用于
+ * **参数名/未引号参数值**。因此通配 subtype、通配 type（`*` 首字符亦非法）、
+ * `foo%bar/baz`（% 仅属 token 集）、`!foo/bar`（标点起始）、超长 name 不再
+ * 被接受，一律按分类 ④ fail-safe：不预览、不建 Blob、无下载按钮。
  * 分类位置决策：仅 FileViewer 单层（endpoints 保持传输层结构校验——非法 MIME
  * 仍须到达查看器才能落入 unsupported 分类，而非变成请求失败）。
  */
+/** RFC 7230 通用 token（仅参数名 / 未引号参数值使用）。 */
 const MIME_TOKEN = "[A-Za-z0-9!#$%&'*+.^_`|~-]+"
+/** RFC 6838 §4.2 restricted-name：首字符 alnum；后续 alnum+`!#$&^_.+-`；总长 ≤127。 */
+const RESTRICTED_NAME = '[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}'
 const MIME_TYPE_RE = new RegExp(
-  `^${MIME_TOKEN}\\/${MIME_TOKEN}(?:\\s*;\\s*${MIME_TOKEN}=(?:${MIME_TOKEN}|"[^"\\\\]*"))*$`,
+  `^${RESTRICTED_NAME}\\/${RESTRICTED_NAME}(?:\\s*;\\s*${MIME_TOKEN}=(?:${MIME_TOKEN}|"[^"\\\\]*"))*$`,
 )
 
 /** MIME 语法校验（F6）：缺失/空在调用方先行拦截，此处只做结构合法性。 */
@@ -98,8 +105,9 @@ export function classifyLegacyContent(body: LegacyContent): FileViewClass {
     return { kind: 'unsupported', reason: '响应缺失或非法 mimeType，已拒绝预览' }
   }
   if (!isLegalMimeType(mimeType)) {
-    // 终审 F6：非法 MIME 语法（无 type/subtype 结构 / 未引号空白 / 截断参数段）
-    // → 分类 ④ fail-safe，绝不落入「其它 binary」启用 Blob 下载。
+    // 终审 F6 + rev-2：非法 MIME（无 type/subtype 结构 / 通配 / restricted-name
+    // 外字符或标点起始 / 超 127 长 / 未引号空白 / 截断参数段）→ 分类 ④
+    // fail-safe，绝不落入「其它 binary」启用 Blob 下载。
     return {
       kind: 'unsupported',
       reason: `MIME 语法非法（${mimeType}），已拒绝预览与下载`,

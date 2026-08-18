@@ -380,3 +380,76 @@ describe('FileViewer 终审 F6：非法 MIME 语法 fail-safe', () => {
     expect(wrapper.find('[data-testid="file-download"]').exists()).toBe(true)
   })
 })
+
+/* =========================================================================
+ * rev-2 F6：type/subtype 必须 RFC 6838 restricted-name（非通用 HTTP token）。
+ * 通配 / restricted-name 外字符（% 等）/ 标点起始 / 超 127 长一律拒绝；
+ * 参数名与未引号参数值维持通用 token 语法不受影响。
+ * ======================================================================= */
+
+describe('FileViewer rev-2 F6：RFC 6838 restricted-name 边界', () => {
+  it('isLegalMimeType：通配与 token-legal-but-restricted-illegal 形态拒绝', async () => {
+    const { isLegalMimeType } = await import('./FileViewer.vue')
+    // 评委指定边界：结构上是合法 HTTP token，但非 restricted-name
+    expect(isLegalMimeType('image/*')).toBe(false) // 通配 subtype
+    expect(isLegalMimeType('*/png')).toBe(false) // 通配 type（首字符 * 亦非法）
+    expect(isLegalMimeType('foo%bar/baz')).toBe(false) // % 仅属 token 集，不属 restricted 集
+    expect(isLegalMimeType('!foo/bar')).toBe(false) // 标点起始（token 允许，restricted 不允许）
+    // 超 127 字符（type 或 subtype 任一超长）
+    const longType = 'a'.repeat(128)
+    const longSub = 'b'.repeat(128)
+    expect(isLegalMimeType(`${longType}/png`)).toBe(false)
+    expect(isLegalMimeType(`image/${longSub}`)).toBe(false)
+    expect(isLegalMimeType(`${'a'.repeat(127)}/png`)).toBe(true) // 边界值：恰 127 合法
+    // token 集内其余 restricted 外字符（' * ` | ~）同样拒绝
+    for (const sample of ["a'b/cd", 'a*b/cd', 'a`b/cd', 'a|b/cd', 'a~b/cd']) {
+      expect(isLegalMimeType(sample), sample).toBe(false)
+    }
+    // 参数名/未引号参数值维持通用 token：含 % 等字符仍合法（restricted 不适用于参数段）
+    expect(isLegalMimeType('text/plain; x-%=v')).toBe(true)
+    expect(isLegalMimeType('image/png')).toBe(true)
+  })
+
+  it('wire 形态：五种非法 MIME 全部 unsupported、无下载按钮、createObjectURL 调用 0 次', async () => {
+    const cases = [
+      'image/*',
+      '*/png',
+      'foo%bar/baz',
+      '!foo/bar',
+      `image/${'b'.repeat(128)}`, // subtype 超 127
+      `${'a'.repeat(128)}/png`, // type 超 127
+    ]
+    for (const mimeType of cases) {
+      createObjectURLMock.mockClear()
+      getFileContent.mockResolvedValue({
+        type: 'binary',
+        content: PNG_B64,
+        encoding: 'base64',
+        mimeType,
+      })
+      const wrapper = viewer()
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="file-viewer"]').attributes('data-state'), mimeType)
+        .toBe('unsupported')
+      expect(wrapper.find('[data-testid="file-download"]').exists(), mimeType).toBe(false)
+      expect(createObjectURLMock, mimeType).toHaveBeenCalledTimes(0) // 未创建任何 Blob
+      wrapper.unmount()
+    }
+  })
+
+  it('回归：合法具体媒体类型与带参数段 MIME 维持原分类（不误伤）', async () => {
+    // restricted 集内特殊字符（- . +）合法
+    const cls = classifyLegacyContent({
+      type: 'binary',
+      content: PNG_B64,
+      encoding: 'base64',
+      mimeType: 'application/x-custom.sub+suffix',
+    })
+    expect(cls.kind).toBe('download') // 白名单外合法 binary → 下载分类不变
+    // 白名单内维持 image
+    expect(
+      classifyLegacyContent({ type: 'binary', content: PNG_B64, encoding: 'base64', mimeType: 'image/png' }).kind,
+    ).toBe('image')
+  })
+})
