@@ -28,6 +28,7 @@
 import { onScopeDispose, ref } from 'vue'
 import { V3_WIRE_VERSION, wireVersionParam, type ApiMode } from '../api/protocol'
 import { createSseParser, type SseFrame } from './parse'
+import { createSseReplayDedup } from './replay'
 
 export interface SseFrameSummary {
   event: string
@@ -122,6 +123,12 @@ export function useControlSse(
   // (header injection is sufficient; parser accumulation stays untouched).
   let lastEventId = ''
 
+  // B5b-2（v4-only，F7 冻结）：重放去重——per-stream 闭包状态（与 lastEventId
+  // 同级跨重连持久；token 流在 useTokenStream.ts 另持独立实例，双流天然隔离）。
+  // wireVersion!==4 → null：v3/v2 零行为变化（v3 无 id: 帧，即使旧调用方传入
+  // 带 id 的帧也直通——fail-safe 归业务层）。
+  const replayDedup = wireVersion === 4 ? createSseReplayDedup('global') : null
+
   function handleFrame(frame: SseFrame): void {
     // Backoff resets only when the connection has actually DELIVERED a frame
     // (e.g. the `server.connected` welcome or any event) — a bare HTTP 200
@@ -146,6 +153,12 @@ export function useControlSse(
     const kept =
       s.frames.length >= MAX_FRAMES ? s.frames.slice(s.frames.length - MAX_FRAMES + 1) : s.frames
     s.frames = [...kept, { event: frame.event, at: now, data: frame.data, preview }]
+    // B5b-2：v4 id 去重（连接健康/诊断统计照常——重放帧也是活性信号；仅业务
+    // 投放被抑制）：重放已见帧（同 (scope,epoch) seq ≤ lastApplied）不再到达
+    // onFrame，缺口帧照常投放（§5.2 恢复成本 O(缺口)）。meta/resync/heartbeat
+    // 无 id 恒投放（meta epoch 在 admit 内观察——重连同 epoch 不重置世界，
+    // 重放帧与断线前已投帧经 seq 自然去重）。
+    if (replayDedup !== null && !replayDedup.admit(frame)) return
     // F1（rev-sgpt M2 终审）：业务事件直递——每帧恰一次同步回调，不受上方
     // 诊断缓冲淘汰影响；消费方抛错隔离（断流风险为零，读循环继续）。
     if (onFrame !== undefined) {

@@ -339,3 +339,113 @@ describe('useControlSse', () => {
     expect(calls.length).toBe(1)
   })
 })
+
+/** B5b-2（v4 重放，F7）：带 id 的 digest 帧 wire 文本。 */
+function ided(seq: number, epoch = '0123456789abcdef'): string {
+  return `id: g:${epoch}:${seq}\nevent: session.digest\ndata: {"seq":${seq}}\n\n`
+}
+
+describe('useControlSse B5b-2（v4 id: 重放消费）', () => {
+  const E1 = '0123456789abcdef'
+  const E2 = 'fedcba9876543210'
+  const META_E1 = `event: slimapi.meta\ndata: ${JSON.stringify({ capabilities: { sseReplay: true }, epoch: E1, seqBase: 0 })}\n\n`
+
+  /** 业务帧收集器：排除 meta（无 id 恒投放，不属重放断言面）。 */
+  function seqCollector(seen: number[]): (f: SseFrame) => void {
+    return (f) => {
+      if (f.event !== 'session.digest') return
+      seen.push((JSON.parse(f.data) as { seq: number }).seq)
+    }
+  }
+
+  it('v4 重连：Last-Event-ID 头携带流级 id + URL ?v=4；帧重置退避 → 1s 重连', async () => {
+    const seen: number[] = []
+    let conn = 0
+    respond = () => {
+      conn += 1
+      // 首连：meta + seq 1..10 后 EOF（断线）；重连：空流即可（头断言是本用例主体）。
+      return conn === 1
+        ? sseResponse([META_E1, ...Array.from({ length: 10 }, (_, i) => ided(i + 1))])
+        : sseResponse([])
+    }
+    const { scope } = start('v3', seqCollector(seen), 4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls[0].url).toBe('/slimapi/events?v=4')
+    expect('Last-Event-ID' in calls[0].headers).toBe(false)
+    expect(seen).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    // 断线（EOF）→ 帧已重置退避为 1s → 重连：头带最后流级 id，URL 仍 ?v=4。
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(calls.length).toBe(2)
+    expect(calls[1].url).toBe('/slimapi/events?v=4')
+    expect(calls[1].headers['Last-Event-ID']).toBe(`g:${E1}:10`)
+    scope.stop()
+  })
+
+  it('v4 重放窗口：服务端回放重叠帧（8-10）+ 缺口帧（11-13）→ 抑制重叠、仅缺口到达消费方（O(缺口)）', async () => {
+    const seen: number[] = []
+    let conn = 0
+    respond = () => {
+      conn += 1
+      // 首连：meta + seq 1..10 后断线；重连：同 epoch meta（不重置世界）+ 回放
+      // 窗口重叠 8..10 + 缺口 11..13。
+      return conn === 1
+        ? sseResponse([META_E1, ...Array.from({ length: 10 }, (_, i) => ided(i + 1))])
+        : sseResponse([META_E1, ...[8, 9, 10, 11, 12, 13].map((s) => ided(s))], 200, true)
+    }
+    const { scope } = start('v3', seqCollector(seen), 4)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1_000) // 断线 → 1s 重连 → 整读重放流
+    // 已见 1..10 + 重放重叠 8..10 抑制 + 缺口 11..13 投放 → 恰 13 次、无重复。
+    expect(seen).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+    scope.stop()
+  })
+
+  it('v4 服务端重启（epoch 变）：meta 新 epoch 切换序号世界，低 seq 不被误抑制', async () => {
+    const seen: number[] = []
+    let conn = 0
+    respond = () => {
+      conn += 1
+      return conn === 1
+        ? sseResponse([META_E1, ided(10)])
+        : sseResponse(
+            [
+              `event: slimapi.meta\ndata: ${JSON.stringify({ epoch: E2, seqBase: 0 })}\n\n`,
+              ided(1, E2),
+              ided(2, E2),
+            ],
+            200,
+            true,
+          )
+    }
+    const { scope } = start('v3', seqCollector(seen), 4)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1_000)
+    // 新世界 seq 1、2（均 < 旧世界 10）照常投放。
+    expect(seen).toEqual([10, 1, 2])
+    scope.stop()
+  })
+
+  it('v3 回归：无 id 帧（v3 现网形态）零抑制——重复 data 帧两次都到达 onFrame', async () => {
+    const seen: string[] = []
+    const dup = 'event: session.digest\ndata: {"sessionID":"s1"}\n\n'
+    respond = () => sseResponse([dup, dup, 'event: resync\ndata: {}\n\n'], 200, true)
+    const { scope } = start('v3', (f) => seen.push(f.event), 3)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toEqual(['session.digest', 'session.digest', 'resync'])
+    scope.stop()
+  })
+
+  it('v4 解析失败的 id（畸形/跨域标签）fail-safe 投放，不参与去重', async () => {
+    const seen: string[] = []
+    const chunks = [
+      'id: g:oops\ndata: {"k":1}\n\n', // 畸形
+      'id: t:sess-1:0123456789abcdef:5\ndata: {"k":2}\n\n', // token 域 id 抵达全局流
+      'id: legacy-opaque\ndata: {"k":3}\n\n', // 非重放语法
+    ]
+    respond = () => sseResponse(chunks, 200, true)
+    const { scope } = start('v3', (f) => seen.push(f.data), 4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toEqual(['{"k":1}', '{"k":2}', '{"k":3}'])
+    scope.stop()
+  })
+})
