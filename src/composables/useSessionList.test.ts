@@ -795,3 +795,45 @@ describe('useSessionList v4 全局形态（B5b-1）', () => {
     expect(q.parent).toBeUndefined() // 零全局请求
   })
 })
+
+describe('useSessionList F4（rev-sgpt B5b 终审：directoriesState 权威状态）', () => {
+  it('三态转移：创建即 pending（在途）→ 成功 loaded；再拉失败 → failed（seq 守卫）', async () => {
+    // 在途：挂起 promise 未结算 → pending。
+    let resolveDirs: (v: { directory: string; activeRootSessionCount: number }[]) => void = () => {}
+    vi.mocked(getDirectories).mockReturnValue(
+      new Promise((r) => {
+        resolveDirs = r
+      }),
+    )
+    const api = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.directoriesState.value).toBe('pending')
+
+    resolveDirs([{ directory: '/p/x', activeRootSessionCount: 1 }])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.directories.value).toEqual([{ directory: '/p/x', activeRootSessionCount: 1 }])
+    expect(api.directoriesState.value).toBe('loaded')
+
+    // 失败：显式 failed（directories 保留旧值，但权威性已失——空组判定回退 unknown）。
+    vi.mocked(getDirectories).mockRejectedValue(new Error('boom'))
+    await api.loadDirectories()
+    expect(api.directoriesState.value).toBe('failed')
+    expect(api.directories.value).toEqual([{ directory: '/p/x', activeRootSessionCount: 1 }])
+
+    // 恢复：重试成功 → 回到 loaded。
+    vi.mocked(getDirectories).mockResolvedValue([{ directory: '/p/y', activeRootSessionCount: 0 }])
+    await api.loadDirectories()
+    expect(api.directoriesState.value).toBe('loaded')
+    expect(api.directories.value).toEqual([{ directory: '/p/y', activeRootSessionCount: 0 }])
+  })
+
+  it('冷启动即失败：directories 空数组 + state=failed（不与「成功空表」混淆）', async () => {
+    vi.mocked(getDirectories).mockRejectedValue(
+      new ApiError({ code: 'network_error', message: '网络请求失败 /slimapi/directories', httpStatus: 0 }),
+    )
+    const api = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.directories.value).toEqual([])
+    expect(api.directoriesState.value).toBe('failed')
+  })
+})

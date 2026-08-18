@@ -79,6 +79,11 @@ function compareSessions(a: SessionSkeleton, b: SessionSkeleton): number {
 
 export interface UseSessionListReturn {
   directories: Ref<DirectoryEntry[]>
+  /**
+   * /directories 权威状态（rev-sgpt B5b 终审 F4）：pending/loaded/failed——
+   * 收藏组精确空组判定的显式依据（pending/failed → 统一 unknown）。
+   */
+  directoriesState: Ref<'pending' | 'loaded' | 'failed'>
   /** 当前目录；null = sidecar 默认目录。 */
   directory: Ref<string | null>
   /** 搜索框原文（去抖后触发 load）。 */
@@ -257,6 +262,14 @@ export function useSessionList(): UseSessionListReturn {
     }
   }
 
+  /**
+   * /directories 权威状态（rev-sgpt B5b 终审 F4）：pending（未完成）/ loaded
+   * （成功）/ failed（失败）。directories 数组本身无法区分「初始 []」「失败
+   * 后的 []」与「成功空列表」——收藏组精确空组判定（Sidebar recentGroupState）
+   * 必须以显式状态为准：pending/failed → 统一 unknown，不得判「无会话」。
+   */
+  const directoriesState = ref<'pending' | 'loaded' | 'failed'>('pending')
+
   async function loadDirectories(): Promise<void> {
     // F7：独立 seq——快速连续刷新时旧响应不得覆盖新结果。
     const seq = ++dirsSeq
@@ -264,8 +277,12 @@ export function useSessionList(): UseSessionListReturn {
       const dirs = await getDirectories()
       if (seq !== dirsSeq) return
       directories.value = dirs
+      directoriesState.value = 'loaded'
     } catch {
       // 目录数据失败不阻塞会话列表；切换器呈现空态，刷新按钮可重试。
+      // F4：失败显式落状态（directories 保持旧值，但权威性已失——空组判定
+      // 须回退 unknown，不得把旧数据当作精确依据）。
+      if (seq === dirsSeq) directoriesState.value = 'failed'
     }
   }
 
@@ -488,6 +505,7 @@ export function useSessionList(): UseSessionListReturn {
 
   return {
     directories,
+    directoriesState,
     directory,
     search,
     sessions,

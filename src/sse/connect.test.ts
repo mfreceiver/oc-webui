@@ -94,6 +94,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   vi.useRealTimers()
 })
 
@@ -446,6 +447,113 @@ describe('useControlSse B5b-2（v4 id: 重放消费）', () => {
     const { scope } = start('v3', (f) => seen.push(f.data), 4)
     await vi.advanceTimersByTimeAsync(0)
     expect(seen).toEqual(['{"k":1}', '{"k":2}', '{"k":3}'])
+    scope.stop()
+  })
+})
+
+describe('useControlSse F1（rev-sgpt B5b 终审：跨连接恢复游标不被无 id 连接清空）', () => {
+  const E1 = '0123456789abcdef'
+  const META_E1 = `event: slimapi.meta\ndata: ${JSON.stringify({ capabilities: { sseReplay: true }, epoch: E1, seqBase: 0 })}\n\n`
+
+  it('三连接：第二连只收到无 ID meta 即 EOF → 第三连请求仍带 Last-Event-ID=N；缺口帧恰消费一次（无遗漏无重复）', async () => {
+    const seen: number[] = []
+    let conn = 0
+    respond = () => {
+      conn += 1
+      if (conn === 1) {
+        // 首连：meta + seq 1..5 后断线（游标推进至 g:E1:5）。
+        return sseResponse([META_E1, ...Array.from({ length: 5 }, (_, i) => ided(i + 1))])
+      }
+      if (conn === 2) {
+        // 第二连：仅无 ID 的 slimapi.meta，随后 EOF（首个 replay 帧前断开）——
+        // 修复前：新 parser 的空 lastEventId 无条件回写 → 持久游标被清空。
+        return sseResponse([META_E1])
+      }
+      // 第三连：服务端按 Last-Event-ID 重放——重叠 4..5 + 缺口 6..8。
+      return sseResponse([META_E1, ...[4, 5, 6, 7, 8].map((s) => ided(s))], 200, true)
+    }
+    const collect = (f: SseFrame): void => {
+      if (f.event !== 'session.digest') return
+      seen.push((JSON.parse(f.data) as { seq: number }).seq)
+    }
+    const { scope } = start('v3', collect, 4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toEqual([1, 2, 3, 4, 5])
+
+    // 断线（EOF，帧已重置退避 1s）→ 第二连：无 ID meta + EOF。
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(calls.length).toBe(2)
+    expect(calls[1]!.url).toBe('/slimapi/events?v=4')
+    expect(calls[1]!.headers['Last-Event-ID']).toBe(`g:${E1}:5`) // 游标仍在
+
+    // 第二连未收到任何 id → 再断线重连 → 第三连【F1 核心】：游标未被清空。
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(calls.length).toBe(3)
+    expect(calls[2]!.headers['Last-Event-ID']).toBe(`g:${E1}:5`)
+
+    // 第三连读完整重放流：重叠 4..5 抑制（重放已见），缺口 6..8 恰一次投放。
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    scope.stop()
+  })
+
+  it('三连接（空流变体）：第二连空流（零帧 EOF）→ 第三连仍带 Last-Event-ID=N', async () => {
+    let conn = 0
+    respond = () => {
+      conn += 1
+      return conn === 1
+        ? sseResponse([META_E1, ided(3)])
+        : conn === 2
+          ? sseResponse([]) // 空流：一个帧都没有（无 id 也无 meta）
+          : sseResponse([META_E1, ided(4)], 200, true)
+    }
+    const { scope } = start('v3', undefined, 4)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1_000) // → 第二连（空流 EOF；帧已重置退避 1s）
+    // 第二连零帧 → 退避翻倍 2s 后才发起第三连。
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(calls.length).toBe(3)
+    expect(calls[2]!.headers['Last-Event-ID']).toBe(`g:${E1}:3`) // 未被空流清空
+    scope.stop()
+  })
+})
+
+describe('§5.3 回滚开关（B5b 终审 F5：global SSE 链路断言①③）', () => {
+  /** versions 响应体：sidecar 4.0.0 形态（available 含 3 → 开关可达）。 */
+  const VERSIONS_V4 = {
+    current: 4,
+    available: [3, 4],
+    capabilities: { '4': { globalSessions: true, auxiliaryFilters: true, sseReplay: true, qpImmediateFull: true } },
+    sidecarVersion: '4.0.0',
+  }
+
+  it('断言①③：VITE_LEGACY_FAVORITE_FANOUT=1 → 整体协商降 v3 → global SSE URL ?v=3；全程零 ?v=4 请求', async () => {
+    vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '1')
+    respond = () => {
+      // 按 URL 路由：versions → 协商体；events → 常驻 SSE 流。
+      if (calls.at(-1)!.url.includes('/slimapi/versions')) {
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          json: async () => VERSIONS_V4,
+          headers: { get: () => null },
+        } as unknown as Response
+      }
+      return sseResponse(['data: {}\n\n'], 200, true)
+    }
+    // 真实 endpoints 模块（开关逻辑所在——探测降级在协商层完成，SSE 只消费结果）。
+    const { detectApiMode } = await import('../api/endpoints')
+    const mode = await detectApiMode()
+    expect(mode.mode).toBe('v3')
+    expect(mode.selectedWireVersion).toBe(3) // 开关整体降回 v3（非 per-feature）
+
+    const { scope } = start(mode.mode, undefined, mode.selectedWireVersion)
+    await vi.advanceTimersByTimeAsync(0)
+    const sseCalls = calls.filter((c) => c.url.includes('/slimapi/events'))
+    expect(sseCalls.length).toBeGreaterThan(0)
+    for (const c of sseCalls) expect(c.url).toBe('/slimapi/events?v=3') // ① global SSE 用 v3
+    expect(calls.some((c) => c.url.includes('v=4'))).toBe(false) // ③ 全程无任何 ?v=4
     scope.stop()
   })
 })

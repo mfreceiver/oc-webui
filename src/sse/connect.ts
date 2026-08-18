@@ -219,12 +219,19 @@ export function useControlSse(
             parser.push(value)
             // Keep the cross-connection id fresh so a mid-stream drop still
             // reconnects with the newest Last-Event-ID.
-            lastEventId = parser.lastEventId
+            // F1（rev-sgpt B5b 终审）：绝不用空值覆盖已持久游标——新连接的
+            // parser 起始 lastEventId 为 ''，若本连接尚未收到任何 `id:`（如只
+            // 到达无 ID 的 slimapi.meta、空流、或在首个 replay 帧前断开），
+            // 无条件回写会把上一连接的恢复游标清空，下一跳重连即丢失
+            // Last-Event-ID → 静默跳过未重放缺口。只在 parser 实际见到新的
+            // id:（流内前进）时回写。
+            if (parser.lastEventId !== '') lastEventId = parser.lastEventId
           }
         }
         parser.flush()
-        // A final unterminated `id:` line processed by flush also counts.
-        lastEventId = parser.lastEventId
+        // A final unterminated `id:` line processed by flush also counts
+        // (still never overwrites a persisted id with an empty one — F1).
+        if (parser.lastEventId !== '') lastEventId = parser.lastEventId
         // Clean server-side close → fall through and reconnect below.
         state.value.connected = false
         state.value.status = 'connecting'

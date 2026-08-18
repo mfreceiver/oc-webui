@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { __resetFavoritesFromStorage, normalizeDirKey, useProjectFavorites } from './useProjectFavorites'
 
 const KEY = 'oc-webui:project-favorites'
@@ -12,6 +12,10 @@ function fresh(): ReturnType<typeof useProjectFavorites> {
 
 beforeEach(() => {
   localStorage.clear()
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
 })
 
 describe('useProjectFavorites', () => {
@@ -90,5 +94,27 @@ describe('useProjectFavorites', () => {
     localStorage.setItem(KEY, JSON.stringify(['/p/a', 1, null, { x: 1 }, '/p/b', '/p/a']))
     const f = fresh()
     expect(f.favorites.value).toEqual(['/p/a', '/p/b'])
+  })
+})
+
+describe('§5.3 回滚开关（B5b 终审 F5 断言④：favorites localStorage 缓存不受开关影响）', () => {
+  it('VITE_LEGACY_FAVORITE_FANOUT=1 全周期：seed → 读取 → toggle → 开关切换 → 冷启动重读——内容不误清空', () => {
+    vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '1')
+    localStorage.setItem(KEY, JSON.stringify(['/p/alpha', '/p/beta']))
+    // 开关态（legacy 扇出）冷启动：照常读取 seed。
+    const f = fresh()
+    expect(f.favorites.value).toEqual(['/p/alpha', '/p/beta'])
+    // 开关态下正常演化（toggle 持久化照常）。
+    f.toggleFavorite('/p/gamma')
+    const mid = JSON.parse(localStorage.getItem(KEY)!)
+    expect(mid).toEqual(['/p/gamma', '/p/alpha', '/p/beta'])
+
+    // 开关关闭（切回 v4 全局模式）→ 冷启动重读：内容原样、无清空/无损坏。
+    vi.unstubAllEnvs()
+    const g = fresh()
+    expect(g.favorites.value).toEqual(['/p/gamma', '/p/alpha', '/p/beta'])
+    g.toggleFavorite('/p/gamma')
+    // 往返一致：与初始 seed 逐字节相同（cache 不误清空，§5.3 断言④）。
+    expect(localStorage.getItem(KEY)).toBe(JSON.stringify(['/p/alpha', '/p/beta']))
   })
 })

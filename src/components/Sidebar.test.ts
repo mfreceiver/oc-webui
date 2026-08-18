@@ -121,3 +121,52 @@ describe('Sidebar v4 全局模式（B5b-1）', () => {
     expect(vi.mocked(getSessions).mock.calls[0][0]).toMatchObject({ directory: '/p/a' })
   })
 })
+
+describe('Sidebar F4（rev-sgpt B5b 终审：/directories 权威状态——pending/failed 不得误判精确空组）', () => {
+  /** /p/b 组无条目（mountSidebar 缺省 recentGroupsByKey 只含 p/a）。 */
+  function rowBText(wrapper: ReturnType<typeof mountSidebar>): string {
+    const rowB = wrapper.findAll('[data-testid="project-row"]').find((r) => r.attributes('data-dir') === '/p/b')!
+    return rowB.get('[data-testid="group-state"]').text()
+  }
+
+  it('四分支① pending：目录在途 → 统一「不可用/未知」（即便全局列表已 precise）', async () => {
+    // F4 核心场景：全局列表精确完成（recentPrecise=true）+ /directories 未加载
+    // （directories 仍为初始/旧值）→ 不得判「无会话」。
+    const wrapper = mountSidebar({ directoriesState: 'pending', recentPrecise: true })
+    await chevronOf(wrapper, '/p/b').trigger('click')
+    expect(rowBText(wrapper)).toBe('不可用/未知')
+  })
+
+  it('四分支② failed：/directories 请求失败 → 统一「不可用/未知」（不判精确空组）', async () => {
+    const wrapper = mountSidebar({ directoriesState: 'failed', recentPrecise: true })
+    await chevronOf(wrapper, '/p/b').trigger('click')
+    expect(rowBText(wrapper)).toBe('不可用/未知')
+  })
+
+  it('四分支③ loaded 但缺该目录：/directories 不含收藏键 →「不可用/未知」', async () => {
+    const wrapper = mountSidebar({
+      directoriesState: 'loaded',
+      directories: [{ directory: '/p/a' }], // /p/b 不在权威目录表内
+      recentPrecise: true,
+    })
+    await chevronOf(wrapper, '/p/b').trigger('click')
+    expect(rowBText(wrapper)).toBe('不可用/未知')
+  })
+
+  it('四分支④ loaded 且含该目录 + precise →「无会话」（唯一精确空组判据）', async () => {
+    const wrapper = mountSidebar({ directoriesState: 'loaded', recentPrecise: true })
+    await chevronOf(wrapper, '/p/b').trigger('click')
+    expect(rowBText(wrapper)).toBe('无会话')
+  })
+
+  it('未传 directoriesState（HomeView 未接线时的保守推断）：空目录数组 → pending → unknown；非空 → loaded', async () => {
+    // 空数组（初始/失败形态不可区分）→ 保守 pending → unknown（F4 修复前会误判 empty）。
+    const empty = mountSidebar({ directories: [], recentPrecise: true })
+    await chevronOf(empty, '/p/b').trigger('click')
+    expect(rowBText(empty)).toBe('不可用/未知')
+    // 非空数组 → 推断 loaded → 含键 + precise → 精确空组可达（展开记忆跨 mount
+    // 保留——/p/b 已展开，二次 mount 无需再点）。
+    const filled = mountSidebar({ recentPrecise: true })
+    expect(rowBText(filled)).toBe('无会话')
+  })
+})

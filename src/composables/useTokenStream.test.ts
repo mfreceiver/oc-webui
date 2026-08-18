@@ -99,6 +99,7 @@ afterEach(() => {
   bundle = null
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
 })
 
 /** 开流并等首连接建立。 */
@@ -665,5 +666,88 @@ describe('useTokenStream B5b-2（v4 id: 重放消费，token 域）', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.liveText.value).toBe('AA')
     expect(h.request.url).toBe('/slimapi/sessions/sess-1/stream?v=3')
+  })
+})
+
+describe('useTokenStream F1（rev-sgpt B5b 终审：跨连接恢复游标不被无 id 连接清空，token 域）', () => {
+  const E1 = '0123456789abcdef'
+
+  it('三连接：第二连仅无 ID meta 即 EOF → 第三连仍带 Last-Event-ID=t:sid:E:N；缺口恰应用一次', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h1 = await openFirst(bundle)
+    h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
+    h1.push(idedToken('sess-1', 2, 'delta', 'B'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('AB')
+
+    h1.close() // 断线（帧已重置退避 1s）→ 第二连
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(handles.length).toBe(2)
+    const h2 = handles[1]!
+    expect(h2.request.headers['Last-Event-ID']).toBe(`t:sess-1:${E1}:2`) // 游标随连接携带
+    // 第二连：仅无 ID 的 meta，随后 EOF（首个 replay 帧前断开）——修复前这一连
+    // 会把持久游标清空（新 parser 空 lastEventId 无条件回写）。
+    h2.push(frame('slimapi.meta', { capabilities: { sseReplay: true }, epoch: E1, seqBase: 0 }))
+    h2.close()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(handles.length).toBe(3)
+    const h3 = handles[2]!
+    // 【F1 核心】第三连请求仍携带上一有效游标（未被第二连清空）。
+    expect(h3.request.headers['Last-Event-ID']).toBe(`t:sess-1:${E1}:2`)
+
+    // 第三连重放：重叠 seq 2 抑制（恰一次）+ 缺口 3、4 应用 → 无遗漏无重复。
+    h3.push(idedToken('sess-1', 2, 'delta', 'B'))
+    h3.push(idedToken('sess-1', 3, 'delta', 'C'))
+    h3.push(idedToken('sess-1', 4, 'delta', 'D'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('ABCD')
+  })
+})
+
+describe('§5.3 回滚开关（B5b 终审 F5：token SSE 链路断言②③）', () => {
+  it('断言②③：VITE_LEGACY_FAVORITE_FANOUT=1 → 整体协商降 v3 → token SSE URL ?v=3；全程零 ?v=4 请求', async () => {
+    vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '1')
+    // 路由：versions → 协商 JSON（走真实 endpoints 模块，开关逻辑所在）；
+    // 流请求 → 默认 handle 路径（记录 request url/headers）。
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init: RequestInit) => {
+        if (String(url).includes('/slimapi/versions')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                current: 4,
+                available: [3, 4],
+                capabilities: { '4': { globalSessions: true, auxiliaryFilters: true, sseReplay: true, qpImmediateFull: true } },
+                sidecarVersion: '4.0.0',
+              }),
+              { status: 200 },
+            ),
+          )
+        }
+        const headers = (init.headers ?? {}) as Record<string, string>
+        const handle: StreamHandle = { request: { url, headers }, push: () => {}, close: () => {} }
+        handles.push(handle)
+        const stream = new ReadableStream<Uint8Array>({
+          start(c) {
+            handle.push = (wire: string) => c.enqueue(encoder.encode(wire))
+            handle.close = () => c.close()
+          },
+        })
+        return Promise.resolve(new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }))
+      }),
+    )
+    const { detectApiMode } = await import('../api/endpoints')
+    const mode = await detectApiMode()
+    expect(mode.mode).toBe('v3')
+    expect(mode.selectedWireVersion).toBe(3) // 开关整体降回 v3
+
+    bundle = setup('sess-1', mode.mode, mode.selectedWireVersion)
+    const h = await openFirst(bundle)
+    expect(h.request.url).toBe('/slimapi/sessions/sess-1/stream?v=3') // ② token SSE 用 v3
+    // ③ 全程无任何 ?v=4 请求（versions + 流一并断言）。
+    const allUrls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]))
+    expect(allUrls.length).toBeGreaterThan(0)
+    expect(allUrls.some((u) => u.includes('v=4'))).toBe(false)
   })
 })

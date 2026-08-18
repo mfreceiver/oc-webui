@@ -99,6 +99,12 @@ const props = defineProps<{
   recentHasMore?: boolean
   /** B5b-1 v4：收藏组数据（normalize 键 → desc 会话；useRecentSessions.groupsByKey）。 */
   recentGroupsByKey?: Record<string, SessionSkeleton[]>
+  /**
+   * F4（rev-sgpt B5b 终审）：/directories 权威状态（useSessionList.
+   * directoriesState：pending/loaded/failed）。缺省时从数组形状保守推断
+   * （非空 → loaded，空 → pending）——显式状态经本 prop 传递后推断不再参与。
+   */
+  directoriesState?: 'pending' | 'loaded' | 'failed'
 }>()
 
 const emit = defineEmits<{
@@ -217,6 +223,16 @@ const dirByPath = computed(() => {
   const m = new Map<string, DirectoryEntry>()
   for (const d of props.directories) m.set(normalizeDirKey(d.directory), d)
   return m
+})
+
+/**
+ * /directories 权威状态（F4，rev-sgpt B5b 终审）：显式 prop 优先；未传递时
+ * 从数组形状保守推断（非空 → loaded；空 → pending——宁可 unknown 也不误判
+ * 精确空组）。HomeView 接线 directoriesState 后推断分支即退役。
+ */
+const dirAuthority = computed<'pending' | 'loaded' | 'failed'>(() => {
+  if (props.directoriesState !== undefined) return props.directoriesState
+  return props.directories.length > 0 ? 'loaded' : 'pending'
 })
 
 function countOf(dir: string): number | null {
@@ -458,15 +474,20 @@ type RecentGroupState = 'ready' | 'loading' | 'empty' | 'unknown'
 /**
  * 组内状态（冻结判据）：
  * - ready：组内有会话（照常渲染列表）；
- * - unknown：/directories 缺失或不含该目录（无逐目录授权数据源，统一文案）
- *   **或** degraded 态（不判精确空组——工单 ④：首屏直接 degraded 同文案）；
- * - empty：精确终点（complete && !degraded）后为空 →「无会话」；
+ * - unknown：/directories 未加载（pending）/ 请求失败（failed）/ 已加载但不含
+ *   该目录（无逐目录授权数据源，统一文案）**或** degraded 态（不判精确空组
+ *   ——工单 ④：首屏直接 degraded 同文案）——F4（rev-sgpt B5b 终审）：显式
+ *   权威状态下 pending/failed 一律 unknown，绝不把「目录数据缺失」误判为
+ *   「无会话」；空数组与失败数组不再可区分地落入 empty；
+ * - empty：目录权威 loaded 且含该键 + 精确终点（complete && !degraded）后
+ *   为空 →「无会话」；
  * - loading：未加载完（在途 / 5 页截断待手动续拉）→「继续加载」。
  */
 function recentGroupState(key: string): RecentGroupState {
   const items = props.recentGroupsByKey?.[key]
   if (items !== undefined && items.length > 0) return 'ready'
-  if (props.directories.length > 0 && !dirByPath.value.has(key)) return 'unknown'
+  if (dirAuthority.value !== 'loaded') return 'unknown' // pending / failed（F4）
+  if (!dirByPath.value.has(key)) return 'unknown' // loaded 但 /directories 缺该目录
   if (props.recentDegraded) return 'unknown'
   if (props.recentPrecise) return 'empty'
   return 'loading'
