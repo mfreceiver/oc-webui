@@ -24,6 +24,7 @@ vi.mock('../api/endpoints', () => ({
   getSessions: vi.fn(),
   getSessionStatus: vi.fn(),
   getSessionSkeleton: vi.fn(),
+  isGlobalSessionsMode: vi.fn(() => false),
 }))
 
 const PAGE: Page<SessionSkeleton> = {
@@ -679,5 +680,118 @@ describe('useSessionList digest changed 定向发现', () => {
       directory: '/p1',
       title: '仍存在',
     })
+  })
+})
+
+/* ---------------- B5b-1 v4 全局列表形态（parent=none + cursor + 客户端过滤） ---------------- */
+
+import { isGlobalSessionsMode } from '../api/endpoints'
+
+function v4page(items: SessionSkeleton[], nextCursor: string | null, complete: boolean) {
+  return { items, nextCursor, complete }
+}
+
+function s(id: string, dir: string, updated: string): SessionSkeleton {
+  return { id, title: id, directory: dir, time: { updated } }
+}
+
+describe('useSessionList v4 全局形态（B5b-1）', () => {
+  beforeEach(() => {
+    vi.mocked(isGlobalSessionsMode).mockReturnValue(true)
+  })
+  afterEach(() => {
+    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
+  })
+
+  it('v4 模式：getSessions parent=none + limit=500（无 directory/roots）+ 客户端 directory 过滤', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      v4page(
+        [
+          s('a1', '/p1', '2026-08-16T00:00:00Z'),
+          s('b1', '/p2', '2026-08-17T00:00:00Z'), // 异目录：过滤掉
+          s('a2', '/p1/', '2026-08-15T00:00:00Z'), // normalize 等价（尾斜杠）→ 保留
+        ],
+        null,
+        true,
+      ),
+    )
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0) // 冷启动（directory=null 全局视图）
+    vi.mocked(getSessions).mockClear()
+    list.selectDirectory('/p1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    const q = vi.mocked(getSessions).mock.calls[0][0] as SessionsQuery
+    expect(q.parent).toBe('none')
+    expect(q.limit).toBe(500)
+    expect(q.directory).toBeUndefined() // v4 绝不携带 directory
+    expect(q.roots).toBeUndefined() // parent=none 承接 roots 语义
+    expect(list.sessions.value.map((x) => x.id)).toEqual(['a1', 'a2'])
+    expect(list.truncated.value).toBe(false)
+  })
+
+  it('v4 翻页：第一页无目标目录条目 → cursor 续页到精确终点；跨页去重 + desc 排序', async () => {
+    vi.mocked(getSessions).mockResolvedValue(v4page([], null, true)) // 冷启动空集
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+    vi.mocked(getSessions)
+      .mockResolvedValueOnce(v4page([s('x1', '/other', '2026-08-14T00:00:00Z')], 'cur-2', false))
+      .mockResolvedValueOnce(
+        v4page(
+          [s('a2', '/p1', '2026-08-15T00:00:00Z'), s('a1', '/p1', '2026-08-16T00:00:00Z'), s('a1', '/p1', '2026-08-16T00:00:00Z')],
+          null,
+          true,
+        ),
+      )
+    list.selectDirectory('/p1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessions).toHaveBeenCalledTimes(2)
+    expect((vi.mocked(getSessions).mock.calls[1][0] as SessionsQuery).cursor).toBe('cur-2')
+    expect(list.sessions.value.map((x) => x.id)).toEqual(['a1', 'a2']) // 去重 + desc
+    expect(list.truncated.value).toBe(false)
+  })
+
+  it('v4 5 页硬上限：未 complete → truncated 披露（视图可能不完整）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      v4page([s('a1', '/p1', '2026-08-16T00:00:00Z')], 'c', false),
+    )
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0) // 冷启动批次（5 页）
+    vi.mocked(getSessions).mockClear()
+    list.selectDirectory('/p1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessions).toHaveBeenCalledTimes(5) // /p1 批次同样 5 页上限
+    expect(list.sessions.value.map((x) => x.id)).toEqual(['a1'])
+    expect(list.truncated.value).toBe(true)
+  })
+
+  it('v4 search 透传服务端（§4.1 标题字面子串）+ 客户端目录过滤叠加', async () => {
+    vi.mocked(getSessions).mockResolvedValue(v4page([], null, true))
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+    list.selectDirectory('/p1')
+    await vi.advanceTimersByTimeAsync(0)
+    list.search.value = '重构'
+    await vi.advanceTimersByTimeAsync(300)
+    expect(getSessions).toHaveBeenCalledTimes(2)
+    const q = vi.mocked(getSessions).mock.calls[1][0] as SessionsQuery
+    expect(q.search).toBe('重构')
+    expect(q.parent).toBe('none')
+  })
+
+  it('legacy 回退（isGlobalSessionsMode=false）→ directory 形态不变（§5.3 断言②互斥）', async () => {
+    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0) // 冷启动（legacy：directory=null）
+    vi.mocked(getSessions).mockClear()
+    list.selectDirectory('/p1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    const q = vi.mocked(getSessions).mock.calls[0][0] as SessionsQuery
+    expect(q.directory).toBe('/p1')
+    expect(q.roots).toBe(true)
+    expect(q.parent).toBeUndefined() // 零全局请求
   })
 })

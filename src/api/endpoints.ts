@@ -46,6 +46,7 @@ import type {
   QuestionEntry,
   SessionSkeleton,
   SessionStatusEntry,
+  SessionsPage,
   TextPromptInput,
   VersionsResponse,
   VersionCapabilities,
@@ -59,6 +60,7 @@ import {
   V3_ENVELOPE,
   V3_QUERY,
   V3_WIRE_VERSION,
+  V4_QUERY,
   CLIENT_SUPPORTED_WIRE,
   VERSIONS_FIELDS,
   messageFullPath,
@@ -117,14 +119,49 @@ export function v4FeatureEnabled(
 /** 模块级缓存：一次页面加载只判一次；失败不缓存（下次调用可重试）。 */
 let modePromise: Promise<ModeInfo> | undefined
 
+/** §5.3 回滚开关读取（运行时；vi.stubEnv 可测）：'1' = 整体降回 v3。 */
+function legacyFavoriteFanoutEnabled(): boolean {
+  try {
+    return import.meta.env.VITE_LEGACY_FAVORITE_FANOUT === '1'
+  } catch {
+    return false
+  }
+}
+
+/** 已成功落地的协商快照（detectApiMode 成功后可同步读取；B5b-1 consumer 只跟随）。 */
+let cachedMode: ModeInfo | null = null
+
 export function detectApiMode(): Promise<ModeInfo> {
   if (!modePromise) {
-    modePromise = probeApiMode().catch((error: unknown) => {
-      modePromise = undefined
-      throw error
-    })
+    modePromise = probeApiMode().then(
+      (info) => {
+        cachedMode = info
+        return info
+      },
+      (error: unknown) => {
+        modePromise = undefined
+        throw error
+      },
+    )
   }
   return modePromise
+}
+
+/**
+ * B5b-1：读取已完成协商的缓存模式（同步、无探测副作用）。consumer（composable）
+ * 只跟随启动协商结果，不自行触发探测——未协商（null）时调用方走 legacy 语义。
+ */
+export function getCachedMode(): ModeInfo | null {
+  return cachedMode
+}
+
+/** B5b-1：当前是否处于 v4 全局 sessions 模式（selectedWireVersion==4 且
+ *  capabilities["4"].globalSessions===true，F4 逐键检查）。§5.3 开关在协商层
+ *  已整体降回 v3 → 此处恒 false → legacy 扇出路径（互斥无双发）。 */
+export function isGlobalSessionsMode(): boolean {
+  const mode = cachedMode
+  if (mode === null || mode.mode !== 'v3' || mode.selectedWireVersion !== 4) return false
+  return v4FeatureEnabled(4, mode.versions?.capabilities, 'globalSessions')
 }
 
 async function probeApiMode(): Promise<ModeInfo> {
@@ -163,6 +200,22 @@ async function probeApiMode(): Promise<ModeInfo> {
     }
     const selectedWireVersion = selectWireVersion(CLIENT_SUPPORTED_WIRE, available)
     if (selectedWireVersion !== null) {
+      // §5.3 回滚开关（工单 R1/C1）：VITE_LEGACY_FAVORITE_FANOUT=1 = **整体版本
+      // 重协商开关而非 per-feature 回退**——覆写 selectedWireVersion=3（仅
+      // available 含 3 时可达；全端点一致切 v3 含 SSE），此后 getSessions 等
+      // 全部走 v3 形态（directory query / per-directory 扇出）。运行时读 env
+      // （vi.stubEnv 可测）；available 不含 3（5.0.0 v4-only）时开关自然不可达。
+      if (
+        selectedWireVersion === 4 &&
+        legacyFavoriteFanoutEnabled() &&
+        available.includes(3)
+      ) {
+        return {
+          mode: 'v3',
+          selectedWireVersion: 3,
+          versions: body as unknown as VersionsResponse,
+        }
+      }
       return {
         mode: 'v3',
         selectedWireVersion,
@@ -301,9 +354,84 @@ export interface SessionsQuery {
   limit?: number
   /** epoch-ms 时间戳水位 time_updated >= start（非 offset）。 */
   start?: number
+  /** B5b-1 v4（§4.1）：parent 过滤——'none' = 仅根会话（承接 v3 roots=true 语义）。 */
+  parent?: 'all' | 'none' | 'only'
+  /** B5b-1 v4（§4.1）：keyset 翻页游标（上一页 nextCursor；真实前向游标）。 */
+  cursor?: string
+  /** B5b-1 v4（§4.1）：archived 三态（缺省 omit）。 */
+  archived?: 'omit' | 'only' | 'all'
 }
 
-export async function getSessions(q: SessionsQuery): Promise<Page<SessionSkeleton>> {
+/** v4 全局列表 limit 域（§4.1：1..500；缺省取 500——工单 B5b-1 ①）。 */
+const V4_SESSIONS_LIMIT_MAX = 500
+
+export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
+  const mode = await detectApiMode()
+  // B5b-1：协商选 v4 且 globalSessions 能力键 true → v4 全局列表形态。
+  // **绝不携带 directory**（v4 收 directory → 400 directory_retired_in_v4），
+  // 也不发 roots/start（v4 收 → 422）——query 白名单从零构造。
+  // 缺键 = 该功能 fail-closed（F4：禁用 + UI 提示，不发请求——[4] 无 v3 通道；
+  // available 含 3 时经整体版本重协商降回 v3，非 per-feature 混发）。
+  if (mode.mode === 'v3' && mode.selectedWireVersion === 4) {
+    if (
+      !v4FeatureEnabled(
+        mode.selectedWireVersion,
+        mode.versions?.capabilities,
+        'globalSessions',
+      )
+    ) {
+      throw new ApiError({
+        code: 'v4_feature_disabled',
+        message: 'v4 全局会话列表能力未开放（globalSessions 缺失或非 true，F4 fail-closed）',
+        httpStatus: 503,
+        fields: { feature: 'globalSessions' },
+      })
+    }
+    const query: Array<[string, string]> = []
+    if (q.parent !== undefined) {
+      query.push([V4_QUERY.parent, q.parent])
+    }
+    if (typeof q.cursor === 'string' && q.cursor !== '') {
+      query.push([V4_QUERY.cursor, q.cursor])
+    }
+    if (typeof q.search === 'string' && q.search !== '') {
+      query.push(['search', q.search])
+    }
+    if (q.archived !== undefined) {
+      query.push([V4_QUERY.archived, q.archived])
+    }
+    const rawLimit =
+      typeof q.limit === 'number' && Number.isFinite(q.limit) ? Math.trunc(q.limit) : V4_SESSIONS_LIMIT_MAX
+    const limit = Math.min(Math.max(rawLimit, 1), V4_SESSIONS_LIMIT_MAX)
+    query.push(['limit', String(limit)])
+    const response = await modeGet(mode, { path: API_PATHS.sessions, query })
+    const body = await readJsonBody(response, 'sessions（v4）')
+    // fail-closed 校验（§4.1，仓库同款风格）：items 数组（assertSessionSkeletons
+    // 同规）+ nextCursor 显式 string|null（真实 keyset 游标）+ complete 显式
+    // boolean + degraded 出现须为 true。400 invalid_cursor / 503
+    // auxiliary_unavailable 经 modeGet 内 apiErrorFromResponse 抛 ApiError。
+    if (!isRecord(body) || !Array.isArray(body[V3_ENVELOPE.items])) {
+      throw malformed('sessions（v4）响应缺 items 数组')
+    }
+    const items = body[V3_ENVELOPE.items] as unknown[]
+    assertSessionSkeletons(items, 'sessions（v4）')
+    const nextCursor = requireV3Cursor(body[V3_ENVELOPE.nextCursor], 'sessions（v4）nextCursor')
+    const complete = body[V3_ENVELOPE.complete]
+    if (typeof complete !== 'boolean') {
+      throw malformed('sessions（v4）complete 缺失或非布尔')
+    }
+    const degraded = body['degraded']
+    if (degraded !== undefined && degraded !== true) {
+      throw malformed('sessions（v4）degraded 出现须为 true')
+    }
+    const page: SessionsPage = {
+      items: items as SessionSkeleton[],
+      nextCursor,
+      complete,
+    }
+    if (degraded === true) page.degraded = true
+    return page
+  }
   const query: Array<[string, string]> = []
   if (typeof q.search === 'string' && q.search !== '') {
     query.push(['search', q.search])
@@ -317,7 +445,6 @@ export async function getSessions(q: SessionsQuery): Promise<Page<SessionSkeleto
   if (typeof q.start === 'number' && Number.isFinite(q.start)) {
     query.push(['start', String(q.start)])
   }
-  const mode = await detectApiMode()
   const response = await modeGet(mode, {
     path: API_PATHS.sessions,
     query,

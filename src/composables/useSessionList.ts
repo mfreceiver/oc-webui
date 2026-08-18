@@ -38,6 +38,7 @@ import {
   getSessionSkeleton,
   getSessionStatus,
   getSessions,
+  isGlobalSessionsMode,
   type SessionsQuery,
 } from '../api/endpoints'
 import type {
@@ -47,12 +48,19 @@ import type {
   SessionStatusEntry,
 } from '../api/protocol'
 import { advanceWatermark, type Watermark } from '../sse/watermark'
+import { normalizeDirKey } from './useProjectFavorites'
 import { lookupSidDirectory, recordSidDirectory } from './sidDirectoryCache'
 
 const SEARCH_DEBOUNCE_MS = 300
 const STATUS_THROTTLE_MS = 5_000
 const SESSION_LIMIT = 100
 const CHANGED_DISCOVERY_LIMIT = 20
+
+/* ----- B5b-1 v4 当前目录列表常量（工单 §2.2 B5b-1 useSessionList 行） ----- */
+/** v4 全局页 limit（§4.1 域上限 500）。 */
+const V4_LIST_PAGE_LIMIT = 500
+/** v4 翻页硬上限（与 useRecentSessions 同规 5 页）。 */
+const V4_LIST_PAGE_CAP = 5
 
 type RecoveryLevel = 'status' | 'full'
 
@@ -155,23 +163,82 @@ export function useSessionList(): UseSessionListReturn {
     }
   }
 
+  /**
+   * B5b-1 v4 当前目录列表：parent=none 全局页 + cursor 翻页 + 客户端 directory
+   * 过滤（工单 §2.2 B5b-1）。翻页停止条件：全局 complete / 当前目录视图已集满
+   * SESSION_LIMIT（截断披露）/ 5 页硬上限。**默认目录（directory=null）无 v4
+   * 服务端过滤通道**（v4 无 directory 参数）→ 呈现全局根会话视图（偏离点：
+   * v3 时代由 sidecar 按默认目录服务端过滤）。search 透传服务端（§4.1 标题
+   * 字面子串，语义同 v3）+ 客户端目录过滤叠加。
+   */
+  async function loadV4Sessions(): Promise<{ items: SessionSkeleton[]; truncated: boolean }> {
+    const targetKey = typeof directory.value === 'string' ? normalizeDirKey(directory.value) : null
+    const collected: SessionSkeleton[] = []
+    const seen = new Set<string>()
+    let cursor: string | undefined
+    let pages = 0
+    let completeFlag = false
+    for (;;) {
+      if (pages >= V4_LIST_PAGE_CAP) break
+      const page = await getSessions({
+        parent: 'none',
+        limit: V4_LIST_PAGE_LIMIT,
+        cursor,
+        search: search.value.trim() || undefined,
+      })
+      pages += 1
+      for (const s of page.items) {
+        if (seen.has(s.id)) continue // 续页/降级页重叠去重
+        if (targetKey === null || normalizeDirKey(s.directory) === targetKey) {
+          seen.add(s.id)
+          collected.push(s)
+        }
+      }
+      if (page.complete) {
+        completeFlag = true
+        break
+      }
+      if (collected.length >= SESSION_LIMIT) break // 视图已集满（截断披露）
+      const next = page.nextCursor
+      if (next === null || next === '') break
+      cursor = next
+    }
+    collected.sort(compareSessions)
+    return {
+      items: collected.slice(0, SESSION_LIMIT),
+      truncated: !completeFlag, // 全局未枚举完 = 目录视图可能不完整
+    }
+  }
+
   async function load(): Promise<void> {
     const seq = ++loadSeq
     cancelRecoveryTimer() // 丢弃悬挂的节流恢复（目录/过滤条件已变，避免旧竞态）
     ready = false // F5：新代次开始——窗口期 digest 缓冲（见 onDigest）
     loading.value = true
     error.value = null
-    const q: SessionsQuery = {
-      directory: directory.value ?? undefined,
-      roots: true, // 排除 subagent/task（v2 契约 §2）
-      search: search.value.trim() || undefined,
-      limit: SESSION_LIMIT,
-    }
+    // B5b-1：协商选 v4 且 globalSessions 能力键 true → v4 全局列表形态
+    // （parent=none + cursor 翻页 + 客户端 directory 过滤）；否则 legacy
+    // directory 形态（v2/v3 逐字节不变，§5.3 开关降回 v3 亦走此路）。
+    // 模式判定读协商缓存（同步零探测——consumer 只跟随启动协商结果）。
+    const globalV4 = isGlobalSessionsMode()
     try {
-      const [page] = await Promise.all([getSessions(q), refreshStatuses()])
-      if (seq !== loadSeq) return
-      sessions.value = page.items
-      truncated.value = !page.complete
+      if (globalV4) {
+        const [page] = await Promise.all([loadV4Sessions(), refreshStatuses()])
+        if (seq !== loadSeq) return
+        sessions.value = page.items
+        truncated.value = page.truncated
+      } else {
+        const q: SessionsQuery = {
+          directory: directory.value ?? undefined,
+          roots: true, // 排除 subagent/task（v2 契约 §2）
+          search: search.value.trim() || undefined,
+          limit: SESSION_LIMIT,
+        }
+        const [page] = await Promise.all([getSessions(q), refreshStatuses()])
+        if (seq !== loadSeq) return
+        sessions.value = page.items
+        truncated.value = !page.complete
+      }
       ready = true
       // F5：消费窗口期早到的帧——digest 逐条重放（watermark 判定 + 乐观 busy，
       // 调度 defer：随后的立刻补偿刷新已覆盖），resync 走 trailing 全量恢复。

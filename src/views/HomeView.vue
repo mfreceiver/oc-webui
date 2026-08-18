@@ -349,6 +349,12 @@ const ReadyShell = defineComponent({
           recentPartial: recent.partial.value, // M4A-004：部分失败目录
           recentLoading: recent.loading.value,
           recentError: recent.error.value,
+          // B5b-1 v4 全局模式：收藏行数据源切换（零独立请求，§5.1）。
+          recentGlobalMode: recent.globalMode.value,
+          recentDegraded: recent.degraded.value, // ④ 数据源降级披露
+          recentPrecise: recent.precise.value, // ① 精确终点（真空组判据）
+          recentHasMore: recent.hasMore.value, // ② 5 页截断 → 手动续拉
+          recentGroupsByKey: recent.groupsByKey.value,
           favorites: favs.favorites.value,
           favoriteKeys: favs.favoriteKeys.value,
           refreshSignal: lightRefreshSignal.value, // F2：digest/手动刷新 → 5s trailing
@@ -359,6 +365,9 @@ const ReadyShell = defineComponent({
           },
           onSelect: (s: SessionSkeleton) => emit('selectSession', s),
           onToggleFavorite: (d: string) => favs.toggleFavorite(d),
+          onLoadMoreRecent: () => {
+            void recent.loadMore() // B5b-1 ②：手动续拉（「加载更多」）
+          },
           onRefresh: () => {
             void list.loadDirectories()
             void list.load()

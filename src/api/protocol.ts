@@ -150,6 +150,29 @@ export const V3_QUERY = {
   directory: 'directory',
 } as const
 
+/* ---------------------------------------------------------------------------
+ * B5b-1 v4 全局列表 query/错误码常量（v4-contract §4.1/§4.3；URL 收敛单一构造点）。
+ * ------------------------------------------------------------------------- */
+
+/** v4 sessions query 参数名（§4.1 参数矩阵：parent/cursor/archived/search/limit）。 */
+export const V4_QUERY = {
+  parent: 'parent',
+  /** 根会话过滤值（承接 v3 roots=true 语义，工单 §2.2 B5b-1 ①）。 */
+  parentNone: 'none',
+  cursor: 'cursor',
+  archived: 'archived',
+} as const
+
+/** v4 sessions 错误码（§4.3 错误族；消费方按 code 分支，工单 §2.2 B5b-1 ③）。 */
+export const V4_ERROR_CODES = {
+  /** keyset 指纹失配（400；优先于 503）→ 丢 cursor 重拉首页 + 指数退避（R9）。 */
+  invalidCursor: 'invalid_cursor',
+  /** 辅助数据源不可用（503，附 Retry-After）；带 cursor 时 → 清 cursor 取降级页。 */
+  auxiliaryUnavailable: 'auxiliary_unavailable',
+  /** v4 收 directory（任何形式）→ 400——v4 全局列表绝不携带 directory。 */
+  directoryRetired: 'directory_retired_in_v4',
+} as const
+
 /** v3 wire 整数版本（checkVersionGate 按模式传参用；SLIMAPI_PROTOCOL_VERSION=2 不动）。 */
 export const V3_WIRE_VERSION = 3
 
@@ -157,9 +180,10 @@ export const V3_WIRE_VERSION = 3
  * B5a-1 版本协商常量（micro-PR，工单 §1.4/§2.1 B5a-1；单一改动点）：
  * ------------------------------------------------------------------------- */
 
-/** 客户端支持的 wire 主版本——**B5a 期 [3]，B5b-1 合入时升 [3,4]**（单一改动点）。
+/** 客户端支持的 wire 主版本——B5b-1 起为 **[3,4]**（sidecar 4.0.0 wire (3,4) 已发布；
+ *  任意 available 组合 [3]/[3,4]/[4] 均成功选版本，无失败路径，工单 §4.3）。
  *  selectedWireVersion = highest(CLIENT_SUPPORTED_WIRE ∩ available)；空交集 → legacy fail-closed。 */
-export const CLIENT_SUPPORTED_WIRE: readonly number[] = [3]
+export const CLIENT_SUPPORTED_WIRE: readonly number[] = [3, 4]
 
 /** v4 capabilities["4"] 能力键全集（v4-contract §3.1 四键；对齐工单 B5a-1 实现要点①）。
  *  B5a 阶段仅探测（selectedWireVersion 恒 3 不触发 v4 行为）；==4 时逐键生效，
@@ -239,6 +263,20 @@ export interface Page<T> {
   complete: boolean
 }
 
+/**
+ * B5b-1 v4 sessions 统一返回形态：Page 基础上叠加 v4-only 的 degraded 投影
+ * （v4-contract §4.1 响应 `{items,nextCursor,complete,degraded?}`）。
+ * - v2/v3 路径 degraded 恒 undefined（零语义改动）；
+ * - v4 nextCursor 为**真实 keyset 游标**（与 v3 sessions「无前向翻页恒 null」不同）；
+ * - degraded 仅在降级页出现且恒 true（§4.2 形状约束「degraded?: true」）；
+ *   冻结判据（工单 §2.2 B5b-1 ③）：精确 count/空组判定仅 complete===true &&
+ *   degraded!==true 后成立。
+ */
+export interface SessionsPage extends Page<SessionSkeleton> {
+  /** v4 降级页标记（200+degraded:true+complete 为 best-effort，禁精确判定）。 */
+  degraded?: true
+}
+
 /** skeleton_session 投影（SESSION_KEYS + time/summary/revert 白名单，skeleton.py:548-563）。 */
 export interface SessionSkeleton {
   id: string
@@ -252,6 +290,18 @@ export interface SessionSkeleton {
   time?: { created?: string; updated?: string; archived?: string }
   summary?: { additions?: number; deletions?: number; files?: number }
   [key: string]: unknown
+}
+
+/**
+ * B5b-1 v4 sessions 条目（v4-contract §4.1）：v3 投影**超集**——directory 已含于
+ * v3 投影（v4 全局列表按 item.directory 客户端分组的依据）；`project` 对象
+ * （`{id,name,worktree}`，join 缺行 → null）为 v4-only 显式字段；其余 v4-only
+ * 字段经 SessionSkeleton 的 `[key: string]: unknown` 宽松透传（仓库开放对象风格，
+ * 条目级最小校验仍为 id/directory 非空，assertSessionSkeletons 同规）。
+ */
+export interface SessionSkeletonV4 extends SessionSkeleton {
+  /** 所属 project 投影（v4 sessions DB join；缺行/无 project → null）。 */
+  project?: { id?: string; name?: string; worktree?: string; [key: string]: unknown } | null
 }
 
 /** skeleton_message 投影（{info: 原样, parts: 投影后}；无 renderable part 时 parts 含 thin_placeholder_{mid}）。 */
