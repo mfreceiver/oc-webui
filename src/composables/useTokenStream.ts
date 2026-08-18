@@ -367,12 +367,17 @@ export function useTokenStream(
           if (done) break
           if (value) {
             parser.push(value)
-            lastEventId = parser.lastEventId
+            // F1（rev-sgpt B5b 终审）：绝不用空值覆盖已持久游标——本连接若
+            // 尚未收到任何 `id:`（无 ID meta / 空流 / 首个 replay 帧前断开），
+            // 无条件回写会清空上一连接的 Last-Event-ID，重连即丢失增量恢复
+            // 起点。只在 parser 流内实际前进到新的 id: 时回写。
+            if (parser.lastEventId !== '') lastEventId = parser.lastEventId
           }
         }
         if (gen !== generation) return
         parser.flush()
-        lastEventId = parser.lastEventId
+        // 末尾未终结的 `id:` 行（flush 处理）同样计入；空值仍不覆盖（F1）。
+        if (parser.lastEventId !== '') lastEventId = parser.lastEventId
         status.value = 'connecting' // 服务端关闭 → 退避重连
       } catch (err) {
         if (gen !== generation) return // close/切换 abort 引发：静默退出（F2）
