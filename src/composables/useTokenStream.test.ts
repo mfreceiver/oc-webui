@@ -813,3 +813,107 @@ describe('useTokenStream F1 rev-2（continuity resync 清游标——终止性�
     expect(bundle.stream.liveText.value).toBe('ABC')
   })
 })
+
+describe('useTokenStream R3（rev-3 F1：存量连接 resync 双清——防 parser 回写复活旧游标，token 域）', () => {
+  const E1 = '0123456789abcdef'
+  const E2 = 'fedcba9876543210'
+
+  it('条件②③-分 chunk：h1 消费 ID=N 后（另一 push）resync → close → h2 无 Last-Event-ID、onResync 恰一次、新帧恰应用', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h1 = await openFirst(bundle)
+    h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
+    h1.push(idedToken('sess-1', 2, 'delta', 'B'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('AB')
+
+    // 另一 chunk 的无 ID resync（真实存量连接形态——parser 仍持流级 t:sid:E1:2）。
+    h1.push(frame('resync', { sessionID: 'sess-1', reason: 'reconnect_no_replay' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.onResync).toHaveBeenCalledTimes(1) // 全量恢复恰触发一次
+    expect(bundle.stream.liveText.value).toBe('') // clearLive（流缓存不可信）
+
+    h1.close() // 存量连接断开（rev-3 场景核心：首个新业务帧前）
+    await vi.advanceTimersByTimeAsync(1_000)
+    const h2 = handles[1]!
+    // 【R3 核心】修复前：push 返回后读循环回写复活 t:sess-1:E1:2 → 此处仍带旧游标。
+    expect('Last-Event-ID' in h2.request.headers).toBe(false)
+    // 全新订阅：新 epoch 世界 + 新帧恰应用一次。
+    h2.push(idedToken('sess-1', 1, 'snapshot', 'X', E2))
+    h2.push(idedToken('sess-1', 2, 'delta', 'Y', E2))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('XY')
+    expect(bundle.onResync).toHaveBeenCalledTimes(1) // 不得再次触发
+  })
+
+  it('条件③-同 push：id 帧与 resync 同一 chunk（ID 在前）→ h2 仍无 Last-Event-ID', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h1 = await openFirst(bundle)
+    h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
+    await vi.advanceTimersByTimeAsync(0)
+    // 单一 chunk：id 帧（E1:3）在前 + resync 在后。
+    h1.push(
+      `id: t:sess-1:${E1}:3\nevent: message.part.delta\ndata: ${JSON.stringify({ sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: 'B' })}\n\n${frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' })}`,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.onResync).toHaveBeenCalledTimes(1)
+    h1.close()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const h2 = handles[1]!
+    expect('Last-Event-ID' in h2.request.headers).toBe(false) // 同 chunk 双清生效
+  })
+
+  it('oracle 形态(b)：session_idle 负向——不清游标（清空不得移到 session_idle 提前 return 前），重连仍增量续传', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h1 = await openFirst(bundle)
+    h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
+    h1.push(idedToken('sess-1', 2, 'delta', 'B'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('AB')
+
+    h1.push(frame('resync', { sessionID: 'sess-1', reason: 'session_idle' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.onResync).not.toHaveBeenCalled() // generation 终态，不上抛恢复
+    expect(bundle.onSessionIdle).toHaveBeenCalledTimes(1)
+    expect(bundle.stream.liveText.value).toBe('AB') // 不 clearLive
+
+    h1.close()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const h2 = handles[1]!
+    expect(h2.request.headers['Last-Event-ID']).toBe(`t:sess-1:${E1}:2`) // 游标保留
+    h2.push(idedToken('sess-1', 3, 'delta', 'C')) // 同 epoch 续传缺口
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('ABC')
+  })
+
+  it('条件④：resync 后新 ID=M（快照重建追踪）→ close → h2 携带 M', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h1 = await openFirst(bundle)
+    h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
+    await vi.advanceTimersByTimeAsync(0)
+    h1.push(frame('resync', { sessionID: 'sess-1', reason: 'epoch_changed' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('')
+    h1.push(idedToken('sess-1', 5, 'snapshot', 'X')) // post-resync 新 ID=M=5
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('X')
+    h1.close()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const h2 = handles[1]!
+    expect(h2.request.headers['Last-Event-ID']).toBe(`t:sess-1:${E1}:5`)
+  })
+
+  it('同连接双 resync 幂等：h2 仍无 Last-Event-ID', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h1 = await openFirst(bundle)
+    h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
+    await vi.advanceTimersByTimeAsync(0)
+    h1.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_expired' }))
+    h1.push(frame('resync', { sessionID: 'sess-1', reason: 'reconnect_no_replay' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.onResync).toHaveBeenCalledTimes(2)
+    h1.close()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const h2 = handles[1]!
+    expect('Last-Event-ID' in h2.request.headers).toBe(false)
+  })
+})

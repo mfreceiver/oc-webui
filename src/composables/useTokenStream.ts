@@ -44,7 +44,7 @@
 
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { V3_WIRE_VERSION, wireVersionParam, type ApiMode } from '../api/protocol'
-import { createSseParser, type SseFrame } from '../sse/parse'
+import { createSseParser, type SseFrame, type SseParser } from '../sse/parse'
 import { createSseReplayDedup } from '../sse/replay'
 
 export type TokenStreamStatus = 'idle' | 'connecting' | 'connected' | 'error'
@@ -213,7 +213,7 @@ export function useTokenStream(
    */
   function makeFrameHandler(
     gen: number,
-    conn: { retryMs: number },
+    conn: { retryMs: number; parser?: SseParser },
   ): (frame: SseFrame) => void {
     return (frame) => {
       if (gen !== generation) return // F2：旧代次连接的迟到帧
@@ -300,8 +300,15 @@ export function useTokenStream(
           // ID 前再断线，下一连接携旧游标再次命中同一 resync 分支 → 恢复循环。
           // 上方 session_idle 是 generation 终态而非连续性断裂，不清游标；
           // v3 无 id: 帧清空为无害 no-op。
+          //
+          // R3（rev-3 F1 oracle 双清）：真实存量连接上 parser 仍持流级旧 ID——
+          // 读循环在 push() 返回后按 `parser.lastEventId !== ''` 回写外层，只清
+          // 外层会被同一次 push 的回写撤销。conn.parser 由 run() 在
+          // createSseParser 后立即回填（makeFrameHandler 创建先于 parser，闭包
+          // 直引 run() 局部变量在创建时序上必为 undefined——oracle 陷阱 3）。
           clearLive()
           lastEventId = ''
+          conn.parser?.clearLastEventId()
           opts.onResync?.()
           return
         }
@@ -332,7 +339,9 @@ export function useTokenStream(
 
   async function run(gen: number, controller: AbortController): Promise<void> {
     // 连接局部退避（503 循环翻倍在连接内；新连接从 INITIAL 重新开始）。
-    const conn = { retryMs: INITIAL_RETRY_MS }
+    // R3：parser 字段 = 当前连接 parser 槽位（每次 createSseParser 后回填）——
+    // resync 双清点经此触达流级游标。
+    const conn: { retryMs: number; parser?: SseParser } = { retryMs: INITIAL_RETRY_MS }
     const handleFrame = makeFrameHandler(gen, conn)
     for (;;) {
       if (gen !== generation) return
@@ -367,6 +376,7 @@ export function useTokenStream(
         status.value = 'connected'
         lastError.value = null
         const parser = createSseParser(handleFrame)
+        conn.parser = parser // R3：resync 双清触达点（见 conn 声明处注释）
         const reader = res.body.getReader()
         for (;;) {
           const { done, value } = await reader.read()
