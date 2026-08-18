@@ -483,6 +483,52 @@ describe('HomeView M1 workspace (sidebar + SSE wiring)', () => {
     expect(getDirectories).toHaveBeenCalledTimes(2)
   })
 
+  it('B5b-2：v4 resync 四值域 reason + 未知 reason → 一律全量回退（reason 无关，不得依赖 replay 补缺口）；恢复后不链式再 resync', async () => {
+    vi.useFakeTimers()
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3', selectedWireVersion: 4 })
+    await mountHomeFake()
+    // v4 协商 → 控制面 SSE URL 带 ?v=4（首连；重连同规，B5a 遗产锚定）。
+    const sseUrls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/slimapi/events'))
+    expect(sseUrls.length).toBeGreaterThan(0)
+    for (const u of sseUrls) expect(u.includes('v=4')).toBe(true)
+    expect(getSessions).toHaveBeenCalledTimes(1)
+
+    // 四冻结值域逐一 + 未知 reason：每个都走现有全量 resync 回退路径。
+    const reasons = ['epoch_changed', 'replay_expired', 'replay_gap', 'reconnect_no_replay', 'future_unknown_reason']
+    let expected = 1
+    for (const reason of reasons) {
+      pushFrame('resync', JSON.stringify({ reason }))
+      await vi.advanceTimersByTimeAsync(5_000)
+      expected += 1
+      expect(getSessions).toHaveBeenCalledTimes(expected)
+      expect(getDirectories).toHaveBeenCalledTimes(expected)
+    }
+    // 恢复完成后稳定：全量拉取本身不得再触发 resync 链（无新帧 → 计数冻结）。
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(getSessions).toHaveBeenCalledTimes(expected)
+    expect(getDirectories).toHaveBeenCalledTimes(expected)
+  })
+
+  it('B5b-2：v4 重放帧（带 id 的 digest）经去重后只有缺口帧触发消费——重复帧不双计刷新信号', async () => {
+    vi.useFakeTimers()
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3', selectedWireVersion: 4 })
+    await mountHomeFake()
+    const E1 = '0123456789abcdef'
+    const digest = (sid: string) => JSON.stringify({ sessionID: sid, directory: '/p/alpha', messageID: `msg-${sid}`, updatedAt: 1, turn: 1 })
+    // 重放已见帧（同 seq 重复投递）+ 新帧（seq 递增）。
+    for (const r of readers) {
+      r.push(`id: g:${E1}:1\nevent: session.digest\ndata: ${digest('sess-1')}\n\n`)
+      r.push(`id: g:${E1}:1\nevent: session.digest\ndata: ${digest('sess-1')}\n\n`) // 重放已见
+      r.push(`id: g:${E1}:2\nevent: session.digest\ndata: ${digest('sess-2')}\n\n`) // 缺口/新帧
+    }
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    // 乐观 busy 由新帧（sess-2）驱动；重放帧不重复消费（去重层抑制，O(缺口)）。
+    expect(getSessionStatus).toHaveBeenCalledTimes(1) // 5s 节流窗口内不重拉
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessionStatus).toHaveBeenCalledTimes(2) // 窗口到期一次合并刷新
+  })
+
   it('F8：data 非法 JSON 的 digest 帧被静默忽略（不抛错、不触发重拉）', async () => {
     vi.useFakeTimers()
     const w = await mountHomeFake()

@@ -210,6 +210,21 @@ export const V4_CAPABILITY_KEYS = [
 
 export type V4CapabilityKey = (typeof V4_CAPABILITY_KEYS)[number]
 
+/**
+ * v4 `resync.reason` 冻结值域（design-v4-sse-replay.md owner 终裁 + v4-contract §7；
+ * sidecar `replay_wire.V4_RESYNC_REASONS` 同源）。消费端（HomeView/useTokenStream）
+ * **reason 无关**：任何 resync 帧 → 全量恢复（未知 reason 容忍——服务端契约保证
+ * 只发四值，客户端不据此分支，新值加性兼容）。
+ */
+export const V4_RESYNC_REASONS = [
+  'epoch_changed',
+  'replay_expired',
+  'replay_gap',
+  'reconnect_no_replay',
+] as const
+
+export type V4ResyncReason = (typeof V4_RESYNC_REASONS)[number]
+
 /** wire 版本 query 参数对（URL 收敛单一构造点，micro-PR）：所有 /slimapi HTTP 与
  *  SSE 请求的 `?v=` 统一经此产出，不再散落硬编码。B5a-1 起调用方传
  *  selectedWireVersion（B5a 期恒 V3_WIRE_VERSION=3；B5b-1 起可为 4——events/token
@@ -250,6 +265,9 @@ export const SSE_EVENTS = {
   connected: 'server.connected',
   heartbeat: 'server.heartbeat',
   resync: 'resync',
+  /** 连接级协商帧（v2/v3 已有：subscriberId/tokens；v4 additive 扩展
+   *  capabilities/epoch/seqBase——design-v4-sse-replay §2.2，meta 恒首帧、无 id:）。 */
+  meta: 'slimapi.meta',
 } as const
 
 /* ---------------------------------------------------------------------------

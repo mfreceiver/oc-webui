@@ -33,11 +33,19 @@
  * 翻页 drain/展开重验）留给真正的连续性断裂（reconnect_no_replay 等）。
  *
  * v2：URL 无 query + X-Slimapi-Version: 2 头；v3：?v=3 零版本头。
+ *
+ * B5b-2（v4-only，F7 冻结）：wireVersion===4 时接入 src/sse/replay.ts 重放
+ * 去重（token 域 ID `t:<sid>:<epoch>:<seq>`，本 composable 独立实例与全局流
+ * /slimapi/events 互不污染）；重连带 Last-Event-ID → sidecar 窗口内回放 →
+ * 已见帧（seq ≤ lastApplied）抑制、仅缺口帧进入上方 switch（O(缺口)）。
+ * resync 全量回退路径不变（服务端 resync{reconnect_no_replay|replay_*} →
+ * opts.onResync 冷启动）。v3/v2：无 id: 帧，dedup 实例为 null 零行为变化。
  */
 
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { V3_WIRE_VERSION, wireVersionParam, type ApiMode } from '../api/protocol'
 import { createSseParser, type SseFrame } from '../sse/parse'
+import { createSseReplayDedup } from '../sse/replay'
 
 export type TokenStreamStatus = 'idle' | 'connecting' | 'connected' | 'error'
 
@@ -147,6 +155,15 @@ export function useTokenStream(
   /** 跨连接持久（WHATWG Last-Event-ID 重连带）。 */
   let lastEventId = ''
 
+  // B5b-2（v4-only）：token 域重放去重——与 lastEventId 同级跨重连持久（同
+  // sid 会话内）；sid 切换/close 时随 lastEventId 一并 reset（连接按 sid 键控，
+  // 旧会话序号世界不得抑制新会话 seq）。expectedSid 动态读当前会话——跨 sid
+  // 域 ID 不参与去重（fail-safe，见 replay.ts）。
+  const replayDedup =
+    (opts.wireVersion ?? V3_WIRE_VERSION) === 4
+      ? createSseReplayDedup('token', { expectedSid: () => sessionId.value })
+      : null
+
   /** 流式进行中 = 正在追踪某条消息的 live part。 */
   const active = computed(() => liveMessageID.value !== null)
 
@@ -203,6 +220,9 @@ export function useTokenStream(
       // 收到任何帧 = 连接健康 → 退避重置（同 useControlSse 策略；绑定连接局部退避）。
       conn.retryMs = INITIAL_RETRY_MS
       noteFrame(frame.event, frame.data)
+      // B5b-2：v4 id 去重（活性/诊断统计照常——重放帧也是活性信号；仅业务
+      // 投放被抑制）：重放已见帧不再进入 switch，缺口帧照常累积 live parts。
+      if (replayDedup !== null && !replayDedup.admit(frame)) return
       const payload = asRecord(frame.data)
       if (payload === null) return // 非 JSON 帧只进活性统计
       switch (frame.event) {
@@ -402,6 +422,7 @@ export function useTokenStream(
     stopConnection()
     lastError.value = null
     lastEventId = ''
+    replayDedup?.reset() // B5b-2：序号世界随会话终结
     clearLive()
     frames.value = []
     heartbeatCount.value = 0
@@ -416,6 +437,7 @@ export function useTokenStream(
     stopConnection()
     clearLive()
     lastEventId = ''
+    replayDedup?.reset() // B5b-2：跨会话序号世界不迁移
     if (sessionId.value !== null && intent) startConnection()
   }
 

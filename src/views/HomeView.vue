@@ -260,6 +260,12 @@ const ReadyShell = defineComponent({
     //     解析失败静默忽略（截断/异常帧）；
     //   server.connected（建连/重连欢迎帧）/ resync → list.onResync（侧栏节流
     //     恢复）+ 上抛 @resync（消息视图路径，HomeView 投给 MessageView.onResync）；
+    //     B5b-2（v4）：reason 无关——resync 四值域 {epoch_changed,replay_expired,
+    //     replay_gap,reconnect_no_replay} 与未知 reason 一律走本全量回退（不得
+    //     依赖 replay 补缺口）。v4 健康重连不触发 resync（重放帧经 sse/replay.ts
+    //     去重后只有缺口帧作为 digest/message 到达——O(缺口)，不重拉全量）；
+    //     server.connected 仅 v3/v2 存在（v4 首帧恒 slimapi.meta，连接状态由
+    //     connect 层任意帧驱动，不受影响）；
     //   message（缺省 event 名——q/p 六 IMMEDIATE 帧无 event: 字段，
     //     hub_types.py:71-76 直推 {directory,type,properties}）→
     //     cards.onEvent（question/permission 前缀过滤；.v2 归一与节流重拉在

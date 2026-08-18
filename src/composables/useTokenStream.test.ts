@@ -563,3 +563,107 @@ describe('useTokenStream rev-3', () => {
     visSpy.mockRestore()
   })
 })
+
+/** B5b-2（v4 重放，F7）：带 id 的 token 域帧 wire 文本（snapshot/delta 可选）。 */
+function idedToken(sid: string, seq: number, kind: 'snapshot' | 'delta', text: string, epoch = '0123456789abcdef'): string {
+  const payload =
+    kind === 'snapshot'
+      ? { sessionID: sid, messageID: 'm1', partID: 'p1', text }
+      : { sessionID: sid, messageID: 'm1', partID: 'p1', text }
+  return `id: t:${sid}:${epoch}:${seq}\nevent: message.part.${kind}\ndata: ${JSON.stringify(payload)}\n\n`
+}
+
+describe('useTokenStream B5b-2（v4 id: 重放消费，token 域）', () => {
+  const E1 = '0123456789abcdef'
+  const E2 = 'fedcba9876543210'
+
+  it('同 (scope,epoch)：等值（重放已见）与回退 seq 抑制——liveText 不重复追加', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h = await openFirst(bundle)
+    h.push(idedToken('sess-1', 1, 'snapshot', 'A'))
+    h.push(idedToken('sess-1', 2, 'delta', 'B'))
+    h.push(idedToken('sess-1', 2, 'delta', 'B')) // 等值 = 重放已见
+    h.push(idedToken('sess-1', 1, 'delta', 'A')) // 回退
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('AB')
+    // 单调推进照常。
+    h.push(idedToken('sess-1', 4, 'delta', 'D'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('ABD')
+  })
+
+  it('重放窗口：断线重连带 Last-Event-ID=t:<sid>:<epoch>:<seq> + URL ?v=4；重叠抑制、仅缺口应用（O(缺口)）', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h1 = await openFirst(bundle)
+    expect(h1.request.url).toBe('/slimapi/sessions/sess-1/stream?v=4')
+    expect('Last-Event-ID' in h1.request.headers).toBe(false)
+    h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
+    h1.push(idedToken('sess-1', 2, 'delta', 'B'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('AB')
+    h1.close() // 断线（服务端关流）→ 帧已重置退避 1s
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(handles.length).toBe(2)
+    const h2 = handles[1]!
+    expect(h2.request.url).toBe('/slimapi/sessions/sess-1/stream?v=4')
+    expect(h2.request.headers['Last-Event-ID']).toBe(`t:sess-1:${E1}:2`)
+    // 服务端回放：重叠 seq 2 + 缺口 seq 3 → 仅缺口应用。
+    h2.push(idedToken('sess-1', 2, 'delta', 'B'))
+    h2.push(idedToken('sess-1', 3, 'delta', 'C'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('ABC') // B 未被二次追加
+  })
+
+  it('meta epoch 切换序号世界：token 流低 seq 不误抑制；畸形 meta 容忍', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h = await openFirst(bundle)
+    h.push(idedToken('sess-1', 10, 'snapshot', 'X'))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('slimapi.meta', { capabilities: { sseReplay: true }, epoch: E2, seqBase: 0 }))
+    h.push(idedToken('sess-1', 1, 'delta', 'Y', E2)) // 新世界 seq 1
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('XY')
+    // 畸形 meta（非 JSON）容忍：世界不被干扰，同世界等值仍抑制。
+    h.push('event: slimapi.meta\ndata: not-json\n\n')
+    h.push(idedToken('sess-1', 1, 'delta', 'Y', E2))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('XY')
+  })
+
+  it('sid 切换：序号世界随会话重置（跨会话不迁移）——新会话低 seq 照常应用', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h1 = await openFirst(bundle)
+    h1.push(idedToken('sess-1', 8, 'snapshot', '旧会话内容'))
+    await vi.advanceTimersByTimeAsync(0)
+    bundle.sid.value = 'sess-2' // watch → 停旧连接 + reset + 重开
+    await vi.advanceTimersByTimeAsync(0)
+    const h2 = handles.at(-1)!
+    expect(h2.request.url).toBe('/slimapi/sessions/sess-2/stream?v=4')
+    h2.push(idedToken('sess-2', 2, 'snapshot', '新')) // 同 epoch 低 seq：世界已 reset → 应用
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('新')
+  })
+
+  it('双流隔离：全局域 id（g:）抵达 token 流 fail-safe 投放（不参与 token 去重）', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h = await openFirst(bundle)
+    h.push(`id: g:${E1}:1\nevent: message.part.snapshot\ndata: ${JSON.stringify({ sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: 'G' })}\n\n`)
+    h.push(idedToken('sess-1', 5, 'delta', 'T'))
+    // 全局域 id 不推进 token 水位：token seq 5 等值仍抑制（若有污染会误放行）。
+    h.push(idedToken('sess-1', 5, 'delta', 'T'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('GT')
+  })
+
+  it('v3 回归：dedup 不接线——重复帧两次都应用（v3 现网无 id，行为逐字节不变）', async () => {
+    bundle = setup('sess-1', 'v3', 3)
+    const h = await openFirst(bundle)
+    // 即便服务端误发带 id 的重复帧（v3 无此形态），v3 客户端也无去重语义：
+    // 同 seq 的 snapshot + delta 都到达（v4 下 delta 会被抑制，见首用例对照）。
+    h.push(idedToken('sess-1', 1, 'snapshot', 'A'))
+    h.push(idedToken('sess-1', 1, 'delta', 'A'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('AA')
+    expect(h.request.url).toBe('/slimapi/sessions/sess-1/stream?v=3')
+  })
+})
