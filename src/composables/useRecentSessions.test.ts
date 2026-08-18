@@ -5,7 +5,11 @@ import type { SessionSkeleton } from '../api/protocol'
 import { useRecentSessions } from './useRecentSessions'
 import { normalizeDirKey } from './useProjectFavorites'
 
-vi.mock('../api/endpoints', () => ({ getSessions: vi.fn(), getSessionStatus: vi.fn() }))
+vi.mock('../api/endpoints', () => ({
+  getSessions: vi.fn(),
+  getSessionStatus: vi.fn(),
+  isGlobalSessionsMode: vi.fn(() => false),
+}))
 
 function sess(id: string, dir: string, updated?: string, archived?: string): SessionSkeleton {
   return {
@@ -360,5 +364,305 @@ describe('useRecentSessions', () => {
     await api.refresh()
     expect(api.activityByKey.value['__proto__']).toBe(t)
     expect(api.activityByKey.value['constructor']).toBe(t)
+  })
+})
+
+/* ---------------- B5b-1 v4 全局模式（工单 §2.2 B5b-1「测试」行全列） ---------------- */
+
+import { ApiError } from '../api/client'
+import { isGlobalSessionsMode } from '../api/endpoints'
+import { __resetFavoritesFromStorage } from './useProjectFavorites'
+
+/** v4 全局页（envelope {items,nextCursor,complete,degraded?}）。 */
+function gpage(
+  items: SessionSkeleton[],
+  nextCursor: string | null,
+  complete: boolean,
+  degraded = false,
+) {
+  return { items, nextCursor, complete, ...(degraded ? { degraded: true as const } : {}) }
+}
+
+function apiErr(code: string, httpStatus: number): ApiError {
+  return new ApiError({ code, httpStatus, message: `mock ${code}` })
+}
+
+describe('useRecentSessions v4 全局模式（B5b-1）', () => {
+  beforeEach(() => {
+    vi.useRealTimers()
+    vi.mocked(getSessions).mockReset()
+    vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
+    vi.mocked(isGlobalSessionsMode).mockReturnValue(true)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
+  })
+
+  it('全局单次请求起步：parent=none + limit=500，无 directory；客户端分组 + RECENT 合并 desc', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      gpage(
+        [
+          sess('a2', '/p/a', '2026-08-17T10:00:00Z'),
+          sess('b1', '/p/b', '2026-08-16T10:00:00Z'),
+          sess('a1', '/p/a', '2026-08-15T10:00:00Z'),
+          sess('x1', '/p/other', '2026-08-18T10:00:00Z'), // 非收藏目录：不进 RECENT
+        ],
+        null,
+        true,
+      ),
+    )
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(api.globalMode.value).toBe(true)
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(getSessions).mock.calls[0][0]).toEqual({ parent: 'none', limit: 500 })
+    // RECENT = 收藏目录合并 desc（非收藏目录排除）
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['a2', 'b1', 'a1'])
+    // 分组：normalize 键 → desc
+    expect(Object.keys(api.groupsByKey.value).sort()).toEqual(['p/a', 'p/b'])
+    expect(api.groupsByKey.value['p/a'].map((s) => s.id)).toEqual(['a2', 'a1'])
+    expect(api.precise.value).toBe(true)
+    expect(api.degraded.value).toBe(false)
+    expect(api.hasMore.value).toBe(false)
+    expect(api.partial.value).toEqual([])
+  })
+
+  it('statuses：全局单次 getSessionStatus；键 directory\\0sid（item 自身 directory）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      gpage([sess('s1', '/p/a'), sess('s2', '/p/b')], null, true),
+    )
+    vi.mocked(getSessionStatus).mockResolvedValue({
+      s1: { type: 'busy' },
+      s2: { type: 'retry' },
+    })
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(getSessionStatus).toHaveBeenCalledTimes(1)
+    expect(api.statuses.value['/p/a\u0000s1']).toEqual({ type: 'busy' })
+    expect(api.statuses.value['/p/b\u0000s2']).toEqual({ type: 'retry' })
+    // status 失败静默降级（徽标缺省即可）
+    vi.mocked(getSessionStatus).mockRejectedValue(new Error('status 5xx'))
+    await api.refresh()
+    expect(api.statuses.value).toEqual({})
+    expect(api.error.value).toBeNull()
+  })
+
+  it('总量>500 → cursor 自动续页两页拉全（收藏目录仅第二页出现亦入组）', async () => {
+    const page1Others = Array.from({ length: 499 }, (_, i) =>
+      sess(`o${String(i).padStart(3, '0')}`, '/p/other', `2026-08-01T00:00:00Z`),
+    )
+    const page2 = [
+      sess('late1', '/p/late', '2026-08-17T10:00:00Z'),
+      sess('early1', '/p/late', '2026-08-16T10:00:00Z'),
+    ]
+    vi.mocked(getSessions)
+      .mockResolvedValueOnce(gpage([...page1Others, sess('a1', '/p/a', '2026-08-15T10:00:00Z')], 'cur-2', false))
+      .mockResolvedValueOnce(gpage(page2, null, true))
+    const { api } = setup(['/p/a', '/p/late'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(getSessions).toHaveBeenCalledTimes(2)
+    // 第二页带 cursor 续拉
+    expect(vi.mocked(getSessions).mock.calls[1][0]).toMatchObject({ cursor: 'cur-2' })
+    // 仅第二页出现的收藏目录入组 + 参与合并排序
+    expect(api.groupsByKey.value['p/late'].map((s) => s.id)).toEqual(['late1', 'early1'])
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['late1', 'early1', 'a1'])
+    expect(api.precise.value).toBe(true)
+  })
+
+  it('某收藏组不足 10 条 → 不提前停，续读到精确终点（complete）', async () => {
+    // 组 /p/a 仅 2 条但分两页到达；组 /p/b 首页已满 10 条。
+    const bMany = Array.from({ length: 10 }, (_, i) =>
+      sess(`b${String(i).padStart(2, '0')}`, '/p/b', `2026-08-10T00:00:00Z`),
+    )
+    vi.mocked(getSessions)
+      .mockResolvedValueOnce(gpage([sess('a1', '/p/a', '2026-08-17T10:00:00Z'), ...bMany], 'cur-2', false))
+      .mockResolvedValueOnce(gpage([sess('a2', '/p/a', '2026-08-16T10:00:00Z')], null, true))
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    // 若提前停（组满即止）则第二页不会拉取——/p/a 不足 10 必须续读
+    expect(getSessions).toHaveBeenCalledTimes(2)
+    expect(api.groupsByKey.value['p/a'].map((s) => s.id)).toEqual(['a1', 'a2'])
+    expect(api.precise.value).toBe(true)
+    expect(api.partial.value).toEqual([])
+  })
+
+  it('真空组 vs 未加载：未到精确终点空组 → partial 披露 + 不判「无会话」；precise 后空组 → partial 不含', async () => {
+    // 未加载：5 页硬上限截断（未 complete）
+    vi.mocked(getSessions).mockResolvedValue(gpage([sess('a1', '/p/a', '2026-08-17T10:00:00Z')], 'c', false))
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(getSessions).toHaveBeenCalledTimes(5) // 硬上限
+    expect(api.hasMore.value).toBe(true)
+    expect(api.precise.value).toBe(false)
+    expect(api.groupsByKey.value['p/b']).toBeUndefined() // 未覆盖组无数据
+    // 未到精确终点 → 全部未满 top-N 组披露为未完整覆盖（含已有部分数据的 /p/a），不判「无会话」
+    expect(api.partial.value).toEqual(['/p/a', '/p/b'])
+
+    // 精确终点：complete && !degraded → /p/b 为真空组，partial 复位
+    vi.mocked(getSessions).mockResolvedValue(gpage([sess('a1', '/p/a', '2026-08-17T10:00:00Z')], null, true))
+    await api.refresh()
+    expect(api.precise.value).toBe(true)
+    expect(api.groupsByKey.value['p/b']).toBeUndefined()
+    expect(api.partial.value).toEqual([]) // 真空组由视图层按 precise 判「无会话」
+  })
+
+  it('首屏直接 degraded（200+degraded:true+complete:true）→ 不判精确空组/计数，degraded 旗标暴露', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      gpage([sess('a1', '/p/a', '2026-08-17T10:00:00Z')], null, true, true),
+    )
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(getSessions).toHaveBeenCalledTimes(1) // 无 cursor 不自动续拉（complete）
+    expect(api.degraded.value).toBe(true)
+    expect(api.precise.value).toBe(false) // 不作精确判据
+    expect(api.partial.value).toEqual(['/p/a', '/p/b']) // degraded 下计数不精确（不判「无会话」）
+    expect(api.error.value).toBeNull()
+  })
+
+  it('续页 503 auxiliary_unavailable（带 cursor）→ 清 cursor 取无 cursor 降级页 + degraded + 不清零未覆盖收藏组', async () => {
+    vi.mocked(getSessions)
+      .mockResolvedValueOnce(gpage([sess('a1', '/p/a', '2026-08-17T10:00:00Z')], 'cur-2', false))
+      .mockRejectedValueOnce(apiErr('auxiliary_unavailable', 503))
+      .mockResolvedValueOnce(gpage([sess('b1', '/p/b', '2026-08-16T10:00:00Z')], null, true, true))
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(getSessions).toHaveBeenCalledTimes(3)
+    // 第二次带 cursor；503 后第三次清 cursor（无 cursor 降级页）
+    expect(vi.mocked(getSessions).mock.calls[1][0]).toMatchObject({ cursor: 'cur-2' })
+    expect(vi.mocked(getSessions).mock.calls[2][0].cursor).toBeUndefined()
+    // 未覆盖组不清零：/p/a 累积保留 + /p/b 由降级页补入
+    expect(api.groupsByKey.value['p/a'].map((s) => s.id)).toEqual(['a1'])
+    expect(api.groupsByKey.value['p/b'].map((s) => s.id)).toEqual(['b1'])
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['a1', 'b1'])
+    expect(api.degraded.value).toBe(true)
+    expect(api.precise.value).toBe(false)
+    expect(api.partial.value).toEqual(['/p/a', '/p/b']) // 两组均不足 top（非精确态披露）
+    expect(api.error.value).toBeNull() // 503 降级页不置整体 error
+  })
+
+  it('400 invalid_cursor → 丢 cursor 重拉首页 + 指数退避（250/500/1000ms）；上限后降级无 cursor 单页', async () => {
+    vi.useFakeTimers()
+    let call = 0
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      call += 1
+      // 带 cursor 的续页一律 invalid_cursor（模拟 keyset 指纹失配循环，R9）
+      if (q.cursor !== undefined) throw apiErr('invalid_cursor', 400)
+      // 退避上限后的无 cursor 全量单页（call 9）返回精确终点
+      if (call === 9) return gpage([sess('a1', '/p/a', '2026-08-17T10:00:00Z')], null, true)
+      return gpage([sess('a1', '/p/a', '2026-08-17T10:00:00Z')], 'cur-2', false)
+    })
+    const { api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    // call1（首页）→ call2（cursor 续页 invalid）→ 退避 250ms
+    expect(call).toBe(2)
+    await vi.advanceTimersByTimeAsync(249)
+    expect(call).toBe(2) // 退避期内零请求
+    await vi.advanceTimersByTimeAsync(1)
+    expect(call).toBe(4) // 重拉首页 + 再遇 invalid（第二次退避 500ms）
+    expect(vi.mocked(getSessions).mock.calls[2][0].cursor).toBeUndefined() // 丢 cursor 重拉首页
+    await vi.advanceTimersByTimeAsync(499)
+    expect(call).toBe(4)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(call).toBe(6) // 第三次退避 1000ms 前
+    await vi.advanceTimersByTimeAsync(999)
+    expect(call).toBe(6)
+    await vi.advanceTimersByTimeAsync(1)
+    // 退避上限（3 次）后：无 cursor 全量单页收尾
+    expect(call).toBe(9)
+    expect(api.loading.value).toBe(false)
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['a1'])
+    expect(api.precise.value).toBe(true)
+    expect(api.error.value).toBeNull()
+  })
+
+  it('5 页硬上限后 loadMore() 从存档 cursor 手动续拉（累积去重，不复用自动循环）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(gpage([sess('a1', '/p/a', '2026-08-17T10:00:00Z')], 'c', false))
+    const { api } = setup(['/p/a'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(getSessions).toHaveBeenCalledTimes(5)
+    expect(api.hasMore.value).toBe(true)
+
+    vi.mocked(getSessions).mockResolvedValueOnce(gpage([sess('a2', '/p/a', '2026-08-16T10:00:00Z')], null, true))
+    await api.loadMore()
+    expect(vi.mocked(getSessions).mock.calls[5][0]).toMatchObject({ cursor: 'c' })
+    expect(api.hasMore.value).toBe(false)
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['a1', 'a2'])
+    expect(api.precise.value).toBe(true)
+  })
+
+  it('全局整体失败（首屏网络错）→ error 置位；同集刷新成功恢复（M4A-001 框架沿用）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(gpage([sess('a1', '/p/a', '2026-08-17T10:00:00Z')], null, true))
+    const { api } = setup(['/p/a'])
+    await vi.waitFor(() => expect(api.sessions.value.map((s) => s.id)).toEqual(['a1']))
+
+    vi.mocked(getSessions).mockRejectedValue(new Error('全局请求 5xx'))
+    await api.refresh()
+    expect(api.error.value).toBe('全局请求 5xx')
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['a1']) // 同集保留旧列表（不空白）
+
+    vi.mocked(getSessions).mockResolvedValue(gpage([sess('a2', '/p/a', '2026-08-18T10:00:00Z')], null, true))
+    await api.refresh()
+    expect(api.error.value).toBeNull()
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['a2'])
+  })
+
+  it('archived 过滤 + activityByKey 从全局数据派生（截断前快照，N2）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      gpage(
+        [
+          sess('live', '/p/a', '2026-08-17T10:00:00Z'),
+          sess('arch', '/p/b', '2026-08-18T10:00:00Z', '2026-08-18T12:00:00Z'),
+          sess('x', '/p/other', '2026-08-19T10:00:00Z'),
+        ],
+        null,
+        true,
+      ),
+    )
+    const { api } = setup(['/p/a'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['live']) // archived 排除
+    expect(api.groupsByKey.value['p/b']).toBeUndefined() // archived-only 组无条目
+    // activity 从全局数据派生（含非收藏目录 /p/other；archived 不计入）
+    expect(api.activityByKey.value[normalizeDirKey('/p/a')]).toBe(Date.parse('2026-08-17T10:00:00Z'))
+    expect(api.activityByKey.value[normalizeDirKey('/p/b')]).toBeUndefined()
+    expect(api.activityByKey.value[normalizeDirKey('/p/other')]).toBe(Date.parse('2026-08-19T10:00:00Z'))
+  })
+
+  it('§5.3 断言②：开关降回 legacy（isGlobalSessionsMode=false）→ 仅 directory 扇出，零全局请求（互斥无双发）', async () => {
+    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
+    vi.mocked(getSessions).mockResolvedValue(page([sess('a1', '/p/a', '2026-08-17T10:00:00Z')]))
+    const { api } = setup(['/p/a'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(api.globalMode.value).toBe(false)
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(getSessions).mock.calls[0][0]).toMatchObject({
+      directory: '/p/a',
+      roots: true,
+      limit: 20,
+    })
+    // 全局路径旗标复位
+    expect(api.degraded.value).toBe(false)
+    expect(api.groupsByKey.value).toEqual({})
+  })
+
+  it('§5.3 断言④：模式切换不影响 useProjectFavorites localStorage 收藏缓存', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/a', '/p/b']))
+    __resetFavoritesFromStorage()
+    vi.mocked(getSessions).mockResolvedValue(gpage([sess('a1', '/p/a', '2026-08-17T10:00:00Z')], null, true))
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    // 切回 legacy 再刷新一次（模拟开关切换后的同收藏集刷新）
+    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
+    vi.mocked(getSessions).mockResolvedValue(page([sess('a1', '/p/a', '2026-08-17T10:00:00Z')]))
+    await api.refresh()
+    expect(api.globalMode.value).toBe(false)
+    // cache 不误清空：localStorage 原样
+    expect(JSON.parse(localStorage.getItem('oc-webui:project-favorites') ?? '[]')).toEqual([
+      '/p/a',
+      '/p/b',
+    ])
+    localStorage.removeItem('oc-webui:project-favorites')
+    __resetFavoritesFromStorage()
   })
 })

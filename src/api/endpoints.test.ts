@@ -42,6 +42,7 @@ function installFetch(respond: (url: string) => Response | Promise<Response>): v
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs() // B5b-1：§5.3 开关 stubEnv 复位
 })
 
 function jsonResponse(
@@ -212,17 +213,21 @@ describe('detectApiMode', () => {
     expect(info.versions).toBeUndefined()
   })
 
-  it('fail-closed：available 仅 [4] → reject unsupported_version，不静默降级 v2', async () => {
-    installFetch(route(() => jsonResponse({ current: 4, available: [4] }), () => jsonResponse([])))
+  it('fail-closed：available 仅 [4] + 客户端仅 [3] 时才 reject——B5b 后 clientSupported=[3,4] → 成功选 4', async () => {
+    // B5b-1：CLIENT_SUPPORTED_WIRE 升 [3,4]（§4.3：[4]→成功选 4，无失败路径）。
+    installFetch(route(() => jsonResponse({ current: 4, available: [4] }), () => jsonResponse({})))
     const { detectApiMode } = await loadEndpoints()
-    await expect(detectApiMode()).rejects.toMatchObject({
-      code: 'unsupported_version',
-      message: expect.stringContaining('sidecar wire 版本无交集 available=[4] 客户端支持 [3]'),
-    })
+    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 4 })
   })
 
-  it('v3：available [3,4] → selectedWireVersion=3（B5a clientSupported=[3]）', async () => {
+  it('v3：available [3,4] → selectedWireVersion=4（B5b clientSupported=[3,4] 自动选高）', async () => {
     installFetch(route(() => jsonResponse({ current: 4, available: [3, 4] }), () => jsonResponse({})))
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 4 })
+  })
+
+  it('available [2,3]（无 4）→ selectedWireVersion=3（clientSupported 含 4 但服务端未公告）', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({})))
     const { detectApiMode } = await loadEndpoints()
     await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 3 })
   })
@@ -1781,5 +1786,221 @@ describe('B5b-3：getFileContent', () => {
       await expect(getFileContent('/w', bad)).rejects.toMatchObject({ code: 'invalid_file_path' })
     }
     expect(calls.length).toBe(0) // 连 versions 探测都未发生
+  })
+})
+
+/* ---------------------- B5b-1 v4 全局列表（sessions） ---------------------- */
+
+const VERSIONS_V4 = {
+  current: 4,
+  available: [3, 4],
+  capabilities: {
+    '4': { globalSessions: true, auxiliaryFilters: true, sseReplay: true, qpImmediateFull: true },
+  },
+  sidecarVersion: '4.0.0',
+}
+const versionsV4 = () => jsonResponse(VERSIONS_V4)
+
+describe('v4 模式 getSessions（B5b-1）', () => {
+  it('URL 形态：?v=4&parent=none&cursor&limit=500，绝不携带 directory/roots/start', async () => {
+    installFetch(
+      route(versionsV4, () =>
+        jsonResponse({
+          items: [
+            { id: 's1', directory: '/w', project: { id: 'pj1', name: 'w', worktree: '/w' } },
+          ],
+          nextCursor: 'cur_2',
+          complete: false,
+        }),
+      ),
+    )
+    const { getSessions } = await loadEndpoints()
+    const page = await getSessions({
+      parent: 'none',
+      cursor: 'cur_1',
+      search: 'refactor',
+      // v4 白名单外参数（调用方 legacy 形态透传）不得进入 URL——v4 收即 422/400
+      directory: '/w',
+      roots: true,
+      start: 1750000000000,
+    } as never)
+    expect(page).toEqual({
+      items: [
+        { id: 's1', directory: '/w', project: { id: 'pj1', name: 'w', worktree: '/w' } },
+      ],
+      nextCursor: 'cur_2',
+      complete: false,
+    })
+    expect(page.degraded).toBeUndefined()
+    expect(pathOf(calls[1].url)).toBe('/slimapi/sessions')
+    const q = queryOf(calls[1].url)
+    expect(q.get('v')).toBe('4')
+    expect(q.get('parent')).toBe('none')
+    expect(q.get('cursor')).toBe('cur_1')
+    expect(q.get('search')).toBe('refactor')
+    expect(q.get('limit')).toBe('500')
+    expect(q.get('directory')).toBeNull()
+    expect(q.get('roots')).toBeNull()
+    expect(q.get('start')).toBeNull()
+    expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBeUndefined()
+    expect(headerGet(calls[1].headers, 'x-opencode-directory')).toBeUndefined()
+  })
+
+  it('limit 域钳制：缺省/非法 → 500；超上限 999 → 500；0 → 1', async () => {
+    installFetch(
+      route(versionsV4, () => jsonResponse({ items: [], nextCursor: null, complete: true })),
+    )
+    const { getSessions } = await loadEndpoints()
+    await getSessions({ parent: 'none' })
+    expect(queryOf(calls[1].url).get('limit')).toBe('500')
+    await getSessions({ parent: 'none', limit: 999 })
+    expect(queryOf(calls[2].url).get('limit')).toBe('500')
+    await getSessions({ parent: 'none', limit: 0 })
+    expect(queryOf(calls[3].url).get('limit')).toBe('1')
+  })
+
+  it('degraded:true 解析为 page.degraded===true（§4.2 降级页形状）', async () => {
+    installFetch(
+      route(
+        versionsV4,
+        () => jsonResponse({ items: [], nextCursor: null, complete: true, degraded: true }),
+      ),
+    )
+    const { getSessions } = await loadEndpoints()
+    const page = await getSessions({ parent: 'none' })
+    expect(page.degraded).toBe(true)
+    expect(page.complete).toBe(true)
+  })
+
+  it.each([
+    ['缺 items', { nextCursor: null, complete: true }],
+    ['缺 nextCursor', { items: [], complete: true }],
+    ['nextCursor 空串', { items: [], nextCursor: '', complete: true }],
+    ['缺 complete', { items: [], nextCursor: null }],
+    ['complete 非布尔', { items: [], nextCursor: null, complete: 'yes' }],
+    ['degraded 非真值（false）', { items: [], nextCursor: null, complete: true, degraded: false }],
+    ['items 元素缺 directory', { items: [{ id: 's1' }], nextCursor: null, complete: true }],
+    ['items 元素缺 id', { items: [{ directory: '/w' }], nextCursor: null, complete: true }],
+  ])('fail-closed：%s → malformed_response', async (_name, body) => {
+    installFetch(route(versionsV4, () => jsonResponse(body)))
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({ parent: 'none' })).rejects.toMatchObject({
+      code: 'malformed_response',
+    })
+  })
+
+  it('400 invalid_cursor 经 apiErrorFromResponse 抛 ApiError（消费方丢 cursor 重拉分支）', async () => {
+    installFetch(
+      route(versionsV4, () =>
+        jsonResponse({ code: 'invalid_cursor', message: 'keyset fingerprint mismatch' }, { status: 400 }),
+      ),
+    )
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({ parent: 'none', cursor: 'stale' })).rejects.toMatchObject({
+      code: 'invalid_cursor',
+      httpStatus: 400,
+    })
+  })
+
+  it('503 auxiliary_unavailable 抛 ApiError 且携带 Retry-After（消费方清 cursor 降级页分支）', async () => {
+    installFetch(
+      route(
+        versionsV4,
+        () =>
+          jsonResponse({ code: 'auxiliary_unavailable' }, { status: 503, headers: { 'Retry-After': '30' } }),
+      ),
+    )
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({ parent: 'none', cursor: 'c1' })).rejects.toMatchObject({
+      code: 'auxiliary_unavailable',
+      httpStatus: 503,
+      retryAfterSeconds: 30,
+    })
+  })
+
+  it('capability 缺键（globalSessions 非 true）→ fail-closed（F4：不发请求，无 v3 通道混发）', async () => {
+    installFetch(
+      route(
+        () =>
+          jsonResponse({
+            current: 4,
+            available: [4],
+            capabilities: { '4': { globalSessions: false, sseReplay: true } },
+          }),
+        () => jsonResponse({ items: [], nextCursor: null, complete: true }),
+      ),
+    )
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({ parent: 'none' })).rejects.toMatchObject({
+      code: 'v4_feature_disabled',
+    })
+    expect(calls).toHaveLength(1) // 仅 versions 探测，sessions 请求未发出
+  })
+
+  it('v4 条目 project 字段宽松透传（SessionSkeletonV4 超集，v4-contract §4.1）', async () => {
+    const item = {
+      id: 's1',
+      directory: '/w',
+      project: null,
+      extraV4Field: { any: 'shape' },
+    }
+    installFetch(
+      route(versionsV4, () => jsonResponse({ items: [item], nextCursor: null, complete: true })),
+    )
+    const { getSessions } = await loadEndpoints()
+    const page = await getSessions({ parent: 'none' })
+    expect(page.items[0]).toEqual(item)
+  })
+})
+
+/* ------------------ §5.3 回滚开关 VITE_LEGACY_FAVORITE_FANOUT ------------------ */
+
+describe('§5.3 回滚开关（整体版本重协商降回 v3，非 per-feature）', () => {
+  it('断言①③：开关=1 且 available 含 3 → 全端点 ?v=3；sessions 带 directory query（v3 形态）', async () => {
+    vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '1')
+    installFetch(
+      route(versionsV4, (url) =>
+        pathOf(url).startsWith('/slimapi/messages/')
+          ? jsonResponse({ items: [], nextCursor: null })
+          : pathOf(url).endsWith('/status')
+            ? jsonResponse({})
+            : jsonResponse({ items: [{ id: 's1', directory: '/w' }], complete: true }),
+      ),
+    )
+    const { detectApiMode, getSessions, getMessages, getSessionStatus } = await loadEndpoints()
+    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 3 })
+    await getSessions({ directory: '/w', roots: true, limit: 20 })
+    const q = queryOf(calls[1].url)
+    expect(q.get('v')).toBe('3')
+    expect(q.get('directory')).toBe('/w') // v3 形态带 directory query 而非 v4 无参
+    expect(q.get('parent')).toBeNull() // 不发 v4 全局参数（两路径互斥）
+    await getMessages('ses_1', { directory: '/w' })
+    expect(queryOf(calls[2].url).get('v')).toBe('3')
+    await getSessionStatus()
+    expect(queryOf(calls[3].url).get('v')).toBe('3') // 全端点一致 v=3，无 v3/v4 混跑
+  })
+
+  it('开关=1 但 available 不含 3（v4-only）→ 开关自然不可达，仍选 4 走 v4 形态', async () => {
+    vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '1')
+    installFetch(
+      route(
+        () => jsonResponse({ current: 4, available: [4], capabilities: VERSIONS_V4.capabilities }),
+        () => jsonResponse({ items: [], nextCursor: null, complete: true }),
+      ),
+    )
+    const { detectApiMode, getSessions } = await loadEndpoints()
+    await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 4 })
+    await getSessions({ parent: 'none' })
+    expect(queryOf(calls[1].url).get('v')).toBe('4')
+    expect(queryOf(calls[1].url).get('parent')).toBe('none')
+  })
+
+  it('开关缺省/其它值 → 不影响协商（[3,4] → 4）', async () => {
+    vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '0')
+    installFetch(
+      route(versionsV4, () => jsonResponse({ items: [], nextCursor: null, complete: true })),
+    )
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 4 })
   })
 })

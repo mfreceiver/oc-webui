@@ -47,6 +47,7 @@ vi.mock('../api/health', () => ({
 
 vi.mock('../api/endpoints', () => ({
   detectApiMode: vi.fn(),
+  isGlobalSessionsMode: vi.fn(() => false), // B5b-1：默认 legacy 扇出路径
   getDirectories: vi.fn(),
   getSessions: vi.fn(),
   getSessionStatus: vi.fn(),

@@ -85,6 +85,20 @@ const props = defineProps<{
    * 从截断前全量 merged 派生，覆盖 top-10 之外的活跃收藏目录）。键 = normalize 目录键。
    */
   recentActivityByKey?: Record<string, number>
+  /**
+   * B5b-1 v4 全局模式旗标（useRecentSessions.globalMode）：true 时收藏行数据源
+   * 切换到 recentGroupsByKey 全局分组结果——展开收藏行**零独立请求**（§5.1 验收：
+   * Sidebar 0 独立拉取）；false = legacy 轻量拉取路径（现状行为，非收藏场景保留）。
+   */
+  recentGlobalMode?: boolean
+  /** B5b-1 v4：数据源降级（首屏 degraded / 503 降级页）→「数据可能不完整」。 */
+  recentDegraded?: boolean
+  /** B5b-1 v4：已到精确终点（complete && !degraded；真空组判据）。 */
+  recentPrecise?: boolean
+  /** B5b-1 v4：触达页数硬上限（「加载更多」入口，手动续拉）。 */
+  recentHasMore?: boolean
+  /** B5b-1 v4：收藏组数据（normalize 键 → desc 会话；useRecentSessions.groupsByKey）。 */
+  recentGroupsByKey?: Record<string, SessionSkeleton[]>
 }>()
 
 const emit = defineEmits<{
@@ -93,6 +107,8 @@ const emit = defineEmits<{
   select: [s: SessionSkeleton]
   refresh: []
   toggleFavorite: [d: string]
+  /** B5b-1 v4：「加载更多」手动续拉（HomeView 接 recent.loadMore）。 */
+  loadMoreRecent: []
 }>()
 
 /* ----- 折叠记忆：模块级 Map 持久 + 本地响应式镜像（键 = normalize 目录键） ----- */
@@ -346,8 +362,10 @@ function ensureIfStale(dir: string): void {
   }
 }
 
-/** 扫描展开的收藏行：cache 无效即自动拉取（watch 驱动，离散事件 + 在途去重防抖）。 */
+/** 扫描展开的收藏行：cache 无效即自动拉取（watch 驱动，离散事件 + 在途去重防抖）。
+ *  B5b-1 v4 全局模式：收藏行数据源 = recentGroupsByKey（零独立请求）→ 直接跳过。 */
 function ensureOpenFavoriteRows(): void {
+  if (props.recentGlobalMode) return
   for (const row of favoriteRows.value) {
     if (isExpanded(row.key)) ensureIfStale(row.dir)
   }
@@ -362,8 +380,10 @@ function lightSessionsOf(dir: string): SessionSkeleton[] {
 const REFRESH_TRAILING_MS = 5_000
 let refreshTrailingTimer: ReturnType<typeof setTimeout> | null = null
 
-/** 无条件重拉展开收藏行（覆盖缓存；在途时记待补拉、结算后补拉一次——N1）。 */
+/** 无条件重拉展开收藏行（覆盖缓存；在途时记待补拉、结算后补拉一次——N1）。
+ *  B5b-1 v4 全局模式：新鲜度由 useRecentSessions digest 节流统一供给 → 跳过。 */
 function refreshOpenLightRows(): void {
+  if (props.recentGlobalMode) return
   for (const row of favoriteRows.value) {
     if (isExpanded(row.key)) void ensureLightSessions(row.dir, { force: true })
   }
@@ -426,7 +446,35 @@ ensureOpenFavoriteRows()
 function toggleRow(key: string, dir: string, isCurrent: boolean): void {
   const open = !isExpanded(key)
   setExpanded(key, open)
-  if (open && !isCurrent) void ensureLightSessions(dir)
+  // B5b-1 v4 全局模式：展开收藏行零独立请求（数据源 = recentGroupsByKey）。
+  if (open && !isCurrent && !props.recentGlobalMode) void ensureLightSessions(dir)
+}
+
+/* ----- B5b-1 v4：收藏行全局分组数据源（零独立请求，§5.1 扇出归零） ----- */
+
+/** v4 收藏组三分类（工单 §2.2 B5b-1 ⑤ + §5.3 保守二义，视图层裁定）。 */
+type RecentGroupState = 'ready' | 'loading' | 'empty' | 'unknown'
+
+/**
+ * 组内状态（冻结判据）：
+ * - ready：组内有会话（照常渲染列表）；
+ * - unknown：/directories 缺失或不含该目录（无逐目录授权数据源，统一文案）
+ *   **或** degraded 态（不判精确空组——工单 ④：首屏直接 degraded 同文案）；
+ * - empty：精确终点（complete && !degraded）后为空 →「无会话」；
+ * - loading：未加载完（在途 / 5 页截断待手动续拉）→「继续加载」。
+ */
+function recentGroupState(key: string): RecentGroupState {
+  const items = props.recentGroupsByKey?.[key]
+  if (items !== undefined && items.length > 0) return 'ready'
+  if (props.directories.length > 0 && !dirByPath.value.has(key)) return 'unknown'
+  if (props.recentDegraded) return 'unknown'
+  if (props.recentPrecise) return 'empty'
+  return 'loading'
+}
+
+/** v4 收藏组条目（分组数据 desc；缺省空）。 */
+function recentGroupItems(key: string): SessionSkeleton[] {
+  return props.recentGroupsByKey?.[key] ?? []
 }
 
 function selectDirectory(d: string | null): void {
@@ -459,13 +507,21 @@ function selectDirectory(d: string | null): void {
     <!-- §近期任务：跨收藏目录合并（D11 客户端聚合） -->
     <section class="sidebar__section" data-testid="recent-section">
       <h3 class="sidebar__section-title">近期任务</h3>
-      <!-- M4A-004：部分目录失败细提示（成功目录已展示，不伪装完整） -->
+      <!-- B5b-1 v4 ④：数据源降级（首屏 degraded / 503 降级页）——不判精确空组/count -->
+      <p v-if="recentDegraded" class="sidebar__hint" data-testid="recent-degraded">
+        数据源降级，排序可能非全局精确；数据可能不完整
+      </p>
+      <!-- M4A-004：部分目录失败细提示（成功目录已展示，不伪装完整）；v4 = 未完整覆盖 -->
       <p
         v-if="recentPartial && recentPartial.length > 0"
         class="sidebar__hint"
         data-testid="recent-partial"
       >
-        部分目录加载失败：{{ recentPartial.map(dirBasename).join('、') }}
+        {{
+          recentGlobalMode
+            ? `部分目录未完全加载：${recentPartial.map(dirBasename).join('、')}`
+            : `部分目录加载失败：${recentPartial.map(dirBasename).join('、')}`
+        }}
       </p>
       <p
         v-if="recentLoading && recentSessions.length === 0"
@@ -495,6 +551,16 @@ function selectDirectory(d: string | null): void {
           </button>
         </li>
       </ul>
+      <!-- B5b-1 v4 ②：5 页硬上限截断 → 手动续拉入口（不复用自动循环） -->
+      <button
+        v-if="recentHasMore"
+        type="button"
+        class="sidebar__sort"
+        data-testid="recent-load-more"
+        @click="emit('loadMoreRecent')"
+      >
+        加载更多
+      </button>
       <p v-if="recentError" class="sidebar__hint">近期任务刷新失败：{{ recentError }}</p>
     </section>
 
@@ -581,7 +647,55 @@ function selectDirectory(d: string | null): void {
               ▸
             </button>
           </div>
-          <div v-if="isExpanded(row.key)" class="project__body">
+          <!-- B5b-1 v4：收藏行数据源 = 全局分组结果（零独立请求，§5.1）。 -->
+          <div v-if="isExpanded(row.key) && recentGlobalMode" class="project__body">
+            <p
+              v-if="recentGroupState(row.key) === 'loading'"
+              class="sidebar__hint"
+              data-testid="group-state"
+            >
+              继续加载…
+            </p>
+            <p
+              v-else-if="recentGroupState(row.key) === 'unknown'"
+              class="sidebar__hint"
+              data-testid="group-state"
+            >
+              不可用/未知
+            </p>
+            <p
+              v-else-if="recentGroupState(row.key) === 'empty'"
+              class="sidebar__hint"
+              data-testid="group-state"
+            >
+              无会话
+            </p>
+            <ul v-else class="sidebar__items">
+              <li v-for="s in recentGroupItems(row.key)" :key="s.id">
+                <button
+                  type="button"
+                  class="sidebar__item"
+                  data-testid="session-item"
+                  @click="emit('select', s)"
+                >
+                  <span class="sidebar__item-title">{{ titleOf(s) }}</span>
+                  <span class="sidebar__item-meta">
+                    <span v-if="recentStatusType(s) === 'busy'" class="badge badge--busy">忙</span>
+                    <span
+                      v-else-if="recentStatusType(s) === 'retry'"
+                      class="badge badge--retry"
+                      >重试</span
+                    >
+                    <span class="sidebar__item-time">{{
+                      formatRelativeTime(s.time?.updated, nowTick)
+                    }}</span>
+                  </span>
+                </button>
+              </li>
+            </ul>
+          </div>
+          <!-- legacy（v2/v3）：非当前目录轻量拉取（现状行为）。 -->
+          <div v-else-if="isExpanded(row.key)" class="project__body">
             <p v-if="lightLoading.get(row.key) && lightSessionsOf(row.dir).length === 0">
               加载中…
             </p>
