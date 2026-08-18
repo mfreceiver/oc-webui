@@ -457,6 +457,92 @@ describe('B5b-3：/slimapi/file/content 链接（渲染开关默认关 + query �
 })
 
 // ---------------------------------------------------------------------------
+// 终审 F3：文件端点开关绕过（绝对 / 协议相对形态）——四形态矩阵。
+// 修复前：scheme!==null 分支无条件放行 http/https，同源绝对
+// `http://<origin>/slimapi/file/content?…` 与协议相对 `//<origin>/…` 在默认关
+// 状态下仍可点击且绕过 dot-segment 校验。修复后：所有形态先按归一化同源
+// pathname 识别文件端点，统一应用开关 + 唯一 query 形态 + 路径检查。
+// ---------------------------------------------------------------------------
+
+describe('终审 F3：文件端点四形态（relative / absolute same-origin / protocol-relative / cross-origin）', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  // happy-dom 测试环境 origin（与生产同走 document.location 同源判定）
+  const ORIGIN = new URL(window.location.href).origin
+  const RELATIVE = '/slimapi/file/content?directory=/work&path=src/a.ts'
+
+  it('默认关：所有文件端点形态均不可点击（含绝对/协议相对绕过向量）', () => {
+    for (const sample of [
+      `[f](${RELATIVE})`, // relative
+      `[f](${ORIGIN}${RELATIVE})`, // absolute same-origin
+      `[f](${ORIGIN.replace(/^https?:/, '')}${RELATIVE})`, // protocol-relative（去 scheme）
+      `[f](http://evil.com${RELATIVE})`, // cross-origin absolute
+      `[f](//evil.com${RELATIVE})`, // cross-origin protocol-relative
+    ]) {
+      const html = renderMarkdown(sample)
+      expect(html, sample).not.toMatch(/<a[\s>]/i)
+    }
+  })
+
+  it('开关开启：绝对同源与协议相对同源的规范 query 形态放行（同一端点同一 gate）', () => {
+    vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    for (const sample of [
+      `[f](${ORIGIN}${RELATIVE})`,
+      `[f](${ORIGIN.replace(/^https?:/, '')}${RELATIVE})`,
+    ]) {
+      const html = renderMarkdown(sample)
+      const list = anchors(html)
+      expect(list, sample).toHaveLength(1)
+      // 绝对/协议相对形态按 L4 外链处理（target=_blank），但同受 file 端点 gate 约束
+      expect(list[0]?.href ?? '').toContain('/slimapi/file/content')
+    }
+  })
+
+  it('开关开启：跨 origin 的文件端点形态拒绝（fail-closed：file 端点无跨源合法形态）', () => {
+    vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    for (const sample of [
+      `[f](http://evil.com${RELATIVE})`,
+      `[f](https://evil.com${RELATIVE})`,
+      `[f](//evil.com${RELATIVE})`,
+      // dot-segment 归一化到家族 + 跨 origin：仍拒
+      `[f](//evil.com/slimapi/x/../file/content?directory=a&path=b)`,
+    ]) {
+      const html = renderMarkdown(sample)
+      expect(html, sample).not.toMatch(/<a[\s>]/i)
+    }
+  })
+
+  it('开关开启：绝对/协议相对形态的 dot-segment 与编码变体维持拒绝（gate 全形态一致）', () => {
+    vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    // URL path 段归一化后脱离 content 路由（绝对/协议相对同源形态）
+    for (const sample of [
+      `[f](${ORIGIN}/slimapi/file/content/../status?directory=a&path=b)`,
+      `[f](${ORIGIN.replace(/^https?:/, '')}/slimapi/file/content/../status?directory=a&path=b)`,
+      // dot-segment 归一化后新收敛进家族（非 content 路由）→ 拒
+      `[f](${ORIGIN}/docs/../slimapi/file?directory=a&path=b)`,
+    ]) {
+      const html = renderMarkdown(sample)
+      expect(html, sample).not.toMatch(/<a[\s>]/i)
+    }
+    // path 参数 dot-segment（字面/编码变体）——绝对同源形态
+    for (const pathValue of ['../etc/passwd', '%2e%2e/etc', 'src/..%2f..', '/etc/passwd', 'a%5C..%5Cb']) {
+      const sample = `[f](${ORIGIN}/slimapi/file/content?directory=/work&path=${pathValue})`
+      const html = renderMarkdown(sample)
+      expect(html, sample).not.toMatch(/<a[\s>]/i)
+    }
+  })
+
+  it('开关开启：非文件端点的绝对外链不受影响（普通 https 链接照常放行）', () => {
+    vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    const list = anchors(renderMarkdown('[ok](https://example.com/docs)'))
+    expect(list).toHaveLength(1)
+    expect(list[0]?.href).toBe('https://example.com/docs')
+  })
+})
+
+// ---------------------------------------------------------------------------
 // L3：危险 scheme 白名单
 // ---------------------------------------------------------------------------
 

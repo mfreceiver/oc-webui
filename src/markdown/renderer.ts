@@ -173,22 +173,45 @@ function isFileLinksEnabled(): boolean {
   return import.meta.env.VITE_ENABLE_FILE_LINKS === 'true'
 }
 
+/** 同上（F2：MessageView 点击拦截的同一开关判定，避免双源漂移）。 */
+export function fileLinksEnabled(): boolean {
+  return isFileLinksEnabled()
+}
+
 /**
- * 文件内容链接白名单判定（B5b-3，工单 §2.2 B5b-3 ③「dot-segment 归一化防 ../ 绕过，
- * renderer.ts:184-200 现逻辑保留扩展」）。注意整串 removeDotSegments 会把 query 里的
- * `..` 当路径段弹出（`?path=../x` 的 `content?directory=a` 段被 pop），故必须先切分
- * path 与 query 再分别归一化：
- * - path 段（decode + 去空白/控制符 + dot-segment 归一化，**不小写化**）必须**严格
- *   等于**小写规范形态 /slimapi/file/content——大写变体（上游按区分大小写路由会 404）、
- *   `/slimapi/file/content/../status` 归一化逃逸、路径段携带内容均拒（保守 fail-closed：
- *   非规范形态一律不放行）；
+ * 文件内容链接白名单核心（B5b-3 + 终审 F3 统一入口）——所有 URL 形态
+ * （相对 / 绝对 / 协议相对）识别为 /slimapi/file 路由家族后，一律经此判定：
+ * - 开关关闭 → 一律拒绝；
+ * - 家族内唯一放行路由是 `/slimapi/file/content`（**大小写严格**：上游按区分
+ *   大小写路由，大写变体 404）；
+ * - 同源要求：绝对 / 协议相对形态须与当前 origin 一致（跨 origin 的家族形态
+ *   fail-closed 拒绝——生产 href 由 fileUrl() 产出，仅相对形态）；
  * - 必须是 query 形态且同时携带非空 directory 与 path；
- * - path 参数值（URLSearchParams 已 decode 一层，覆盖 %2e%2e 编码变体）含 `.`/`..`
- *   段、反斜杠（浏览器把 `\` 当段分隔符）或前导 `/`（绝对路径逃逸）→ 拒绝；
- * - 开关关闭 → 一律拒绝。
+ * - path 参数值（URLSearchParams 已 decode 一层，覆盖 %2e%2e 编码变体）含
+ *   `.`/`..` 段、反斜杠（浏览器把 `\` 当段分隔符）或前导 `/` → 拒绝。
+ */
+function passesFileContentGate(
+  pathname: string,
+  params: URLSearchParams,
+  sameOrigin: boolean,
+): boolean {
+  if (!isFileLinksEnabled()) return false
+  if (pathname !== FILE_CONTENT_PATH) return false
+  if (!sameOrigin) return false
+  const directory = params.get('directory')
+  const path = params.get('path')
+  if (directory === null || directory === '' || path === null || path === '') return false
+  if (path.includes('\\') || path.startsWith('/')) return false
+  return !path.split('/').some((segment) => segment === '.' || segment === '..')
+}
+
+/**
+ * 字符串路径回退（非 DOM 环境无 base 可供 URL 解析相对形态时使用；DOM 环境
+ * 下相对形态先被 fileEndpointProbe 捕获）。相对形态天然同源。注意整串
+ * removeDotSegments 会把 query 里的 `..` 当路径段弹出（`?path=../x` 的
+ * `content?directory=a` 段被 pop），故必须先切分 path 与 query 再分别归一化。
  */
 function isAllowedFileContentLink(url: string): boolean {
-  if (!isFileLinksEnabled()) return false
   const withoutFragment = url.split('#')[0]
   const queryIndex = withoutFragment.indexOf('?')
   const rawPath = queryIndex === -1 ? withoutFragment : withoutFragment.slice(0, queryIndex)
@@ -201,14 +224,53 @@ function isAllowedFileContentLink(url: string): boolean {
   const compactPath = `/${decodedPath
     .replace(WHITESPACE_OR_CONTROL, '')
     .replace(/^\/+/, '')}`
-  if (removeDotSegments(compactPath) !== FILE_CONTENT_PATH) return false
+  const normalizedPath = removeDotSegments(compactPath)
+  if (normalizedPath !== FILE_CONTENT_PATH) return false
   if (queryIndex === -1) return false // 必须是 query 形态（无 query = 路径段形态）
-  const params = new URLSearchParams(withoutFragment.slice(queryIndex + 1))
-  const directory = params.get('directory')
-  const path = params.get('path')
-  if (directory === null || directory === '' || path === null || path === '') return false
-  if (path.includes('\\') || path.startsWith('/')) return false
-  return !path.split('/').some((segment) => segment === '.' || segment === '..')
+  return passesFileContentGate(
+    normalizedPath,
+    new URLSearchParams(withoutFragment.slice(queryIndex + 1)),
+    true,
+  )
+}
+
+/** 当前文档 origin（非 DOM 环境返回 undefined——renderer 为浏览器组件，此时回退字符串判定）。 */
+function currentOriginBase(): string | undefined {
+  if (typeof document === 'undefined' || !document.location) return undefined
+  return document.location.href
+}
+
+/**
+ * 终审 F3：文件端点探测（全形态统一入口）。按归一化后的同源 pathname 识别
+ * `/slimapi/file` 路由家族——相对（`/slimapi/file/content?…`）、绝对同源
+ * （`http://<origin>/slimapi/file/content?…`）、协议相对（`//<origin>/slimapi/…`）
+ * 与跨 origin（`//evil.com/slimapi/…`，识别后由同源检查 fail-closed）均命中，
+ * 再统一应用开关 + 唯一 query 形态 + dot-segment 检查。
+ * 返回 null = 非文件端点（调用方继续通用规则）；非 null = gate 判定（终局）。
+ * 非 http(s) scheme（file:、javascript: 等）不属端点探测，交回 scheme 白名单拒绝。
+ */
+function fileEndpointProbe(url: string): boolean | null {
+  const base = currentOriginBase()
+  let parsed: URL
+  try {
+    parsed = base !== undefined ? new URL(url, base) : new URL(url)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+  let pathname = parsed.pathname
+  try {
+    pathname = decodeURIComponent(pathname)
+  } catch {
+    // 畸形 % 序列按原样判定
+  }
+  const normalized = removeDotSegments(
+    `/${pathname.replace(WHITESPACE_OR_CONTROL, '').replace(/^\/+/, '')}`,
+  )
+  const lowered = normalized.toLowerCase()
+  if (lowered !== '/slimapi/file' && !lowered.startsWith('/slimapi/file/')) return null
+  const sameOrigin = base !== undefined && parsed.origin === new URL(base).origin
+  return passesFileContentGate(normalized, parsed.searchParams, sameOrigin)
 }
 
 /**
@@ -233,6 +295,12 @@ function removeDotSegments(path: string): string {
 }
 
 md.validateLink = (url: string): boolean => {
+  // 终审 F3：文件端点探测先行——相对/绝对/协议相对（含跨 origin 形态）统一按
+  // 归一化 pathname 识别 /slimapi/file 家族并走统一 gate（开关 + 唯一 query 形态 +
+  // dot-segment/同源检查）；非 null 判定即终局。此前绝对与协议相对形态可绕过
+  // 开关（scheme 白名单无条件放行 http/https），此处闭合。
+  const endpointVerdict = fileEndpointProbe(url)
+  if (endpointVerdict !== null) return endpointVerdict
   const scheme = schemeAfterNormalization(url)
   if (scheme === null) {
     let path = url
@@ -243,10 +311,10 @@ md.validateLink = (url: string): boolean => {
     }
     const compact = `/${path.replace(WHITESPACE_OR_CONTROL, '').replace(/^\/+/, '')}`.toLowerCase()
     const normalized = removeDotSegments(compact)
-    // B5b-3：/slimapi/file 路由家族（原始或 dot-segment 归一化/小写化后命中）改走
-    // 独立白名单（含开关判定）——家族内唯一放行形态是规范 query 形态的
-    // /slimapi/file/content；家族其它路由（/slimapi/file、/slimapi/file/status…）、
-    // 非 query 形态、path 参数 dot-segment 逃逸、开关关闭均不得放行（白名单不中即拒）。
+    // B5b-3（非 DOM 回退——DOM 环境下家族相对形态已被 fileEndpointProbe 捕获）：
+    // /slimapi/file 路由家族（原始或 dot-segment 归一化/小写化后命中）走独立
+    // 白名单；家族其它路由（/slimapi/file、/slimapi/file/status…）、非 query 形态、
+    // path 参数 dot-segment 逃逸、开关关闭均不得放行（白名单不中即拒）。
     const familyPath = removeDotSegments(compact.split('?')[0])
     if (familyPath === '/slimapi/file' || familyPath.startsWith('/slimapi/file/')) {
       return isAllowedFileContentLink(url)

@@ -51,6 +51,24 @@ function isDecodableBase64(content: string): boolean {
 }
 
 /**
+ * 合法 MIME 语法（终审 F6）：RFC 6838 `type/subtype` 结构 + 可选参数段
+ * （`; key=value`，value 允许 token 或带引号形式）。任意非空字符串（如
+ * "notamime"、"image/"、含未引号空格）不再进入「其它 binary」下载分类，
+ * 一律按分类 ④ fail-safe：不预览、不建 Blob、无下载按钮。
+ * 分类位置决策：仅 FileViewer 单层（endpoints 保持传输层结构校验——非法 MIME
+ * 仍须到达查看器才能落入 unsupported 分类，而非变成请求失败）。
+ */
+const MIME_TOKEN = "[A-Za-z0-9!#$%&'*+.^_`|~-]+"
+const MIME_TYPE_RE = new RegExp(
+  `^${MIME_TOKEN}\\/${MIME_TOKEN}(?:\\s*;\\s*${MIME_TOKEN}=(?:${MIME_TOKEN}|"[^"\\\\]*"))*$`,
+)
+
+/** MIME 语法校验（F6）：缺失/空在调用方先行拦截，此处只做结构合法性。 */
+export function isLegalMimeType(value: string): boolean {
+  return MIME_TYPE_RE.test(value.trim())
+}
+
+/**
  * LegacyContent → 展示分类（纯函数，导出供测试）。
  * 防御纵深：type 已由 endpoints.getFileContent 收敛为 "text"|"binary"，此处对
  * 未知 type 仍 fail-safe（分类 ④ 兜底，正常 wire 不可达）。
@@ -78,6 +96,14 @@ export function classifyLegacyContent(body: LegacyContent): FileViewClass {
   const mimeType = body.mimeType
   if (typeof mimeType !== 'string' || mimeType === '') {
     return { kind: 'unsupported', reason: '响应缺失或非法 mimeType，已拒绝预览' }
+  }
+  if (!isLegalMimeType(mimeType)) {
+    // 终审 F6：非法 MIME 语法（无 type/subtype 结构 / 未引号空白 / 截断参数段）
+    // → 分类 ④ fail-safe，绝不落入「其它 binary」启用 Blob 下载。
+    return {
+      kind: 'unsupported',
+      reason: `MIME 语法非法（${mimeType}），已拒绝预览与下载`,
+    }
   }
   if (!isDecodableBase64(body.content)) {
     return { kind: 'unsupported', reason: 'base64 内容无法解码，已拒绝预览与下载' }
