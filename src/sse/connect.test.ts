@@ -635,3 +635,139 @@ describe('useControlSse F1 rev-2（continuity resync 清游标——终止性：
     scope.stop()
   })
 })
+
+describe('useControlSse R3（rev-3 F1：存量连接 resync 双清——防 parser 回写复活旧游标）', () => {
+  const E1 = '0123456789abcdef'
+  const E2 = 'fedcba9876543210'
+  const META_E1 = `event: slimapi.meta\ndata: ${JSON.stringify({ capabilities: { sseReplay: true }, epoch: E1, seqBase: 0 })}\n\n`
+  const META_E2 = `event: slimapi.meta\ndata: ${JSON.stringify({ capabilities: { sseReplay: true }, epoch: E2, seqBase: 0 })}\n\n`
+  const RESYNC = (reason: string): string => `event: resync\ndata: ${JSON.stringify({ reason })}\n\n`
+
+  it('条件②③-分 chunk：存量连接消费 ID=N 后（另一 chunk）resync → EOF → 下一连无 Last-Event-ID、恢复恰一次、新帧恰消费一次', async () => {
+    const seen: number[] = []
+    let resyncCount = 0
+    let conn = 0
+    respond = () => {
+      conn += 1
+      if (conn === 1) {
+        // 存量连接：meta + ID 帧 1..3（parser 流级游标推进至 g:E1:3）+ 无 ID
+        // resync（分属不同 chunk = 独立 parser.push），随后 EOF 断线。
+        // 修复前：resync 只清外层游标，push 返回后读循环把 parser 流级
+        // g:E1:3 回写复活 → 下一连仍携旧游标 → 再次命中同一 resync 分支。
+        return sseResponse([META_E1, ided(1), ided(2), ided(3), RESYNC('reconnect_no_replay')])
+      }
+      // 下一连：无游标 → 全新订阅（新 epoch 世界），不再 resync。
+      return sseResponse([META_E2, ided(1, E2), ided(2, E2)], 200, true)
+    }
+    const onFrame = (f: SseFrame): void => {
+      if (f.event === 'resync') {
+        resyncCount += 1
+        return
+      }
+      if (f.event === 'session.digest') seen.push((JSON.parse(f.data) as { seq: number }).seq)
+    }
+    const { scope } = start('v3', onFrame, 4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toEqual([1, 2, 3])
+    expect(resyncCount).toBe(1) // 全量恢复恰触发一次
+
+    await vi.advanceTimersByTimeAsync(1_000) // resync 帧已重置退避 1s
+    expect(calls.length).toBe(2)
+    // 【R3 核心】不得携带被 resync 否决的旧游标 N。
+    expect('Last-Event-ID' in calls[1]!.headers).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resyncCount).toBe(1) // 不得再次命中同一 resync
+    expect(seen).toEqual([1, 2, 3, 1, 2]) // 新业务帧恰消费一次（新 epoch 世界）
+    scope.stop()
+  })
+
+  it('条件③-同 chunk：ID 帧与 resync 同一次 parser.push（ID 在前）→ 下一连仍无 Last-Event-ID', async () => {
+    let conn = 0
+    respond = () => {
+      conn += 1
+      if (conn === 1) {
+        return sseResponse([
+          META_E1,
+          `id: g:${E1}:2\nevent: session.digest\ndata: {"seq":2}\n\n${RESYNC('replay_gap')}`,
+        ])
+      }
+      return sseResponse([META_E1, ided(3)], 200, true)
+    }
+    const { scope } = start('v3', undefined, 4)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(calls.length).toBe(2)
+    expect('Last-Event-ID' in calls[1]!.headers).toBe(false) // 同 chunk 双清生效
+    scope.stop()
+  })
+
+  it('oracle 形态(a)：同 chunk 逆序（resync 在前 + id:M 在后）→ 最终游标 M、下一连带 M（捕获「push 末尾统一清」错误实现）', async () => {
+    let conn = 0
+    respond = () => {
+      conn += 1
+      if (conn === 1) {
+        return sseResponse([
+          META_E1,
+          `${RESYNC('epoch_changed')}id: g:${E1}:7\nevent: session.digest\ndata: {"seq":7}\n\n`,
+        ])
+      }
+      return sseResponse([META_E1, ided(8)], 200, true)
+    }
+    const seen: number[] = []
+    const { scope } = start(
+      'v3',
+      (f) => {
+        if (f.event === 'session.digest') seen.push((JSON.parse(f.data) as { seq: number }).seq)
+      },
+      4,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toEqual([7])
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(calls.length).toBe(2)
+    expect(calls[1]!.headers['Last-Event-ID']).toBe(`g:${E1}:7`) // resync 之后的新 id: 照常推进游标
+    scope.stop()
+  })
+
+  it('条件④：resync 后新 ID=M 到达再断线 → 下一连携带 M（增量恢复回归）', async () => {
+    let conn = 0
+    respond = () => {
+      conn += 1
+      if (conn === 1) {
+        // resync → 新业务帧 seq 9（新 ID=M）→ EOF。
+        return sseResponse([META_E1, ided(1), RESYNC('replay_expired'), ided(9)])
+      }
+      return sseResponse([META_E1, ided(10)], 200, true)
+    }
+    const seen: number[] = []
+    const { scope } = start(
+      'v3',
+      (f) => {
+        if (f.event === 'session.digest') seen.push((JSON.parse(f.data) as { seq: number }).seq)
+      },
+      4,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toEqual([1, 9])
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(calls[1]!.headers['Last-Event-ID']).toBe(`g:${E1}:9`) // post-resync 新 ID 携带
+    scope.stop()
+  })
+
+  it('同连接双 resync 幂等：游标保持清空，下一连仍无 Last-Event-ID', async () => {
+    let conn = 0
+    respond = () => {
+      conn += 1
+      if (conn === 1) {
+        return sseResponse([META_E1, ided(2), RESYNC('reconnect_no_replay'), RESYNC('replay_gap')])
+      }
+      return sseResponse([META_E1, ided(3)], 200, true)
+    }
+    const { scope } = start('v3', undefined, 4)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(calls.length).toBe(2)
+    expect('Last-Event-ID' in calls[1]!.headers).toBe(false)
+    scope.stop()
+  })
+})

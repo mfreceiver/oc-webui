@@ -43,6 +43,16 @@ export interface SseParser {
   flush(): void
   /** Latest `id:` value seen on the stream (persists across frames; for Last-Event-ID reconnect). */
   readonly lastEventId: string
+  /**
+   * R3（B5b rev-3 F1 oracle 终裁）：只清流级 lastEventId，不触碰正在累积的
+   * 帧级状态（frameId/dataBuf/eventName）。用途：消费侧在 continuity resync
+   * 帧回调内清除外层跨连接游标时，读循环会在 push() 返回后把本 parser 的
+   * 流级游标回写外层——若只清外层，旧游标会被同一次 push 的回写复活
+   * （rev-3 F1：真实存量连接上的 reconnect_no_replay 仍携旧游标重连）。
+   * 因此回调内须双清（外层 + parser 流级）；后续帧的新 `id:` 行照常把
+   * 流级游标推到新值，不受影响。
+   */
+  clearLastEventId(): void
 }
 
 const LF = 10
@@ -184,6 +194,12 @@ export function createSseParser(onFrame: (frame: SseFrame) => void): SseParser {
 
     get lastEventId(): string {
       return lastEventId
+    },
+
+    clearLastEventId(): void {
+      // 只清流级游标；当前帧累积（frameId/dataBuf/eventName）原样——同 chunk
+      // 内 resync 之后的 id: 行仍可正常设立新游标（oracle 陷阱 2）。
+      lastEventId = ''
     },
   }
 

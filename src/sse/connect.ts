@@ -27,7 +27,7 @@
 
 import { onScopeDispose, ref } from 'vue'
 import { V3_WIRE_VERSION, wireVersionParam, type ApiMode } from '../api/protocol'
-import { createSseParser, type SseFrame } from './parse'
+import { createSseParser, type SseFrame, type SseParser } from './parse'
 import { createSseReplayDedup } from './replay'
 
 export interface SseFrameSummary {
@@ -123,6 +123,14 @@ export function useControlSse(
   // (header injection is sufficient; parser accumulation stays untouched).
   let lastEventId = ''
 
+  /**
+   * R3（B5b rev-3 F1 oracle 终裁）：per-connection parser 槽位。handleFrame 是
+   * composable 级、先于任何 parser 存在——resync 双清点只能经此槽位触达当前
+   * 连接的 parser。run() 在 createSseParser 后立即赋值；旧 parser 在 flush 后
+   * 不再被触（读循环严格串行），无错序访问面。
+   */
+  let activeParser: SseParser | null = null
+
   // B5b-2（v4-only，F7 冻结）：重放去重——per-stream 闭包状态（与 lastEventId
   // 同级跨重连持久；token 流在 useTokenStream.ts 另持独立实例，双流天然隔离）。
   // wireVersion!==4 → null：v3/v2 零行为变化（v3 无 id: 帧，即使旧调用方传入
@@ -166,7 +174,14 @@ export function useControlSse(
     // 相同 resync 分支 → 重复全量恢复循环。slimapi.meta / heartbeat / 空流不清
     // （上方 F1 保活语义不变）；未知/legacy reason 一并清（消费侧一律全量回退，
     // 终止性同归）；v3 无 id: 帧清空为无害 no-op。
-    if (frame.event === 'resync') lastEventId = ''
+    //
+    // R3（rev-3 F1 oracle 双清）：真实存量连接上 parser 仍持流级旧 ID——读循环
+    // 在 push() 返回后按 `parser.lastEventId !== ''` 回写外层，只清外层会被同
+    // 一次 push 的回写撤销（旧游标复活）。故双清：外层 + parser 流级。
+    if (frame.event === 'resync') {
+      lastEventId = ''
+      activeParser?.clearLastEventId()
+    }
     // F1（rev-sgpt M2 终审）：业务事件直递——每帧恰一次同步回调，不受上方
     // 诊断缓冲淘汰影响；消费方抛错隔离（断流风险为零，读循环继续）。
     if (onFrame !== undefined) {
@@ -219,6 +234,7 @@ export function useControlSse(
         // accepts the request but closes the stream immediately.
 
         const parser = createSseParser(handleFrame)
+        activeParser = parser // R3：resync 双清触达点（见声明处注释）
         const reader = res.body.getReader()
         for (;;) {
           const { done, value } = await reader.read()
