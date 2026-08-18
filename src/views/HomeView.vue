@@ -342,6 +342,8 @@ const ReadyShell = defineComponent({
           : null,
         h(Sidebar, {
           directories: list.directories.value,
+          // R1 F4：/directories 权威状态显式下传（pending/failed → unknown，不误判空组）
+          directoriesState: list.directoriesState.value,
           directory: list.directory.value,
           sessions: list.sessions.value,
           statuses: list.statuses.value,
