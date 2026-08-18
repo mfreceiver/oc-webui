@@ -292,9 +292,16 @@ export function useTokenStream(
             opts.onSessionIdle?.()
             return
           }
-          // 连续性断裂（reconnect_no_replay 等）：本地流缓存不可信 → 清空 +
-          // 上抛权威恢复。
+          // 连续性断裂（v4 冻结值域 reconnect_no_replay/replay_gap/
+          // replay_expired/epoch_changed，均无 id:）：本地流缓存不可信 →
+          // 清空 + 上抛权威恢复。
+          // B5b rev-2 F1（终止性）：接纳 continuity resync 即同步清空跨连接
+          // 游标，且在 opts.onResync() 之前完成——否则 resync 后、首个新业务
+          // ID 前再断线，下一连接携旧游标再次命中同一 resync 分支 → 恢复循环。
+          // 上方 session_idle 是 generation 终态而非连续性断裂，不清游标；
+          // v3 无 id: 帧清空为无害 no-op。
           clearLive()
+          lastEventId = ''
           opts.onResync?.()
           return
         }

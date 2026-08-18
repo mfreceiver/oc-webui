@@ -751,3 +751,65 @@ describe('§5.3 回滚开关（B5b 终审 F5：token SSE 链路断言②③）',
     expect(allUrls.some((u) => u.includes('v=4'))).toBe(false)
   })
 })
+
+describe('useTokenStream F1 rev-2（continuity resync 清游标——终止性，token 域）', () => {
+  const E1 = '0123456789abcdef'
+  const E2 = 'fedcba9876543210'
+  const REASONS = ['epoch_changed', 'replay_expired', 'replay_gap', 'reconnect_no_replay'] as const
+
+  it.each(REASONS)('reason=%s：二连 resync 后断开 → 三连无 Last-Event-ID、onResync 恰一次、新帧恰应用一次', async (reason) => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h1 = await openFirst(bundle)
+    h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
+    h1.push(idedToken('sess-1', 2, 'delta', 'B'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('AB')
+
+    h1.close() // 断线 → 第二连（帧已重置退避 1s）
+    await vi.advanceTimersByTimeAsync(1_000)
+    const h2 = handles[1]!
+    expect(h2.request.headers['Last-Event-ID']).toBe(`t:sess-1:${E1}:2`)
+    h2.push(frame('resync', { sessionID: 'sess-1', reason })) // 无 ID 的 continuity resync
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.onResync).toHaveBeenCalledTimes(1) // 全量恢复恰触发一次
+    expect(bundle.stream.liveText.value).toBe('') // clearLive（流缓存不可信）
+
+    h2.close() // 首个新业务帧前断开（F1 rev-2 场景核心）
+    await vi.advanceTimersByTimeAsync(1_000)
+    const h3 = handles[2]!
+    // 【F1 rev-2 核心】第三连不得发送旧游标 N（否则再次命中同一 resync 分支）。
+    expect('Last-Event-ID' in h3.request.headers).toBe(false)
+    // 服务端按全新订阅：新 epoch 世界 + 新业务帧 seq 1..2 → 恰应用一次。
+    h3.push(idedToken('sess-1', 1, 'snapshot', 'X', E2))
+    h3.push(idedToken('sess-1', 2, 'delta', 'Y', E2))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('XY')
+    expect(bundle.onResync).toHaveBeenCalledTimes(1) // 不得再次触发
+  })
+
+  it('session_idle 不清游标（generation 终态而非连续性断裂）：后续重连仍增量续传', async () => {
+    bundle = setup('sess-1', 'v3', 4)
+    const h1 = await openFirst(bundle)
+    h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
+    h1.push(idedToken('sess-1', 2, 'delta', 'B'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('AB')
+
+    h1.close()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const h2 = handles[1]!
+    h2.push(frame('resync', { sessionID: 'sess-1', reason: 'session_idle' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.onResync).not.toHaveBeenCalled() // 不上抛恢复
+    expect(bundle.stream.liveText.value).toBe('AB') // 不 clearLive（终稿由权威落地）
+
+    h2.close()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const h3 = handles[2]!
+    // 游标保留：session_idle 后重连仍携带增量续传起点。
+    expect(h3.request.headers['Last-Event-ID']).toBe(`t:sess-1:${E1}:2`)
+    h3.push(idedToken('sess-1', 3, 'delta', 'C')) // 重放窗口续传（同 epoch seq 3）
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('ABC')
+  })
+})

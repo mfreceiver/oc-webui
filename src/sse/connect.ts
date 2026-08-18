@@ -159,6 +159,14 @@ export function useControlSse(
     // 无 id 恒投放（meta epoch 在 admit 内观察——重连同 epoch 不重置世界，
     // 重放帧与断线前已投帧经 seq 自然去重）。
     if (replayDedup !== null && !replayDedup.admit(frame)) return
+    // B5b rev-2 F1（终止性）：接纳 continuity resync（v4 冻结值域 epoch_changed
+    // /replay_expired/replay_gap/reconnect_no_replay，均无 id:）即同步清空跨连
+    // 接恢复游标——且在业务恢复回调（onFrame → 全量 resync）之前完成。否则
+    // resync 后、首个新业务 ID 到达前再断线，下一连接仍携旧游标 N → 再次命中
+    // 相同 resync 分支 → 重复全量恢复循环。slimapi.meta / heartbeat / 空流不清
+    // （上方 F1 保活语义不变）；未知/legacy reason 一并清（消费侧一律全量回退，
+    // 终止性同归）；v3 无 id: 帧清空为无害 no-op。
+    if (frame.event === 'resync') lastEventId = ''
     // F1（rev-sgpt M2 终审）：业务事件直递——每帧恰一次同步回调，不受上方
     // 诊断缓冲淘汰影响；消费方抛错隔离（断流风险为零，读循环继续）。
     if (onFrame !== undefined) {
