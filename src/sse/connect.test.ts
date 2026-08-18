@@ -557,3 +557,81 @@ describe('§5.3 回滚开关（B5b 终审 F5：global SSE 链路断言①③）'
     scope.stop()
   })
 })
+
+describe('useControlSse F1 rev-2（continuity resync 清游标——终止性：不重复全量恢复）', () => {
+  const E1 = '0123456789abcdef'
+  const E2 = 'fedcba9876543210'
+  const META_E1 = `event: slimapi.meta\ndata: ${JSON.stringify({ capabilities: { sseReplay: true }, epoch: E1, seqBase: 0 })}\n\n`
+  const REASONS = ['epoch_changed', 'replay_expired', 'replay_gap', 'reconnect_no_replay'] as const
+
+  it.each(REASONS)('reason=%s：二连 resync 后断开 → 三连无 Last-Event-ID、全量恢复恰一次、新帧恰消费一次', async (reason) => {
+    const seen: number[] = []
+    let resyncCount = 0
+    let conn = 0
+    respond = () => {
+      conn += 1
+      if (conn === 1) {
+        // 首连：meta + seq 1..3 后断线（游标推进至 g:E1:3）。
+        return sseResponse([META_E1, ...[1, 2, 3].map((i) => ided(i))])
+      }
+      if (conn === 2) {
+        // 第二连：meta + 无 ID 的 continuity resync，随后 EOF（首个新业务帧前
+        // 断开）——修复前：游标未清 → 第三连仍发 Last-Event-ID: g:E1:3 → 服务端
+        // 再次命中同一 resync 分支 → 重复全量恢复循环。
+        return sseResponse([META_E1, `event: resync\ndata: ${JSON.stringify({ reason })}\n\n`])
+      }
+      // 第三连：无游标 → 服务端按全新订阅处理（不再 resync），新 epoch 世界
+      // + 新业务帧 seq 1..2。
+      return sseResponse(
+        [
+          `event: slimapi.meta\ndata: ${JSON.stringify({ capabilities: { sseReplay: true }, epoch: E2, seqBase: 0 })}\n\n`,
+          ided(1, E2),
+          ided(2, E2),
+        ],
+        200,
+        true,
+      )
+    }
+    const onFrame = (f: SseFrame): void => {
+      if (f.event === 'resync') {
+        resyncCount += 1 // 业务恢复回调面（HomeView 全量 resync 由本帧驱动）
+        return
+      }
+      if (f.event === 'session.digest') seen.push((JSON.parse(f.data) as { seq: number }).seq)
+    }
+    const { scope } = start('v3', onFrame, 4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toEqual([1, 2, 3])
+
+    await vi.advanceTimersByTimeAsync(1_000) // → 第二连（meta+resync，EOF）
+    expect(resyncCount).toBe(1) // 全量恢复恰触发一次
+
+    await vi.advanceTimersByTimeAsync(1_000) // → 第三连
+    expect(calls.length).toBe(3)
+    // 【F1 rev-2 核心】第三连不得发送旧游标 N。
+    expect('Last-Event-ID' in calls[2]!.headers).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resyncCount).toBe(1) // 不得再次触发同一 resync
+    expect(seen).toEqual([1, 2, 3, 1, 2]) // 新业务帧仍恰消费一次（新 epoch 世界）
+    scope.stop()
+  })
+
+  it('heartbeat 不清游标：二连 meta+heartbeat 后断开 → 三连仍带 Last-Event-ID（保活语义不变）', async () => {
+    let conn = 0
+    respond = () => {
+      conn += 1
+      return conn === 1
+        ? sseResponse([META_E1, ided(3)])
+        : conn === 2
+          ? sseResponse([META_E1, 'event: server.heartbeat\ndata: {}\n\n'])
+          : sseResponse([META_E1, ided(4)], 200, true)
+    }
+    const { scope } = start('v3', undefined, 4)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1_000) // → 第二连（meta+heartbeat，EOF）
+    await vi.advanceTimersByTimeAsync(1_000) // → 第三连
+    expect(calls.length).toBe(3)
+    expect(calls[2]!.headers['Last-Event-ID']).toBe(`g:${E1}:3`) // 心跳不清游标
+    scope.stop()
+  })
+})
