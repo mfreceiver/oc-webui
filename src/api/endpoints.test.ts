@@ -1648,3 +1648,138 @@ describe('getSessionSkeleton', () => {
     })
   })
 })
+
+/* ---------------------------------------------------------------------------
+ * B5b-3（PHASE-5 L7）：/file 通路（fileUrl 双编码 + getFileContent 双模/校验/错误）
+ * ------------------------------------------------------------------------- */
+
+describe('B5b-3：fileUrl 双 encodeURIComponent', () => {
+  it('directory/path 保留字符（& = ? / 空格）全量编码，href 为 query 形态', async () => {
+    const { fileUrl } = await loadEndpoints()
+    expect(fileUrl('/work/dir', 'src/a.ts')).toBe(
+      '/slimapi/file/content?directory=%2Fwork%2Fdir&path=src%2Fa.ts',
+    )
+    const href = fileUrl('a&b=c?d e/f', 'x&y=z?q r/s t')
+    expect(href).toBe(
+      '/slimapi/file/content?directory='
+        + encodeURIComponent('a&b=c?d e/f')
+        + '&path='
+        + encodeURIComponent('x&y=z?q r/s t'),
+    )
+    // 不用 URLSearchParams 形态（空格 → +）；显式 %20 且无裸 & 混入
+    expect(href).not.toContain('+')
+    expect(href.startsWith('/slimapi/file/content?directory=a%26b%3Dc%3Fd%20e%2Ff&path=')).toBe(true)
+    // 可逆：按 query 解析后与原值一致
+    const params = queryOf(href)
+    expect(params.get('directory')).toBe('a&b=c?d e/f')
+    expect(params.get('path')).toBe('x&y=z?q r/s t')
+  })
+})
+
+describe('B5b-3：getFileContent', () => {
+  it('v3：GET /slimapi/file/content?v=3&directory=&path=（directory 消费集路由）', async () => {
+    installFetch(
+      route(versionsV3, () => jsonResponse({ type: 'text', content: 'hello 文件' })),
+    )
+    const { getFileContent } = await loadEndpoints()
+    const body = await getFileContent('/work', 'src/a.ts')
+    expect(body).toEqual({ type: 'text', content: 'hello 文件' })
+    expect(calls.length).toBe(2) // versions 探测 + 内容请求
+    const req = calls[1]!
+    expect(pathOf(req.url)).toBe('/slimapi/file/content')
+    expect(queryOf(req.url).get('path')).toBe('src/a.ts')
+    expect(queryOf(req.url).get('v')).toBe('3')
+    expect(queryOf(req.url).get('directory')).toBe('/work')
+  })
+
+  it('v3：binary 载荷（真 base64 + encoding/mimeType）原样透传', async () => {
+    installFetch(
+      route(
+        versionsV3,
+        () =>
+          jsonResponse({ type: 'binary', content: 'iVBORw0KGgo=', encoding: 'base64', mimeType: 'image/png' }),
+      ),
+    )
+    const { getFileContent } = await loadEndpoints()
+    await expect(getFileContent('/w', 'logo.png')).resolves.toEqual({
+      type: 'binary',
+      content: 'iVBORw0KGgo=',
+      encoding: 'base64',
+      mimeType: 'image/png',
+    })
+  })
+
+  it('v2：legacy /file/content + directory 头（catch-all 分叉）', async () => {
+    installFetch(
+      route(versions404Thin, () => jsonResponse({ type: 'text', content: 'legacy' })),
+    )
+    const { getFileContent } = await loadEndpoints()
+    const body = await getFileContent('/old', 'a.txt')
+    expect(body).toEqual({ type: 'text', content: 'legacy' })
+    const req = calls[1]!
+    expect(req.url).toBe('/file/content?path=a.txt')
+    expect(headerGet(req.headers, 'x-opencode-directory')).toBe('/old')
+    expect(headerGet(req.headers, 'x-slimapi-version')).toBe('2')
+  })
+
+  it('413 response_too_large 透传为 ApiError（4xx 逐字透传）', async () => {
+    installFetch(
+      route(
+        versionsV3,
+        () => jsonResponse({ code: 'response_too_large', message: 'too big' }, { status: 413 }),
+      ),
+    )
+    const { getFileContent } = await loadEndpoints()
+    await expect(getFileContent('/w', 'big.bin')).rejects.toMatchObject({
+      code: 'response_too_large',
+      httpStatus: 413,
+      message: 'too big',
+    })
+  })
+
+  it('403 directory_not_allowed 透传为 ApiError', async () => {
+    installFetch(
+      route(
+        versionsV3,
+        () => jsonResponse({ code: 'directory_not_allowed' }, { status: 403 }),
+      ),
+    )
+    const { getFileContent } = await loadEndpoints()
+    await expect(getFileContent('/denied', 'a.txt')).rejects.toMatchObject({
+      code: 'directory_not_allowed',
+      httpStatus: 403,
+    })
+  })
+
+  it('结构校验 fail-closed：未知 type / 缺 content / 非法 encoding → malformed_response', async () => {
+    installFetch(
+      route(versionsV3, () => jsonResponse({ type: 'image', content: 'x' })),
+    )
+    const { getFileContent } = await loadEndpoints()
+    await expect(getFileContent('/w', 'a')).rejects.toMatchObject({ code: 'malformed_response' })
+
+    installFetch(route(versionsV3, () => jsonResponse({ type: 'text' })))
+    const { getFileContent: g2 } = await loadEndpoints()
+    await expect(g2('/w', 'a')).rejects.toMatchObject({ code: 'malformed_response' })
+
+    installFetch(
+      route(
+        versionsV3,
+        () => jsonResponse({ type: 'binary', content: 'x', encoding: 42, mimeType: 'image/png' }),
+      ),
+    )
+    const { getFileContent: g3 } = await loadEndpoints()
+    await expect(g3('/w', 'a')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('入参 fail-closed（零 fetch）：空目录 TypeError / dot-segment / 绝对路径 / 反斜杠 → invalid_file_path', async () => {
+    installFetch(route(versionsV3, () => jsonResponse({ type: 'text', content: 'x' })))
+    const { getFileContent } = await loadEndpoints()
+    await expect(getFileContent('', 'a.ts')).rejects.toThrow(TypeError)
+    await expect(getFileContent('/w', '')).rejects.toThrow(TypeError)
+    for (const bad of ['../etc/passwd', 'src/../../etc', './x', '/etc/passwd', 'a\\..\\b']) {
+      await expect(getFileContent('/w', bad)).rejects.toMatchObject({ code: 'invalid_file_path' })
+    }
+    expect(calls.length).toBe(0) // 连 versions 探测都未发生
+  })
+})

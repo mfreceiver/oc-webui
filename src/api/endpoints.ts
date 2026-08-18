@@ -37,6 +37,7 @@ import type {
   AgentEntry,
   CommandEntry,
   DirectoryEntry,
+  LegacyContent,
   MessageSkeleton,
   Page,
   PermissionEntry,
@@ -1160,4 +1161,88 @@ export async function getQuestions(mode: ApiMode = 'v2'): Promise<QpEnvelope<Que
 export async function getPermissions(mode: ApiMode = 'v2'): Promise<QpEnvelope<PermissionEntry>> {
   const response = await qpGet(API_PATHS.permissions, mode)
   return readQpEnvelope(await readJsonBody(response, 'permissions'), 'permissions', assertPermissionEntry)
+}
+
+/* ---------------------------------------------------------------------------
+ * B5b-3（PHASE-5 L7）：/file 通路
+ * v3-contract §10.a file 组：GET /slimapi/file/content 是 directory 消费集路由
+ * （FileQuery 族——directory 以 query 承载，v3/v4 同规）；v2 模式走 legacy
+ * /file/content catch-all（directory 进 X-Opencode-Directory 头，modeGet 分叉）。
+ * ------------------------------------------------------------------------- */
+
+/** /file 通路 v3 路由（markdown 链接 href 的唯一放行形态，renderer 白名单同源）。 */
+export const FILE_CONTENT_PATH = '/slimapi/file/content'
+/** v2 catch-all legacy 路径（无 /slimapi 前缀，与 getSessionSkeleton 同款分叉）。 */
+const FILE_CONTENT_PATH_V2 = '/file/content'
+
+/**
+ * 文件内容链接 href（B5b-3）：产出 query 形态
+ * `/slimapi/file/content?directory=<enc>&path=<enc>`。
+ * 显式双 encodeURIComponent（不用 toQueryString/URLSearchParams——其保留字符
+ * 编码集不同，`&`/`=`/空格 会被编成 + 形态；此处要求 href 与 renderer 白名单、
+ * fileUrl 自身可逆解析严格同源）。
+ */
+export function fileUrl(directory: string, path: string): string {
+  return `${FILE_CONTENT_PATH}?directory=${encodeURIComponent(directory)}&path=${encodeURIComponent(path)}`
+}
+
+/** path 参数安全前置校验（与 renderer.ts isAllowedFileContentLink 同规，防御纵深）：
+ *  dot-segment（含拆段后 `.`/`..`）、反斜杠段分隔、前导 `/` 绝对路径逃逸一律拒绝。 */
+function assertSafeFilePath(path: string): void {
+  if (path === '') {
+    throw new TypeError('getFileContent: path 不得为空')
+  }
+  if (path.includes('\\') || path.startsWith('/')) {
+    throw new ApiError({
+      code: 'invalid_file_path',
+      message: `文件路径包含非法形态（绝对路径/反斜杠）：${path}`,
+      httpStatus: 0,
+    })
+  }
+  if (path.split('/').some((segment) => segment === '.' || segment === '..')) {
+    throw new ApiError({
+      code: 'invalid_file_path',
+      message: `文件路径包含 dot-segment（不允许 ../ 逃逸）：${path}`,
+      httpStatus: 0,
+    })
+  }
+}
+
+/**
+ * 拉取文件内容（GET /slimapi/file/content?v=&directory=&path=，v3；v2 走
+ * /file/content + directory 头）。响应为 JSON LegacyContent {type, content}
+ * （非原始字节），结构校验 fail-closed：type 仅 "text"|"binary"、content 必须
+ * string；encoding/mimeType 出现即须 string（缺失合法——分类降级由 FileViewer 处理）。
+ * 4xx 错误体逐字透传为 ApiError（413 response_too_large / 403 directory_not_allowed）。
+ */
+export async function getFileContent(
+  directory: string,
+  path: string,
+): Promise<LegacyContent> {
+  if (directory === '') {
+    throw new TypeError('getFileContent: directory 不得为空')
+  }
+  assertSafeFilePath(path)
+  const mode = await detectApiMode()
+  const response = await modeGet(mode, {
+    path: mode.mode === 'v3' ? FILE_CONTENT_PATH : FILE_CONTENT_PATH_V2,
+    query: [['path', path]],
+    directory,
+  })
+  const body = await readJsonBody(response, 'file content')
+  if (!isRecord(body) || Array.isArray(body)) {
+    throw malformed('file content 响应非对象')
+  }
+  if (body['type'] !== 'text' && body['type'] !== 'binary') {
+    throw malformed('file content type 非 "text"|"binary"')
+  }
+  if (typeof body['content'] !== 'string') {
+    throw malformed('file content 缺 content 字符串')
+  }
+  for (const optional of ['encoding', 'mimeType'] as const) {
+    if (body[optional] !== undefined && typeof body[optional] !== 'string') {
+      throw malformed(`file content ${optional} 非字符串`)
+    }
+  }
+  return body as LegacyContent
 }

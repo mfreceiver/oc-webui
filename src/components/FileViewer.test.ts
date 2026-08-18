@@ -1,0 +1,304 @@
+// FileViewer.test.ts —— B5b-3（PHASE-5 L7）：/file 通路查看器。
+//
+// fixture 纪律（工单测试行）：全部使用真实 wire 形态的 LegacyContent——
+// {type:"text",content} / {type:"binary",content:<真 base64>,encoding:"base64",mimeType:"image/png"}；
+// 严禁伪造 type:"image" 之类非 wire 形态充当真实载荷。唯一例外：classifyLegacyContent
+// 纯函数的「未知 type」防御分支（正常 wire 由 endpoints.getFileContent 强校验先行挡下，
+// 该分支不可达——防御纵深仍需单测，fixture 明确标注为防御层非 wire 形态）。
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import FileViewer, {
+  classifyLegacyContent,
+  TEXT_PREVIEW_MAX_CHARS,
+} from './FileViewer.vue'
+import { ApiError } from '../api/client'
+import type { LegacyContent } from '../api/protocol'
+
+const { getFileContent } = vi.hoisted(() => ({ getFileContent: vi.fn() }))
+vi.mock('../api/endpoints', () => ({ getFileContent }))
+
+/* --------------------------- Blob URL / a[click] mock --------------------------- */
+
+const createObjectURLMock = vi.fn((_blob: Blob) => 'blob:file-viewer-test')
+const revokeObjectURLMock = vi.fn()
+const originalCreateObjectURL = URL.createObjectURL
+const originalRevokeObjectURL = URL.revokeObjectURL
+
+let clickedAnchor: HTMLAnchorElement | undefined
+let clickSpy: ReturnType<typeof vi.spyOn>
+
+beforeEach(() => {
+  getFileContent.mockReset()
+  createObjectURLMock.mockClear()
+  revokeObjectURLMock.mockClear()
+  URL.createObjectURL = createObjectURLMock as unknown as typeof URL.createObjectURL
+  URL.revokeObjectURL = revokeObjectURLMock as unknown as typeof URL.revokeObjectURL
+  clickedAnchor = undefined
+  clickSpy = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(function (this: HTMLAnchorElement) {
+      clickedAnchor = this
+    })
+})
+
+afterEach(() => {
+  URL.createObjectURL = originalCreateObjectURL
+  URL.revokeObjectURL = originalRevokeObjectURL
+  clickSpy.mockRestore()
+  vi.clearAllMocks()
+})
+
+/** 真实 1×1 PNG（base64，atob 可解码）。 */
+const PNG_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+function viewer(props: Partial<{ directory: string; path: string; autoLoad: boolean }> = {}) {
+  return mount(FileViewer, {
+    props: { directory: '/work', path: 'docs/README.md', ...props },
+  })
+}
+
+function apiError(init: { code: string; message?: string; httpStatus: number }): ApiError {
+  return new ApiError({
+    code: init.code,
+    message: init.message ?? `${init.code} (HTTP ${init.httpStatus})`,
+    httpStatus: init.httpStatus,
+  })
+}
+
+describe('FileViewer：分类① type=text', () => {
+  it('纯文本节点展示裸 content（非 JSON 包装），文件名取 path 末段，emit loaded', async () => {
+    const body: LegacyContent = { type: 'text', content: 'hello\n文件内容' }
+    getFileContent.mockResolvedValue(body)
+    const wrapper = viewer()
+    await flushPromises()
+    expect(getFileContent).toHaveBeenCalledWith('/work', 'docs/README.md')
+    expect(wrapper.get('[data-testid="file-name"]').text()).toBe('README.md')
+    const text = wrapper.get('[data-testid="file-text"]').text()
+    expect(text).toBe('hello\n文件内容') // 原文，不是 {"type":...} 包装
+    expect(wrapper.find('[data-testid="file-image"]').exists()).toBe(false)
+    expect(wrapper.emitted('loaded')?.[0]).toEqual([body])
+  })
+})
+
+describe('FileViewer：分类② 白名单 MIME data URL 预览', () => {
+  it('真 PNG wire 形态（base64+encoding+mimeType）→ data: URL <img>，无外链', async () => {
+    getFileContent.mockResolvedValue({
+      type: 'binary',
+      content: PNG_B64,
+      encoding: 'base64',
+      mimeType: 'image/png',
+    })
+    const wrapper = viewer({ path: 'assets/dot.png' })
+    await flushPromises()
+    const img = wrapper.get('[data-testid="file-image"]')
+    expect(img.attributes('src')).toBe(`data:image/png;base64,${PNG_B64}`)
+    expect(img.attributes('alt')).toBe('dot.png')
+    expect(img.attributes('src')).toMatch(/^data:/) // 仅 data URL，不接受外链
+    expect(wrapper.find('[data-testid="file-download"]').exists()).toBe(false)
+  })
+
+  it('大写 MIME（image/PNG）按小写归一后仍在白名单 → 预览', async () => {
+    getFileContent.mockResolvedValue({
+      type: 'binary',
+      content: PNG_B64,
+      encoding: 'base64',
+      mimeType: 'image/PNG',
+    })
+    const wrapper = viewer({ path: 'a.png' })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="file-image"]').attributes('src')).toContain(
+      'data:image/PNG;base64,',
+    )
+  })
+})
+
+describe('FileViewer：分类③ 白名单外合法 binary → Blob 下载', () => {
+  it('SVG（白名单外，绝不预览）→ a[download]，文件名取 path 末段，Blob URL 用后 revoke', async () => {
+    const svgB64 = btoa('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')
+    getFileContent.mockResolvedValue({
+      type: 'binary',
+      content: svgB64,
+      encoding: 'base64',
+      mimeType: 'image/svg+xml',
+    })
+    const wrapper = viewer({ path: 'assets/logo.svg' })
+    await flushPromises()
+    // fail-safe：不预览 SVG/HTML
+    expect(wrapper.find('[data-testid="file-image"]').exists()).toBe(false)
+    const button = wrapper.get('[data-testid="file-download"]')
+    expect(button.text()).toContain('logo.svg')
+    await button.trigger('click')
+    expect(createObjectURLMock).toHaveBeenCalledTimes(1)
+    const blob = createObjectURLMock.mock.calls[0]?.[0]
+    expect(blob).toBeInstanceOf(Blob)
+    expect(blob.type).toBe('image/svg+xml')
+    // 用后 revoke：下载点击后立即回收同一 Blob URL
+    expect(revokeObjectURLMock).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:file-viewer-test')
+    // 下载形态：a[download] + blob href + path 末段文件名
+    expect(clickedAnchor?.download).toBe('logo.svg')
+    expect(clickedAnchor?.href).toContain('blob:file-viewer-test')
+    // 卸载后无二次 revoke（URL 已回收，无悬挂）
+    wrapper.unmount()
+    expect(revokeObjectURLMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('FileViewer：分类④ fail-safe 不预览', () => {
+  it('缺失 mimeType → 不预览不下载，降级提示', async () => {
+    getFileContent.mockResolvedValue({ type: 'binary', content: PNG_B64, encoding: 'base64' })
+    const wrapper = viewer({ path: 'x.png' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="file-image"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="file-download"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="file-unsupported"]').text()).toContain('mimeType')
+  })
+
+  it('未知 encoding（如 hex）→ 不预览不下载', async () => {
+    getFileContent.mockResolvedValue({
+      type: 'binary',
+      content: 'zz',
+      encoding: 'hex',
+      mimeType: 'text/html',
+    })
+    const wrapper = viewer()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="file-image"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="file-download"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="file-unsupported"]').text()).toContain('编码')
+  })
+
+  it('base64 内容不可解码 → fail-safe', async () => {
+    getFileContent.mockResolvedValue({
+      type: 'binary',
+      content: '!!!非 base64!!!',
+      encoding: 'base64',
+      mimeType: 'image/png',
+    })
+    const wrapper = viewer()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="file-image"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="file-unsupported"]').text()).toContain('解码')
+  })
+})
+
+describe('FileViewer：错误语义（413/403/其它）', () => {
+  it('413 response_too_large → 错误提示 + 指引，绝不提供下载（未持有 content）', async () => {
+    getFileContent.mockRejectedValue(apiError({ code: 'response_too_large', httpStatus: 413 }))
+    const wrapper = viewer()
+    await flushPromises()
+    const error = wrapper.get('[data-testid="file-error"]').text()
+    expect(error).toContain('response_too_large')
+    expect(error).toContain('大小上限')
+    expect(wrapper.find('[data-testid="file-download"]').exists()).toBe(false)
+    expect(createObjectURLMock).not.toHaveBeenCalled()
+  })
+
+  it('403 directory_not_allowed → 「目录不可用」提示', async () => {
+    getFileContent.mockRejectedValue(apiError({ code: 'directory_not_allowed', httpStatus: 403 }))
+    const wrapper = viewer()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="file-error"]').text()).toContain('目录不可用')
+  })
+
+  it('其它 ApiError → errorCopy 风格文案 + 重试成功', async () => {
+    getFileContent
+      .mockRejectedValueOnce(apiError({ code: 'network_error', httpStatus: 0 }))
+      .mockResolvedValueOnce({ type: 'text', content: 'retry ok' })
+    const wrapper = viewer()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="file-error"]').text()).toContain('网络不可达')
+    await wrapper.get('[data-testid="file-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="file-text"]').text()).toBe('retry ok')
+  })
+})
+
+describe('FileViewer：「过大」分流 a)——渲染阈值超限但已持有 content', () => {
+  it('超限文本不注入 DOM，转 Blob 下载（阈值注释工单依据）', async () => {
+    const oversized = 'x'.repeat(TEXT_PREVIEW_MAX_CHARS + 1)
+    getFileContent.mockResolvedValue({ type: 'text', content: oversized })
+    const wrapper = viewer({ path: 'huge.log' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="file-text"]').exists()).toBe(false)
+    const hint = wrapper.get('[data-testid="file-download-hint"]').text()
+    expect(hint).toContain('渲染阈值')
+    await wrapper.get('[data-testid="file-download"]').trigger('click')
+    expect(createObjectURLMock).toHaveBeenCalledTimes(1)
+    const blob = createObjectURLMock.mock.calls[0]?.[0]
+    expect(blob.type).toContain('text/plain')
+    expect(clickedAnchor?.download).toBe('huge.log')
+    expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:file-viewer-test')
+  })
+})
+
+describe('FileViewer：生命周期', () => {
+  it('autoLoad=false：用户触发加载', async () => {
+    getFileContent.mockResolvedValue({ type: 'text', content: 'later' })
+    const wrapper = viewer({ autoLoad: false })
+    expect(getFileContent).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="file-load"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="file-text"]').text()).toBe('later')
+  })
+
+  it('path 替换：重拉且过期响应不落地（Snapshot 丢弃）', async () => {
+    let release: (body: LegacyContent) => void = () => {}
+    getFileContent.mockReturnValueOnce(
+      new Promise<LegacyContent>((resolve) => {
+        release = resolve
+      }),
+    )
+    getFileContent.mockResolvedValueOnce({ type: 'text', content: 'second' })
+    const wrapper = viewer({ path: 'a.txt' })
+    await flushPromises()
+    await wrapper.setProps({ path: 'b.txt' })
+    release({ type: 'text', content: 'stale-first' }) // 第一请求的过期响应
+    await flushPromises()
+    expect(wrapper.get('[data-testid="file-text"]').text()).toBe('second')
+    expect(getFileContent).toHaveBeenCalledTimes(2)
+  })
+
+  it('卸载时回收未决 Blob URL（若有）', async () => {
+    // 构造「已创建未回收」的最小路径：download 点击同步 revoke 后无悬挂——
+    // 此处验证卸载钩子存在：mock 一个在途 objectUrl 由组件内部回收不可直接观测，
+    // 以「卸载不抛错 + 点击路径 revoke 恰好一次」为可观测断言（见分类③用例）。
+    const wrapper = viewer({ autoLoad: false })
+    expect(() => wrapper.unmount()).not.toThrow()
+  })
+})
+
+describe('classifyLegacyContent：纯函数分类（防御层）', () => {
+  it('text / 阈值内 → kind=text；阈值外 → download（工单「过大」分流 a)）', () => {
+    expect(classifyLegacyContent({ type: 'text', content: 'ok' })).toEqual({ kind: 'text' })
+    expect(
+      classifyLegacyContent({ type: 'text', content: 'x'.repeat(TEXT_PREVIEW_MAX_CHARS + 1) }).kind,
+    ).toBe('download')
+  })
+
+  it('binary+base64+白名单 → image；白名单外 → download', () => {
+    expect(
+      classifyLegacyContent({
+        type: 'binary',
+        content: PNG_B64,
+        encoding: 'base64',
+        mimeType: 'image/png',
+      }),
+    ).toEqual({ kind: 'image', mimeType: 'image/png' })
+    expect(
+      classifyLegacyContent({
+        type: 'binary',
+        content: PNG_B64,
+        encoding: 'base64',
+        mimeType: 'text/html',
+      }).kind,
+    ).toBe('download')
+  })
+
+  it('未知 type → fail-safe unsupported（防御层：非 wire 形态，正常请求被 endpoints 层挡下）', () => {
+    // 明确非真实 wire 形态——仅验证 FileViewer 自身分类的防御纵深
+    const nonWire = { type: 'image', content: PNG_B64 } as unknown as LegacyContent
+    expect(classifyLegacyContent(nonWire).kind).toBe('unsupported')
+  })
+})

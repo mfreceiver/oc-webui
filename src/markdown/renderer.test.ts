@@ -11,7 +11,7 @@
 //   - null/undefined -> ''；输出恒为 string
 //   - 协议相对 //host 按外链处理（加 target/rel）
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ensureHighlighter, isHighlighterReady, renderMarkdown } from './renderer'
 
 // ---------------------------------------------------------------------------
@@ -347,6 +347,112 @@ describe('R10：markdown 图片零 <img>', () => {
     const html = renderMarkdown('![x](<https://evil.com/a.png> "t")')
     expect(html).not.toMatch(/<img[\s>]/i)
     assertZeroNetwork(html)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// B5b-3（PHASE-5 L7）：/slimapi/file/content 链接白名单（VITE_ENABLE_FILE_LINKS）
+// ---------------------------------------------------------------------------
+
+describe('B5b-3：/slimapi/file/content 链接（渲染开关默认关 + query 形态白名单）', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('开关默认关闭：合法 query 形态也不渲染为链接（纯文本，维持现状；工单 §6 R2 回退项）', () => {
+    const html = renderMarkdown('[f](/slimapi/file/content?directory=/work&path=src/a.ts)')
+    expect(html).not.toMatch(/<a[\s>]/i)
+    expect(html).not.toMatch(/href/i)
+  })
+
+  it('开关非 "true" 值（如 "1"/"on"）同样视为关（显式 true 才开）', () => {
+    vi.stubEnv('VITE_ENABLE_FILE_LINKS', '1')
+    const html = renderMarkdown('[f](/slimapi/file/content?directory=/work&path=src/a.ts)')
+    expect(html).not.toMatch(/<a[\s>]/i)
+  })
+
+  it('开关开启：合法前缀 /slimapi/file/content?directory=a&path=b 渲染为链接（相对链接，同窗打开）', () => {
+    vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    const html = renderMarkdown('[f](/slimapi/file/content?directory=/work&path=src/a.ts)')
+    const list = anchors(html)
+    expect(list).toHaveLength(1)
+    expect(list[0]?.href).toBe('/slimapi/file/content?directory=/work&path=src/a.ts')
+    expect(list[0]?.target).toBe(null) // 相对链接不加 target=_blank（非外链）
+    expect(list[0]?.text).toBe('f')
+  })
+
+  it('开关开启：URL path 段 dot-segment 归一化后脱离允许前缀 → 拒绝', () => {
+    vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    for (const sample of [
+      '[f](/slimapi/file/content/../status?directory=a&path=b)', // 归一化逃逸到 /slimapi/file/status
+      '[f](/slimapi/x/../../slimapi/file?directory=a&path=b)',
+    ]) {
+      const html = renderMarkdown(sample)
+      expect(html, sample).not.toMatch(/<a[\s>]/i)
+    }
+  })
+
+  it('开关开启：URL path 段 dot-segment 归一化后仍收敛到允许前缀 → 放行（浏览器导航同终点）', () => {
+    vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    const html = renderMarkdown('[f](/slimapi/x/../file/content?directory=a&path=b)')
+    const list = anchors(html)
+    expect(list).toHaveLength(1)
+    expect(list[0]?.href).toBe('/slimapi/x/../file/content?directory=a&path=b')
+  })
+
+  it('开关开启：path 参数含 ../（字面/编码变体）→ 拒绝（query 值内 dot-segment）', () => {
+    vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    for (const sample of [
+      '[f](/slimapi/file/content?directory=/work&path=../etc/passwd)',
+      '[f](/slimapi/file/content?directory=/work&path=src/../../etc)',
+      '[f](/slimapi/file/content?directory=/work&path=%2e%2e/etc)', // 编码 dot-segment（decode 一层后命中）
+      '[f](/slimapi/file/content?directory=/work&path=..%2fetc)', // 编码分隔符
+      '[f](/slimapi/file/content?directory=/work&path=./x)', // 当前段
+      '[f](/slimapi/file/content?directory=/work&path=/etc/passwd)', // 前导 / 绝对路径逃逸
+      '[f](/slimapi/file/content?directory=/work&path=a%5C..%5Cb)', // %5C 反斜杠段分隔（浏览器 \ 当 /）
+    ]) {
+      const html = renderMarkdown(sample)
+      expect(html, sample).not.toMatch(/<a[\s>]/i)
+    }
+  })
+
+  it('开关开启：非 query 形态 / 缺 directory / 缺 path / 空值 → 拒绝', () => {
+    vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    for (const sample of [
+      '[f](/slimapi/file/content)', // 路径段形态（上游 404，工单冻结 query 形态）
+      '[f](/slimapi/file/content/secret.png)', // 路径段携带内容
+      '[f](/slimapi/file/content?path=b)', // 缺 directory
+      '[f](/slimapi/file/content?directory=a)', // 缺 path
+      '[f](/slimapi/file/content?directory=&path=b)', // 空 directory
+      '[f](/slimapi/file/content?directory=a&path=)', // 空 path
+      '[f](/slimapi/file)', // file 组其它路由不放行
+      '[f](/slimapi/file/status?directory=a&path=b)', // file 组其它路由不放行
+      '[f](/SLIMAPI/FILE/CONTENT?directory=a&path=b)', // 大写不构成绕过（小写化后走白名单判定）
+    ]) {
+      const html = renderMarkdown(sample)
+      expect(html, sample).not.toMatch(/<a[\s>]/i)
+    }
+  })
+
+  it('开关开启：非 http(s) scheme 维持拒绝（R8 现状回归）', () => {
+    vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    for (const sample of [
+      '[f](javascript:alert(1))',
+      '[f](data:text/html,%3Cscript%3E)',
+      '[f](file:///etc/passwd)',
+      '[f](vbscript:msgbox(1))',
+    ]) {
+      const html = renderMarkdown(sample)
+      expect(html, sample).not.toMatch(/<a[\s>]/i)
+    }
+  })
+
+  it('开关开启：legacy /file 与其它 /slimapi 相对路径维持原状（/file 拒绝，普通相对路径不受影响）', () => {
+    vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    expect(anchors(renderMarkdown('[f](/file/x.txt)'))).toHaveLength(0)
+    // 非 file 家族的 /slimapi 相对路径行为不变（此前即放行——本任务只动 /file 通路）
+    const other = anchors(renderMarkdown('[s](/slimapi/sessions)'))
+    expect(other).toHaveLength(1)
   })
 })
 

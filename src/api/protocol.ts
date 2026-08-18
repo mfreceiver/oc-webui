@@ -32,6 +32,19 @@ export function messageFullPath(sid: string, mid: string): string {
   return `${messagesPath(sid)}/full/${encodeURIComponent(mid)}`
 }
 
+/** B5b-3（PHASE-5 L7）：GET /slimapi/file/content 响应体（legacy FileContent 原样
+ *  透传，v3-contract §10.a file 组 + INTERFACE_MAP.md:40：
+ *  {type:"text"|"binary", content, diff?, patch?, encoding?, mimeType?}）。
+ *  binary 时 content 为 base64（encoding 镜像标注），mimeType 可能缺失/非法——
+ *  FileViewer 按显式白名单分类消费，绝不默认预览 SVG/HTML。 */
+export interface LegacyContent {
+  type: 'text' | 'binary'
+  content: string
+  encoding?: string
+  mimeType?: string
+  [key: string]: unknown
+}
+
 /** slimapi 3.1.0 expand fragment categories (wire remains v3). */
 export type ExpandCategory =
   | 'info_summary_diffs'
