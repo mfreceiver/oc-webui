@@ -302,3 +302,81 @@ describe('classifyLegacyContent：纯函数分类（防御层）', () => {
     expect(classifyLegacyContent(nonWire).kind).toBe('unsupported')
   })
 })
+
+/* =========================================================================
+ * 终审 F6：非法 MIME 字符串 → fail-safe（不预览、不建 Blob、无下载按钮）。
+ * 分类位置决策：FileViewer 单层（endpoints 保持传输层结构校验，非法 MIME 仍
+ * 到达查看器落入 unsupported，而非变成请求失败）。
+ * ======================================================================= */
+
+describe('FileViewer 终审 F6：非法 MIME 语法 fail-safe', () => {
+  it('isLegalMimeType：type/subtype 结构 + 可选参数段（token 或带引号值）', async () => {
+    const { isLegalMimeType } = await import('./FileViewer.vue')
+    // 合法
+    expect(isLegalMimeType('image/png')).toBe(true)
+    expect(isLegalMimeType('text/plain; charset=utf-8')).toBe(true) // 参数段（可选）
+    expect(isLegalMimeType('image/svg+xml')).toBe(true) // 子类型 + 号
+    expect(isLegalMimeType('application/x-custom.sub+suffix')).toBe(true)
+    expect(isLegalMimeType('text/html; charset="utf-8"')).toBe(true) // 带引号参数值
+    // 非法：无 type/subtype 结构 / 截断 / 未引号空白 / 参数段残缺
+    expect(isLegalMimeType('notamime')).toBe(false)
+    expect(isLegalMimeType('image/')).toBe(false)
+    expect(isLegalMimeType('/png')).toBe(false)
+    expect(isLegalMimeType('image/png evil')).toBe(false)
+    expect(isLegalMimeType('image/png; oops')).toBe(false)
+    expect(isLegalMimeType('text/html; charset=')).toBe(false)
+    expect(isLegalMimeType('image/png\r\nX-Inject: 1')).toBe(false)
+  })
+
+  it('classify：非空但语法非法的 mimeType → unsupported（此前落入 download 分类）', () => {
+    for (const mimeType of ['notamime', 'image/', '/png', 'image/png evil', 'text/html; charset=']) {
+      const cls = classifyLegacyContent({
+        type: 'binary',
+        content: PNG_B64,
+        encoding: 'base64',
+        mimeType,
+      })
+      expect(cls.kind, mimeType).toBe('unsupported')
+    }
+    // 合法带参数段 MIME（白名单外）→ 维持 download 分类
+    expect(
+      classifyLegacyContent({
+        type: 'binary',
+        content: PNG_B64,
+        encoding: 'base64',
+        mimeType: 'text/plain; charset=utf-8',
+      }).kind,
+    ).toBe('download')
+  })
+
+  it('组件：非法 MIME wire 形态 → unsupported 提示，不创建 Blob、无下载按钮', async () => {
+    getFileContent.mockResolvedValue({
+      type: 'binary',
+      content: PNG_B64,
+      encoding: 'base64',
+      mimeType: 'image/png <script>alert(1)</script>',
+    })
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('unsupported')
+    expect(wrapper.get('[data-testid="file-unsupported"]').text()).toContain('MIME')
+    expect(wrapper.find('[data-testid="file-download"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="file-image"]').exists()).toBe(false)
+    expect(createObjectURLMock).not.toHaveBeenCalled() // 未创建任何 Blob URL
+  })
+
+  it('组件：合法带参数段 MIME（白名单外）→ download 分类不受 F6 误伤', async () => {
+    getFileContent.mockResolvedValue({
+      type: 'binary',
+      content: btoa('plain text bytes'),
+      encoding: 'base64',
+      mimeType: 'text/plain; charset=utf-8',
+    })
+    const wrapper = viewer()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('download')
+    expect(wrapper.find('[data-testid="file-download"]').exists()).toBe(true)
+  })
+})

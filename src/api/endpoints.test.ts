@@ -1681,6 +1681,44 @@ describe('B5b-3：fileUrl 双 encodeURIComponent', () => {
   })
 })
 
+/* 终审 F2：fileUrl 域反解——MessageView 点击拦截（onMessageBodyClick）用。
+ * 规范相对 href 可逆还原业务参数；一切非规范形态（跨 origin / dot-segment /
+ * 路径段形态 / 家族外路由）返回 null（不拦截，放行默认行为）。 */
+describe('B5b-3 F2：parseFileContentHref（点击拦截反解）', () => {
+  it('fileUrl 产出的 href 可逆还原 directory/path（含保留字符）', async () => {
+    const { fileUrl, parseFileContentHref } = await loadEndpoints()
+    const href = fileUrl('/work/dir x', 'src/a&b.ts')
+    expect(parseFileContentHref(href)).toEqual({ directory: '/work/dir x', path: 'src/a&b.ts' })
+    // 未编码的直观形态同获支持（renderer 放行的等价形态）
+    expect(parseFileContentHref('/slimapi/file/content?directory=/work&path=src/a.ts')).toEqual({
+      directory: '/work',
+      path: 'src/a.ts',
+    })
+  })
+
+  it('跨 origin 绝对形态 / 非 content 路由 / 路径段形态 / dot-segment → null', async () => {
+    const { parseFileContentHref } = await loadEndpoints()
+    const origin = window.location.origin
+    expect(parseFileContentHref(`http://evil.com/slimapi/file/content?directory=a&path=b`)).toBeNull()
+    expect(parseFileContentHref(`//evil.com/slimapi/file/content?directory=a&path=b`)).toBeNull()
+    // 同源绝对形态：可反解（renderer gate 放行的同一形态族）
+    expect(parseFileContentHref(`${origin}/slimapi/file/content?directory=a&path=b`)).toEqual({
+      directory: 'a',
+      path: 'b',
+    })
+    // 家族外 / 路径段形态 / dot-segment 逃逸 / 大写
+    expect(parseFileContentHref('/slimapi/sessions')).toBeNull()
+    expect(parseFileContentHref('/slimapi/file/content/secret.png')).toBeNull()
+    expect(parseFileContentHref('/slimapi/file/content?directory=a&path=../etc')).toBeNull()
+    expect(parseFileContentHref('/slimapi/file/content?directory=a&path=%2e%2e%2Fetc')).toBeNull()
+    expect(parseFileContentHref('/slimapi/file/content?directory=a&path=a%5C..%5Cb')).toBeNull()
+    expect(parseFileContentHref('/SLIMAPI/FILE/CONTENT?directory=a&path=b')).toBeNull()
+    // 缺参/空值
+    expect(parseFileContentHref('/slimapi/file/content?path=b')).toBeNull()
+    expect(parseFileContentHref('/slimapi/file/content?directory=&path=b')).toBeNull()
+  })
+})
+
 describe('B5b-3：getFileContent', () => {
   it('v3：GET /slimapi/file/content?v=3&directory=&path=（directory 消费集路由）', async () => {
     installFetch(

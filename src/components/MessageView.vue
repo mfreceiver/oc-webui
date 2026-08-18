@@ -16,12 +16,12 @@
 //    liveMessageID 出现在权威列表时 live 区块消失（liveInList）。
 import { computed, nextTick, onMounted, onScopeDispose, onUnmounted, ref, toRef, watch } from 'vue'
 import { V3_WIRE_VERSION, type ApiMode, type ExpandCategory, type ExpandFragmentResponse, type ExpandRef, type MessageSkeleton } from '../api/protocol'
-import { abortSession, sendPrompt } from '../api/endpoints'
+import { abortSession, parseFileContentHref, sendPrompt } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
 import { expandEnvelopeMatches, expandRefKey as refKey, expandRefSignature as refSignature, upsertExpandCache, type CachedExpand } from '../chat/expandCache'
 import { useMessages } from '../composables/useMessages'
 import { useTokenStream } from '../composables/useTokenStream'
-import { ensureHighlighter, renderMarkdown } from '../markdown/renderer'
+import { ensureHighlighter, fileLinksEnabled, renderMarkdown } from '../markdown/renderer'
 import { useCatalogs } from '../composables/useCatalogs'
 import {
   buildRenderBlocks,
@@ -36,6 +36,7 @@ import AgentCommandPicker from './AgentCommandPicker.vue'
 import PartCards from './chat/PartCards.vue'
 import ToolFoldBar from './chat/ToolFoldBar.vue'
 import ExpandCard from './ExpandCard.vue'
+import FileViewer from './FileViewer.vue'
 
 const props = withDefaults(defineProps<{
   sessionId: string
@@ -155,6 +156,36 @@ onUnmounted(() => {
 //  - onDigest：选中会话的 digest → 节流首页刷新；
 //  - onResync：server.connected / resync → 节流恢复（M1 出口「断网重连恢复」）。
 defineExpose({ onDigest, onResync })
+
+/* ---------------------------------------------------------------------------
+ * B5b-3 终审 F2：markdown file 链接点击 → FileViewer（生产消费通路）。
+ * renderer 已保证 VITE_ENABLE_FILE_LINKS 关闭时不产出可点击 file 链接（维持
+ * 纯文本现状）；此处事件委托拦截规范 href 的点击，preventDefault 阻断浏览器
+ * 原始导航（直接打开 JSON API），改由 FileViewer 以业务参数发起规范请求并
+ * 按四分类渲染。非 file 链接（外链/锚点）不受影响。
+ * ------------------------------------------------------------------------- */
+interface FileViewTarget {
+  directory: string
+  path: string
+}
+const fileTarget = ref<FileViewTarget | null>(null)
+
+/** v-html 容器（message-md / message-live-body）统一点击委托。 */
+function onMessageBodyClick(event: MouseEvent): void {
+  if (!fileLinksEnabled()) return // 开关关闭：renderer 不产链接，此为纵深防御
+  const anchor = (event.target as Element | null)?.closest?.('a')
+  if (!anchor) return
+  const href = anchor.getAttribute('href')
+  if (href === null) return
+  const parsed = parseFileContentHref(href)
+  if (parsed === null) return
+  event.preventDefault() // 不发生浏览器原始导航（打开 JSON API）
+  fileTarget.value = parsed
+}
+
+function closeFileViewer(): void {
+  fileTarget.value = null
+}
 
 const TEXT_SUMMARY_LIMIT = 200
 
@@ -981,6 +1012,7 @@ const liveHtml = computed(() => {
                   class="message-view__md"
                   data-testid="message-md"
                   v-html="block.html"
+                  @click="onMessageBodyClick"
                 ></div>
                 <p v-else class="message-view__text" data-testid="message-text"
                   >{{ summarize(block.text, row.isExpanded) }}</p
@@ -1101,7 +1133,7 @@ const liveHtml = computed(() => {
         </div>
         <!-- v-html 安全性由 renderer 的 sanitize 保证（R8/R10 评审），非原始注入。 -->
         <!-- eslint-disable-next-line vue/no-v-html -->
-        <div class="message-view__live-body" data-testid="message-live-body" v-html="liveHtml"></div>
+        <div class="message-view__live-body" data-testid="message-live-body" v-html="liveHtml" @click="onMessageBodyClick"></div>
         <p v-if="liveTruncated" class="message-view__live-truncated" data-testid="message-live-truncated">
           实时预览已截断，最终内容将在权威消息落地后显示。
         </p>
@@ -1116,6 +1148,18 @@ const liveHtml = computed(() => {
       >
         ⬇ 回到底部
       </button>
+      </div>
+      <!-- B5b-3 终审 F2：file 链接点击拦截后的内容查看面板（FileViewer 四分类：
+            text 预览 / 图片 data URL 预览 / 白名单外 binary 下载 / fail-safe 降级；
+            413/403 走 FileViewer 错误文案）。不引入路由，关闭即卸载（Blob URL 由
+            FileViewer 卸载钩子回收）。 -->
+      <div v-if="fileTarget" class="message-view__file-panel" data-testid="file-panel">
+        <FileViewer
+          :key="`${fileTarget.directory}|${fileTarget.path}`"
+          :directory="fileTarget.directory"
+          :path="fileTarget.path"
+        />
+        <button type="button" data-testid="file-panel-close" @click="closeFileViewer">关闭</button>
       </div>
       <!-- M2：发送失败横幅（F6 rev-3：草稿由父级恢复——见 send() merge 策略）。 -->
       <p v-if="sendError" class="message-view__banner" data-testid="message-send-error">
@@ -1222,6 +1266,29 @@ const liveHtml = computed(() => {
   color: var(--fail);
   border: 1px solid var(--fail);
   border-radius: 6px;
+}
+
+/* B5b-3 终审 F2：file 链接点击拦截后的查看面板（输入区上方，随开随关）。 */
+.message-view__file-panel {
+  margin: 0.5rem 0;
+  padding: 0.5rem;
+  font-size: 0.85rem;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-bg);
+}
+
+.message-view__file-panel button {
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.55rem;
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--text-h);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-bg);
+  cursor: pointer;
 }
 
 .message-view__expand-error {

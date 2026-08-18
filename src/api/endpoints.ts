@@ -1373,3 +1373,48 @@ export async function getFileContent(
   }
   return body as LegacyContent
 }
+
+/**
+ * fileUrl 域反解（终审 F2：MessageView 点击拦截用）——href → 业务参数。
+ * 严格规范：同源 + pathname 归一化（decode + 去空白/控制符 + dot-segment）后严格
+ * 等于 /slimapi/file/content（大小写敏感，与 renderer 白名单同规）+ query 携带
+ * 非空 directory/path 且 path 无 dot-segment/反斜杠/前导斜杠。
+ * 非 DOM 环境或任一不中 → null（调用方不拦截，放行默认行为）。
+ */
+export function parseFileContentHref(href: string): { directory: string; path: string } | null {
+  if (typeof document === 'undefined' || !document.location) return null
+  let parsed: URL
+  try {
+    parsed = new URL(href, document.location.href)
+  } catch {
+    return null
+  }
+  if (parsed.origin !== document.location.origin) return null // 跨 origin 一律不认
+  let pathname = parsed.pathname
+  try {
+    pathname = decodeURIComponent(pathname)
+  } catch {
+    // 畸形 % 序列按原样判定 → 与规范路径必然不等 → 不拦截
+  }
+  const normalized = pathname
+    .replace(/[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200f\u2028\u2029\u202f\u205f\u2060\ufeff]/g, '')
+    .replace(/^\/+/, '')
+  // dot-segment 归一化（renderer 同款语义：`\` 视作段分隔符，超根 `..` 忽略）
+  const segs: string[] = []
+  for (const seg of normalized.replace(/\\/g, '/').split('/')) {
+    if (seg === '.') continue
+    if (seg === '..') {
+      if (segs.length > 1) segs.pop()
+      continue
+    }
+    segs.push(seg)
+  }
+  const joined = segs.join('/')
+  if (`/${joined}` !== FILE_CONTENT_PATH) return null
+  const directory = parsed.searchParams.get('directory')
+  const path = parsed.searchParams.get('path')
+  if (directory === null || directory === '' || path === null || path === '') return null
+  if (path.includes('\\') || path.startsWith('/')) return null
+  if (path.split('/').some((segment) => segment === '.' || segment === '..')) return null
+  return { directory, path }
+}
