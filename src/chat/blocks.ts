@@ -25,27 +25,35 @@
  * 组件重建不重置（ocdroid 模式 §1）。live 流不经过本模块（useTokenStream
  * liveParts 走既有直渲路径），折叠只作用于已完成消息的 parts 渲染管线。
  */
-import { ref } from 'vue'
+import { ref, type Component } from 'vue'
 import {
   PLACEHOLDER_PART_PREFIX,
   type ExpandCategory,
   type ExpandRef,
   type MessageSkeleton,
 } from '../api/protocol'
+import {
+  IconAccountTree,
+  IconEdit,
+  IconExtension,
+  IconFileOpen,
+  IconPsychology,
+  IconTerminal,
+} from '../components/chat/icons'
 
 /** thin skeleton 投影的 part（宽松透传：{ id?, [key: string]: unknown }）。 */
 export type RawPart = MessageSkeleton['parts'][number]
 
 export type FoldCategory = 'READS' | 'EDITS' | 'SHELL' | 'THINKING' | 'CONTROL' | 'OTHER'
 
-/** 折叠条/卡片类别 icon（无文字标题——ocdroid §1 模式）。 */
-export const CATEGORY_ICONS: Record<FoldCategory, string> = {
-  READS: '▤',
-  EDITS: '✎',
-  SHELL: '❯',
-  THINKING: '◌',
-  CONTROL: '☑',
-  OTHER: '⚙',
+/** 折叠条/卡片类别 icon（无文字标题——ocdroid §1 模式；Wave 3 F4 换 Material 组件）。 */
+export const CATEGORY_ICONS: Record<FoldCategory, Component> = {
+  READS: IconFileOpen,
+  EDITS: IconEdit,
+  SHELL: IconTerminal,
+  THINKING: IconPsychology,
+  CONTROL: IconAccountTree,
+  OTHER: IconExtension,
 }
 
 export const CATEGORY_LABELS: Record<FoldCategory, string> = {

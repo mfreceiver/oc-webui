@@ -2,8 +2,9 @@
 /**
  * 助手消息行（redesign §3.3）：全宽无气泡，左侧 4px primary 装饰竖条；
  * 正文走 buildRenderBlocks 管线（Conversation/Reasoning/ToolRun/Fold/Tag，
- * 自 MessageView 模板原样迁移），assistant 展开态 markdown（rows computed
- * 预计算 html，sanitize 输出）；footer 左对齐 hh:mm。
+ * 自 MessageView 模板原样迁移），assistant 全文 part 即 markdown（Wave 3 F5
+ * 起不再门控在手动展开上；rows computed 预计算 html，sanitize 输出）；
+ * footer 左对齐 hh:mm。
  */
 import { inject } from 'vue'
 import type {

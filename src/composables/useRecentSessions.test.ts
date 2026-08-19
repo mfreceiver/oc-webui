@@ -11,11 +11,18 @@ vi.mock('../api/endpoints', () => ({
   isGlobalSessionsMode: vi.fn(() => false),
 }))
 
-function sess(id: string, dir: string, updated?: string, archived?: string): SessionSkeleton {
+function sess(
+  id: string,
+  dir: string,
+  updated?: string,
+  archived?: string,
+  parentID?: string,
+): SessionSkeleton {
   return {
     id,
     directory: dir,
     title: id,
+    ...(parentID ? { parentID } : {}),
     time: { updated, ...(archived ? { archived } : {}) },
   }
 }
@@ -83,6 +90,18 @@ describe('useRecentSessions', () => {
     const { api } = setup(['/p/a'])
     await vi.waitFor(() => expect(api.sessions.value).toHaveLength(1))
     expect(api.sessions.value[0].id).toBe('live')
+  })
+
+  it('F2 会话定义收紧：subagent（parentID 非空）条目被过滤（防御纵深——服务端 roots 参数失效时兜底）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      page([
+        sess('sub', '/p/a', '2026-08-17T10:30:00Z', undefined, 'sess-root-1'),
+        sess('root', '/p/a', '2026-08-17T10:00:00Z'),
+      ]),
+    )
+    const { api } = setup(['/p/a'])
+    await vi.waitFor(() => expect(api.sessions.value).toHaveLength(1))
+    expect(api.sessions.value[0].id).toBe('root')
   })
 
   it('time.updated 缺失/非法沉底；同时间戳按 id desc（对齐服务端平局规则）', async () => {
@@ -288,7 +307,7 @@ describe('useRecentSessions', () => {
     })
     const { api } = setup(['/p/bad', '/p/good'])
     await vi.waitFor(() => expect(api.sessions.value.map((s) => s.id)).toEqual(['ok1']))
-    expect(api.partial.value).toEqual(['/p/bad'])
+    expect(api.partial.value).toEqual(['p/bad']) // B2：partial 键统一 normalizeDirKey
     expect(api.error.value).toBeNull() // 部分失败不伪装完整：partial 已披露
 
     vi.mocked(getSessions).mockResolvedValue(page([sess('ok1', '/p/good', '2026-08-17T10:00:00Z')]))
@@ -364,6 +383,54 @@ describe('useRecentSessions', () => {
     await api.refresh()
     expect(api.activityByKey.value['__proto__']).toBe(t)
     expect(api.activityByKey.value['constructor']).toBe(t)
+  })
+
+  /* ---------------- B2（rev-cgpt）：projectGroups 完整分组 / partial 截断披露 ---------------- */
+
+  it('B2：单目录合并超全局 top → sessions 截断但 projectGroups 保留完整分组', async () => {
+    const many = Array.from({ length: 15 }, (_, i) =>
+      sess(`s${String(i).padStart(2, '0')}`, '/p/a', `2026-08-01T00:${String(i).padStart(2, '0')}:00Z`),
+    )
+    vi.mocked(getSessions).mockResolvedValue(page(many))
+    const { api } = setup(['/p/a'])
+    await vi.waitFor(() => expect(api.sessions.value).toHaveLength(10)) // RECENT top-N 截断
+    expect(api.projectGroups.value['p/a']).toHaveLength(15) // 展开数据源完整
+    expect(api.projectGroups.value['p/a'].map((s) => s.id)[0]).toBe('s14') // 组内 desc
+    expect(api.partial.value).toEqual([]) // 15 < perDirectoryLimit 20 → 无截断披露
+  })
+
+  it('B2：多收藏项目会话总数超全局 top → 各项目分组完整（不受全局名额分配影响）', async () => {
+    // 6 + 7 = 13 > top 10：全局 RECENT 只留 10 条，两目录分组各保全量。
+    const a = Array.from({ length: 6 }, (_, i) => sess(`a${i}`, '/p/a', `2026-08-0${i + 1}T10:00:00Z`))
+    const b = Array.from({ length: 7 }, (_, i) => sess(`b${i}`, '/p/b', `2026-08-1${i}T10:00:00Z`))
+    vi.mocked(getSessions).mockImplementation(async (q) => page(q.directory === '/p/a' ? a : b))
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.waitFor(() => expect(api.sessions.value).toHaveLength(10))
+    expect(api.projectGroups.value['p/a']).toHaveLength(6)
+    expect(api.projectGroups.value['p/b']).toHaveLength(7)
+  })
+
+  it('B2 partial：目录成功但整页返回（== perDirectoryLimit）→ 标可能不完整（normalize 键）；未满页不标', async () => {
+    const fullPage = Array.from({ length: 20 }, (_, i) =>
+      sess(`f${i}`, '/p/full', `2026-08-01T00:${String(i).padStart(2, '0')}:00Z`),
+    )
+    vi.mocked(getSessions).mockImplementation(async (q) =>
+      q.directory === '/p/full' ? page(fullPage) : page([sess('ok', '/p/short', '2026-08-17T10:00:00Z')]),
+    )
+    const { api } = setup(['/p/full', '/p/short'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(api.projectGroups.value['p/full']).toHaveLength(20)
+    expect(api.partial.value).toEqual(['p/full']) // 单目录分页可能截断；/p/short 未满页不标
+  })
+
+  it('B2：目录不同书写形式（尾斜杠/首斜杠变体）在 projectGroups 归并为同一键', async () => {
+    vi.mocked(getSessions).mockImplementation(async (q) =>
+      page([sess(`s-${(q.directory ?? '').replace(/\//g, '_')}`, q.directory ?? '', '2026-08-17T10:00:00Z')]),
+    )
+    const { api } = setup(['/p/a', '/p/a/', '//p/a'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(Object.keys(api.projectGroups.value)).toEqual(['p/a']) // 三种形式归并一键
+    expect(api.projectGroups.value['p/a']).toHaveLength(3)
   })
 })
 
@@ -497,7 +564,7 @@ describe('useRecentSessions v4 全局模式（B5b-1）', () => {
     expect(api.precise.value).toBe(false)
     expect(api.groupsByKey.value['p/b']).toBeUndefined() // 未覆盖组无数据
     // 未到精确终点 → 全部未满 top-N 组披露为未完整覆盖（含已有部分数据的 /p/a），不判「无会话」
-    expect(api.partial.value).toEqual(['/p/a', '/p/b'])
+    expect(api.partial.value).toEqual(['p/a', 'p/b']) // B2：normalizeDirKey 键
 
     // 精确终点：complete && !degraded → /p/b 为真空组，partial 复位
     vi.mocked(getSessions).mockResolvedValue(gpage([sess('a1', '/p/a', '2026-08-17T10:00:00Z')], null, true))
@@ -516,7 +583,7 @@ describe('useRecentSessions v4 全局模式（B5b-1）', () => {
     expect(getSessions).toHaveBeenCalledTimes(1) // 无 cursor 不自动续拉（complete）
     expect(api.degraded.value).toBe(true)
     expect(api.precise.value).toBe(false) // 不作精确判据
-    expect(api.partial.value).toEqual(['/p/a', '/p/b']) // degraded 下计数不精确（不判「无会话」）
+    expect(api.partial.value).toEqual(['p/a', 'p/b']) // degraded 下计数不精确（不判「无会话」）；B2 normalize 键
     expect(api.error.value).toBeNull()
   })
 
@@ -537,7 +604,7 @@ describe('useRecentSessions v4 全局模式（B5b-1）', () => {
     expect(api.sessions.value.map((s) => s.id)).toEqual(['a1', 'b1'])
     expect(api.degraded.value).toBe(true)
     expect(api.precise.value).toBe(false)
-    expect(api.partial.value).toEqual(['/p/a', '/p/b']) // 两组均不足 top（非精确态披露）
+    expect(api.partial.value).toEqual(['p/a', 'p/b']) // 两组均不足 top（非精确态披露）；B2 normalize 键
     expect(api.error.value).toBeNull() // 503 降级页不置整体 error
   })
 
@@ -629,6 +696,23 @@ describe('useRecentSessions v4 全局模式（B5b-1）', () => {
     expect(api.activityByKey.value[normalizeDirKey('/p/other')]).toBe(Date.parse('2026-08-19T10:00:00Z'))
   })
 
+  it('F2 会话定义收紧（v4 全局）：subagent（parentID 非空）不进 RECENT/groupsByKey（防御纵深——parent=none 失效时兜底）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      gpage(
+        [
+          sess('sub', '/p/a', '2026-08-17T10:30:00Z', undefined, 'sess-root-1'),
+          sess('root', '/p/a', '2026-08-17T10:00:00Z'),
+        ],
+        null,
+        true,
+      ),
+    )
+    const { api } = setup(['/p/a'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['root'])
+    expect(api.groupsByKey.value['p/a'].map((s) => s.id)).toEqual(['root'])
+  })
+
   it('§5.3 断言②：开关降回 legacy（isGlobalSessionsMode=false）→ 仅 directory 扇出，零全局请求（互斥无双发）', async () => {
     vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
     vi.mocked(getSessions).mockResolvedValue(page([sess('a1', '/p/a', '2026-08-17T10:00:00Z')]))
@@ -664,5 +748,34 @@ describe('useRecentSessions v4 全局模式（B5b-1）', () => {
     ])
     localStorage.removeItem('oc-webui:project-favorites')
     __resetFavoritesFromStorage()
+  })
+
+  /* ---------------- B2（rev-cgpt）：v4 全局模式 projectGroups / capped partial ---------------- */
+
+  it('B2：全局模式多收藏组总数超 top → RECENT 截断但 projectGroups 各组完整（精确终点无披露）', async () => {
+    // 6 + 7 = 13 > top 10：全局 RECENT 只留 10 条，两收藏组各保全量。
+    const a = Array.from({ length: 6 }, (_, i) => sess(`a${i}`, '/p/a', `2026-08-0${i + 1}T10:00:00Z`))
+    const b = Array.from({ length: 7 }, (_, i) => sess(`b${i}`, '/p/b', `2026-08-1${i}T10:00:00Z`))
+    vi.mocked(getSessions).mockResolvedValue(gpage([...a, ...b], null, true))
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(api.sessions.value).toHaveLength(10) // 全局 top-N 截断
+    expect(api.projectGroups.value['p/a']).toHaveLength(6) // 展开数据源完整
+    expect(api.projectGroups.value['p/b']).toHaveLength(7)
+    expect(api.partial.value).toEqual([]) // complete && !degraded：精确终点不披露
+  })
+
+  it('B2 partial：触达 5 页硬上限（全局合并限制）→ 已满 top 的收藏组同样披露可能不完整', async () => {
+    // /p/a 组首页即满 10 条，但翻页被硬上限截断 → 组内容可能仍有未读 → 也标 partial。
+    const a = Array.from({ length: 10 }, (_, i) =>
+      sess(`a${String(i).padStart(2, '0')}`, '/p/a', `2026-08-1${i}T10:00:00Z`),
+    )
+    vi.mocked(getSessions).mockResolvedValue(gpage(a, 'c', false))
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    expect(getSessions).toHaveBeenCalledTimes(5) // 硬上限（/p/b 未满 → 不提前停）
+    expect(api.hasMore.value).toBe(true)
+    expect(api.projectGroups.value['p/a']).toHaveLength(10)
+    expect(api.partial.value).toEqual(['p/a', 'p/b']) // capped：满组与空组一并披露（normalize 键）
   })
 })

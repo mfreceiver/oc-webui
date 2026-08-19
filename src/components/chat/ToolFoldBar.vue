@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // M4B（m4-plan §3）：折叠条——类别 icon + 计数（无文字标题，ocdroid §1 模式）。
 // 纯受控组件：expanded 由父级持有，点击仅 emit toggle，不持有内部状态。
-import { computed } from 'vue'
+import { computed, type Component } from 'vue'
 import { CATEGORY_ICONS, CATEGORY_LABELS, type FoldCategory } from '../../chat/blocks'
+import { IconChevronRight } from './icons'
 
 const props = defineProps<{
   /** 各类别计数（grouper FoldBlock.counts）。 */
@@ -14,7 +15,7 @@ const props = defineProps<{
 const emit = defineEmits<{ toggle: [] }>()
 
 const entries = computed(() => {
-  const list: Array<{ category: FoldCategory; icon: string; label: string; count: number }> = []
+  const list: Array<{ category: FoldCategory; icon: Component; label: string; count: number }> = []
   for (const category of Object.keys(CATEGORY_ICONS) as FoldCategory[]) {
     const count = props.counts[category] ?? 0
     if (count > 0) {
@@ -47,15 +48,15 @@ const entries = computed(() => {
       :data-testid="`tool-fold-cat-${e.category}`"
       :title="`${e.label} × ${e.count}`"
     >
-      <span class="tool-fold-bar__icon" aria-hidden="true">{{ e.icon }}</span>
+      <span class="tool-fold-bar__icon" aria-hidden="true"><component :is="e.icon" :size="14" /></span>
       <span class="tool-fold-bar__count">{{ e.count }}</span>
     </span>
-    <span
+    <!-- Wave 3 F4：Material `chevron_right`，展开态 CSS 旋转 90°（朝下）。 -->
+    <IconChevronRight
       class="tool-fold-bar__chevron"
       :class="{ 'tool-fold-bar__chevron--open': expanded }"
-      aria-hidden="true"
-      >▸</span
-    >
+      :size="14"
+    />
   </button>
 </template>
 

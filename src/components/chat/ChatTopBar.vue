@@ -5,7 +5,8 @@
  * （目录 basename + 连接状态点）；右区：会话信息（two/one 档打开右栏抽屉）。
  * 图标体系见 ./icons.ts（内联 SVG，零依赖）。
  */
-import { IconInfo, IconMenu } from './icons'
+import { IconMenu } from './icons'
+import UsageRing, { type ContextUsage } from '../panes/UsageRing.vue'
 
 defineProps<{
   /** 会话标题（title ?? id 前 8 位，由父级算好）。 */
@@ -21,6 +22,7 @@ defineProps<{
   showLeftToggle?: boolean
   /** two/one 档：显示右抽屉按钮。 */
   showRightToggle?: boolean
+  contextUsage?: ContextUsage | null
 }>()
 
 const emit = defineEmits<{
@@ -56,14 +58,19 @@ const emit = defineEmits<{
     </div>
     <div class="chat-topbar__right">
       <button
-        v-if="showRightToggle"
         type="button"
-        class="chat-topbar__btn"
-        data-testid="chat-topbar-right"
-        aria-label="会话信息"
-        @click="emit('toggleRight')"
+        class="chat-topbar__usage"
+        :data-testid="contextUsage ? 'chat-topbar-usage' : 'chat-topbar-usage-empty'"
+        :aria-label="contextUsage ? '查看上下文用量与会话信息' : '上下文用量不可用，查看会话信息'"
+        :disabled="!showRightToggle"
+        @click.stop="emit('toggleRight')"
       >
-        <IconInfo :size="18" />
+        <UsageRing
+          :usage="contextUsage?.tokens"
+          :limit="contextUsage?.limit"
+          data-testid="chat-topbar-right"
+          compact
+        />
       </button>
     </div>
   </header>
@@ -147,5 +154,24 @@ const emit = defineEmits<{
 .chat-topbar__btn:hover {
   background: var(--surface-c);
   color: var(--on-surface);
+}
+
+.chat-topbar__usage {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-pill);
+  color: var(--on-surface-variant);
+}
+
+.chat-topbar__usage:not(:disabled):hover {
+  background: var(--surface-c);
+  color: var(--on-surface);
+}
+
+.chat-topbar__usage:disabled {
+  cursor: default;
+  opacity: 0.8;
 }
 </style>

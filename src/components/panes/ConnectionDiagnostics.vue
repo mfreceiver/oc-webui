@@ -28,6 +28,7 @@ const sseStateLabel = computed(() => {
           class="connection-diagnostics__dot"
           :class="{
             'connection-diagnostics__dot--on': sse.connected,
+            'connection-diagnostics__dot--neutral': sse.status !== 'error',
             'connection-diagnostics__dot--error': sse.status === 'error',
           }"
           aria-hidden="true"
@@ -110,12 +111,16 @@ const sseStateLabel = computed(() => {
   height: 8px;
   margin-right: 6px;
   border-radius: 50%;
-  background: var(--state-warning-fg);
+  background: var(--on-surface-variant);
   vertical-align: 1px;
 }
 
 .connection-diagnostics__dot--on {
-  background: var(--state-success-fg);
+  background: var(--on-surface-variant);
+}
+
+.connection-diagnostics__dot--neutral {
+  background: var(--on-surface-variant);
 }
 
 .connection-diagnostics__dot--error,

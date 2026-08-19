@@ -133,7 +133,7 @@ describe('useControlSse', () => {
     expect(calls[0].headers).toMatchObject({
       'X-Slimapi-Version': '2',
       'X-Client-Name': 'oc-webui',
-      'X-Client-Version': '0.1.0',
+      'X-Client-Version': '3.1.3',
       Accept: 'text/event-stream',
     })
     scope.stop()
@@ -307,7 +307,7 @@ describe('useControlSse', () => {
     expect(calls[0].url).toBe('/slimapi/events?v=3')
     expect(calls[0].headers).toMatchObject({
       'X-Client-Name': 'oc-webui',
-      'X-Client-Version': '0.1.0',
+      'X-Client-Version': '3.1.3',
       Accept: 'text/event-stream',
     })
     expect('X-Slimapi-Version' in calls[0].headers).toBe(false)

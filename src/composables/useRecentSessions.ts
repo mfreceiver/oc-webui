@@ -40,6 +40,10 @@
  * digest / resync → 5s trailing 节流。statuses 键 `directory\0sid`（M4A-003；
  * v4 全局模式下用 item 自身 directory 组键）；activityByKey（N2 活动排序）
  * 从全局数据（截断前快照）派生。
+ *
+ * B2（rev-cgpt）：`sessions`（全局 RECENT top-N）仅供近期列表消费；项目展开
+ * 数据源改用 `projectGroups`（normalizeDirKey → 完整已加载分组，不截断）；
+ * `partial` 键统一 normalizeDirKey，且「成功但可能被分页/合并上限截断」也算不完整。
  */
 import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { ApiError } from '../api/client'
@@ -76,8 +80,19 @@ export interface UseRecentSessionsReturn {
   statuses: Ref<Record<string, SessionStatusEntry>>
   loading: Ref<boolean>
   error: Ref<string | null>
-  /** 部分失败/未完整覆盖目录（原始路径；legacy = 失败目录 M4A-004；v4 = 非精确态下未满组）。 */
+  /**
+   * 未完整覆盖目录（B2 后统一 **normalizeDirKey 键**）：
+   * - legacy = 请求失败目录 + 成功但整页返回（== perDirectoryLimit，单目录分页可能截断）的目录；
+   * - v4 = 非精确态（!complete || degraded）下未满 top-N 的收藏组 + 触达全局翻页
+   *   硬上限（capped，全局合并限制）时全部收藏组。
+   */
   partial: Ref<string[]>
+  /**
+   * B2：项目展开数据源——按 normalizeDirKey 索引的**完整已加载**分组（不随全局
+   * RECENT top-N 截断；v4 = 全局快照全量目录分组，legacy = 收藏扇出合并全量分组）。
+   * 展开「已加载 N / 服务器有效 M」语义的 N 即分组长度（N<M → 可能不完整）。
+   */
+  projectGroups: ComputedRef<Record<string, SessionSkeleton[]>>
   /**
    * N2（rev-sgpt stage 复审)：收藏目录最近活动表（normalizeDirKey → max(time.updated)），
    * 从**截断前**的全量数据派生（v4 全局模式 = 全局累积快照；legacy = 收藏 merged）。
@@ -197,7 +212,8 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     if (need.size === 0) return true
     const have = new Map<string, number>()
     for (const s of items) {
-      if (s.time?.archived) continue
+      // F2 会话定义收紧：归档 / subagent（parentID 非空）不计入「会话」。
+      if (s.time?.archived || s.parentID) continue
       const k = normalizeDirKey(s.directory)
       have.set(k, (have.get(k) ?? 0) + 1)
     }
@@ -318,7 +334,9 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   ): void {
     globalItems = run.items
     globalCursor = run.capped ? run.cursor : null
-    const nonArchived = run.items.filter((s) => !s.time?.archived)
+    // F2 会话定义收紧（防御纵深）：服务端 parent='none' 为主过滤，客户端再剔除
+    // archived / subagent（parentID 非空）——「只有未归档的 primary 会话才称为会话」。
+    const nonArchived = run.items.filter((s) => !s.time?.archived && !s.parentID)
     // 客户端分组：normalize 目录键（工单 §2.2 B5b-1 ②）。
     const groups: Record<string, SessionSkeleton[]> = {}
     for (const s of nonArchived) {
@@ -341,12 +359,14 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     degraded.value = run.degraded
     precise.value = run.complete && !run.degraded
     hasMore.value = run.capped
-    // partial：非精确态（!complete || degraded）下未满 top-N 的收藏组（含未覆盖空组——
-    // 503 降级页「不清零未覆盖收藏组」的披露面）。
+    // partial（B2：键统一 normalizeDirKey）：非精确态（!complete || degraded）下
+    // 未满 top-N 的收藏组（含未覆盖空组——503 降级页「不清零未覆盖收藏组」的披露面）；
+    // 触达全局翻页硬上限（capped，全局合并限制）→ 所有收藏组都可能未读全，一并披露。
     const partialDirs: string[] = []
-    if (!run.complete || run.degraded) {
+    if (!run.complete || run.degraded || run.capped) {
       for (const d of dirs) {
-        if ((favGroups[normalizeDirKey(d)]?.length ?? 0) < top) partialDirs.push(d)
+        const key = normalizeDirKey(d)
+        if (run.capped || (favGroups[key]?.length ?? 0) < top) partialDirs.push(key)
       }
     }
     partial.value = partialDirs
@@ -435,15 +455,23 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       error.value = first && !first.page.ok ? first.page.message : '近期任务拉取失败'
     } else {
       // 部分失败（M4A-004）：成功目录照常落地，失败目录进 partial 细提示。
-      partial.value = failedDirs
+      // B2 partial 语义修正：成功目录整页返回（== perDirectoryLimit）→ 单目录分页
+      // 可能截断，同样披露为可能不完整；键统一 normalizeDirKey。
+      const failedKeys = failedDirs.map(normalizeDirKey)
+      const truncatedKeys = results
+        .filter((r) => r.page.ok && r.page.items.length >= perDirectoryLimit)
+        .map((r) => normalizeDirKey(r.dir))
+      partial.value = [...new Set([...failedKeys, ...truncatedKeys])]
       error.value = null
       // 客户端收藏过滤（与 v4 路径同款不变量）：legacy 扇出按目录逐收藏拉取，
       // 服务端 directory 过滤仅是约定——非收藏/缺 directory 的会话在渲染前
       // 即被排除（新左栏按收藏目录分组落地，不存在「行渲染但目录无主」态）。
+      // F2 会话定义收紧（防御纵深）：roots=true 为主过滤，客户端再剔除
+      // archived / subagent（parentID 非空），与服务端参数失效时兜底。
       const favKeys = new Set(dirs.map(normalizeDirKey))
       const merged = results
         .flatMap((r) => (r.page.ok ? r.page.items : []))
-        .filter((s) => !s.time?.archived)
+        .filter((s) => !s.time?.archived && !s.parentID)
         .filter((s) => favKeys.has(normalizeDirKey(s.directory)))
       merged.sort(compareDesc)
       fullMerged.value = merged // N2：截断前快照（activityByKey 不随 top 截断丢失）
@@ -537,6 +565,21 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     return m
   })
 
+  /**
+   * B2：项目展开完整分组——从 fullMerged（截断前全量快照）派生，不随全局 RECENT
+   * top-N 截断；N6 同款无原型对象（`__proto__` 等目录键不碰撞）。
+   */
+  const projectGroups: ComputedRef<Record<string, SessionSkeleton[]>> = computed(() => {
+    const groups: Record<string, SessionSkeleton[]> = Object.create(null) as Record<string, SessionSkeleton[]>
+    for (const s of fullMerged.value) {
+      if (s.time?.archived || s.parentID) continue
+      const k = normalizeDirKey(s.directory)
+      ;(groups[k] ??= []).push(s)
+    }
+    for (const k of Object.keys(groups)) groups[k].sort(compareDesc)
+    return groups
+  })
+
   /** 5s trailing 节流（useSessionList.scheduleRecovery 同款窗口）。 */
   function scheduleThrottled(): void {
     pendingRefresh = true
@@ -570,6 +613,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     error,
     partial,
     activityByKey,
+    projectGroups,
     globalMode,
     degraded,
     precise,

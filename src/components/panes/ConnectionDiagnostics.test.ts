@@ -51,6 +51,48 @@ describe('ConnectionDiagnostics：从 ContextTab 抽出的诊断卡', () => {
     expect(wrapper.text()).toContain('v2 · wire v3')
   })
 
+  it('非错误连接状态使用灰度指示器，错误状态仍保留错误色语义', () => {
+    const connected = mount(ConnectionDiagnostics, {
+      props: {
+        sse: {
+          connected: true,
+          status: 'connected',
+          lastEventAt: null,
+          lastHeartbeatAt: null,
+          heartbeatCount: 0,
+          lastError: null,
+          frames: [],
+        },
+        tokenDiagnostics: null,
+        mode: 'v3',
+        wireVersion: 3,
+      },
+    })
+    expect(connected.get('.connection-diagnostics__dot').classes()).toContain(
+      'connection-diagnostics__dot--neutral',
+    )
+
+    const error = mount(ConnectionDiagnostics, {
+      props: {
+        sse: {
+          connected: false,
+          status: 'error',
+          lastEventAt: null,
+          lastHeartbeatAt: null,
+          heartbeatCount: 0,
+          lastError: '失败',
+          frames: [],
+        },
+        tokenDiagnostics: null,
+        mode: 'v3',
+        wireVersion: 3,
+      },
+    })
+    expect(error.get('.connection-diagnostics__dot').classes()).toContain(
+      'connection-diagnostics__dot--error',
+    )
+  })
+
   it('保留 token 最近事件诊断行', () => {
     const wrapper = mount(ConnectionDiagnostics, {
       props: {

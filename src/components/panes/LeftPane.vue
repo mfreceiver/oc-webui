@@ -4,14 +4,16 @@ import type { ApiMode, DirectoryEntry, SessionSkeleton, SessionStatusEntry } fro
 import type { SseState } from '../../sse/connect'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import ConnectionPopover from './ConnectionPopover.vue'
+import { IconDns } from '../chat/icons'
 import FolderPickerDialog from './FolderPickerDialog.vue'
 import LinkProjectDialog from './LinkProjectDialog.vue'
 import LinkedProjectsSection from './LinkedProjectsSection.vue'
 import RecentSessionsSection from './RecentSessionsSection.vue'
+import { APP_DISPLAY_NAME } from '../../version'
 
 /**
  * 左栏（redesign §2.1）：48px 头部（字标 oc-webui + SSE 状态点）+
- * 两分区独立滚动（近期会话 flex 1 1 60% / linked 项目 flex 1 1 40%，max-height 40%）。
+ * 两分区独立滚动（近期会话 flex 1 1 60% / 已关联项目 flex 1 1 40%，max-height 40%）。
  */
 const props = defineProps<{
   sse: SseState
@@ -20,6 +22,8 @@ const props = defineProps<{
   wireVersion: number
   drawerOpen?: boolean
   sessions: SessionSkeleton[]
+  /** B2：项目展开数据源——normalizeDirKey → 完整已加载分组（不随全局 top-N 截断）。 */
+  projectGroups: Record<string, SessionSkeleton[]>
   statuses: Record<string, SessionStatusEntry>
   activityByKey: Record<string, number>
   degraded?: boolean
@@ -39,6 +43,7 @@ const emit = defineEmits<{
   select: [payload: { id: string; directory: string }]
   loadMore: []
   projectClick: [directory: string]
+  selectProjectSession: [payload: { id: string; directory: string }]
   unlink: [directory: string]
   linked: [directory: string]
   createSession: []
@@ -104,18 +109,21 @@ watch(() => props.drawerOpen, (open) => {
 <template>
   <aside class="left-pane" aria-label="左栏">
     <header class="left-pane__header">
-      <span class="left-pane__wordmark">oc-webui</span>
+      <span class="left-pane__wordmark">{{ APP_DISPLAY_NAME }}</span>
       <button
         ref="connectionAnchor"
         type="button"
         class="left-pane__sse-dot"
-        :class="`left-pane__sse-dot--${sseStatus}`"
+        :class="`left-pane__sse-dot--${sseStatus === 'error' ? 'error' : 'neutral'}`"
         :title="SSE_LABEL[sseStatus]"
         :aria-label="SSE_LABEL[sseStatus]"
         data-testid="connection-trigger"
         :aria-expanded="connectionOpen"
         @click="connectionOpen = !connectionOpen"
-      />
+      >
+        <!-- Wave 3 F4：Material `dns`，颜色沿用连接状态 tint 类。 -->
+        <IconDns :size="18" />
+      </button>
     </header>
 
     <RecentSessionsSection
@@ -145,8 +153,11 @@ watch(() => props.drawerOpen, (open) => {
     <LinkedProjectsSection
       :favorites="favorites"
       :directories="directories"
+      :project-groups="projectGroups"
+      :partial="partial"
       :collapsed="collapsed.projects"
       @project-click="emit('projectClick', $event)"
+      @select-session="emit('selectProjectSession', $event)"
       @unlink="emit('unlink', $event)"
       @open-link-dialog="linkDialogOpen = true"
       @open-folder-picker="folderPickerOpen = true"
@@ -204,20 +215,24 @@ watch(() => props.drawerOpen, (open) => {
 }
 
 .left-pane__sse-dot {
-  width: 8px;
-  height: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
+  background: transparent;
+  color: var(--on-surface-variant);
+  cursor: pointer;
 }
 
-.left-pane__sse-dot--connected {
-  background: var(--state-success-fg);
-}
-
-.left-pane__sse-dot--connecting {
-  background: var(--state-warning-fg);
+.left-pane__sse-dot--neutral {
+  color: var(--on-surface-variant);
 }
 
 .left-pane__sse-dot--error {
-  background: var(--error);
+  color: var(--error);
 }
 </style>

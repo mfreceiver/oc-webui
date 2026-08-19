@@ -18,12 +18,14 @@
  *   repeats the value as a top-level `retry_after` body field.
  */
 
+import { APP_VERSION } from '../version'
+
 /** Wire-protocol version sent in `X-Slimapi-Version` (integer, not semver). */
 export const SLIMAPI_PROTOCOL_VERSION = 2
 
 /** Access-log attribution headers (contract §7, additive). */
 export const CLIENT_NAME = 'oc-webui'
-export const CLIENT_VERSION = '0.1.0'
+export const CLIENT_VERSION = APP_VERSION
 
 /** Error code used when `fetch` itself rejects (network unreachable etc.). */
 export const NETWORK_ERROR_CODE = 'network_error'

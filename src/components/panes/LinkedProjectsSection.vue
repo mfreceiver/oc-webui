@@ -1,37 +1,50 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
-import type { DirectoryEntry } from '../../api/protocol'
+import { computed, ref } from 'vue'
+import type { DirectoryEntry, SessionSkeleton } from '../../api/protocol'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
+import { IconAdd, IconChevronRight, IconClose, IconExpandMore, IconManageSearch } from '../chat/icons'
 import { dirBasename, disambiguateByParent } from '../../utils/path'
 
 /**
- * linked 项目分区（redesign §2.3）：项目行 = 色点 + dirBasename 名（同名目录
- * disambiguateByParent 消歧）+ 完整路径 + 计数行（activeRootSessionCount 活跃 /
- * rootSessionCount 会话；不在 getDirectories 结果里省略计数行，降级显示「—」）；
- * 点击 = 选中该目录最近活跃会话（无会话由上层 toast）；[×] unlink 需确认。
+ * 已关联项目分区（redesign §2.3；Wave 3 F1 拆分入口）：项目行 = 色点 +
+ * dirBasename 名（同名目录 disambiguateByParent 消歧）+ 完整路径 + 计数行
+ * （activeRootSessionCount 活跃 / rootSessionCount 会话；不在 getDirectories
+ * 结果里省略计数行，降级显示「—」）；点击 = 展开/收起该目录下已加载的根会话；
+ * [×] 取消关联需确认。头部动作区两个直开按钮（无中间菜单层）：
+ * ＋（Material add）→ FolderPickerDialog 浏览目录；查找（Material
+ * manage_search）→ LinkProjectDialog 从有会话的目录关联。
+ *
+ * B2（rev-cgpt）：展开数据源 = useRecentSessions.projectGroups（normalize 键完整
+ * 分组，不随全局 RECENT top-N 截断）——某项目分不到全局名额不再假空态；展开区
+ * 显示「已加载 N / 服务器有效 M」（N<M 提示可能不完整；M>0 不显示「暂无」，
+ * N=0 时提示「有 M 个会话未加载」）。SF1：行键盘激活与嵌套「取消关联」按钮
+ * 互不串扰（keydown.stop + 目标校验）。
  */
 const props = defineProps<{
   favorites: string[]
   /** getDirectories 结果；null = 获取失败（降级）。 */
   directories: DirectoryEntry[] | null
+  /**
+   * B2：项目展开数据源——useRecentSessions.projectGroups（normalizeDirKey → 该目录
+   * 非归档根会话 desc，**不随全局 RECENT top-N 截断**）；不为项目展开发起额外请求。
+   */
+  projectGroups?: Record<string, SessionSkeleton[]>
+  /** 可能不完整目录（normalizeDirKey 键：请求失败 / 单目录分页或全局合并上限截断）。 */
+  partial?: string[]
   collapsed?: boolean
 }>()
 
 const emit = defineEmits<{
-  /** 点击项目行：上层负责选中该目录最近活跃会话（或 toast 空态）。 */
+  /** 点击项目行：只切换该项目下已加载根会话的展示。 */
   projectClick: [directory: string]
+  selectSession: [payload: { id: string; directory: string }]
   /** unlink（已确认）：上层 toggleFavorite。 */
   unlink: [directory: string]
   openLinkDialog: []
   openFolderPicker: []
   toggleCollapse: []
 }>()
-
-const addButton = ref<HTMLButtonElement | null>(null)
-const menuEl = ref<HTMLElement | null>(null)
-const menuOpen = ref(false)
-const menuStyle = ref<Record<string, string>>({})
 
 const names = computed(() => {
   const display = disambiguateByParent(props.favorites)
@@ -46,161 +59,198 @@ const dirIndex = computed(() => {
   return map
 })
 
+const expanded = ref(new Set<string>())
+
+const sessionsByDir = computed(() => {
+  // B2：直接消费 useRecentSessions 的完整分组（normalize 键）；防御性再滤
+  // archived / subagent，保证 props 契约（分组内仅非归档 primary 根会话）。
+  const grouped = new Map<string, SessionSkeleton[]>()
+  for (const [key, list] of Object.entries(props.projectGroups ?? {})) {
+    grouped.set(key, list.filter((s) => !s.parentID && !s.time?.archived))
+  }
+  return grouped
+})
+
 function entryFor(directory: string): DirectoryEntry | undefined {
   return dirIndex.value.get(normalizeDirKey(directory))
 }
 
 function countLine(directory: string): string | null {
-  if (props.directories === null) return '—'
+  if (props.directories === null) return `— 个有效会话 · ${directory}`
   const entry = entryFor(directory)
-  if (!entry) return null
+  if (!entry) return `— 个有效会话 · ${directory}`
   const active = entry.activeRootSessionCount ?? 0
-  const total = entry.rootSessionCount ?? 0
-  return `${active} 活跃 · ${total} 会话`
+  return `${active} 个有效会话 · ${directory}`
+}
+
+function sessionsFor(directory: string): SessionSkeleton[] {
+  return sessionsByDir.value.get(normalizeDirKey(directory)) ?? []
+}
+
+/**
+ * B2：服务器权威计数（DirectoryEntry.activeRootSessionCount；undefined = 条目
+ * 缺失/获取失败，未知不参与覆盖判断）。
+ */
+function serverCount(directory: string): number | undefined {
+  return entryFor(directory)?.activeRootSessionCount
+}
+
+/**
+ * B2「已加载 N / 服务器有效 M」：N<M（且 N>0——N=0 走 emptyLine 的
+ * 「有 M 个会话未加载」）→ 展开区提示可能不完整；N≥M 视为已覆盖，不提示。
+ */
+function coverageLine(directory: string): string | null {
+  const server = serverCount(directory)
+  if (server === undefined || server <= 0) return null
+  const loaded = sessionsFor(directory).length
+  if (loaded === 0 || loaded >= server) return null
+  return `已加载 ${loaded} / 服务器有效 ${server}，列表可能不完整`
+}
+
+/**
+ * B2：空态文案——M 存在且 >0 时不得显示「暂无」类空态（假空态）：N=0 且 M>0 →
+ * 「有 M 个会话未加载」；M 未知或为 0 才允许「暂无已加载的根会话」。
+ */
+function emptyLine(directory: string): string {
+  const server = serverCount(directory)
+  return server !== undefined && server > 0 ? `有 ${server} 个会话未加载` : '暂无已加载的根会话'
+}
+
+function isPartial(directory: string): boolean {
+  const key = normalizeDirKey(directory)
+  return (props.partial ?? []).some((item) => normalizeDirKey(item) === key)
+}
+
+function toggleProject(directory: string): void {
+  const key = normalizeDirKey(directory)
+  if (expanded.value.has(key)) expanded.value.delete(key)
+  else expanded.value.add(key)
+  emit('projectClick', directory)
+}
+
+/**
+ * SF1：项目行键盘激活——事件目标为行内嵌套交互元素（「取消关联」按钮等）时
+ * 忽略，防 Enter/Space 串到父行展开；preventDefault 仅作用于行自身（避免占位
+ * 修饰符吞掉内部按钮的 Space 默认激活行为）。
+ */
+function onRowKeydown(event: KeyboardEvent, directory: string): void {
+  const target = event.target as HTMLElement | null
+  if (target !== null && target !== event.currentTarget) {
+    if (target.closest('button, a, input, select, textarea') !== null) return
+  }
+  // 仅 Space 抑制默认滚动（保持原 .prevent 语义）；Enter 不拦截默认行为。
+  if (event.key === ' ') event.preventDefault()
+  toggleProject(directory)
 }
 
 function onUnlink(directory: string): void {
-  if (window.confirm(`取消 link 项目「${dirBasename(directory)}」？`)) {
+  if (window.confirm(`取消关联项目「${dirBasename(directory)}」？`)) {
     emit('unlink', directory)
   }
 }
-
-function closeMenu(): void {
-  if (!menuOpen.value) return
-  menuOpen.value = false
-  removeMenuListeners()
-  void nextTick(() => addButton.value?.focus())
-}
-
-function onMenuPointer(event: MouseEvent): void {
-  const target = event.target
-  if (!(target instanceof Node)) return
-  if (menuEl.value?.contains(target) || addButton.value?.contains(target)) return
-  closeMenu()
-}
-
-function onMenuKey(event: KeyboardEvent): void {
-  if (event.key === 'Escape') closeMenu()
-}
-
-function addMenuListeners(): void {
-  document.addEventListener('mousedown', onMenuPointer)
-  document.addEventListener('keydown', onMenuKey)
-  window.addEventListener('resize', closeMenu)
-  window.addEventListener('scroll', closeMenu, true)
-}
-
-function removeMenuListeners(): void {
-  document.removeEventListener('mousedown', onMenuPointer)
-  document.removeEventListener('keydown', onMenuKey)
-  window.removeEventListener('resize', closeMenu)
-  window.removeEventListener('scroll', closeMenu, true)
-}
-
-async function toggleAddMenu(): Promise<void> {
-  if (menuOpen.value) {
-    closeMenu()
-    return
-  }
-  menuOpen.value = true
-  await nextTick()
-  const rect = addButton.value?.getBoundingClientRect()
-  if (rect !== undefined) {
-    const width = 210
-    const height = menuEl.value?.offsetHeight ?? 92
-    const left = Math.min(Math.max(8, rect.right - width), window.innerWidth - width - 8)
-    const top = rect.bottom + height + 6 <= window.innerHeight
-      ? rect.bottom + 6
-      : Math.max(8, rect.top - height - 6)
-    menuStyle.value = { left: `${left}px`, top: `${top}px`, width: `${width}px` }
-  }
-  addMenuListeners()
-  menuEl.value?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
-}
-
-function chooseAdd(kind: 'sessions' | 'folder'): void {
-  if (kind === 'sessions') emit('openLinkDialog')
-  else emit('openFolderPicker')
-  closeMenu()
-}
-
-onBeforeUnmount(removeMenuListeners)
 </script>
 
 <template>
-  <section class="linked" :class="{ 'linked--collapsed': collapsed }" aria-label="linked 项目">
+  <section class="linked" :class="{ 'linked--collapsed': collapsed }" aria-label="已关联的项目">
     <header class="linked__header">
       <h2 class="pane-title">
-        linked 项目 <span class="pane-count" data-testid="projects-section-count">{{ favorites.length }}</span>
+        已关联的项目 <span class="pane-count" data-testid="projects-section-count">{{ favorites.length }}</span>
       </h2>
       <div class="linked__actions">
         <button
-          ref="addButton"
           type="button"
           class="linked__add"
-          data-testid="link-project-menu-trigger"
-          title="link 项目"
-          aria-label="link 项目"
-          aria-haspopup="menu"
-          :aria-expanded="menuOpen"
-          @click="toggleAddMenu"
+          data-testid="link-project-add"
+          title="浏览目录关联"
+          aria-label="浏览目录关联"
+          @click="emit('openFolderPicker')"
         >
-          +
+          <IconAdd :size="18" />
+        </button>
+        <button
+          type="button"
+          class="linked__add"
+          data-testid="link-project-find"
+          title="从有会话的目录查找关联"
+          aria-label="从有会话的目录查找关联"
+          @click="emit('openLinkDialog')"
+        >
+          <IconManageSearch :size="18" />
         </button>
         <button
           type="button"
           class="collapse-toggle"
           data-testid="projects-collapse-toggle"
           :aria-expanded="!collapsed"
-          :aria-label="collapsed ? '展开 linked 项目' : '折叠 linked 项目'"
+          :aria-label="collapsed ? '展开已关联的项目' : '折叠已关联的项目'"
           @click="emit('toggleCollapse')"
         >
-          {{ collapsed ? '›' : '⌄' }}
+          <!-- Wave 3 F4：折叠态 Material `chevron_right`，展开态 `expand_more`。 -->
+          <IconChevronRight v-if="collapsed" :size="18" />
+          <IconExpandMore v-else :size="18" />
         </button>
       </div>
     </header>
 
     <div v-if="!collapsed" class="linked__scroll">
       <p v-if="favorites.length === 0" class="linked__empty">
-        还没有 linked 项目，点击右上角 +
+        还没有已关联的项目，点右上角「＋」浏览目录或「查找」从有会话的目录关联
       </p>
-      <div
-        v-for="dir in favorites"
-        :key="dir"
-        class="project-row"
-        data-testid="linked-project-row"
-        role="button"
-        tabindex="0"
-        @click="emit('projectClick', dir)"
-        @keydown.enter="emit('projectClick', dir)"
-      >
-        <span class="project-row__dot" :style="{ backgroundColor: directoryColor(dir) }" aria-hidden="true" />
-        <span class="project-row__text">
-          <span class="project-row__name">{{ names.get(dir) ?? dirBasename(dir) }}</span>
-          <span class="project-row__path">{{ dir }}</span>
-          <span v-if="countLine(dir)" class="project-row__counts">{{ countLine(dir) }}</span>
-        </span>
-        <button
-          type="button"
-          class="project-row__unlink"
-          title="取消 link"
-          aria-label="取消 link"
-          @click.stop="onUnlink(dir)"
+      <template v-for="dir in favorites" :key="dir">
+        <div
+          class="project-row"
+          data-testid="linked-project-row"
+          role="button"
+          tabindex="0"
+          :aria-expanded="expanded.has(normalizeDirKey(dir))"
+          @click="toggleProject(dir)"
+          @keydown.enter="onRowKeydown($event, dir)"
+          @keydown.space="onRowKeydown($event, dir)"
         >
-          ×
-        </button>
-      </div>
+          <span class="project-row__dot" :style="{ backgroundColor: directoryColor(dir) }" aria-hidden="true" />
+          <span class="project-row__text">
+            <span class="project-row__name">{{ names.get(dir) ?? dirBasename(dir) }}</span>
+            <span class="project-row__counts">{{ countLine(dir) }}</span>
+          </span>
+          <button
+            type="button"
+            class="project-row__unlink"
+            data-testid="linked-project-unlink"
+            title="取消关联"
+            aria-label="取消关联"
+            @click.stop="onUnlink(dir)"
+            @keydown.stop
+          >
+            <!-- Wave 3 F4：Material `close`。SF1：keydown.stop——按钮键盘激活不串到父行。 -->
+            <IconClose :size="14" />
+          </button>
+        </div>
+        <div v-if="expanded.has(normalizeDirKey(dir))" class="project-sessions">
+          <button
+            v-for="session in sessionsFor(dir)"
+            :key="session.id"
+            type="button"
+            class="project-session"
+            data-testid="linked-project-session"
+            @click="emit('selectSession', { id: session.id, directory: session.directory })"
+          >
+            <span class="project-session__title">{{ session.title?.trim() || session.id.slice(0, 8) }}</span>
+            <span class="project-session__id">{{ session.id }}</span>
+          </button>
+          <!-- B2：M>0 不得显示「暂无」类假空态；N=0 且 M>0 → 「有 M 个会话未加载」。 -->
+          <p v-if="sessionsFor(dir).length === 0" class="project-sessions__empty" data-testid="linked-project-empty">
+            {{ emptyLine(dir) }}
+          </p>
+          <!-- B2：已加载 N / 服务器有效 M（N<M）→ 可能不完整提示。 -->
+          <p v-if="coverageLine(dir) !== null" class="project-sessions__partial" data-testid="linked-project-coverage">
+            {{ coverageLine(dir) }}
+          </p>
+          <p v-if="isPartial(dir)" class="project-sessions__partial" data-testid="linked-project-partial">
+            当前列表可能不完整（仅展示已加载会话）
+          </p>
+        </div>
+      </template>
     </div>
-    <Teleport to="body">
-      <div v-if="menuOpen" ref="menuEl" class="linked-add-menu" role="menu" :style="menuStyle">
-        <button type="button" role="menuitem" data-testid="link-project-existing" @click="chooseAdd('sessions')">
-          找有会话的目录
-        </button>
-        <button type="button" role="menuitem" data-testid="link-project-browse" @click="chooseAdd('folder')">
-          浏览文件夹
-        </button>
-      </div>
-    </Teleport>
   </section>
 </template>
 
@@ -254,8 +304,6 @@ onBeforeUnmount(removeMenuListeners)
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  font-size: var(--fs-title);
-  line-height: 1;
   color: var(--on-surface-variant);
   display: inline-flex;
   align-items: center;
@@ -266,10 +314,6 @@ onBeforeUnmount(removeMenuListeners)
   background: var(--surface-c);
   color: var(--on-surface);
 }
-
-.linked-add-menu { position: fixed; z-index: 1200; display: grid; gap: 2px; padding: 6px; border: 1px solid var(--outline-variant); border-radius: 10px; background: var(--surface); box-shadow: 0 12px 32px rgb(0 0 0 / 22%); }
-.linked-add-menu button { padding: 9px 10px; border-radius: 7px; color: var(--on-surface); text-align: left; }
-.linked-add-menu button:hover, .linked-add-menu button:focus-visible { background: var(--surface-c); outline: none; }
 
 .collapse-toggle {
   width: 24px;
@@ -337,13 +381,57 @@ onBeforeUnmount(removeMenuListeners)
   text-overflow: ellipsis;
 }
 
-.project-row__path,
 .project-row__counts {
   font-size: var(--fs-caption);
   color: var(--on-surface-variant);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.project-sessions {
+  display: grid;
+  gap: 2px;
+  margin: -2px 0 var(--sp-1) var(--sp-5);
+  padding: 0 var(--sp-2) var(--sp-1);
+  border-left: 1px solid var(--outline-variant);
+}
+
+.project-session {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-sm);
+  text-align: left;
+}
+
+.project-session:hover {
+  background: var(--surface-c);
+}
+
+.project-session__title,
+.project-session__id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-session__title {
+  color: var(--on-surface);
+  font-size: var(--fs-small);
+}
+
+.project-session__id,
+.project-sessions__empty,
+.project-sessions__partial {
+  color: var(--on-surface-variant);
+  font-size: var(--fs-caption);
+}
+
+.project-sessions__empty,
+.project-sessions__partial {
+  margin: var(--sp-1) 0;
 }
 
 .project-row__unlink {

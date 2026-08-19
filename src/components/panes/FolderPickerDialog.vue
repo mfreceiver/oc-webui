@@ -4,6 +4,7 @@ import { ApiError } from '../../api/client'
 import { listDir } from '../../api/endpoints'
 import type { LegacyEntry } from '../../api/protocol'
 import { useProjectFavorites } from '../../composables/useProjectFavorites'
+import { IconArrowBack, IconChevronRight, IconClose, IconFolder, IconFolderOpen } from '../chat/icons'
 
 const props = defineProps<{ open: boolean; linkedDirectories: string[] }>()
 const emit = defineEmits<{ close: []; linked: [directory: string] }>()
@@ -106,8 +107,9 @@ onBeforeUnmount(() => {
     <div v-if="open" class="folder-picker" @mousedown.self="emit('close')">
       <section class="folder-picker__panel" role="dialog" aria-modal="true" aria-labelledby="folder-picker-title">
         <header>
-          <h2 id="folder-picker-title">浏览文件夹</h2>
-          <button type="button" aria-label="关闭" @click="emit('close')">×</button>
+          <!-- Wave 3 F4：Material `folder_open` 标题图标。 -->
+          <h2 id="folder-picker-title"><IconFolderOpen :size="18" />浏览文件夹</h2>
+          <button type="button" aria-label="关闭" @click="emit('close')"><IconClose :size="16" /></button>
         </header>
 
         <form class="folder-picker__manual" @submit.prevent="load(manual)">
@@ -122,7 +124,8 @@ onBeforeUnmount(() => {
             :disabled="current === '/' || loading"
             @click="load(parent(current))"
           >
-            ← 上级
+            <!-- Wave 3 F4：Material `arrow_back`。 -->
+            <IconArrowBack :size="14" />上级
           </button>
           <code>{{ current }}</code>
         </div>
@@ -137,7 +140,10 @@ onBeforeUnmount(() => {
             data-testid="folder-picker-entry"
             @click="load(entry.absolute)"
           >
-            {{ entry.name }}
+            <!-- Wave 3 F4：目录行 Material `folder` + 尾随 `chevron_right`。 -->
+            <IconFolder :size="16" />
+            <span class="folder-picker__entry-name">{{ entry.name }}</span>
+            <IconChevronRight :size="16" />
           </button>
           <p v-if="visibleDirectories.length === 0">没有子目录</p>
         </div>
@@ -156,11 +162,12 @@ onBeforeUnmount(() => {
 .folder-picker__panel { width: min(560px, 100%); max-height: min(620px, calc(100vh - 40px)); display: flex; flex-direction: column; gap: 12px; padding: 18px; border: 1px solid var(--outline-variant); border-radius: 14px; background: var(--surface); color: var(--on-surface); box-shadow: 0 18px 50px rgb(0 0 0 / 30%); }
 .folder-picker__panel header, .folder-picker__panel footer, .folder-picker__location, .folder-picker__manual { display: flex; align-items: center; gap: 8px; }
 .folder-picker__panel header { justify-content: space-between; }
-.folder-picker__panel h2 { margin: 0; font-size: 17px; }
+.folder-picker__panel h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 17px; }
 .folder-picker__manual input { min-width: 0; flex: 1; }
 .folder-picker__location code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--on-surface-variant); }
 .folder-picker__list { min-height: 140px; overflow: auto; display: grid; align-content: start; gap: 4px; }
-.folder-picker__list button { padding: 9px; border-radius: 8px; text-align: left; }
+.folder-picker__list button { display: flex; align-items: center; gap: 8px; padding: 9px; border-radius: 8px; text-align: left; }
 .folder-picker__list button:hover { background: var(--surface-c); }
+.folder-picker__entry-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-picker__panel footer { justify-content: flex-end; }
 </style>

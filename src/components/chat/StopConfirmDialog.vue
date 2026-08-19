@@ -5,6 +5,7 @@
  * Esc → emit cancel。surfaceContainerHigh 容器、12px 圆角、遮罩 rgba(0,0,0,.32)。
  */
 import { onUnmounted, watch } from 'vue'
+import { IconWarning } from './icons'
 
 const props = defineProps<{
   open: boolean
@@ -46,7 +47,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
         aria-modal="true"
         aria-labelledby="stop-confirm-title"
       >
-        <h3 id="stop-confirm-title" class="stop-confirm__title">停止生成</h3>
+        <!-- Wave 3 F4：Material `warning` 前缀（警示色）。 -->
+        <h3 id="stop-confirm-title" class="stop-confirm__title">
+          <IconWarning :size="18" />停止生成
+        </h3>
         <p class="stop-confirm__body">确认停止当前生成？已输出的内容会保留，未完成的回复将被中止。</p>
         <div class="stop-confirm__actions">
           <button
@@ -94,9 +98,12 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .stop-confirm__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: var(--fs-title);
   font-weight: 600;
-  color: var(--on-surface);
+  color: var(--warning);
   margin: 0 0 var(--sp-2);
 }
 

@@ -13,7 +13,7 @@ import type { ProviderEntry } from '../../api/protocol'
 import type { AgentEntry } from '../../composables/useCatalogs'
 import type { SelectedModel } from '../../composables/useModelCatalog'
 import StopConfirmDialog from './StopConfirmDialog.vue'
-import { IconAgent, IconSend, IconStop } from './icons'
+import { IconCheck, IconMemory, IconSend, IconSmartToy, IconStop } from './icons'
 
 const props = defineProps<{
   /** 受控草稿（F6：所有权在父级；缺省视为空串）。 */
@@ -297,7 +297,7 @@ const placeholder = computed(() => {
         @click="togglePicker('agent')"
         @keydown="onTriggerKeydown('agent', $event)"
       >
-        <IconAgent :size="14" />
+        <IconSmartToy :size="14" />
         <span data-testid="composer-agent-label">{{ agentName ?? 'Agent' }}</span>
       </button>
       <div
@@ -343,7 +343,7 @@ const placeholder = computed(() => {
           @focus="activeOptionIndex = index + 1"
           @click="pickAgent(a.name)"
         >
-          <span>{{ a.name }}</span><span v-if="agentName === a.name" aria-hidden="true">✓</span>
+          <span>{{ a.name }}</span><IconCheck v-if="agentName === a.name" :size="14" />
         </button>
         <p v-if="!agentsLoading && visibleAgents.length === 0" class="composer__picker-message">
           无可用 agent
@@ -364,6 +364,8 @@ const placeholder = computed(() => {
           @click="togglePicker('model')"
           @keydown="onTriggerKeydown('model', $event)"
         >
+          <!-- Wave 3 F4：模型触发器前缀 Material `memory`（Outlined，顶栏组）。 -->
+          <IconMemory :size="14" />
           <span data-testid="composer-model-label">模型: {{ modelLabel }}</span>
         </button>
         <div
@@ -387,7 +389,7 @@ const placeholder = computed(() => {
             @focus="activeOptionIndex = 0"
             @click="pickModel(null)"
           >
-            <span>默认（自动）</span><span v-if="selectedModel == null" aria-hidden="true">✓</span>
+            <span>默认（自动）</span><IconCheck v-if="selectedModel == null" :size="14" />
           </button>
           <template v-for="provider in providers ?? []" :key="provider.id">
             <p
@@ -413,10 +415,10 @@ const placeholder = computed(() => {
               @click="pickModel({ providerID: provider.id, modelID: model.id })"
             >
               <span>{{ model.name || model.id }}</span>
-              <span
+              <IconCheck
                 v-if="selectedModel?.providerID === provider.id && selectedModel?.modelID === model.id"
-                aria-hidden="true"
-              >✓</span>
+                :size="14"
+              />
             </button>
           </template>
           <p v-if="modelsLoading" class="composer__picker-message">加载中…</p>

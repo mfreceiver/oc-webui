@@ -2,6 +2,7 @@
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import SessionRow from './SessionRow.vue'
+import { IconAdd, IconChevronRight, IconExpandMore, IconSearchOff } from '../chat/icons'
 
 /**
  * 近期会话分区（redesign §2.2）：sticky 标题行 + 刷新指示、独立滚动列表、
@@ -57,7 +58,9 @@ const emit = defineEmits<{
           title="新会话"
           @click="emit('createSession')"
         >
-          {{ createLoading ? '…' : '+' }}
+          <!-- Wave 3 F4：Material `add`；加载中回退「…」文本。 -->
+          <span v-if="createLoading">…</span>
+          <IconAdd v-else :size="18" />
         </button>
         <button
           type="button"
@@ -67,7 +70,9 @@ const emit = defineEmits<{
           :aria-label="collapsed ? '展开近期会话' : '折叠近期会话'"
           @click="emit('toggleCollapse')"
         >
-          {{ collapsed ? '›' : '⌄' }}
+          <!-- Wave 3 F4：折叠态 Material `chevron_right`，展开态 `expand_more`。 -->
+          <IconChevronRight v-if="collapsed" :size="18" />
+          <IconExpandMore v-else :size="18" />
         </button>
       </div>
     </header>
@@ -76,7 +81,10 @@ const emit = defineEmits<{
     <p v-else-if="!collapsed && error" class="recent__notice recent__notice--error">{{ error }}</p>
 
     <div v-if="!collapsed" class="recent__scroll">
-      <p v-if="sessions.length === 0 && !loading" class="recent__empty">暂无会话</p>
+      <p v-if="sessions.length === 0 && !loading" class="recent__empty">
+        <!-- Wave 3 F4：空态 Material `search_off`。 -->
+        <IconSearchOff :size="16" />暂无会话
+      </p>
       <SessionRow
         v-for="s in sessions"
         :key="s.id"
@@ -194,6 +202,10 @@ const emit = defineEmits<{
 }
 
 .recent__empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
   padding: var(--sp-4);
   font-size: var(--fs-small);
   color: var(--on-surface-variant);

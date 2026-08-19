@@ -1,12 +1,10 @@
 <script setup lang="ts">
 /**
  * 流式正文（redesign §3.4 StreamingText）：
- *  - 流式期（done=false）：纯文本渲染（pre-wrap，无 markdown 解析）——避免每个
- *    节流窗口都跑一次 markdown 管线；
- *  - done=true：一次性 renderMarkdown（renderer 输出已 sanitize——R8/R10 评审），
- *    切换只发生一次；
- *  - ResizeObserver 记录历史最大内容高度 → min-height 防塌陷：纯文本 → markdown
- *    的一次性切换（或高度抖动）不会让滚动锚点瞬间上移；
+ *  - 流式期（done=false）：纯文本渲染（pre-wrap），避免未闭合 markdown 在每个
+ *    节流窗口中改变布局；liveDone 后一次性切换为 renderMarkdown；
+ *  - ResizeObserver 记录历史最大内容高度 → min-height 防塌陷：Shiki 高亮器
+ *    异步就绪（fallback fence → shiki 输出）或高度抖动不会让滚动锚点瞬间上移；
  *  - atBottom 跟滚由父级（ChatMessageList）驱动，本组件只管渲染。
  */
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
@@ -16,8 +14,8 @@ import { BODY_CLICK_KEY } from './ChatMessageList.vue'
 const props = defineProps<{
   /** 节流后的展示文本（useStreamPacer.displayText）。 */
   text: string
-  /** 终态：一次性切换到 markdown 渲染。 */
-  done?: boolean
+  /** generation 已进入 session_idle 终态；完成态才渲染 Markdown。 */
+  done: boolean
 }>()
 
 /** markdown 渲染体内的 file 链接点击委托（ChatView provide）。 */
@@ -62,21 +60,16 @@ const html = computed(() => {
     class="streaming-text"
     :style="minHeight > 0 ? { minHeight: `${minHeight}px` } : undefined"
   >
-    <!-- eslint-disable-next-line vue/no-v-html -->
     <div
-      v-if="done"
       ref="bodyEl"
-      class="streaming-text__md"
+      :class="props.done ? 'streaming-text__md' : 'streaming-text__plain'"
       data-testid="message-live-body"
-      v-html="html"
       @click="onBodyClick?.($event)"
-    ></div>
-    <div
-      v-else
-      ref="bodyEl"
-      class="streaming-text__plain"
-      data-testid="message-live-body"
-    >{{ text }}</div>
+    >
+      <!-- eslint-disable-next-line vue/no-v-html -->
+      <span v-if="props.done" v-html="html"></span>
+      <template v-else>{{ props.text }}</template>
+    </div>
   </div>
 </template>
 
@@ -85,14 +78,14 @@ const html = computed(() => {
   min-width: 0;
 }
 
-.streaming-text__plain {
-  white-space: pre-wrap;
-  word-break: break-word;
+.streaming-text__md {
   font-size: var(--fs-body);
   color: var(--on-surface);
 }
 
-.streaming-text__md {
+.streaming-text__plain {
+  white-space: pre-wrap;
+  word-break: break-word;
   font-size: var(--fs-body);
   color: var(--on-surface);
 }

@@ -46,6 +46,7 @@ import ChatMessageList, { BODY_CLICK_KEY, formatClock, type MessageRow } from '.
 import ChatComposer from './ChatComposer.vue'
 import StatusSlot from './StatusSlot.vue'
 import { useRightPane, type TokenStreamDiagnostics } from '../../composables/useRightPane'
+import type { ContextUsage } from '../panes/UsageRing.vue'
 
 const props = withDefaults(defineProps<{
   sessionId: string
@@ -60,6 +61,10 @@ const props = withDefaults(defineProps<{
   sessionTitle?: string | null
   /** 当前会话状态（左栏 digest 驱动；StatusSlot Retry/Running 数据源）。 */
   sessionStatus?: SessionStatusEntry | null
+  /** 当前会话 skeleton 的默认 agent（仅用于未显式选择时回填）。 */
+  sessionAgent?: string | null
+  /** 当前会话 skeleton 的模型标识，格式为 providerID/modelID。 */
+  sessionModel?: string | null
   /** 控制面 SSE 连接态（顶栏状态点）。 */
   sseConnected?: boolean
   /** 选中会话的 question/permission 卡片（MainShell 已按 sessionID 过滤）。 */
@@ -97,6 +102,13 @@ const directoryRef = computed<string>(() => props.directory)
 const selectedAgent = ref<string | null>(null)
 /** 选中模型（会话内受控状态；null = provider 自动选择）。 */
 const selectedModel = ref<SelectedModel | null>(null)
+/**
+ * Wave 3 F3：用户是否手动改过选择（显式意图优先）。手动选过（含显式选
+ * 「默认（自动）」）→ 本会话内不再自动回填上一轮的 agent/model；会话/目录
+ * 切换随选择一起重置，之后按新会话消息重新回填。
+ */
+const agentTouched = ref(false)
+const modelTouched = ref(false)
 
 /** catalog 按需加载（§6.1 红线：directory 跟随会话资源目录；目录切换重拉）。 */
 const {
@@ -126,15 +138,20 @@ watch(
   () => {
     selectedAgent.value = null
     selectedModel.value = null
+    // F3：边界重置同时解除「手动改过」标记——新会话重新按消息回填。
+    agentTouched.value = false
+    modelTouched.value = false
   },
 )
 
 function onSelectAgent(name: string | null): void {
   selectedAgent.value = name
+  agentTouched.value = true // F3：任何显式选择（含默认）都锁定用户意图
 }
 
 function onSelectModel(model: SelectedModel | null): void {
   selectedModel.value = model
+  modelTouched.value = true
 }
 
 /** 同目录 refresh 也可能删除模型；catalog 落地后立即淘汰陈旧选择。 */
@@ -205,6 +222,53 @@ onUnmounted(() => {
 //  - onResync：server.connected / resync → 节流恢复。
 // §4.3 右栏数据源：原始消息供 DiffTab，窄类型行投影供 ContextTab。
 const messageCount = computed(() => messages.value.length)
+
+/**
+ * Wave 3 F3：agent/model 默认沿用前一轮——会话消息落地（初始加载/刷新/交接）
+ * 后，用户未手动改过选择时，从最新一条带 agent 信息的消息回填
+ * （info.agent → selectedAgent；info.providerID+info.modelID → selectedModel），
+ * chip 同步显示；两项独立（只动过 agent 不影响 model 回填）。手动选「默认
+ * （自动）」= 清空 + touched → 本会话不再回填（显式意图优先）。
+ */
+watch(
+  [messages, () => props.sessionAgent, () => props.sessionModel],
+  ([list, sessionAgent, sessionModel]) => {
+  if (agentTouched.value && modelTouched.value) return
+  let agent: string | null | undefined // undefined = 尚未在消息里见到
+  let model: SelectedModel | null | undefined
+  for (let i = list.length - 1; i >= 0; i--) {
+    const info = list[i].info as Record<string, unknown>
+    if (agent === undefined) {
+      const a = info.agent
+      if (typeof a === 'string' && a !== '') agent = a
+    }
+    if (model === undefined) {
+      const p = info.providerID
+      const m = info.modelID
+      if (typeof p === 'string' && p !== '' && typeof m === 'string' && m !== '') {
+        model = { providerID: p, modelID: m }
+      }
+    }
+    if (agent !== undefined && model !== undefined) break
+  }
+    if (!agentTouched.value) {
+      selectedAgent.value =
+        agent ?? (typeof sessionAgent === 'string' && sessionAgent !== '' ? sessionAgent : null)
+    }
+    if (!modelTouched.value) selectedModel.value = model ?? parseSessionModel(sessionModel)
+  },
+  { immediate: true },
+)
+
+function parseSessionModel(value: string | null | undefined): SelectedModel | null {
+  if (typeof value !== 'string' || value === '') return null
+  const separator = value.includes('/') ? '/' : value.includes(':') ? ':' : ''
+  if (separator === '') return null
+  const [providerID, ...modelParts] = value.split(separator)
+  const modelID = modelParts.join(separator)
+  if (providerID === '' || modelID === '') return null
+  return { providerID, modelID }
+}
 const diagnostics = computed<TokenStreamDiagnostics>(() => ({
   status: token.status.value,
   heartbeatCount: token.heartbeatCount.value,
@@ -398,9 +462,13 @@ const rows = computed<MessageRow[]>(() => {
     const id = typeof rawId === 'string' && rawId !== '' ? rawId : null
     const isExpanded = id !== null && expanded.value.has(id)
     const role = roleOf(m)
-    // assistant 展开态走 markdown（renderMarkdown sanitize 后 v-html）；
-    // user 消息与摘要态保持纯文本插值（{{ }} 天然转义）。
-    const mdEnabled = isExpanded && role === 'assistant'
+    // Wave 3 F5：assistant 正文 part 只要全文内联（非 placeholder / 非 omitted
+    // expand 形态）即走 markdown（renderMarkdown sanitize 后 v-html）——此前门控在
+    // isExpanded（仅手动「加载全文」后置位）上，列表响应自带全文的消息既无展开
+    // 按钮也永远进不了 expanded，终态=纯文本 + 200 字摘要截断（回归根因）。
+    // thin placeholder / expand 卡片由各自分支拦截，不会被误渲染；user 消息保持
+    // 纯文本插值（{{ }} 天然转义）。
+    const mdEnabled = role === 'assistant'
     const messageRefs = Array.isArray(m.info?.expandRefs) ? m.info.expandRefs : []
     const blocks = buildRenderBlocks(partsOf(m), { messageId: id, expandRefs: messageRefs }).map((block) => {
       if (block.kind === 'conversation') {
@@ -447,6 +515,21 @@ const rows = computed<MessageRow[]>(() => {
   })
 })
 
+const contextUsage = computed<ContextUsage | null>(() => {
+  for (let index = rows.value.length - 1; index >= 0; index -= 1) {
+    const row = rows.value[index]
+    if (row.role !== 'assistant' || row.tokens === null || row.tokens.total <= 0) continue
+    if (row.providerID === null || row.model === null) continue
+    const provider = modelProviders.value.find((entry) => entry.id === row.providerID)
+    const model = provider?.models.find((entry) => entry.id === row.model)
+    const limit = model?.limit.context
+    if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
+      return { tokens: row.tokens, limit }
+    }
+  }
+  return null
+})
+
 defineExpose({
   onDigest,
   onResync,
@@ -455,6 +538,7 @@ defineExpose({
   modelProviders,
   messageCount,
   diagnostics,
+  contextUsage,
 })
 
 /** Fold 高度变化不会必然改变 rows.length；把展开态与运行态组成签名，
@@ -858,6 +942,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
       :connected="sseConnected === true"
       :show-left-toggle="showLeftToggle"
       :show-right-toggle="showRightToggle"
+      :context-usage="contextUsage"
       @toggle-left="emit('toggleLeft')"
       @toggle-right="emit('toggleRight')"
     />

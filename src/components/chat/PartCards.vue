@@ -6,7 +6,7 @@
 // path/filePath/file_path/command/agent/description/subagent_type/todos；
 // diffStats 在 `state.metadata`；小 output/error 阈值内联），全部做运行时
 // 类型守卫，异常形状降级为类别 label + 工具名，不抛错。
-import { computed } from 'vue'
+import { computed, type Component } from 'vue'
 import type { ApiMode, ExpandFragmentResponse, ExpandRef } from '../../api/protocol'
 import {
   CATEGORY_ICONS,
@@ -17,6 +17,17 @@ import {
 } from '../../chat/blocks'
 import ToolCardShell from './ToolCardShell.vue'
 import ExpandCard from '../ExpandCard.vue'
+import {
+  IconAccountTree,
+  IconBuild,
+  IconEdit,
+  IconFileOpen,
+  IconOpenInNew,
+  IconPsychology,
+  IconSearch,
+  IconTerminal,
+  IconVisibility,
+} from './icons'
 
 const props = defineProps<{
   part: RawPart
@@ -105,7 +116,39 @@ function clip(text: string, max: number): string {
   return flat.length <= max ? flat : `${flat.slice(0, max)}…`
 }
 
-const icon = computed(() => CATEGORY_ICONS[props.category])
+/**
+ * Wave 3 F4：工具名 → Material 图标覆写（ocdroid 工具卡映射：
+ * psychology/file_open/edit/terminal/search/account_tree/extension/visibility/
+ * build）；未命中回退类别默认（blocks.ts CATEGORY_ICONS）。
+ */
+const TOOL_ICON_OVERRIDES: Record<string, Component> = {
+  read: IconFileOpen,
+  view: IconVisibility,
+  glob: IconVisibility,
+  grep: IconSearch,
+  websearch: IconSearch,
+  webfetch: IconOpenInNew,
+  bash: IconTerminal,
+  edit: IconEdit,
+  write: IconEdit,
+  str_replace: IconEdit,
+  str_replace_editor: IconEdit,
+  applypatch: IconEdit,
+  patch: IconEdit,
+  task: IconAccountTree,
+  todo_write: IconAccountTree,
+  todos: IconAccountTree,
+  agent: IconPsychology,
+  subagent: IconPsychology,
+  dispatch: IconPsychology,
+  spawn: IconPsychology,
+  build: IconBuild,
+  make: IconBuild,
+}
+
+const icon = computed(
+  () => TOOL_ICON_OVERRIDES[toolName.value] ?? CATEGORY_ICONS[props.category],
+)
 
 const hasDiffStats = computed(() =>
   diffStats.value !== null &&

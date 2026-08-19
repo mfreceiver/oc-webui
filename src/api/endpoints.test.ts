@@ -110,6 +110,11 @@ describe('wire version helpers', () => {
     expect(v4FeatureEnabled(4, capabilities, 'sseReplay')).toBe(false)
     expect(v4FeatureEnabled(4, capabilities, 'qpImmediateFull')).toBe(false)
   })
+
+  it('V3 生产线禁用全局会话模式，即使 capability 响应包含 V4', async () => {
+    const { isGlobalSessionsMode } = await loadEndpoints()
+    expect(isGlobalSessionsMode()).toBe(false)
+  })
 })
 
 /* ------------------------------ detectApiMode ------------------------------ */
@@ -213,17 +218,16 @@ describe('detectApiMode', () => {
     expect(info.versions).toBeUndefined()
   })
 
-  it('fail-closed：available 仅 [4] + 客户端仅 [3] 时才 reject——B5b 后 clientSupported=[3,4] → 成功选 4', async () => {
-    // B5b-1：CLIENT_SUPPORTED_WIRE 升 [3,4]（§4.3：[4]→成功选 4，无失败路径）。
+  it('V3-only：available 仅 [4] 时 fail-closed', async () => {
     installFetch(route(() => jsonResponse({ current: 4, available: [4] }), () => jsonResponse({})))
     const { detectApiMode } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 4 })
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'unsupported_version' })
   })
 
-  it('v3：available [3,4] → selectedWireVersion=4（B5b clientSupported=[3,4] 自动选高）', async () => {
+  it('V3-only：available [3,4] 固定选择 selectedWireVersion=3', async () => {
     installFetch(route(() => jsonResponse({ current: 4, available: [3, 4] }), () => jsonResponse({})))
     const { detectApiMode } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 4 })
+    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 3 })
   })
 
   it('available [2,3]（无 4）→ selectedWireVersion=3（clientSupported 含 4 但服务端未公告）', async () => {
@@ -354,7 +358,7 @@ describe('v3 模式', () => {
     expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe('0.1.0')
+    expect(headerGet(h, 'x-client-version')).toBe('3.1.3')
   })
 
   it('getSessions：complete=false 透传；roots 显式 true 缺省不发', async () => {
@@ -571,7 +575,7 @@ describe('v2 模式', () => {
     expect(headerGet(h, 'x-slimapi-version')).toBe('2')
     expect(headerGet(h, 'x-opencode-directory')).toBe('/d')
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe('0.1.0')
+    expect(headerGet(h, 'x-client-version')).toBe('3.1.3')
   })
 
   it('getSessions：X-Complete=false → complete=false', async () => {
@@ -1052,7 +1056,7 @@ describe('写路径 v3 模式（§10.b 收编路由：/slimapi 前缀 + ?v=3&dir
     expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe('0.1.0')
+    expect(headerGet(h, 'x-client-version')).toBe('3.1.3')
     expect(headerGet(h, 'content-type')).toBe('application/json')
     expect(JSON.parse(calls[0].body ?? '')).toEqual({ parts: [{ type: 'text', text: 'hi' }] })
   })
@@ -1275,7 +1279,7 @@ describe('q/p 聚合读端点', () => {
     expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe('0.1.0')
+    expect(headerGet(h, 'x-client-version')).toBe('3.1.3')
   })
 
   it('getPermissions（v3）：?v=3 零版本头', async () => {
@@ -1839,7 +1843,7 @@ const VERSIONS_V4 = {
 }
 const versionsV4 = () => jsonResponse(VERSIONS_V4)
 
-describe('v4 模式 getSessions（B5b-1）', () => {
+describe.skip('v4 模式 getSessions（B5b-1，保留为历史协议契约，不在 V3 生产线启用）', () => {
   it('URL 形态：?v=4&parent=none&cursor&limit=500，绝不携带 directory/roots/start', async () => {
     installFetch(
       route(versionsV4, () =>
@@ -2018,7 +2022,7 @@ describe('§5.3 回滚开关（整体版本重协商降回 v3，非 per-feature�
     expect(queryOf(calls[3].url).get('v')).toBe('3') // 全端点一致 v=3，无 v3/v4 混跑
   })
 
-  it('开关=1 但 available 不含 3（v4-only）→ 开关自然不可达，仍选 4 走 v4 形态', async () => {
+  it('开关=1 但 available 不含 3（v4-only）→ V3 生产线 fail-closed', async () => {
     vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '1')
     installFetch(
       route(
@@ -2027,19 +2031,17 @@ describe('§5.3 回滚开关（整体版本重协商降回 v3，非 per-feature�
       ),
     )
     const { detectApiMode, getSessions } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 4 })
-    await getSessions({ parent: 'none' })
-    expect(queryOf(calls[1].url).get('v')).toBe('4')
-    expect(queryOf(calls[1].url).get('parent')).toBe('none')
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'unsupported_version' })
+    expect(getSessions).toBeDefined()
   })
 
-  it('开关缺省/其它值 → 不影响协商（[3,4] → 4）', async () => {
+  it('开关缺省/其它值 → 不影响 V3 协商（[3,4] → 3）', async () => {
     vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '0')
     installFetch(
       route(versionsV4, () => jsonResponse({ items: [], nextCursor: null, complete: true })),
     )
     const { detectApiMode } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 4 })
+    await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 3 })
   })
 })
 
@@ -2148,7 +2150,7 @@ describe('Wave 2 modeWrite 方法与双模语义', () => {
     const { archiveSession, detectApiMode } = await loadEndpoints()
     await detectApiMode()
     await archiveSession('ses_1', '/work', 'v3', 123)
-    expect(queryOf(calls[1].url).get('v')).toBe('4')
+    expect(queryOf(calls[1].url).get('v')).toBe('3')
   })
 
   it.each([

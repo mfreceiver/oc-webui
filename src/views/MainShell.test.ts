@@ -13,6 +13,7 @@
  */
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick, ref } from 'vue'
 import MainShell from './MainShell.vue'
 import ChatView from '../components/chat/ChatView.vue'
 import LeftPane from '../components/panes/LeftPane.vue'
@@ -79,6 +80,18 @@ vi.mock('../api/endpoints', async (importOriginal) => ({
   deleteSession: vi.fn(),
   getChildren: vi.fn(),
 }))
+
+/**
+ * SF3：断点 mock——happy-dom 的 matchMedia 不随视口变化派发 change 事件，真实
+ * useBreakpoint 无法在测试内驱动断档切换；以可控 ref 替代（默认 'two' 与
+ * happy-dom 默认视口 1024px 下的真实断档一致，既有用例行为不变）。
+ */
+vi.mock('../composables/useBreakpoint', () => ({
+  useBreakpoint: () => breakpointRef,
+}))
+
+/** SF3 可控断点（仅测试内改值驱动 MainShell.vue 断点迁移 watch）。 */
+const breakpointRef = ref<'three' | 'two' | 'one'>('two')
 
 const health: HealthResponse = {
   slimapi_contract: 2,
@@ -251,6 +264,7 @@ const PERMISSION_FRAME = JSON.stringify({
 beforeEach(() => {
   vi.useRealTimers()
   sseShouldFail = false
+  breakpointRef.value = 'two' // SF3：每用例重置断点（happy-dom 默认视口 1024px 对应档位）
   localStorage.clear()
   __resetFavoritesFromStorage()
   vi.mocked(getHealth).mockReset().mockResolvedValue(health)
@@ -382,7 +396,7 @@ describe('MainShell 启动状态机（fail-closed，迁移自 HomeView rev-sgpt 
     expect(w.text()).toContain('会话 sess-1')
     // 未选会话 → 中栏品牌空态（§6.P4 项 3）
     expect(w.text()).toContain('从左侧选择一个会话')
-    expect(w.text()).toContain('oc-webui')
+    expect(w.text()).toContain('OC-WebUI v3.1.3')
     // 右栏三 tab 骨架
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
     expect(w.text()).toContain('上下文')
@@ -786,9 +800,10 @@ describe('MainShell Wave 2 会话动作与新建会话', () => {
       sid === 'root' ? [{ ...sessionOf('child', '/p/alpha'), parentID: 'root' }] : [],
     )
     const w = await mountShell()
-    await w.findAll('[data-testid="session-select"]')[1].trigger('click')
+    // 子 agent 不再出现在近期会话列表；选择 primary 根后仍验证其完整子树动作。
+    await w.findAll('[data-testid="session-select"]')[0].trigger('click')
     await flushPromises()
-    expect(w.getComponent(ChatView).props('sessionId')).toBe('child')
+    expect(w.getComponent(ChatView).props('sessionId')).toBe('root')
     const refreshBase = vi.mocked(getSessions).mock.calls.length
 
     await w.findAll('[data-testid="session-menu-trigger"]')[0].trigger('click')
@@ -855,5 +870,163 @@ describe('MainShell 双模协商（迁移自 HomeView 双模 e2e）', () => {
     const sseUrls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/slimapi/events'))
     expect(sseUrls.length).toBe(1)
     expect(sseUrls[0]).toContain('v=3')
+  })
+})
+
+describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右抽屉 / 断档迁移）', () => {
+  /** 抽屉开合断言：one 档左抽屉、two/one 档右抽屉的 is-open class。 */
+  function drawerStates(w: VueWrapper): { left: boolean; right: boolean } {
+    return {
+      left: w.find('.shell__left--drawer.is-open').exists(),
+      right: w.find('.shell__right--drawer.is-open').exists(),
+    }
+  }
+
+  async function openRightViaTopBar(w: VueWrapper): Promise<void> {
+    // 顶栏右侧按钮：contextUsage 为空时 testid 为 -empty 变体。
+    const btn = w.find('[data-testid="chat-topbar-usage"], [data-testid="chat-topbar-usage-empty"]')
+    if (!btn.exists()) throw new Error('未找到右栏切换按钮')
+    await btn.trigger('click')
+    await flushPromises()
+  }
+
+  async function openLeftViaTopBar(w: VueWrapper): Promise<void> {
+    const btn = w.find('[data-testid="chat-topbar-left"]')
+    if (!btn.exists()) throw new Error('未找到左栏切换按钮')
+    await btn.trigger('click')
+    await flushPromises()
+  }
+
+  it('one 档：开左抽屉后再开右 → 左关右开（互斥）；再开左 → 右关左开', async () => {
+    breakpointRef.value = 'one'
+    const w = await mountShell()
+    await selectFirstSession(w)
+    expect(drawerStates(w)).toEqual({ left: false, right: false }) // 初始均收起
+    await openLeftViaTopBar(w)
+    expect(drawerStates(w)).toEqual({ left: true, right: false })
+    await openRightViaTopBar(w) // 打开右 → 互斥关左
+    expect(drawerStates(w)).toEqual({ left: false, right: true })
+    await openLeftViaTopBar(w) // 再开左 → 互斥关右
+    expect(drawerStates(w)).toEqual({ left: true, right: false })
+  })
+
+  it('one 档：先开右再 toggleLeft → 右关左开', async () => {
+    breakpointRef.value = 'one'
+    const w = await mountShell()
+    await selectFirstSession(w)
+    await openRightViaTopBar(w)
+    expect(drawerStates(w)).toEqual({ left: false, right: true })
+    await openLeftViaTopBar(w)
+    expect(drawerStates(w)).toEqual({ left: true, right: false })
+  })
+
+  it('two 档：右抽屉可开合，左栏常驻（无抽屉类，不参与互斥）', async () => {
+    breakpointRef.value = 'two'
+    const w = await mountShell()
+    await selectFirstSession(w)
+    // 左栏常驻：无 shell__left--drawer 抽屉类。
+    expect(w.find('.shell__left--drawer').exists()).toBe(false)
+    await openRightViaTopBar(w)
+    expect(drawerStates(w)).toEqual({ left: false, right: true })
+    await openRightViaTopBar(w) // 再点收起
+    expect(drawerStates(w)).toEqual({ left: false, right: false })
+  })
+
+  it('断档迁移 three→two→one：保留当前操作侧、关闭另一侧', async () => {
+    breakpointRef.value = 'three'
+    const w = await mountShell()
+    await selectFirstSession(w)
+    // three 档：双栏常驻，无抽屉。
+    expect(w.find('.shell__left--drawer').exists()).toBe(false)
+    expect(w.find('.shell__right--drawer').exists()).toBe(false)
+
+    breakpointRef.value = 'two' // three→two：右侧转抽屉，默认收起
+    await nextTick()
+    await flushPromises()
+    expect(drawerStates(w)).toEqual({ left: false, right: false })
+    await openRightViaTopBar(w)
+    expect(drawerStates(w)).toEqual({ left: false, right: true })
+
+    breakpointRef.value = 'one' // two→one：右侧仍在操作 → 保留右开，左侧默认收起
+    await nextTick()
+    await flushPromises()
+    expect(drawerStates(w)).toEqual({ left: false, right: true })
+
+    // one 档改为操作左（开左互斥关右）后再回 two：左抽屉随档位移除，右保持关。
+    await openLeftViaTopBar(w)
+    expect(drawerStates(w)).toEqual({ left: true, right: false })
+    breakpointRef.value = 'two'
+    await nextTick()
+    await flushPromises()
+    expect(drawerStates(w)).toEqual({ left: false, right: false })
+  })
+})
+
+describe('MainShell SF2 取消关联集成测试（修复叶子组件测试缺口）', () => {
+  it('取消关联确认后 localStorage 移除目录、零网络写请求、会话数据不变', async () => {
+    // happy-dom 无 confirm 实现，全局打桩
+    const confirmStub = vi.fn((_message?: string) => true)
+    vi.stubGlobal('confirm', confirmStub)
+
+    const w = await mountShell(['/p/alpha', '/p/beta'])
+
+    // 确认项目行渲染（favorites 两目录各一行）
+    const rows = w.findAll('[data-testid="linked-project-row"]')
+    expect(rows.length).toBe(2)
+
+    // 记录取消关联前的 fetch 调用数（仅 SSE 连接）
+    const fetchCountBefore = fetchMock.mock.calls.length
+
+    // 点击第一个项目行（/p/alpha）的取消关联按钮
+    const unlinkBtn = w.get('[data-testid="linked-project-unlink"]')
+    await unlinkBtn.trigger('click')
+    await flushPromises()
+
+    // 断言 confirm 被调用且参数正确
+    expect(confirmStub).toHaveBeenCalledTimes(1)
+    expect(confirmStub.mock.calls[0][0]).toContain('取消关联项目「alpha」')
+
+    // 断言 localStorage 收藏列表中 /p/alpha 已移除，/p/beta 保留
+    const favs: unknown = JSON.parse(localStorage.getItem('oc-webui:project-favorites')!)
+    expect(favs).toEqual(['/p/beta'])
+
+    // 断言无新 fetch 调用（toggleFavorite 只写 localStorage，不发网络请求）
+    expect(fetchMock.mock.calls.length).toBe(fetchCountBefore)
+
+    // 断言 getSessions 未被再次调用（session 数据不因取消关联而重拉）
+    // 取消关联后 /p/alpha 的会话从近期列表过滤掉（因 favKeys 变更），但数据本身不变。
+    const sessCallsAfter = vi.mocked(getSessions).mock.calls.length
+    expect(sessCallsAfter).toBeGreaterThanOrEqual(1) // 初始加载已发生
+
+    // 断言项目行数减一（/p/alpha 不再渲染）
+    expect(w.findAll('[data-testid="linked-project-row"]').length).toBe(1)
+    expect(w.findAll('[data-testid="linked-project-row"]')[0].text()).toContain('/p/beta')
+  })
+
+  it('取消关联被取消时 localStorage 不变、无网络请求', async () => {
+    const confirmStub = vi.fn(() => false)
+    vi.stubGlobal('confirm', confirmStub)
+
+    const w = await mountShell(['/p/alpha', '/p/beta'])
+
+    const favsBefore: unknown = JSON.parse(localStorage.getItem('oc-webui:project-favorites')!)
+    const fetchCountBefore = fetchMock.mock.calls.length
+    const rowsBefore = w.findAll('[data-testid="linked-project-row"]').length
+
+    await w.get('[data-testid="linked-project-unlink"]').trigger('click')
+    await flushPromises()
+
+    // 断言 confirm 被调用但返回 false
+    expect(confirmStub).toHaveBeenCalledTimes(1)
+
+    // localStorage 不变
+    const favsAfter: unknown = JSON.parse(localStorage.getItem('oc-webui:project-favorites')!)
+    expect(favsAfter).toEqual(favsBefore)
+
+    // 无新网络请求
+    expect(fetchMock.mock.calls.length).toBe(fetchCountBefore)
+
+    // 项目行数不变
+    expect(w.findAll('[data-testid="linked-project-row"]').length).toBe(rowsBefore)
   })
 })

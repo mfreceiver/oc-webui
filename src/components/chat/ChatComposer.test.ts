@@ -211,7 +211,7 @@ describe('ChatComposer：模型选择器', () => {
     const selected = wrapper.get('[data-testid="composer-model-option-openai-gpt-5"]')
     expect(selected.attributes('role')).toBe('option')
     expect(selected.attributes('aria-selected')).toBe('true')
-    expect(selected.text()).toContain('✓')
+    expect(selected.find('svg').exists()).toBe(true)
 
     await wrapper.get('[data-testid="composer-model-option-openai-gpt-mini"]').trigger('click')
     expect(wrapper.emitted('selectModel')).toEqual([[{ providerID: 'openai', modelID: 'gpt-mini' }]])

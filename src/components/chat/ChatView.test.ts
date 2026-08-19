@@ -109,6 +109,8 @@ function mountView(props: {
   sessionId?: string
   directory?: string
   mode?: 'v2' | 'v3'
+  sessionAgent?: string | null
+  sessionModel?: string | null
   /** 顶栏抽屉按钮显示（one/two 档由 MainShell 下传；缺省隐藏=three 档）。 */
   showLeftToggle?: boolean
   showRightToggle?: boolean
@@ -118,6 +120,8 @@ function mountView(props: {
       sessionId: props.sessionId ?? 'sess-abcdef123456',
       directory: props.directory ?? '/work', // F2：必填非空
       mode: props.mode ?? 'v2',
+      ...(props.sessionAgent !== undefined ? { sessionAgent: props.sessionAgent } : {}),
+      ...(props.sessionModel !== undefined ? { sessionModel: props.sessionModel } : {}),
       ...(props.showLeftToggle !== undefined ? { showLeftToggle: props.showLeftToggle } : {}),
       ...(props.showRightToggle !== undefined ? { showRightToggle: props.showRightToggle } : {}),
     },
@@ -568,7 +572,7 @@ describe('ChatView M2：发送与 token 流', () => {
     )
   })
 
-  it('token 流渲染与 abort：v3 URL 带 ?v=3；live 流式期纯文本、完成后一次性 markdown（§3.4）；abort 经确认对话框触发 abortSession', async () => {
+  it('token 流渲染与 abort：v3 URL 带 ?v=3；liveDone 后 markdown；abort 经确认对话框触发 abortSession', async () => {
     const stream = stubTokenStream()
     const wrapper = mountView({ mode: 'v3' })
     await flushPromises()
@@ -595,18 +599,17 @@ describe('ChatView M2：发送与 token 流', () => {
 
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="message-live-hint"]').text()).toBe('生成中…')
+    // 流式期保持稳定的纯文本布局，避免未闭合 markdown 在每个 delta 中抖动。
     const body = wrapper.get('[data-testid="message-live-body"]')
-    // §3.4：流式期纯文本渲染——markdown 字面量原样展示，不跑解析（无 <strong>）。
-    expect(body.text()).toContain('正在生成 **重点**')
-    expect(body.text()).toContain('结论')
     expect(body.html()).not.toContain('<strong>')
+    expect(body.text()).toContain('**重点**')
+    expect(body.text()).toContain('结论')
 
-    // §3.4：完成后一次性 markdown——session_idle → liveDone → StreamingText 切换
-    // renderMarkdown（权威交接前的 live 区块内完成形态切换，一次不抖动）。
+    // session_idle → liveDone 终态 flush（pacer）：完成态渲染 markdown，文本不丢。
     stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
     await flushPromises()
-    expect(wrapper.get('[data-testid="message-live-body"]').html()).toContain('<strong>重点</strong>') // markdown 真渲染（renderer 输出）
-    expect(wrapper.get('[data-testid="message-live-body"]').html()).toContain('结论')
+    expect(wrapper.get('[data-testid="message-live-body"]').html()).toContain('<strong>重点</strong>')
+    expect(wrapper.get('[data-testid="message-live-body"]').text()).toContain('结论')
 
     // §3.7：Stop 经 StopConfirmDialog 确认后 emit abort（旧「二连击按钮内确认」已迁出；
     // 对话框 Teleport 到 body，DOM 断言走 document，交互经组件 emit 驱动）。
@@ -686,7 +689,7 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="message-input-send"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="message-item"]').length).toBe(2)
-    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-text"]').text()).toContain(
+    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-md"]').text()).toContain(
       '权威终稿：第二 part',
     )
   })
@@ -752,7 +755,7 @@ describe('ChatView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(getMessages).toHaveBeenCalledTimes(3) // 新 turn 的 session_idle 直通刷新
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-text"]').text()).toContain(
+    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-md"]').text()).toContain(
       '新 turn 终稿',
     )
     expect(wrapper.find('[data-testid="message-input-send"]').exists()).toBe(true)
@@ -787,7 +790,7 @@ describe('ChatView M2：发送与 token 流', () => {
     await wrapper.get('[data-testid="message-banner-retry"]').trigger('click')
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-text"]').text()).toContain(
+    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-md"]').text()).toContain(
       '重试后的终稿',
     )
   })
@@ -818,7 +821,7 @@ describe('ChatView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('空列表后的权威终稿')
+    expect(wrapper.get('[data-testid="message-md"]').text()).toContain('空列表后的权威终稿')
 
     ;(wrapper.vm as unknown as { onDigest: (p: { sessionID: string }) => void }).onDigest({
       sessionID: 'sess-abcdef123456',
@@ -826,7 +829,7 @@ describe('ChatView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     await vi.advanceTimersByTimeAsync(0)
     expect(getMessages).toHaveBeenCalledTimes(3)
-    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('空列表后的权威终稿')
+    expect(wrapper.get('[data-testid="message-md"]').text()).toContain('空列表后的权威终稿')
   })
 
   it('F10：恢复响应早于 session_idle 且不含终稿，恢复完成后必须补 idle 后 fresh read 才交接', async () => {
@@ -864,7 +867,7 @@ describe('ChatView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(getMessages).toHaveBeenCalledTimes(3)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-text"]').text()).toContain(
+    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-md"]').text()).toContain(
       'idle 后终稿',
     )
   })
@@ -901,7 +904,7 @@ describe('ChatView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(getMessages).toHaveBeenCalledTimes(3)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-text"]').text()).toContain(
+    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-md"]').text()).toContain(
       'idle 后最终结果',
     )
   })
@@ -968,7 +971,7 @@ describe('ChatView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('新 idle 终稿')
+    expect(wrapper.get('[data-testid="message-md"]').text()).toContain('新 idle 终稿')
   })
 
   it('F14：旧 idle read 结算于新 turn 后零污染且必须补发新 turn 的 fresh read', async () => {
@@ -1016,7 +1019,7 @@ describe('ChatView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('新 turn 终稿')
+    expect(wrapper.get('[data-testid="message-md"]').text()).toContain('新 turn 终稿')
   })
 
   it('F16：resyncRecovery 作废同代次 idle read 后经节流补发并交接', async () => {
@@ -1073,7 +1076,7 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(getMessages).toHaveBeenCalledTimes(4)
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('F16 终稿')
+    expect(wrapper.get('[data-testid="message-md"]').text()).toContain('F16 终稿')
   })
 
   it('F16：idle read 先失败时 recovery 结算不双发，补偿只发一次', async () => {
@@ -1123,7 +1126,7 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(getMessages).toHaveBeenCalledTimes(4)
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('F16 唯一补偿终稿')
+    expect(wrapper.get('[data-testid="message-md"]').text()).toContain('F16 唯一补偿终稿')
   })
 
   it('F17：retry 等待中遇到新 idle 时取消旧 timer，避免提前触发新代次请求', async () => {
@@ -1169,7 +1172,7 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(getMessages).toHaveBeenCalledTimes(4)
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('F17 终稿')
+    expect(wrapper.get('[data-testid="message-md"]').text()).toContain('F17 终稿')
   })
 
   it('F17：组件卸载取消 retry timer，不再触发 authority read', async () => {
@@ -1244,7 +1247,7 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(getMessages).toHaveBeenCalledTimes(4)
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('F18 终稿')
+    expect(wrapper.get('[data-testid="message-md"]').text()).toContain('F18 终稿')
   })
 
   it('F18：多个旧代次请求连续晚到时仍只保留一个退避补发', async () => {
@@ -1300,7 +1303,7 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(getMessages).toHaveBeenCalledTimes(5)
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-text"]').text()).toContain('F18 唯一补发终稿')
+    expect(wrapper.get('[data-testid="message-md"]').text()).toContain('F18 唯一补发终稿')
   })
 
   it('N1：truncated live part 显示非破坏性提示并保持 live 区块可见', async () => {
@@ -1442,6 +1445,30 @@ describe('ChatView M2：assistant 展开态 markdown', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="message-md"]').html()).toContain('class="shiki')
+  })
+
+  it('Wave 3 F5 回归：列表响应自带全文的 assistant 消息免展开即渲染 markdown（不被 200 字摘要截断）', async () => {
+    // 复现真实 v3 数据形状：text part 全文内联（无 thin_placeholder 前缀、无
+    // expandRefs）。此前 mdEnabled 门控在 isExpanded（仅手动「加载全文」置位），
+    // 全文消息既无展开入口也永远纯文本 + summarize 200 字截断——用户「markdown
+    // 全都没渲染」的根因。
+    const head = '前'.repeat(300)
+    const tail = '尾部标记 **加粗尾巴**'
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue(
+        pageOf([textMsg('inline-full', `${head}\n\n${tail}`, 'assistant'), placeholderMsg('thin-1')]),
+      )
+    const wrapper = mountView()
+    await flushPromises()
+
+    // 全文内联：markdown 直接渲染——200 字以外的尾部也在、加粗真渲染。
+    const md = wrapper.get('[data-testid="message-md"]')
+    expect(md.html()).toContain('<strong>加粗尾巴</strong>')
+    expect(md.text()).toContain(head)
+    // thin placeholder 形态不受影响：仍是 [未展开消息] + 加载全文入口（不渲染 md）。
+    expect(wrapper.get('[data-testid="message-placeholder"]').text()).toContain('未展开消息')
+    expect(wrapper.find('[data-testid="message-expand"]').exists()).toBe(true)
   })
 })
 
@@ -1619,6 +1646,106 @@ const MODEL_PROVIDERS: ProviderEntry[] = [
     models: [{ id: 'gpt-5', name: 'GPT-5', limit: { context: 200_000 } }],
   },
 ]
+
+describe('ChatView Wave 3 F3：agent/model 默认沿用前一轮', () => {
+  /** 带上一轮 agent/model 信息的 assistant 消息骨架。 */
+  function agentMsg(id: string, agent?: string, providerID?: string, modelID?: string): MessageSkeleton {
+    return {
+      info: {
+        id,
+        role: 'assistant',
+        ...(agent ? { agent } : {}),
+        ...(providerID && modelID ? { providerID, modelID } : {}),
+        time: { created: isoAgo(2 * 60_000), updated: isoAgo(60_000) },
+      },
+      parts: [{ id: `${id}-p0`, type: 'text', text: '上一轮回答' }],
+    }
+  }
+
+  const ANTHROPIC: ProviderEntry = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    models: [{ id: 'claude-sonnet-4', name: 'Sonnet 4', limit: { context: 200_000 } }],
+  }
+
+  it('会话消息加载后自动回填上一轮 agent/model（chip 同步显示）', async () => {
+    vi.mocked(getAgents).mockResolvedValue([{ name: 'plan' }])
+    vi.mocked(getProviders).mockResolvedValue([ANTHROPIC])
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue(pageOf([textMsg('m1', '问题'), agentMsg('m2', 'plan', 'anthropic', 'claude-sonnet-4')]))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="composer-agent-label"]').text()).toContain('plan')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('anthropic/claude-sonnet-4')
+  })
+
+  it('没有带选项消息时从会话元数据回填 agent/model', async () => {
+    vi.mocked(getAgents).mockResolvedValue([{ name: 'plan' }])
+    vi.mocked(getProviders).mockResolvedValue([ANTHROPIC])
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '问题')]))
+    const wrapper = mountView({
+      sessionAgent: 'plan',
+      sessionModel: 'anthropic/claude-sonnet-4',
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="composer-agent-label"]').text()).toContain('plan')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('anthropic/claude-sonnet-4')
+  })
+
+  it('显式选「默认（自动）」后清空且本会话不再自动回填（显式意图优先；agent 独立不受影响）', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getAgents).mockResolvedValue([{ name: 'plan' }])
+    vi.mocked(getProviders).mockResolvedValue([MODEL_PROVIDERS[0]!, ANTHROPIC])
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue(pageOf([textMsg('m1', '问题'), agentMsg('m2', 'plan', 'anthropic', 'claude-sonnet-4')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('anthropic/claude-sonnet-4')
+
+    // 用户显式选「默认（自动）」→ 立即清空。
+    await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    await wrapper.get('[data-testid="composer-model-default"]').trigger('click')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('模型: 默认')
+
+    // 权威刷新落地新的一轮（openai/gpt-5）→ model 不回填（显式意图锁定）；
+    // agent 未手动改过 → 仍按最新消息回填（两项独立）。
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([
+        textMsg('m1', '问题'),
+        agentMsg('m2', 'plan', 'anthropic', 'claude-sonnet-4'),
+        agentMsg('m3', 'build', 'openai', 'gpt-5'),
+      ]),
+    )
+    ;(wrapper.vm as unknown as { onDigest: (p: { sessionID: string }) => void }).onDigest({
+      sessionID: 'sess-abcdef123456',
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('模型: 默认')
+    expect(wrapper.get('[data-testid="composer-agent-label"]').text()).toContain('build')
+  })
+
+  it('切会话重置选择与锁定，按新会话消息重新回填', async () => {
+    vi.mocked(getAgents).mockResolvedValue([{ name: 'plan' }, { name: 'build' }])
+    vi.mocked(getProviders).mockResolvedValue([MODEL_PROVIDERS[0]!, ANTHROPIC])
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([agentMsg('a1', 'plan', 'anthropic', 'claude-sonnet-4')]))
+      .mockResolvedValueOnce(pageOf([agentMsg('b1', 'build', 'openai', 'gpt-5')]))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="composer-agent-label"]').text()).toContain('plan')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('anthropic/claude-sonnet-4')
+
+    await wrapper.setProps({ sessionId: 'sess-nextsession1' })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="composer-agent-label"]').text()).toContain('build')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('openai/gpt-5')
+  })
+})
 
 describe('ChatView Wave 2：模型选择器', () => {
   it('加载模型目录，选择后发送透传 providerID/modelID；默认项清除 model', async () => {
@@ -1847,6 +1974,7 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
         messages: [],
         contextMessages: [],
         providers: [],
+        contextUsage: null,
       },
     })
     await flushPromises()

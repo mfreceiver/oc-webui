@@ -11,6 +11,7 @@ import { useRightPane, type RightPaneTab } from '../../composables/useRightPane'
 import FilesTab from './FilesTab.vue'
 import DiffTab from './DiffTab.vue'
 import ContextTab from './ContextTab.vue'
+import type { ContextUsage } from './UsageRing.vue'
 
 const props = defineProps<{
   /** 当前会话 id（null = 未选会话 → 文件/Diff tab 空态引导）。 */
@@ -25,6 +26,7 @@ const props = defineProps<{
   messages: MessageSkeleton[]
   contextMessages: MessageRow[]
   providers: ProviderEntry[]
+  contextUsage: ContextUsage | null
 }>()
 
 const { tab, setTab } = useRightPane()
@@ -61,8 +63,7 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
       <ContextTab
         v-if="tab === 'context'"
         :session="session"
-        :messages="contextMessages"
-        :providers="providers"
+        :context-usage="contextUsage"
       />
 
       <template v-else-if="tab === 'files'">

@@ -130,6 +130,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/client'
 import { errorCopy } from '../../api/errorCopy'
 import { getFileContent } from '../../api/endpoints'
+import { IconArticle, IconOpenInNew } from './icons'
 // LegacyContent 类型复用上方 <script> 模块作用域导入（两 script 块合并为同一模块，
 // 重复 import 同名绑定会造成 TS 重复标识符）。
 
@@ -310,7 +311,8 @@ defineExpose({ load })
 <template>
   <section class="file-viewer" data-testid="file-viewer" :data-state="state">
     <header class="file-viewer__head">
-      <span class="file-viewer__name" data-testid="file-name">{{ displayName }}</span>
+      <!-- Wave 3 F4：Material `article` 前缀文件名。 -->
+      <span class="file-viewer__name" data-testid="file-name"><IconArticle :size="14" />{{ displayName }}</span>
     </header>
     <template v-if="state === 'loading'">
       <span data-testid="file-loading">加载中…</span>
@@ -330,7 +332,7 @@ defineExpose({ load })
     <template v-else-if="state === 'download'">
       <span class="file-viewer__hint" data-testid="file-download-hint">{{ reason }}</span>
       <button type="button" data-testid="file-download" @click="download">
-        下载 {{ displayName }}
+        <IconOpenInNew :size="14" />下载 {{ displayName }}
       </button>
     </template>
     <template v-else-if="state === 'unsupported'">
@@ -360,12 +362,18 @@ defineExpose({ load })
   margin-bottom: var(--sp-1);
 }
 .file-viewer__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-family: var(--font-mono, monospace);
   font-size: var(--fs-small);
   color: var(--on-surface-variant);
   overflow-wrap: anywhere;
 }
 .file-viewer button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font: inherit;
   cursor: pointer;
   color: var(--primary);

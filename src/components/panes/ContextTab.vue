@@ -1,19 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { ProviderEntry, SessionSkeleton } from '../../api/protocol'
-import type { MessageRow } from '../chat/ChatMessageList.vue'
-import UsageRing, { type UsageTokenDetails } from './UsageRing.vue'
+import type { SessionSkeleton } from '../../api/protocol'
+import type { ContextUsage } from './UsageRing.vue'
 
 const props = defineProps<{
   session: SessionSkeleton | null
-  messages: MessageRow[]
-  providers: ProviderEntry[]
+  contextUsage?: ContextUsage | null
 }>()
-
-interface ContextUsage {
-  tokens: UsageTokenDetails
-  limit: number
-}
 
 function stringField(source: Record<string, unknown> | null, key: string): string | null {
   const value = source?.[key]
@@ -33,24 +26,9 @@ const sessionModel = computed(
     '—',
 )
 
-const contextUsage = computed<ContextUsage | null>(() => {
-  let sample: MessageRow | undefined
-  for (let index = props.messages.length - 1; index >= 0; index -= 1) {
-    const row = props.messages[index]
-    if (row.role === 'assistant' && row.tokens && row.tokens.total > 0) {
-      sample = row
-      break
-    }
-  }
-
-  if (!sample?.providerID || !sample.model || !sample.tokens) return null
-  const provider = props.providers.find((entry) => entry.id === sample.providerID)
-  const model = provider?.models.find((entry) => entry.id === sample.model)
-  const limit = model?.limit.context
-  if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return null
-
-  return { tokens: sample.tokens, limit }
-})
+const contextUsage = computed(() => props.contextUsage ?? null)
+const numberFormatter = new Intl.NumberFormat('en-US')
+const formatNumber = (value: number) => numberFormatter.format(value)
 </script>
 
 <template>
@@ -60,16 +38,16 @@ const contextUsage = computed<ContextUsage | null>(() => {
       <div class="context-kv-grid">
         <span>会话名称</span>
         <strong data-testid="context-session-name">{{ sessionName }}</strong>
+        <span>会话 ID</span>
+        <strong data-testid="context-session-id">{{ session?.id ?? '—' }}</strong>
         <span>agent</span>
         <strong data-testid="context-session-agent">{{ sessionAgent }}</strong>
         <span>模型</span>
         <strong data-testid="context-session-model">{{ sessionModel }}</strong>
         <span class="context-usage-label">上下文长度</span>
-        <UsageRing
-          v-if="contextUsage"
-          :usage="contextUsage.tokens"
-          :limit="contextUsage.limit"
-        />
+        <strong v-if="contextUsage" data-testid="context-usage-text">
+          {{ formatNumber(contextUsage.tokens.total) }} / {{ formatNumber(contextUsage.limit) }}
+        </strong>
         <strong v-else data-testid="context-usage-missing">—</strong>
       </div>
     </section>

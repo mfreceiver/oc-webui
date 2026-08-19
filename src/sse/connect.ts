@@ -27,6 +27,7 @@
 
 import { onScopeDispose, ref, type Ref } from 'vue'
 import { V3_WIRE_VERSION, wireVersionParam, type ApiMode } from '../api/protocol'
+import { CLIENT_NAME, CLIENT_VERSION } from '../api/client'
 import { createSseParser, type SseFrame, type SseParser } from './parse'
 import { createSseReplayDedup } from './replay'
 
@@ -74,8 +75,8 @@ const EVENTS_PATH = '/slimapi/events'
 
 /** 模式无关头（两模式均发）。 */
 const CLIENT_HEADERS: Record<string, string> = {
-  'X-Client-Name': 'oc-webui',
-  'X-Client-Version': '0.1.0',
+  'X-Client-Name': CLIENT_NAME,
+  'X-Client-Version': CLIENT_VERSION,
   Accept: 'text/event-stream',
 }
 

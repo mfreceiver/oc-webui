@@ -12,8 +12,10 @@ describe('ToolFoldBar', () => {
     const wrapper = mount(ToolFoldBar, {
       props: { counts: { READS: 2, SHELL: 1, EDITS: 0 }, expanded: false },
     })
-    expect(wrapper.find('[data-testid="tool-fold-cat-READS"]').text()).toBe('▤2')
-    expect(wrapper.find('[data-testid="tool-fold-cat-SHELL"]').text()).toBe('❯1')
+    expect(wrapper.find('[data-testid="tool-fold-cat-READS"] .tool-fold-bar__icon svg').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tool-fold-cat-READS"] .tool-fold-bar__count').text()).toBe('2')
+    expect(wrapper.find('[data-testid="tool-fold-cat-SHELL"] .tool-fold-bar__icon svg').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tool-fold-cat-SHELL"] .tool-fold-bar__count').text()).toBe('1')
     expect(wrapper.find('[data-testid="tool-fold-cat-EDITS"]').exists()).toBe(false)
     // 无类别文字（ocdroid §1：icon+计数即可）
     expect(wrapper.text()).not.toContain('读取')
@@ -44,7 +46,7 @@ describe('ToolFoldBar', () => {
     const wrapper = mount(ToolFoldBar, { props: { counts: {}, expanded: false } })
     expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(true)
     expect(wrapper.findAll('.tool-fold-bar__cat').length).toBe(0)
-    expect(wrapper.find('.tool-fold-bar__chevron').text()).toBe('▸')
+    expect(wrapper.find('svg.tool-fold-bar__chevron').exists()).toBe(true)
   })
 })
 
@@ -81,10 +83,10 @@ describe('ToolCardShell', () => {
     const wrapper = mount(ToolCardShell, {
       props: { icon: '⚙', title: 'x', chevron: true, expanded: false },
     })
-    expect(wrapper.find('.tool-card__chevron').text()).toBe('▸')
+    expect(wrapper.find('svg.tool-card__chevron').exists()).toBe(true)
     expect(wrapper.find('.tool-card--expanded').exists()).toBe(false)
     await wrapper.setProps({ expanded: true })
-    expect(wrapper.find('.tool-card__chevron').text()).toBe('▾')
+    expect(wrapper.find('svg.tool-card__chevron').exists()).toBe(true)
     expect(wrapper.find('.tool-card--expanded').exists()).toBe(true)
   })
 })

@@ -102,7 +102,7 @@ import {
 import UserMessageRow from './UserMessageRow.vue'
 import AssistantMessageRow from './AssistantMessageRow.vue'
 import StreamingText from './StreamingText.vue'
-import { IconArrowDown } from './icons'
+import { IconCloudOff, IconKeyboardArrowDown, IconSync } from './icons'
 
 const props = defineProps<{
   rows: MessageRow[]
@@ -128,6 +128,7 @@ const props = defineProps<{
   showLive: boolean
   /** 节流后的 live 展示文本（useStreamPacer.displayText）。 */
   liveText: string
+  /** generation 已进入 session_idle 终态，StreamingText 才切换 Markdown。 */
   liveDone: boolean
   liveTruncated: boolean
 }>()
@@ -291,7 +292,8 @@ watch(expandedFoldSignature, (next, previous) => {
   <div ref="scrollEl" class="chat-list" data-testid="message-scroll" @scroll="onScroll">
     <!-- 恢复指示与列表并存；挂起恢复常显强制重试出口。 -->
     <p v-if="recovering" class="chat-list__recovering" data-testid="message-recovering">
-      重连恢复中…（正在同步最新会话数据）
+      <!-- Wave 3 F4：Material `sync` / `cloud_off` 横幅前缀。 -->
+      <IconSync :size="14" />重连恢复中…（正在同步最新会话数据）
       <button type="button" data-testid="message-force-retry" @click="emit('retryRecovery')">
         强制重试
       </button>
@@ -300,7 +302,7 @@ watch(expandedFoldSignature, (next, previous) => {
       加载更早消息…
     </p>
     <p v-if="bannerRecoveryError" class="chat-list__banner" data-testid="message-recovery-error">
-      {{ bannerRecoveryError }}
+      <IconCloudOff :size="14" />{{ bannerRecoveryError }}
       <button type="button" data-testid="message-recovery-retry" @click="emit('retryRecovery')">
         重试（重新同步）
       </button>
@@ -354,7 +356,7 @@ watch(expandedFoldSignature, (next, previous) => {
       aria-label="回到底部"
       @click="jumpToBottom"
     >
-      <IconArrowDown :size="18" />
+      <IconKeyboardArrowDown :size="18" />
     </button>
   </div>
 </template>

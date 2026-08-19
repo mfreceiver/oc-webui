@@ -124,15 +124,6 @@ export function v4FeatureEnabled(
 /** 模块级缓存：一次页面加载只判一次；失败不缓存（下次调用可重试）。 */
 let modePromise: Promise<ModeInfo> | undefined
 
-/** §5.3 回滚开关读取（运行时；vi.stubEnv 可测）：'1' = 整体降回 v3。 */
-function legacyFavoriteFanoutEnabled(): boolean {
-  try {
-    return import.meta.env.VITE_LEGACY_FAVORITE_FANOUT === '1'
-  } catch {
-    return false
-  }
-}
-
 /** 已成功落地的协商快照（detectApiMode 成功后可同步读取；B5b-1 consumer 只跟随）。 */
 let cachedMode: ModeInfo | null = null
 
@@ -153,20 +144,17 @@ export function detectApiMode(): Promise<ModeInfo> {
 }
 
 /**
- * B5b-1：读取已完成协商的缓存模式（同步、无探测副作用）。consumer（composable）
+ * 读取已完成协商的缓存模式（同步、无探测副作用）。consumer（composable）
  * 只跟随启动协商结果，不自行触发探测——未协商（null）时调用方走 legacy 语义。
  */
 export function getCachedMode(): ModeInfo | null {
   return cachedMode
 }
 
-/** B5b-1：当前是否处于 v4 全局 sessions 模式（selectedWireVersion==4 且
- *  capabilities["4"].globalSessions===true，F4 逐键检查）。§5.3 开关在协商层
- *  已整体降回 v3 → 此处恒 false → legacy 扇出路径（互斥无双发）。 */
+/** V3 生产客户端不启用 V4 全局 sessions，项目列表始终使用 V3 目录扇出。 */
 export function isGlobalSessionsMode(): boolean {
-  const mode = cachedMode
-  if (mode === null || mode.mode !== 'v3' || mode.selectedWireVersion !== 4) return false
-  return v4FeatureEnabled(4, mode.versions?.capabilities, 'globalSessions')
+  // V4 global sessions are intentionally not part of the V3 production client.
+  return false
 }
 
 async function probeApiMode(): Promise<ModeInfo> {
@@ -205,22 +193,6 @@ async function probeApiMode(): Promise<ModeInfo> {
     }
     const selectedWireVersion = selectWireVersion(CLIENT_SUPPORTED_WIRE, available)
     if (selectedWireVersion !== null) {
-      // §5.3 回滚开关（工单 R1/C1）：VITE_LEGACY_FAVORITE_FANOUT=1 = **整体版本
-      // 重协商开关而非 per-feature 回退**——覆写 selectedWireVersion=3（仅
-      // available 含 3 时可达；全端点一致切 v3 含 SSE），此后 getSessions 等
-      // 全部走 v3 形态（directory query / per-directory 扇出）。运行时读 env
-      // （vi.stubEnv 可测）；available 不含 3（5.0.0 v4-only）时开关自然不可达。
-      if (
-        selectedWireVersion === 4 &&
-        legacyFavoriteFanoutEnabled() &&
-        available.includes(3)
-      ) {
-        return {
-          mode: 'v3',
-          selectedWireVersion: 3,
-          versions: body as unknown as VersionsResponse,
-        }
-      }
       return {
         mode: 'v3',
         selectedWireVersion,

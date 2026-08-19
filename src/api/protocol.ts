@@ -199,13 +199,13 @@ export const V3_WIRE_VERSION = 3
  * B5a-1 版本协商常量（micro-PR，工单 §1.4/§2.1 B5a-1；单一改动点）：
  * ------------------------------------------------------------------------- */
 
-/** 客户端支持的 wire 主版本——B5b-1 起为 **[3,4]**（sidecar 4.0.0 wire (3,4) 已发布；
- *  任意 available 组合 [3]/[3,4]/[4] 均成功选版本，无失败路径，工单 §4.3）。
+/** 客户端生产线支持的 wire 主版本为 **[3]**；
+ *  V3 生产客户端只接受 available 中的 wire V3；V4 不进入生产协商。
  *  selectedWireVersion = highest(CLIENT_SUPPORTED_WIRE ∩ available)；空交集 → legacy fail-closed。 */
-export const CLIENT_SUPPORTED_WIRE: readonly number[] = [3, 4]
+export const CLIENT_SUPPORTED_WIRE: readonly number[] = [3]
 
 /** v4 capabilities["4"] 能力键全集（v4-contract §3.1 四键；对齐工单 B5a-1 实现要点①）。
- *  B5a 阶段仅探测（selectedWireVersion 恒 3 不触发 v4 行为）；==4 时逐键生效，
+ *  B5a 阶段仅探测（selectedWireVersion 恒 3，不触发 V4 行为）。
  *  缺键 = 该功能 fail-closed（禁用 + UI 提示，绝不发 v3 请求——[4] 无 v3 通道）。 */
 export const V4_CAPABILITY_KEYS = [
   'globalSessions',

@@ -7,9 +7,9 @@ import { useProjectFavorites, normalizeDirKey } from '../../composables/useProje
 import { dirBasename } from '../../utils/path'
 
 /**
- * link 项目对话框（redesign §2.4）：打开时 getDirectories() 过滤已 favorite，
+ * 关联项目对话框（redesign §2.4）：打开时 getDirectories() 过滤已关联项目，
  * 行 = 色点 + basename + 完整路径 + rootSessionCount；点击 = 幂等收藏并关闭；
- * 空态「没有更多可 link 的项目」。
+ * 空态「没有更多可关联的项目」。
  */
 const props = defineProps<{
   open: boolean
@@ -17,7 +17,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
-  /** link 成功后通知上层（directory 已 toggle 进 favorites）。 */
+  /** 关联成功后通知上层（directory 已 toggle 进 favorites）。 */
   linked: [directory: string]
 }>()
 
@@ -62,15 +62,15 @@ function onPick(directory: string): void {
 <template>
   <Teleport to="body">
     <div v-if="open" class="dialog-overlay" @click.self="emit('close')">
-      <div class="dialog" role="dialog" aria-modal="true" aria-label="link 项目">
-        <h3 class="dialog__title">link 项目</h3>
+      <div class="dialog" role="dialog" aria-modal="true" aria-label="关联项目">
+        <h3 class="dialog__title">关联项目</h3>
 
         <p v-if="loading" class="dialog__state"><span class="spinner" /> 加载目录…</p>
         <template v-else-if="error">
           <p class="dialog__state dialog__state--error">目录加载失败：{{ error }}</p>
           <button type="button" class="dialog__retry" @click="load">重试</button>
         </template>
-        <p v-else-if="candidates.length === 0" class="dialog__state">没有更多可 link 的项目</p>
+        <p v-else-if="candidates.length === 0" class="dialog__state">没有更多可关联的项目</p>
 
         <div v-else class="dialog__list">
           <button

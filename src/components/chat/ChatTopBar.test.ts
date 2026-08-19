@@ -1,0 +1,29 @@
+import { mount } from '@vue/test-utils'
+import { describe, expect, it } from 'vitest'
+import ChatTopBar from './ChatTopBar.vue'
+
+describe('ChatTopBar：上下文 ring 作为右栏入口', () => {
+  it('three 档常驻 ring；two/one 档点击 ring 只触发右栏 toggle', async () => {
+    const wrapper = mount(ChatTopBar, {
+      props: {
+        title: '会话',
+        showRightToggle: true,
+        contextUsage: { tokens: { total: 32 }, limit: 128 },
+      },
+    })
+
+    expect(wrapper.find('[data-testid="chat-topbar-usage"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="chat-topbar-usage"]').attributes('aria-label')).toContain('上下文')
+    await wrapper.get('[data-testid="chat-topbar-usage"]').trigger('click')
+    expect(wrapper.emitted('toggleRight')).toHaveLength(1)
+    expect(wrapper.emitted('toggleLeft')).toBeUndefined()
+  })
+
+  it('没有 usage/limit 时显示可访问空态，不伪造百分比', () => {
+    const wrapper = mount(ChatTopBar, {
+      props: { title: '会话', showRightToggle: false, contextUsage: null },
+    })
+    expect(wrapper.get('[data-testid="chat-topbar-usage-empty"]').attributes('aria-label')).toContain('不可用')
+    expect(wrapper.find('[data-testid="usage-percent"]').exists()).toBe(false)
+  })
+})

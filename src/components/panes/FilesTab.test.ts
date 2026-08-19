@@ -134,6 +134,7 @@ describe('FilesTab：目录浏览', () => {
         messages: [],
         contextMessages: [],
         providers: [],
+        contextUsage: null,
       },
       global: {
         stubs: {

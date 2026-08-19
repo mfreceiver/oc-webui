@@ -1,8 +1,8 @@
-# Wave 2 修复方案：三栏界面增强（第二轮）v2
+# Wave 2 修复方案：三栏界面增强（第二轮）v2 + SlimAPI V4 对齐
 
-> 状态：**fixer-sgpt 评审完成，11 条必须修正已全部吸收**（评审 ses_fe7c61735ffeUWuIg8PnE5yeJJ）→ 待用户确认 → 实施
+> 状态：Wave 2 已实施；本文保留实现决策，并追加 SlimAPI V4 协议输入要求。
 > 前置：Wave 1 三栏重设计已上线（commit 3b98f95）。
-> 运行时：sidecar wire=3（3.1.0）。v2 相对 v1 的变化来自评审修正，标注【R#】。
+> 运行时：当前正式环境仍处于 sidecar wire=3（3.1.0）。应用版本 major 必须与 SlimAPI wire major 相同；当前正式版本线为 `3.x.x`。在 SlimAPI V4 正式发版前，V4 代码只能存在于 `dev` 分支/开发环境，不得在生产或正式发布中启用；SlimAPI V4 发版后才允许前端与协议一起切换到 `4.x.x`。不依赖自定义请求头传递版本。
 
 ## 0. 决策记录（用户三轮问答 + 评审修正）
 
@@ -17,7 +17,10 @@
 | D7 | 连接状态 | 现有 ContextTab 诊断卡**全部字段**搬浮窗 + **新增手动重连按钮**（扩展 useControlSse 暴露 reconnect()；retry count SseState 未暴露则不加，不虚构字段）【R4】 |
 | D8 | agent 过滤 | 显式 allowlist：`hidden!==true && (mode 为 null / 'primary' / 'all')`，其余 fail-closed 隐藏【R8】 |
 | D9 | 上下文长度 | 客户端计算：**当前已加载窗口内**最后一条 `tokens.total>0` 的 assistant ÷ providers 模型 limit.context；窗口内找不到样本显示「—」（不从局部累计）【R-建议1】 |
-| D10 | providers API key | 本 wave 前端闭合 DTO 投影（纵深防御）；**sidecar 服务端脱敏列为后续独立任务**（前端投影无法阻止 Network 面板读取，彻底解决须改 oc-slimapi）【R11】 |
+| D10 | providers 响应 | 浏览器只需要公开 provider/model catalog；当前 sidecar 将配置型字段透传到响应是安全缺陷，V4 必须在服务端移除 `apiKey/key/env/headers/options/baseURL`，前端闭合投影仅作第二层防误用【R11】 |
+| D11 | 版本管理 | 应用版本与 SlimAPI wire major 对齐：wire v3 使用 `3.x.x`，wire v4 使用 `4.x.x`；同一 canonical version 贯穿 package/build/display/release/Git tag。版本通过已有协议协商参数或 URL，不新增自定义请求头 |
+| D12 | turn 时间 | turn started/finished/failed 与 startedAt/endedAt/durationMs 交由 SlimAPI V4 讨论并提供；前端保留本地计时作为旧协议 fallback，不把本地墙钟当审计数据 |
+| D13 | V4 发布闸门 | 当前仍是 V3 正式阶段；V4 仅允许在 `dev` 分支验证，必须等待 SlimAPI V4 正式发版并完成能力协商/回归后，才可发布 OC-WebUI `4.x.x` |
 
 需求 2（消息时间 + 用户消息 agent·模型）Wave 1 已实现，仅剔除 step 标签（§2.3）。
 
@@ -51,6 +54,8 @@
 - `src/components/panes/LinkedProjectsSection.vue` 加号菜单：「找有会话的目录」（现 LinkProjectDialog 不变）+「浏览文件夹」（新 `FolderPickerDialog.vue`）。
 - FolderPicker【R-建议5】：`GET /slimapi/file?path=&directory=`（endpoints.ts 新增 `listDir`）；**起步路径 = 已 linked 目录的父目录（无 linked 时 /home）**，不固定 /home——规避 allowlist 403 死局与目录名暴露；403 显示「该路径不允许访问」+ 提供手动路径输入；只显目录、隐藏 `.`、逐层下钻。
 - 确认连接：`useProjectFavorites` **新增幂等 `addFavorite()`**【R6：现有只有 toggleFavorite，toggle 会反向取消】。
+- attach/detach 是**纯本地能力**：attach 将目录写入 localStorage，detach 只从已关联项目列表隐藏/移除，不修改 SlimAPI 会话、不删除 workdir、不改变 session.directory；不新增后端 detach API。
+- 已关联项目展开不另建会话数据源。优先消费 SlimAPI 正在新增的会话 status 清单；清单至少应能按 `directory` 给出未归档 primary 根会话及其状态。若 V4 status 清单尚未稳定，短期 fallback 使用现有 `useRecentSessions` 的共享分组，并明确“当前列表可能不完整”。
 
 ## 2. M2 中栏
 
@@ -58,7 +63,7 @@
 - `src/composables/useCatalogs.ts`：过滤**移入数据层**（现注释明确 hidden 在 view 层过滤，useCatalogs.ts:112-115）：`hidden!==true && mode∈{null,'primary','all'}` 显式 allowlist，fail-closed【R8】。ChatComposer 面板不再重复过滤。
 
 ### 2.2 模型选择器（D1）
-- `endpoints.ts` 新增 `getProviders(directory, mode)`：GET `/slimapi/config/providers`；**闭合 DTO 投影**（构造新对象，非 as 透传）：仅 `{id,name,models:{id,name,limit.context}}`，丢弃 env/key/options【R11+可接受6】。禁止任何原始响应进 ApiError.fields/日志。
+- `endpoints.ts` 新增 `getProviders(directory, mode)`：GET `/slimapi/config/providers`；**闭合 DTO 投影**（构造新对象，非 as 透传）：仅 `{id,name,models:{id,name,limit.context}}`。V4 的公开 providers 响应本身不得包含 `apiKey/key/env/headers/options/baseURL`；当前 sidecar 返回这些配置字段属于服务端安全缺陷，不是前端需要消费的能力。禁止任何原始响应进 ApiError.fields/日志。
 - `useModelCatalog.ts`：按需加载+重试，过滤空 models provider。
 - **状态接线照 agent 现行模式**【R9】：ChatView 持有 `selectedModel` ref → props/emits 接 ChatComposer model chip；`send()` 构造 `TextPromptInput` 时带 `model`（ChatView.vue:440-460 扩参）；session/directory 切换或 provider catalog 里不存在该模型时重置 null。
 - UI：model chip 与 agent chip 并列，弹出面板「默认（自动）」行+provider header+model 行（照 ocdroid ModelPickerSheet）。
@@ -72,7 +77,7 @@
 ### 3.1 tab 顺序与 ContextTab 重构（D9）
 - `RightPane.vue` tab 序 **[上下文] [文件] [Diff]**。
 - ContextTab 砍成单卡「会话信息」：会话名/agent/模型/上下文长度。连接诊断卡删除（搬 §1.4）；linked 项目状态表删除。
-- 上下文长度：**当前已加载消息窗口内**最后一条 `tokens.total>0` 的 assistant（MessageRow 投影补 `tokens/providerID` 显式窄类型，protocol.ts MessageSkeleton 不动）÷ useModelCatalog 中该 providerID/modelID 的 limit.context；查不到显示「—」；UsageRing 四段色阶 + 明细行（total/limit、input、output、reasoning、cache）【R-建议1】。
+- 上下文长度：保持当前轻量方案——**当前已加载消息窗口内**最后一条 `tokens.total>0` 的 assistant（MessageRow 投影补 `tokens/providerID` 显式窄类型）÷ useModelCatalog 中该 providerID/modelID 的 limit.context；查不到显示「—」。本轮不要求 SlimAPI 新增 `/context` 聚合端点，不做复杂累计/精确账本；UsageRing 保持现有展示。
 
 ### 3.2 FilesTab 目录浏览（D4）+ openFile 时序修复【R10】
 - 重写 `src/components/panes/FilesTab.vue` 为浏览态：面包屑（workdir 根起步、段可点）、单层列表（目录在前按名排序、隐藏 `.`）、目录点击下钻（历史栈）、文件点击 → openFile → FilePreview（不动）。
@@ -89,13 +94,15 @@
 | 函数 | 方法+路径 | 用途 |
 |---|---|---|
 | `listDir(path, directory)` | GET `/slimapi/file?path=&directory=` | 目录列举 |
-| `getProviders(directory)` | GET `/slimapi/config/providers`（闭合投影） | 模型目录+context limit |
+| `getProviders(directory)` | GET `/slimapi/config/providers`（服务端公开 catalog + 前端闭合投影） | 模型目录+context limit |
 | `archiveSession(sid, dir, ts\|null)` | PATCH `/slimapi/session/{sid}` | 归档/取消 |
 | `deleteSession(sid, dir)` | DELETE `/slimapi/session/{sid}` | 删除（上游级联） |
 | `createSession(dir)` | POST `/slimapi/session` | 新建会话 |
 | `getChildren(sid, dir)` | GET `/slimapi/children` | 子树 BFS【R2】 |
 
-不使用：`GET /session/{sid}/context`（部署版未实装）、`POST /session/{sid}/model`（D1）。
+不使用：复杂的 `GET /session/{sid}/context` 聚合（当前 usage 方案已可接受）、`POST /session/{sid}/model`（D1）。
+
+**版本与请求头约束**：不得要求新增或依赖自定义请求头。V3/V4 版本通过现有版本协商和 URL/query 语义表达；应用版本仅作为统一构建、显示、发布和 Git tag 元数据，不新增 `X-Client-Version` 等前端专用头要求。
 
 ## 6. 测试与验证（评审后具体化【R-建议2】）
 
@@ -110,12 +117,48 @@
 
 回归：974 现有全绿 + `pnpm build` 零错。手动冒烟（live sidecar）：归档→消失、删除→子树消失+当前会话清理、浏览文件夹→link→+新会话→发消息（带 model）、文件下钻+预览+markdown 链接直达预览、上下文 Ring 出数、连接浮窗重连按钮。
 
-## 7. 明确不做 / 后续任务
+## 7. SlimAPI V4 输入清单（交给协议设计）
+
+### 7.1 必须提供
+
+1. **版本协商**：wire major、available versions、sidecar 版本、能力清单；不依赖自定义请求头。
+2. **会话 status 清单**：按 `directory` 聚合未归档 primary 根会话，至少包含 `sessionID/title/directory/parentID/mode/archived/status/updatedAt`；支持分页或明确 partial 标记，供已关联项目展开和近期汇总使用。
+3. **Turn 生命周期讨论接口**：`turn.started`、`turn.finished`、`turn.failed`，包含 `turnID/sessionID/startedAt/endedAt/durationMs/status/finishReason`。现有 `session_idle` 在 V4 中必须被正式定义，不能只靠前端特判。
+4. **消息元数据契约**：`turnID`、`time.created`、`time.finished`、`agent`、`mode`、`providerID`、`modelID`、`tokens`。
+5. **会话 mutations**：create、archive、delete、children；明确级联、幂等、部分失败和事件通知语义。
+6. **公开 providers catalog**：只返回 provider/model 展示信息、context limit、capabilities、variants、status；不得返回任何密钥或运行配置。
+
+### 7.2 可选增强
+
+- server-side 完整 context usage（本轮不依赖）；
+- 完整 session tree 一次返回；
+- 批量 archive/delete；
+- 文件目录分页与 VCS 状态；
+- workdir association 管理（本产品当前不使用，attach/detach 仍为前端 localStorage）。
+
+### 7.3 版本号发布规则
+
+| SlimAPI wire major | OC-WebUI canonical version | Git tag 示例 |
+|---|---|---|
+| v3 | `3.x.x` | `v3.1.3` |
+| v4 | `4.x.x` | `v4.0.0` |
+
+同一 canonical version 必须同步更新 `package.json`、构建注入、页面显示、发布记录和 Git tag。wire minor/patch 变化不单独改变应用 major。
+
+**当前阶段闸门**：
+
+1. 正式分支/生产环境继续使用 SlimAPI V3 和 OC-WebUI `3.x.x`。
+2. V4 协议适配只能进入 `dev` 分支或开发环境，不能通过 feature flag 在正式环境偷偷启用。
+3. 只有当 SlimAPI V4 已正式发布、版本发现返回 V4、turn/status/providers 等约定能力通过回归后，才允许将默认协议和应用版本切换为 `4.x.x`。
+4. V4 切换必须是一次成套发布：SlimAPI V4、OC-WebUI `4.x.x`、Git tag、部署记录和回滚版本同步更新。
+
+## 8. 明确不做 / 后续任务
 
 - 归档视图/恢复 UI；`POST /session/{sid}/model` 持久化；`/context` 端点切换（sidecar 实装后）。
-- **后续任务（独立于本 wave）**：oc-slimapi 服务端脱敏 providers 响应（env/key/options 字段不发给浏览器）——D10 前端投影只是纵深防御。
+- **SlimAPI V4 必须项**：服务端脱敏 providers 响应（`apiKey/key/env/headers/options/baseURL` 不发给浏览器）。当前 live 响应中存在这些字段，应视为需要修正的安全问题。
+- 本产品 attach/detach 不进入 SlimAPI 全局状态管理，继续使用 localStorage。
 
-## 8. 实施切分
+## 9. 实施切分
 
 1. API 层（modeWrite + 5 封装 + children）+ 单测
 2. M2（agent allowlist/模型链路/step 剔除）+ M1.1 折叠

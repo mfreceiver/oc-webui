@@ -18,9 +18,11 @@ function mountPane() {
       },
       tokenDiagnostics: null,
       mode: 'v3',
-      wireVersion: 4,
+      wireVersion: 3,
       drawerOpen: true,
       sessions: [{ id: 'sess-1', directory: '/work', title: '会话一' }],
+      // B2：项目展开数据源（normalize 键完整分组）。
+      projectGroups: { work: [{ id: 'sess-1', directory: '/work', title: '会话一' }] },
       statuses: {},
       activityByKey: {},
       partial: [],
@@ -72,6 +74,12 @@ describe('LeftPane：分区折叠持久化', () => {
       recent: true,
       projects: true,
     })
+  })
+
+  it('显示统一的 V3 版本字标并将非错误连接状态灰度化', () => {
+    const wrapper = mountPane()
+    expect(wrapper.get('.left-pane__wordmark').text()).toBe('OC-WebUI v3.1.3')
+    expect(wrapper.get('[data-testid="connection-trigger"]').classes()).toContain('left-pane__sse-dot--neutral')
   })
 
   it('重新挂载恢复合法状态；畸形 JSON fail-closed 回退为展开', async () => {

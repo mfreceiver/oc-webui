@@ -12,17 +12,31 @@ export interface UsageTokenDetails {
   }
 }
 
-const props = defineProps<{
-  usage: UsageTokenDetails
+export interface ContextUsage {
+  tokens: UsageTokenDetails
   limit: number
+}
+
+const props = defineProps<{
+  usage?: UsageTokenDetails | null
+  limit?: number | null
+  compact?: boolean
 }>()
 
 const formatter = new Intl.NumberFormat('en-US')
 const radius = 42
 const circumference = 2 * Math.PI * radius
 
+const hasValidUsage = computed(
+  () =>
+    props.usage !== null &&
+    props.usage !== undefined &&
+    typeof props.limit === 'number' &&
+    Number.isFinite(props.limit) &&
+    props.limit > 0,
+)
 const ratio = computed(() =>
-  props.limit > 0 ? Math.max(0, props.usage.total / props.limit) : 0,
+  hasValidUsage.value ? Math.max(0, props.usage!.total / props.limit!) : 0,
 )
 const displayRatio = computed(() => Math.min(ratio.value, 1))
 const percentage = computed(() => Math.round(ratio.value * 100))
@@ -36,24 +50,24 @@ const dashOffset = computed(() => circumference * (1 - displayRatio.value))
 
 const details = computed(() => {
   const rows: Array<{ label: string; value: number; testid: string }> = [
-    { label: 'total / limit', value: props.usage.total, testid: 'usage-total' },
+    { label: 'total / limit', value: props.usage?.total ?? 0, testid: 'usage-total' },
   ]
-  if (props.usage.input !== undefined)
+  if (props.usage?.input !== undefined)
     rows.push({ label: 'input', value: props.usage.input, testid: 'usage-input' })
-  if (props.usage.output !== undefined)
+  if (props.usage?.output !== undefined)
     rows.push({ label: 'output', value: props.usage.output, testid: 'usage-output' })
-  if (props.usage.reasoning !== undefined)
+  if (props.usage?.reasoning !== undefined)
     rows.push({ label: 'reasoning', value: props.usage.reasoning, testid: 'usage-reasoning' })
-  if (props.usage.cache?.read !== undefined)
+  if (props.usage?.cache?.read !== undefined)
     rows.push({ label: 'cache read', value: props.usage.cache.read, testid: 'usage-cache-read' })
-  if (props.usage.cache?.write !== undefined)
+  if (props.usage?.cache?.write !== undefined)
     rows.push({ label: 'cache write', value: props.usage.cache.write, testid: 'usage-cache-write' })
   return rows
 })
 
 function formatDetail(label: string, value: number): string {
   return label === 'total / limit'
-    ? `${formatter.format(value)} / ${formatter.format(props.limit)}`
+    ? `${formatter.format(value)} / ${formatter.format(props.limit ?? 0)}`
     : formatter.format(value)
 }
 </script>
@@ -62,12 +76,13 @@ function formatDetail(label: string, value: number): string {
   <div
     data-testid="usage-ring"
     class="usage-ring"
+    :class="{ 'usage-ring--compact': compact, 'usage-ring--empty': !hasValidUsage }"
     :data-level="level"
-    role="meter"
+    :role="hasValidUsage ? 'meter' : undefined"
     aria-label="上下文用量"
     aria-valuemin="0"
-    :aria-valuemax="limit"
-    :aria-valuenow="usage.total"
+    :aria-valuemax="hasValidUsage ? (limit ?? undefined) : undefined"
+    :aria-valuenow="hasValidUsage ? usage?.total : undefined"
   >
     <div class="usage-ring__visual">
       <svg class="usage-ring__svg" viewBox="0 0 100 100" aria-hidden="true">
@@ -82,10 +97,11 @@ function formatDetail(label: string, value: number): string {
           :stroke-dashoffset="dashOffset"
         />
       </svg>
-      <strong data-testid="usage-percent">{{ percentage }}%</strong>
+      <strong v-if="hasValidUsage" data-testid="usage-percent">{{ percentage }}%</strong>
+      <strong v-else data-testid="usage-empty">—</strong>
     </div>
 
-    <dl class="usage-ring__details">
+    <dl v-if="!compact" class="usage-ring__details">
       <div v-for="row in details" :key="row.label" class="usage-ring__detail">
         <dt>{{ row.label }}</dt>
         <dd :data-testid="row.testid">{{ formatDetail(row.label, row.value) }}</dd>
@@ -102,6 +118,21 @@ function formatDetail(label: string, value: number): string {
   gap: 12px;
   align-items: center;
   width: 100%;
+}
+
+.usage-ring--compact {
+  display: block;
+  width: 2rem;
+}
+
+.usage-ring--compact .usage-ring__visual {
+  width: 2rem;
+  height: 2rem;
+}
+
+.usage-ring--compact .usage-ring__track,
+.usage-ring--compact .usage-ring__progress {
+  stroke-width: 10;
 }
 
 .usage-ring[data-level='medium'] {

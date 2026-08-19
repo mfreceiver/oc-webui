@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { IconWarning } from '../chat/icons'
 
 const props = defineProps<{
   open: boolean
@@ -85,7 +86,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           <strong data-testid="session-confirm-name">{{ sessionName }}</strong> 吗？
         </p>
         <p v-if="childCount > 0" class="session-confirm__impact">
-          将同时{{ action === 'delete' ? '删除' : '归档' }} {{ childCount }} 个子会话
+          <IconWarning :size="14" />将同时{{ action === 'delete' ? '删除' : '归档' }} {{ childCount }} 个子会话
         </p>
         <div class="session-confirm__actions">
           <button ref="cancelEl" type="button" data-testid="session-confirm-cancel" :disabled="busy" @click="close">取消</button>
@@ -127,7 +128,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 .session-confirm__panel h2 { margin: 0 0 12px; font-size: 17px; }
 .session-confirm__panel p { margin: 8px 0; color: var(--text-secondary); }
-.session-confirm__impact { color: var(--warning) !important; }
+.session-confirm__impact { display: flex; align-items: center; gap: 4px; color: var(--warning) !important; }
 .session-confirm__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .session-confirm__actions button { border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 14px; background: var(--surface-hover); color: var(--text-primary); cursor: pointer; }
 .session-confirm__btn--danger { border-color: var(--error) !important; background: var(--error) !important; color: white !important; }

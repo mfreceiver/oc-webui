@@ -21,7 +21,7 @@
  * are INTEGER wire-protocol versions (config.py: `tuple[int, int]`), compared
  * against the selected request wire version — NOT the semver client app
  * version. The gate below defaults to legacy v2 wire 2; callers pass
- * selectedWireVersion for negotiated v3/v4 requests. `X-Client-Version: 0.1.0` is
+ * selectedWireVersion for negotiated V3 requests. `X-Client-Version: 3.1.3` is
  * attribution-only. compareVersions handles both ints and dotted strings.
  */
 

@@ -34,7 +34,7 @@ import {
   questionReject,
   questionReply,
 } from '../api/endpoints'
-import { SSE_EVENTS, type ApiMode } from '../api/protocol'
+import { SSE_EVENTS, V3_WIRE_VERSION, type ApiMode } from '../api/protocol'
 import type {
   DigestPayload,
   PermissionEntry,
@@ -44,8 +44,9 @@ import type {
   SessionSkeleton,
 } from '../api/protocol'
 import { useBreakpoint } from '../composables/useBreakpoint'
+import { toggleDrawer } from '../composables/useDrawerState'
 import { usePendingCards } from '../composables/usePendingCards'
-import { normalizeDirKey, useProjectFavorites } from '../composables/useProjectFavorites'
+import { useProjectFavorites } from '../composables/useProjectFavorites'
 import { useRecentSessions } from '../composables/useRecentSessions'
 import { useSessionList } from '../composables/useSessionList'
 import { useSessionSubtree } from '../composables/useSessionSubtree'
@@ -53,10 +54,11 @@ import { recordSidDirectory } from '../composables/sidDirectoryCache'
 import { useControlSse } from '../sse/connect'
 import type { SseFrame } from '../sse/parse'
 import ChatView from '../components/chat/ChatView.vue'
-import { IconInfo, IconMenu } from '../components/chat/icons'
+import { IconForum, IconInfo, IconMenu } from '../components/chat/icons'
 import LeftPane from '../components/panes/LeftPane.vue'
 import RightPane from '../components/panes/RightPane.vue'
 import SessionConfirmDialog from '../components/panes/SessionConfirmDialog.vue'
+import { APP_DISPLAY_NAME } from '../version'
 
 type Phase = 'checking' | 'mode-failed' | 'gate-failed' | 'probing' | 'probe-failed' | 'ready'
 
@@ -78,7 +80,7 @@ interface SelectedSession {
   directory: string
 }
 
-/** ready 态三栏工作区：LeftPane（近期会话 + linked 项目）+ 中栏 + 右栏占位。 */
+/** ready 态三栏工作区：LeftPane（近期会话 + 已关联项目）+ 中栏 + 右栏占位。 */
 const ReadyShell = defineComponent({
   name: 'ReadyShell',
   props: {
@@ -99,9 +101,16 @@ const ReadyShell = defineComponent({
     const layout = useBreakpoint()
     const leftOpen = ref(false)
     const rightOpen = ref(false)
-    watch(layout, () => {
-      leftOpen.value = false
-      rightOpen.value = false
+    watch(layout, (next) => {
+      if (next === 'three') {
+        leftOpen.value = false
+        rightOpen.value = false
+      } else if (next === 'two') {
+        leftOpen.value = false
+      } else if (leftOpen.value && rightOpen.value) {
+        // one 档互斥；若两侧同时打开，优先保持当前左侧。
+        rightOpen.value = false
+      }
     })
     const showOverlay = computed(() =>
       layout.value === 'one'
@@ -125,7 +134,7 @@ const ReadyShell = defineComponent({
     }
     const confirmation = ref<SessionConfirmation | null>(null)
 
-    /** 轻量 toast（linked 项目无会话等瞬时提示）。 */
+    /** 轻量 toast（关联项目等瞬时提示）。 */
     const toast = ref<string | null>(null)
     let toastTimer: ReturnType<typeof setTimeout> | undefined
     function showToast(msg: string): void {
@@ -311,7 +320,11 @@ const ReadyShell = defineComponent({
     /** 右栏 ContextTab 会话卡 / DiffTab 统计条数据源（左栏骨架列表复用，零新请求）。 */
     const selectedSkeleton = computed(() => {
       if (selected.value === null) return null
-      return recent.sessions.value.find((s) => s.id === selected.value!.id) ?? null
+      return (
+        recent.sessions.value.find(
+          (s) => s.id === selected.value!.id && s.directory === selected.value!.directory,
+        ) ?? null
+      )
     })
 
     /** P2 遗留项落地（P3）：cards 全局 loading/error/directoryErrors 同步横幅。
@@ -392,27 +405,27 @@ const ReadyShell = defineComponent({
       rightOpen.value = false
     }
 
-    /** §2.3：点击 linked 项目 = 选中该目录最近活跃会话；无会话 → toast。 */
+    /** 项目本体只负责展开/收起；已有子会话由共享 recent 列表选择。 */
     function onProjectClick(directory: string): void {
       selectedProjectDirectory.value = directory
-      const candidates = recent.sessions.value.filter((s) => s.directory === directory)
-      if (candidates.length === 0) {
-        showToast('该项目暂无会话')
-        return
-      }
-      let best = candidates[0]!
-      let bestTs = -Infinity
-      for (const s of candidates) {
-        const ts =
-          recent.activityByKey.value[`${normalizeDirKey(s.directory)}\u0000${s.id}`] ??
-          Number(s.time?.updated) ??
-          0
-        if (ts > bestTs) {
-          bestTs = ts
-          best = s
-        }
-      }
-      onSelectSession({ id: best.id, directory: best.directory }, true)
+    }
+
+    function toggleLeft(): void {
+      const next = toggleDrawer(layout.value, 'left', {
+        leftOpen: leftOpen.value,
+        rightOpen: rightOpen.value,
+      })
+      leftOpen.value = next.leftOpen
+      rightOpen.value = next.rightOpen
+    }
+
+    function toggleRight(): void {
+      const next = toggleDrawer(layout.value, 'right', {
+        leftOpen: leftOpen.value,
+        rightOpen: rightOpen.value,
+      })
+      leftOpen.value = next.leftOpen
+      rightOpen.value = next.rightOpen
     }
 
     async function requestSessionAction(payload: {
@@ -547,6 +560,9 @@ const ReadyShell = defineComponent({
               wireVersion: props.selectedWireVersion,
               drawerOpen: layout.value !== 'one' || leftOpen.value,
               sessions: recent.sessions.value,
+              // B2：项目展开数据源 = 完整已加载分组（不随全局 top-N 截断）；sessions（top-N）
+              // 仍仅供 RecentSessionsSection 近期列表消费。
+              projectGroups: recent.projectGroups.value,
               statuses: recent.statuses.value,
               activityByKey: recent.activityByKey.value,
               degraded: recent.degraded.value,
@@ -565,10 +581,11 @@ const ReadyShell = defineComponent({
                 void recent.loadMore()
               },
               onProjectClick,
+              onSelectProjectSession: (p: SelectedSession) => onSelectSession(p, true),
               onUnlink: (d: string) => favs.toggleFavorite(d),
               onLinked: (d: string) => {
                 selectedProjectDirectory.value = d
-                showToast('项目已 link')
+                showToast('项目已关联')
               },
               onArchive: (payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }) => {
                 void requestSessionAction(payload, 'archive')
@@ -634,6 +651,9 @@ const ReadyShell = defineComponent({
                 selectedWireVersion: props.selectedWireVersion,
                 serverMerge: props.serverMerge,
                 sessionTitle: selectedTitle.value,
+                sessionAgent: selectedSkeleton.value?.agent ?? null,
+                sessionModel:
+                  typeof selectedSkeleton.value?.model === 'string' ? selectedSkeleton.value.model : null,
                 sessionStatus: selectedStatus.value,
                 sseConnected: sse.value.connected,
                 questions: cards.questions.value,
@@ -643,12 +663,8 @@ const ReadyShell = defineComponent({
                 staleNotice: staleNotice.value ? '该卡片已被处理，列表已刷新' : null,
                 showLeftToggle: layout.value === 'one',
                 showRightToggle: layout.value !== 'three',
-                onToggleLeft: () => {
-                  leftOpen.value = true
-                },
-                onToggleRight: () => {
-                  rightOpen.value = true
-                },
+                onToggleLeft: toggleLeft,
+                onToggleRight: toggleRight,
                 onQuestionReply: (card: QuestionEntry, answers: string[][]) => {
                   void actQuestionReply(card, answers)
                 },
@@ -677,29 +693,29 @@ const ReadyShell = defineComponent({
                               type: 'button',
                               class: 'shell__topbtn',
                               'aria-label': '打开左栏',
-                              onClick: () => {
-                                leftOpen.value = true
-                              },
+                              onClick: toggleLeft,
                             },
                             [h(IconMenu, { size: 18 })],
                           )
                         : null,
-                      h('span', { class: 'shell__topbar-title' }, 'oc-webui'),
+                      h('span', { class: 'shell__topbar-title' }, APP_DISPLAY_NAME),
                       h(
                         'button',
                         {
                           type: 'button',
                           class: 'shell__topbtn',
                           'aria-label': '打开右栏',
-                          onClick: () => {
-                            rightOpen.value = true
-                          },
+                          onClick: toggleRight,
                         },
                         [h(IconInfo, { size: 18 })],
                       ),
                     ])
                   : null,
-                h('div', { class: 'shell__placeholder' }, '从左侧选择一个会话'),
+                // 空态（Wave 3 F4：Material `forum` + 引导文案）。
+                h('div', { class: 'shell__placeholder' }, [
+                  h(IconForum, { size: 24 }),
+                  '从左侧选择一个会话',
+                ]),
               ],
         ]),
         // 右栏（P3）：three 档为 grid 列；two/one 档为 fixed 右抽屉。
@@ -722,6 +738,7 @@ const ReadyShell = defineComponent({
               messages: msgView.value?.sessionMessageSkeletons ?? [],
               contextMessages: msgView.value?.sessionMessages ?? [],
               providers: msgView.value?.modelProviders ?? [],
+              contextUsage: msgView.value?.contextUsage ?? null,
             }),
           ],
         ),
@@ -746,8 +763,8 @@ const ReadyShell = defineComponent({
 const phase = ref<Phase>('checking')
 /** true while the startup chain is in flight (guards re-entry, disables button). */
 const running = ref(false)
-const mode = ref<ApiMode>('v2')
-const selectedWireVersion = ref(2)
+const mode = ref<ApiMode>('v3')
+const selectedWireVersion = ref(V3_WIRE_VERSION)
 const health = ref<HealthResponse | null>(null)
 const healthError = ref<string | null>(null)
 const versionGate = ref<VersionGateResult | null>(null)
@@ -980,7 +997,9 @@ onMounted(() => {
 
 .startup__gate--pass strong,
 .startup__badge--ok {
-  background: #2e9e5b;
+  color: var(--on-surface);
+  background: var(--surface-container-high);
+  border: 1px solid var(--outline-variant);
 }
 
 .startup__gate--fail strong,
@@ -989,7 +1008,9 @@ onMounted(() => {
 }
 
 .startup__badge--warn {
-  background: #b58900;
+  color: var(--on-surface);
+  background: var(--surface-container-high);
+  border: 1px solid var(--outline-variant);
 }
 
 .startup__gate-reason {
@@ -1195,6 +1216,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 8px;
   color: var(--on-surface-variant);
   font-size: var(--fs-body);
 }

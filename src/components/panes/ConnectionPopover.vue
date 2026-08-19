@@ -4,6 +4,7 @@ import type { ApiMode } from '../../api/protocol'
 import type { SseState } from '../../sse/connect'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import ConnectionDiagnostics from './ConnectionDiagnostics.vue'
+import { IconSync } from '../chat/icons'
 
 const props = defineProps<{
   open: boolean
@@ -97,7 +98,8 @@ onBeforeUnmount(uninstall)
         :wire-version="wireVersion"
       />
       <button type="button" class="connection-popover__reconnect" data-testid="connection-reconnect" @click="emit('reconnect')">
-        重新连接
+        <!-- Wave 3 F4：Material `sync`。 -->
+        <IconSync :size="14" />重新连接
       </button>
     </section>
   </Teleport>
@@ -105,5 +107,5 @@ onBeforeUnmount(uninstall)
 
 <style scoped>
 .connection-popover { position: fixed; z-index: 1200; max-height: calc(100vh - 16px); overflow: auto; padding: 10px; border: 1px solid var(--outline-variant); border-radius: 12px; background: var(--surface); color: var(--on-surface); box-shadow: 0 14px 38px rgb(0 0 0 / 24%); }
-.connection-popover__reconnect { width: 100%; margin-top: 8px; padding: 9px 12px; border-radius: 8px; background: var(--primary); color: var(--on-primary); font-weight: 600; }
+.connection-popover__reconnect { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 8px; padding: 9px 12px; border-radius: 8px; background: var(--primary); color: var(--on-primary); font-weight: 600; }
 </style>

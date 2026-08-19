@@ -22,6 +22,7 @@ function mountPane() {
       favorites: [],
       directories: null,
       statuses: {},
+      contextUsage: null,
     },
     global: {
       stubs: {

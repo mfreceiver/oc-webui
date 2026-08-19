@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { IconArchive, IconContentCopy, IconDelete } from '../chat/icons'
 
 const props = defineProps<{
   open: boolean
@@ -124,7 +125,8 @@ function choose(action: 'archive' | 'delete'): void {
       :style="style"
     >
       <button type="button" role="menuitem" data-testid="session-action-copy" @click="copySessionId">
-        复制会话 ID
+        <!-- Wave 3 F4：Material `content_copy` / `archive` / `delete`。 -->
+        <IconContentCopy :size="16" />复制会话 ID
       </button>
       <button
         type="button"
@@ -133,7 +135,7 @@ function choose(action: 'archive' | 'delete'): void {
         :disabled="disabled"
         @click="choose('archive')"
       >
-        归档…
+        <IconArchive :size="16" />归档…
       </button>
       <button
         type="button"
@@ -143,7 +145,7 @@ function choose(action: 'archive' | 'delete'): void {
         :disabled="disabled"
         @click="choose('delete')"
       >
-        删除…
+        <IconDelete :size="16" />删除…
       </button>
     </div>
   </Teleport>
@@ -163,6 +165,9 @@ function choose(action: 'archive' | 'delete'): void {
 }
 
 .session-action-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   border: 0;
   border-radius: 7px;
   padding: 9px 10px;

@@ -5,6 +5,7 @@ import { directoryColor } from '../../composables/useDirectoryColor'
 import { dirBasename } from '../../utils/path'
 import { formatRelativeTime } from '../../utils/time'
 import SessionActionMenu from './SessionActionMenu.vue'
+import { IconChat, IconErrorOutline, IconHelpOutline, IconMoreVert } from '../chat/icons'
 
 /**
  * 近期会话行（redesign §2.2）：56px 高、10px 目录色点、标题 + dirBasename·相对时间
@@ -85,16 +86,17 @@ function requestAction(action: 'archive' | 'delete'): void {
       :aria-pressed="selected ? 'true' : 'false'"
       @click="onClick"
     >
-      <span class="session-row__dot" :style="{ backgroundColor: color }" aria-hidden="true" />
+      <!-- Wave 3 F4：前缀 Material `chat`，沿用目录色 tint（原 10px 色点升级）。 -->
+      <IconChat class="session-row__glyph" :size="18" :style="{ color }" />
       <span class="session-row__text">
         <span class="session-row__title">{{ title }}</span>
         <span class="session-row__subtitle">{{ subtitle }}</span>
       </span>
-      <span v-if="badge === 'pending'" class="session-row__badge" data-testid="badge-pending">
-        <span class="session-row__warn-dot" title="有待处理项" aria-label="有待处理项" />
+      <span v-if="badge === 'pending'" class="session-row__badge" data-testid="badge-pending" title="有待处理项" aria-label="有待处理项">
+        <IconHelpOutline :size="14" />
       </span>
       <span v-else-if="badge === 'retry'" class="session-row__badge session-row__badge--retry" data-testid="badge-retry">
-        <span class="session-row__warn-dot" aria-hidden="true" />重试中
+        <IconErrorOutline :size="14" aria-hidden="true" />重试中
       </span>
       <span v-else-if="badge === 'busy'" class="session-row__badge" data-testid="badge-busy">
         <span class="spinner" title="忙碌中" aria-label="忙碌中" />
@@ -112,7 +114,8 @@ function requestAction(action: 'archive' | 'delete'): void {
       :disabled="busy"
       @click.stop="menuOpen = !menuOpen"
     >
-      ⋯
+      <!-- Wave 3 F4：Material `more_vert`。 -->
+      <IconMoreVert :size="18" />
     </button>
     <SessionActionMenu
       :open="menuOpen"
@@ -175,11 +178,8 @@ function requestAction(action: 'archive' | 'delete'): void {
 
 .session-row__menu:disabled { opacity: 0.45; }
 
-.session-row__dot {
+.session-row__glyph {
   flex: none;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
 }
 
 .session-row__text {
@@ -218,12 +218,5 @@ function requestAction(action: 'archive' | 'delete'): void {
   gap: var(--sp-1);
   font-size: var(--fs-caption);
   color: var(--state-warning-fg);
-}
-
-.session-row__warn-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--state-warning-fg);
 }
 </style>

@@ -7,7 +7,7 @@ import type { LegacyEntry } from '../../api/protocol'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import { useRightPane } from '../../composables/useRightPane'
 import FilePreview from '../chat/FilePreview.vue'
-import { IconFile } from '../chat/icons'
+import { IconArrowBack, IconDescription, IconFolder } from '../chat/icons'
 
 const props = defineProps<{ directory: string }>()
 
@@ -165,7 +165,8 @@ onMounted(() => {
         aria-label="返回上一目录"
         @click="goBack"
       >
-        ←
+        <!-- Wave 3 F4：Material `arrow_back`（Outlined，顶栏组）。 -->
+        <IconArrowBack :size="18" />
       </button>
       <nav class="files-breadcrumbs" aria-label="路径面包屑">
         <template v-for="(crumb, index) in breadcrumbs" :key="crumb.path">
@@ -208,8 +209,9 @@ onMounted(() => {
           @click="openEntry(entry)"
         >
           <span class="files-entry__icon" aria-hidden="true">
-            <span v-if="entry.type === 'directory'" class="files-entry__folder" />
-            <IconFile v-else />
+            <!-- Wave 3 F4：目录 Material `folder`、文件 `description`。 -->
+            <IconFolder v-if="entry.type === 'directory'" :size="16" />
+            <IconDescription v-else :size="16" />
           </span>
           <span>{{ entry.name }}</span>
         </button>

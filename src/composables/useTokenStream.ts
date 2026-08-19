@@ -44,6 +44,7 @@
 
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { V3_WIRE_VERSION, wireVersionParam, type ApiMode } from '../api/protocol'
+import { CLIENT_NAME, CLIENT_VERSION } from '../api/client'
 import { createSseParser, type SseFrame, type SseParser } from '../sse/parse'
 import { createSseReplayDedup } from '../sse/replay'
 
@@ -73,8 +74,8 @@ const MAX_FRAMES = 50
 const HEARTBEAT_EVENT = 'server.heartbeat'
 
 const CLIENT_HEADERS: Record<string, string> = {
-  'X-Client-Name': 'oc-webui',
-  'X-Client-Version': '0.1.0',
+  'X-Client-Name': CLIENT_NAME,
+  'X-Client-Version': CLIENT_VERSION,
   Accept: 'text/event-stream',
 }
 const V2_HEADERS: Record<string, string> = { ...CLIENT_HEADERS, 'X-Slimapi-Version': '2' }
