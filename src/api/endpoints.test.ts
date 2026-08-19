@@ -1992,13 +1992,26 @@ describe('v4 模式 getSessions（B5b-1 契约；T1 门闩开放后经协商激�
     expect(page.complete).toBe(true)
   })
 
+  it('degraded:false（sidecar 4.2.0 global 查询显式返回）→ 正常解析，无降级标记', async () => {
+    installFetch(
+      route(
+        versionsV4,
+        () => jsonResponse({ items: [], nextCursor: null, complete: true, degraded: false }),
+      ),
+    )
+    const { getSessions } = await loadEndpoints()
+    const page = await getSessions({ parent: 'none' })
+    expect(page.items).toEqual([])
+    expect(page.degraded).toBeUndefined()
+  })
+
   it.each([
     ['缺 items', { nextCursor: null, complete: true }],
     ['缺 nextCursor', { items: [], complete: true }],
     ['nextCursor 空串', { items: [], nextCursor: '', complete: true }],
     ['缺 complete', { items: [], nextCursor: null }],
     ['complete 非布尔', { items: [], nextCursor: null, complete: 'yes' }],
-    ['degraded 非真值（false）', { items: [], nextCursor: null, complete: true, degraded: false }],
+    ['degraded 非布尔（字符串）', { items: [], nextCursor: null, complete: true, degraded: 'yes' }],
     ['items 元素缺 directory', { items: [{ id: 's1' }], nextCursor: null, complete: true }],
     ['items 元素缺 id', { items: [{ directory: '/w' }], nextCursor: null, complete: true }],
   ])('fail-closed：%s → malformed_response', async (_name, body) => {

@@ -597,8 +597,11 @@ export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
       throw malformed('sessions（v4）complete 缺失或非布尔')
     }
     const degraded = body['degraded']
-    if (degraded !== undefined && degraded !== true) {
-      throw malformed('sessions（v4）degraded 出现须为 true')
+    // sidecar 4.2.0 实测：global 查询（parent=none）显式返回 degraded:false
+    // （未降级=字段存在且为 false）。校验收敛为类型检查——出现须为布尔，
+    // false 即正常未降级；仅 true 时进 SessionsPage.degraded 标记。
+    if (degraded !== undefined && typeof degraded !== 'boolean') {
+      throw malformed('sessions（v4）degraded 非布尔')
     }
     const page: SessionsPage = {
       items: skeletons,
