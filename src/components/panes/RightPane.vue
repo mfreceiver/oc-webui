@@ -1,20 +1,13 @@
 <script setup lang="ts">
-// RightPane（redesign §4 右栏容器）：顶部 tab 条 [文件][Diff][上下文]
+// RightPane（Wave 2 §3.1 右栏容器）：顶部 tab 条 [上下文][文件][Diff]
 //（14px，选中下划线 2px primary）+ 内容区 overflow-y auto。tab 状态由
 // useRightPane 模块级单例管理（openFile 联动会切到 files tab——见
 // useRightPane.ts）。two/one 档抽屉骨架在 MainShell，本组件只负责内容。
 //
-// 数据源全部经 props 下传（MainShell 统一装配）：本组件不直接发请求，
-// 网络动作只发生在 FilesTab（getFileContent）与 DiffTab（getExpand）。
-import type {
-  ApiMode,
-  DirectoryEntry,
-  MessageSkeleton,
-  SessionSkeleton,
-  SessionStatusEntry,
-} from '../../api/protocol'
-import type { SseState } from '../../sse/connect'
-import { useRightPane, type RightPaneTab, type TokenStreamDiagnostics } from '../../composables/useRightPane'
+// 数据源全部经 props 下传（MainShell 统一装配）；FilesTab 自行加载目录/文件。
+import type { ApiMode, MessageSkeleton, ProviderEntry, SessionSkeleton } from '../../api/protocol'
+import type { MessageRow } from '../chat/ChatMessageList.vue'
+import { useRightPane, type RightPaneTab } from '../../composables/useRightPane'
 import FilesTab from './FilesTab.vue'
 import DiffTab from './DiffTab.vue'
 import ContextTab from './ContextTab.vue'
@@ -26,27 +19,20 @@ const props = defineProps<{
   directory: string | null
   mode: ApiMode
   wireVersion: number
-  /** 会话骨架（DiffTab 统计条 / ContextTab 会话卡数据源）。 */
+  /** 会话骨架（DiffTab 统计条 / ContextTab 会话信息数据源）。 */
   session: SessionSkeleton | null
-  sessionStatus: SessionStatusEntry | null
-  /** 当前会话消息数与骨架（ChatView 诊断暴露）。 */
-  messageCount: number
+  /** DiffTab 仍消费原始消息；ContextTab 只消费显式窄类型投影。 */
   messages: MessageSkeleton[]
-  /** 控制面 SSE 状态（ContextTab 连接状态卡）。 */
-  sse: SseState
-  tokenDiagnostics: TokenStreamDiagnostics | null
-  /** Linked 项目与目录权威数据（ContextTab linked 表）。 */
-  favorites: string[]
-  directories: DirectoryEntry[] | null
-  statuses: Record<string, SessionStatusEntry>
+  contextMessages: MessageRow[]
+  providers: ProviderEntry[]
 }>()
 
 const { tab, setTab } = useRightPane()
 
 const TABS: { key: RightPaneTab; label: string }[] = [
+  { key: 'context', label: '上下文' },
   { key: 'files', label: '文件' },
   { key: 'diff', label: 'Diff' },
-  { key: 'context', label: '上下文' },
 ]
 
 /** 文件/Diff tab 需要会话上下文；未选会话时显示引导而非崩溃。 */
@@ -72,11 +58,18 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
     </nav>
 
     <div class="right-pane__body" data-testid="rightpane-body">
-      <template v-if="tab === 'files'">
+      <ContextTab
+        v-if="tab === 'context'"
+        :session="session"
+        :messages="contextMessages"
+        :providers="providers"
+      />
+
+      <template v-else-if="tab === 'files'">
         <p v-if="!hasSession()" class="right-pane__hint" data-testid="rightpane-no-session">
           选择一个会话后查看其引用的文件
         </p>
-        <FilesTab v-else :directory="directory!" :messages="messages" />
+        <FilesTab v-else :directory="directory!" />
       </template>
 
       <template v-else-if="tab === 'diff'">
@@ -95,19 +88,6 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
         />
       </template>
 
-      <ContextTab
-        v-else
-        :session="session"
-        :session-status="sessionStatus"
-        :message-count="messageCount"
-        :sse="sse"
-        :token-diagnostics="tokenDiagnostics"
-        :mode="mode"
-        :wire-version="wireVersion"
-        :favorites="favorites"
-        :directories="directories"
-        :statuses="statuses"
-      />
     </div>
   </aside>
 </template>

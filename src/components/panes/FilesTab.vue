@@ -1,275 +1,370 @@
 <script setup lang="ts">
-// FilesTab（redesign §4.1）：slimapi 无目录列举 API——数据源 = useSessionFiles
-// 对当前会话消息的聚合（tool input 白名单 / patch files / expandRef href / diff 路径，
-// 与 DiffTab 经 useRightPane.diffFilePaths 共享）。顶部手动路径输入框兜底。
-//
-// 联动：useRightPane.openFile({directory, path})（markdown 正文 file 链接点击，flag
-// 开启时）→ fileRequest 变化 → 若属于本会话目录则直接加载该文件预览。
-// VITE_ENABLE_FILE_LINKS 与本面板无关（只控制 markdown 链接可点性，§4.1 显式处理）。
-import { computed, ref, toRef, watch } from 'vue'
-import type { MessageSkeleton } from '../../api/protocol'
-import { useSessionFiles } from '../../composables/useSessionFiles'
-import { useRightPane } from '../../composables/useRightPane'
+import { computed, onMounted, ref, watch } from 'vue'
+import { ApiError } from '../../api/client'
+import { listDir } from '../../api/endpoints'
+import { errorCopy } from '../../api/errorCopy'
+import type { LegacyEntry } from '../../api/protocol'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
-import { dirBasename } from '../../utils/path'
+import { useRightPane } from '../../composables/useRightPane'
 import FilePreview from '../chat/FilePreview.vue'
 import { IconFile } from '../chat/icons'
 
-const props = defineProps<{
-  /** 当前会话资源目录（§6.1 红线：一切请求绑定它）。 */
-  directory: string
-  /** 当前会话消息骨架（ChatView 透传的 useMessages.messages）。 */
-  messages: MessageSkeleton[]
-}>()
+const props = defineProps<{ directory: string }>()
 
-const { files } = useSessionFiles(toRef(props, 'messages'))
-const { fileRequest } = useRightPane()
-
-/** 当前打开的文件（null = 只看列表）。 */
+const { fileRequest, openFile } = useRightPane()
+const cwd = ref('')
+const history = ref<string[]>([])
+const entries = ref<LegacyEntry[]>([])
+const loading = ref(false)
+const error = ref<unknown>(null)
 const selectedPath = ref<string | null>(null)
+let loadGeneration = 0
 
-// 会话目录切换 → 关闭预览（旧目录文件不得在新会话残留）。
-watch(
-  () => props.directory,
-  () => {
-    selectedPath.value = null
-  },
-)
-
-// 跨组件联动（§4.1）：openFile 请求属于本会话目录 → 直接打开预览。
-watch(fileRequest, (req) => {
-  if (req !== null && normalizeDirKey(req.directory) === normalizeDirKey(props.directory)) {
-    selectedPath.value = req.path
-  }
-})
-
-/** 手动路径输入（兜底：消息未引用的文件）。 */
-const manualPath = ref('')
-function submitManual(): void {
-  const path = manualPath.value.trim()
-  if (path === '') return
-  selectedPath.value = path
-  manualPath.value = ''
+function normalizePath(value: string): string {
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed === '/') return '/'
+  return trimmed.replace(/\/+$/, '')
 }
 
-function selectFile(path: string): void {
-  selectedPath.value = path
+const rootPath = computed(() => normalizePath(props.directory))
+
+function isWithinRoot(path: string): boolean {
+  const root = rootPath.value
+  return path === root || (root === '/' ? path.startsWith('/') : path.startsWith(`${root}/`))
+}
+
+const visibleEntries = computed(() =>
+  [...entries.value]
+    .filter((entry) => !entry.name.startsWith('.'))
+    .sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'directory' ? -1 : 1
+      return a.name.localeCompare(b.name)
+    }),
+)
+
+const breadcrumbs = computed(() => {
+  const root = rootPath.value
+  const rootLabel = root === '/' ? '/' : (root.split('/').filter(Boolean).at(-1) ?? root)
+  const crumbs = [{ label: rootLabel, path: root }]
+  if (cwd.value === root || !isWithinRoot(cwd.value)) return crumbs
+  const relative = cwd.value.slice(root === '/' ? 1 : root.length + 1)
+  const parts = relative.split('/').filter(Boolean)
+  let target = root
+  for (const part of parts) {
+    target = target === '/' ? `/${part}` : `${target}/${part}`
+    crumbs.push({ label: part, path: target })
+  }
+  return crumbs
+})
+
+const errorMessage = computed(() => {
+  if (error.value === null) return null
+  if (
+    (error.value instanceof ApiError && error.value.httpStatus === 403) ||
+    (typeof error.value === 'object' && error.value !== null && 'httpStatus' in error.value &&
+      (error.value as { httpStatus?: unknown }).httpStatus === 403)
+  ) {
+    return '该路径不允许访问'
+  }
+  return errorCopy(error.value)
+})
+
+async function loadDirectory(path: string = cwd.value): Promise<void> {
+  const target = normalizePath(path)
+  if (!isWithinRoot(target)) return
+  const generation = ++loadGeneration
+  loading.value = true
+  error.value = null
+  entries.value = []
+  try {
+    const result = await listDir(target, rootPath.value)
+    if (generation !== loadGeneration) return
+    cwd.value = target
+    entries.value = result
+  } catch (cause) {
+    if (generation !== loadGeneration) return
+    error.value = cause
+  } finally {
+    if (generation === loadGeneration) loading.value = false
+  }
+}
+
+function openEntry(entry: LegacyEntry): void {
+  if (entry.type === 'directory') {
+    const target = normalizePath(entry.absolute)
+    if (!isWithinRoot(target)) return
+    history.value.push(cwd.value)
+    void loadDirectory(target)
+    return
+  }
+  selectedPath.value = entry.path
+  openFile({ directory: props.directory, path: entry.path })
+}
+
+function goBack(): void {
+  const target = history.value.pop()
+  if (target !== undefined) void loadDirectory(target)
+}
+
+function jumpTo(path: string): void {
+  if (path === cwd.value) return
+  history.value.push(cwd.value)
+  void loadDirectory(path)
+}
+
+/** 条件挂载时消费 openFile 已提前写入的请求，也支持列表外直接预览。 */
+function consumeFileRequest(): void {
+  const request = fileRequest.value
+  if (request === null || normalizeDirKey(request.directory) !== normalizeDirKey(props.directory)) return
+  selectedPath.value = request.path
 }
 
 function closePreview(): void {
   selectedPath.value = null
 }
 
-/** 目录部分显示：末段之前的部分，无则空。 */
-function dirPart(path: string): string {
-  const i = path.replace(/\/+$/, '').lastIndexOf('/')
-  return i > 0 ? path.slice(0, i) : ''
-}
+watch(fileRequest, consumeFileRequest)
+watch(
+  () => props.directory,
+  () => {
+    loadGeneration += 1
+    cwd.value = rootPath.value
+    history.value = []
+    entries.value = []
+    error.value = null
+    selectedPath.value = null
+    consumeFileRequest()
+    void loadDirectory(rootPath.value)
+  },
+)
 
-const hasFiles = computed(() => files.value.length > 0)
+onMounted(() => {
+  cwd.value = rootPath.value
+  consumeFileRequest()
+  void loadDirectory(rootPath.value)
+})
 </script>
 
 <template>
-  <div class="files-tab" data-testid="files-tab">
-    <!-- 手动路径输入（兜底） -->
-    <form class="files-tab__manual" data-testid="files-manual-form" @submit.prevent="submitManual">
-      <input
-        v-model="manualPath"
-        class="files-tab__manual-input"
-        data-testid="files-manual-input"
-        type="text"
-        placeholder="输入路径打开…"
-        spellcheck="false"
-      />
-    </form>
+  <section v-if="selectedPath !== null" class="files-tab files-tab--preview">
+    <FilePreview
+      :directory="directory"
+      :path="selectedPath"
+      :filename="selectedPath.split('/').pop() || selectedPath"
+      @close="closePreview"
+    />
+  </section>
 
-    <!-- 上半：会话引用文件列表 -->
-    <div class="files-tab__list" role="list">
-      <p v-if="!hasFiles" class="files-tab__empty" data-testid="files-empty">
-        本会话尚未引用文件——agent 读写文件后会出现在这里，也可在上方手动输入路径。
-      </p>
+  <section v-else class="files-tab" aria-label="文件浏览器">
+    <header class="files-toolbar">
       <button
-        v-for="f in files"
-        :key="f.path"
+        data-testid="files-back"
+        class="files-back"
         type="button"
-        role="listitem"
-        class="files-tab__row"
-        :class="{ 'files-tab__row--selected': f.path === selectedPath }"
-        :data-testid="`files-row-${f.path}`"
-        :title="f.path"
-        @click="selectFile(f.path)"
+        :disabled="history.length === 0"
+        aria-label="返回上一目录"
+        @click="goBack"
       >
-        <span class="files-tab__row-icon"><IconFile :size="16" /></span>
-        <span class="files-tab__row-main">
-          <span class="files-tab__row-name">{{ dirBasename(f.path) }}</span>
-          <span v-if="dirPart(f.path) !== ''" class="files-tab__row-dir">{{ dirPart(f.path) }}</span>
-        </span>
+        ←
       </button>
+      <nav class="files-breadcrumbs" aria-label="路径面包屑">
+        <template v-for="(crumb, index) in breadcrumbs" :key="crumb.path">
+          <span v-if="index > 0" aria-hidden="true">/</span>
+          <button
+            :data-testid="index === 0
+              ? 'files-breadcrumb-0'
+              : index === breadcrumbs.length - 1
+                ? 'files-breadcrumb'
+                : undefined"
+            class="files-breadcrumb"
+            type="button"
+            :aria-current="index === breadcrumbs.length - 1 ? 'page' : undefined"
+            @click="jumpTo(crumb.path)"
+          >
+            {{ crumb.label }}
+          </button>
+        </template>
+      </nav>
+    </header>
+
+    <div v-if="loading" class="files-skeleton" aria-label="正在加载目录">
+      <span v-for="index in 5" :key="index" data-testid="files-loading-row" />
     </div>
 
-    <!-- 下半：预览（点击列表行 / 手动输入 / markdown 链接联动触发） -->
-    <div v-if="selectedPath !== null" class="files-tab__preview" data-testid="files-preview-area">
-      <div class="files-tab__preview-head">
-        <span class="files-tab__preview-path" :title="selectedPath">{{ selectedPath }}</span>
-        <button
-          type="button"
-          class="files-tab__preview-close"
-          data-testid="files-preview-close"
-          aria-label="关闭预览"
-          @click="closePreview"
-        >
-          ×
-        </button>
-      </div>
-      <div class="files-tab__preview-body">
-        <FilePreview :key="`${directory}|${selectedPath}`" :directory="directory" :path="selectedPath" />
-      </div>
+    <div v-else-if="errorMessage" class="files-state files-error" role="alert">
+      <p data-testid="files-error">{{ errorMessage }}</p>
+      <button data-testid="files-retry" type="button" @click="loadDirectory()">重试</button>
     </div>
-  </div>
+
+    <p v-else-if="visibleEntries.length === 0" data-testid="files-empty" class="files-state">空目录</p>
+
+    <ul v-else class="files-list">
+      <li v-for="entry in visibleEntries" :key="`${entry.type}:${entry.absolute}`">
+        <button
+          data-testid="files-entry"
+          class="files-entry"
+          :class="{ 'files-entry--directory': entry.type === 'directory' }"
+          type="button"
+          @click="openEntry(entry)"
+        >
+          <span class="files-entry__icon" aria-hidden="true">
+            <span v-if="entry.type === 'directory'" class="files-entry__folder" />
+            <IconFile v-else />
+          </span>
+          <span>{{ entry.name }}</span>
+        </button>
+      </li>
+    </ul>
+  </section>
 </template>
 
 <style scoped>
 .files-tab {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
   min-height: 0;
+  padding: 10px;
 }
 
-.files-tab__manual {
-  flex-shrink: 0;
-  padding: var(--sp-2) var(--sp-3);
-  border-bottom: 1px solid var(--outline-variant);
+.files-tab--preview {
+  padding: 0;
 }
 
-.files-tab__manual-input {
-  width: 100%;
-  padding: 6px 10px;
-  border: 1px solid var(--outline-variant);
-  border-radius: var(--r-lg);
-  background: var(--surface-variant);
-  color: var(--on-surface);
-  font-size: var(--fs-body);
-  font-family: var(--font-mono);
-}
-.files-tab__manual-input:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: -1px;
-}
-.files-tab__manual-input::placeholder {
-  color: var(--on-surface-variant);
-  font-family: var(--font-sans);
-}
-
-.files-tab__list {
-  flex: 0 1 auto;
-  overflow-y: auto;
-  padding: var(--sp-1) var(--sp-2);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.files-tab__empty {
-  margin: var(--sp-4) var(--sp-3);
-  font-size: var(--fs-small);
-  color: var(--on-surface-variant);
-  line-height: 1.6;
-}
-
-.files-tab__row {
+.files-toolbar {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  width: 100%;
-  padding: 6px 10px;
-  border: none;
-  border-radius: var(--r-md);
-  background: transparent;
-  color: var(--on-surface);
-  font-size: var(--fs-body);
-  text-align: left;
-  cursor: pointer;
-}
-.files-tab__row:hover {
-  background: var(--surface-variant);
-}
-.files-tab__row--selected {
-  background: var(--secondary-container);
-  color: var(--on-secondary-container);
-}
-
-.files-tab__row-icon {
-  flex-shrink: 0;
-  display: inline-flex;
-  color: var(--on-surface-variant);
-}
-
-.files-tab__row-main {
+  gap: 6px;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-.files-tab__row-name {
-  font-size: var(--fs-body);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.files-tab__row-dir {
-  font-size: var(--fs-small);
-  color: var(--on-surface-variant);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  margin-bottom: 8px;
 }
 
-.files-tab__preview {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  border-top: 1px solid var(--outline-variant);
-}
-
-.files-tab__preview-head {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: 6px var(--sp-3);
-  border-bottom: 1px solid var(--outline-variant);
-}
-.files-tab__preview-path {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--fs-small);
-  font-family: var(--font-mono);
-  color: var(--on-surface-variant);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.files-tab__preview-close {
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-  border: none;
+.files-back,
+.files-breadcrumb {
+  min-height: 30px;
+  border: 0;
   border-radius: var(--r-sm);
   background: transparent;
   color: var(--on-surface-variant);
-  font-size: 15px;
   cursor: pointer;
 }
-.files-tab__preview-close:hover {
-  background: var(--surface-variant);
+
+.files-back {
+  width: 30px;
+  flex: 0 0 auto;
+}
+
+.files-back:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.files-back:not(:disabled):hover,
+.files-breadcrumb:hover {
+  background: var(--surface-c);
   color: var(--on-surface);
 }
 
-.files-tab__preview-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--sp-2) var(--sp-3);
+.files-breadcrumbs {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  color: var(--outline);
+  scrollbar-width: thin;
+}
+
+.files-breadcrumb {
+  padding: 4px 7px;
+  font-size: var(--fs-small);
+}
+
+.files-breadcrumb[aria-current='page'] {
+  color: var(--on-surface);
+  font-weight: 600;
+}
+
+.files-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.files-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--on-surface);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.files-entry:hover {
+  background: var(--surface-c);
+}
+
+.files-entry__icon {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  color: var(--on-surface-variant);
+}
+
+.files-entry__icon :deep(svg) {
+  width: 16px;
+  height: 16px;
+}
+
+.files-entry--directory .files-entry__icon {
+  color: var(--primary);
+}
+
+.files-state {
+  margin: 20px 8px;
+  color: var(--on-surface-variant);
+  font-size: var(--fs-small);
+  text-align: center;
+}
+
+.files-error button {
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--on-surface);
+  cursor: pointer;
+}
+
+.files-skeleton {
+  display: grid;
+  gap: 6px;
+}
+
+.files-skeleton span {
+  height: 34px;
+  border-radius: var(--r-sm);
+  background: linear-gradient(90deg, var(--surface-c) 25%, var(--surface-c-high) 50%, var(--surface-c) 75%);
+  background-size: 200% 100%;
+  animation: files-shimmer 1.2s linear infinite;
+}
+
+@keyframes files-shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .files-skeleton span {
+    animation: none;
+  }
 }
 </style>

@@ -36,13 +36,16 @@ import type {
   ApiMode,
   AgentEntry,
   CommandEntry,
+  CreatedSession,
   DirectoryEntry,
+  LegacyEntry,
   LegacyContent,
   MessageSkeleton,
   Page,
   PermissionEntry,
   PermissionReplyValue,
   PromptAck,
+  ProviderEntry,
   QpEnvelope,
   QuestionEntry,
   SessionSkeleton,
@@ -66,6 +69,7 @@ import {
   VERSIONS_FIELDS,
   messageFullPath,
   messagesPath,
+  sessionChildrenPath,
   sessionPath,
   wireVersionParam,
 } from './protocol'
@@ -344,6 +348,73 @@ export async function getCommands(
   const body = await readJsonBody(response, 'command')
   assertCatalogEntries(body, 'command')
   return body as CommandEntry[]
+}
+
+/** 目录浏览：v3 走 /slimapi/file，v2 走 legacy /file；返回闭合 LegacyEntry 投影。 */
+export async function listDir(
+  path: string,
+  directory: string,
+  mode?: ModeInfo,
+): Promise<LegacyEntry[]> {
+  if (path === '') throw new TypeError('listDir: path 不得为空')
+  if (directory === '') throw new TypeError('listDir: directory 不得为空')
+  const selectedMode = mode ?? (await detectApiMode())
+  const response = await modeGet(selectedMode, {
+    path: selectedMode.mode === 'v3' ? API_PATHS.file : '/file',
+    query: [['path', path]],
+    directory,
+  })
+  return projectLegacyEntries(await readJsonBody(response, 'file list'))
+}
+
+/** Provider catalog 安全边界：只构造 UI 所需闭合 DTO，原始响应不离开本函数。 */
+export async function getProviders(
+  directory: string,
+  mode?: ModeInfo,
+): Promise<ProviderEntry[]> {
+  if (directory === '') throw new TypeError('getProviders: directory 不得为空')
+  const selectedMode = mode ?? (await detectApiMode())
+  let response: Response
+  try {
+    response = await modeGet(selectedMode, {
+      path: selectedMode.mode === 'v3' ? API_PATHS.providers : '/config/providers',
+      directory,
+    })
+  } catch (error) {
+    // Provider 错误体也可能带 key/env/options；不允许其 message/fields 穿透到 UI 或日志。
+    if (error instanceof ApiError && error.httpStatus > 0) {
+      throw new ApiError({
+        code: error.code,
+        message: `${error.code} (HTTP ${error.httpStatus})`,
+        httpStatus: error.httpStatus,
+        retryAfterSeconds: error.retryAfterSeconds,
+      })
+    }
+    throw error
+  }
+  return projectProviders(await readJsonBody(response, 'providers'))
+}
+
+/** 子会话列表：实际 thin 路径为 /slimapi/sessions/{sid}/children。 */
+export async function getChildren(
+  sid: string,
+  directory: string,
+  mode?: ModeInfo,
+): Promise<SessionSkeleton[]> {
+  if (sid === '') throw new TypeError('getChildren: sid 不得为空')
+  if (directory === '') throw new TypeError('getChildren: directory 不得为空')
+  const selectedMode = mode ?? (await detectApiMode())
+  const response = await modeGet(selectedMode, {
+    path:
+      selectedMode.mode === 'v3'
+        ? sessionChildrenPath(sid)
+        : `/session/${encodeURIComponent(sid)}/children`,
+    directory,
+  })
+  const body = await readJsonBody(response, 'session children')
+  if (!Array.isArray(body)) throw malformed('session children 响应非裸数组')
+  assertSessionSkeletons(body, 'session children')
+  return body as SessionSkeleton[]
 }
 
 /** 会话列表查询。v2: bare array + X-Complete 头（无前向 cursor → nextCursor 恒 null）；v3: envelope。 */
@@ -708,6 +779,70 @@ function assertCatalogEntries(body: unknown, what: string): asserts body is Reco
   }
 }
 
+/** LegacyEntry 白名单投影：校验所有消费字段并丢弃未知字段。 */
+function projectLegacyEntries(body: unknown): LegacyEntry[] {
+  if (!Array.isArray(body)) throw malformed('file list 响应非裸数组')
+  return body.map((item) => {
+    if (!isRecord(item) || Array.isArray(item)) {
+      throw malformed('file list items[] 含非对象元素')
+    }
+    const { name, path, absolute, type, ignored } = item
+    if (typeof name !== 'string' || name === '') {
+      throw malformed('file list items[] 元素缺非空 name')
+    }
+    if (typeof path !== 'string') throw malformed('file list items[] 元素 path 非字符串')
+    if (typeof absolute !== 'string') throw malformed('file list items[] 元素 absolute 非字符串')
+    if (type !== 'file' && type !== 'directory') {
+      throw malformed('file list items[] 元素 type 非法')
+    }
+    if (typeof ignored !== 'boolean') throw malformed('file list items[] 元素 ignored 非布尔')
+    return { name, path, absolute, type, ignored }
+  })
+}
+
+/** Provider raw response → 闭合 DTO；错误消息不拼接 raw 值，避免敏感字段进入 ApiError。 */
+function projectProviders(body: unknown): ProviderEntry[] {
+  if (!isRecord(body) || !Array.isArray(body['providers'])) {
+    throw malformed('providers 响应缺 providers 数组')
+  }
+  return body['providers'].map((provider) => {
+    if (!isRecord(provider) || Array.isArray(provider)) {
+      throw malformed('providers[] 含非对象元素')
+    }
+    const id = provider['id']
+    const name = provider['name']
+    const rawModels = provider['models']
+    if (typeof id !== 'string' || id === '') throw malformed('providers[] 元素缺非空 id')
+    if (typeof name !== 'string' || name === '') throw malformed('providers[] 元素缺非空 name')
+    if (!isRecord(rawModels) || Array.isArray(rawModels)) {
+      throw malformed('providers[] 元素 models 非对象')
+    }
+    const models = Object.values(rawModels).map((model) => {
+      if (!isRecord(model) || Array.isArray(model)) {
+        throw malformed('providers[].models 含非对象元素')
+      }
+      const modelId = model['id']
+      const modelName = model['name']
+      const limit = model['limit']
+      if (typeof modelId !== 'string' || modelId === '') {
+        throw malformed('providers[].models 元素缺非空 id')
+      }
+      if (typeof modelName !== 'string' || modelName === '') {
+        throw malformed('providers[].models 元素缺非空 name')
+      }
+      if (
+        !isRecord(limit) ||
+        typeof limit['context'] !== 'number' ||
+        !Number.isFinite(limit['context'])
+      ) {
+        throw malformed('providers[].models 元素缺有限数值 limit.context')
+      }
+      return { id: modelId, name: modelName, limit: { context: limit['context'] } }
+    })
+    return { id, name, models }
+  })
+}
+
 /** message skeleton：对象 + info 为对象 + parts 为数组（{info, parts} 投影形状）。 */
 function assertMessageSkeleton(item: unknown, what: string): void {
   if (!isRecord(item) || Array.isArray(item)) {
@@ -927,6 +1062,12 @@ interface ModePostRequest {
   body?: unknown
 }
 
+type WriteMethod = 'POST' | 'PATCH' | 'DELETE'
+
+interface ModeWriteRequest extends ModePostRequest {
+  method: WriteMethod
+}
+
 /** v3 = §10.b 收编路由（legacy + /slimapi 前缀）；v2 = catch-all legacy 路径。 */
 function writePath(mode: ApiMode, legacyPath: string): string {
   return mode === 'v3' ? `/slimapi${legacyPath}` : legacyPath
@@ -945,7 +1086,7 @@ async function selectedWireVersionForMode(mode: ApiMode): Promise<number> {
   return V3_WIRE_VERSION
 }
 
-async function modePost(mode: ApiMode, req: ModePostRequest): Promise<Response> {
+async function modeWrite(mode: ApiMode, req: ModeWriteRequest): Promise<Response> {
   // rev-3 F2：空目录 fail-closed——v2 会静默退回无目录头（buildApiHeaders 跳过 ''）、
   // v3 会显式发 directory=，同一参数双模路由语义不一致；§6.1 写路径必带资源目录。
   if (typeof req.directory !== 'string' || req.directory === '') {
@@ -960,7 +1101,7 @@ async function modePost(mode: ApiMode, req: ModePostRequest): Promise<Response> 
     if (req.body !== undefined) {
       headers['Content-Type'] = 'application/json'
     }
-    response = await postFetch(path, headers, req.body)
+    response = await writeFetch(path, req.method, headers, req.body)
   } else {
     const params = new URLSearchParams()
     params.set(...wireVersionParam(await selectedWireVersionForMode(mode)))
@@ -972,7 +1113,7 @@ async function modePost(mode: ApiMode, req: ModePostRequest): Promise<Response> 
     if (req.body !== undefined) {
       headers['Content-Type'] = 'application/json'
     }
-    response = await postFetch(`${path}?${params.toString()}`, headers, req.body)
+    response = await writeFetch(`${path}?${params.toString()}`, req.method, headers, req.body)
   }
   if (!response.ok) {
     throw await apiErrorFromResponse(response)
@@ -980,15 +1121,20 @@ async function modePost(mode: ApiMode, req: ModePostRequest): Promise<Response> 
   return response
 }
 
-/** POST fetch：网络错误映射 ApiError network_error（与 client.ts 同款语义）。 */
-async function postFetch(
+async function modePost(mode: ApiMode, req: ModePostRequest): Promise<Response> {
+  return modeWrite(mode, { ...req, method: 'POST' })
+}
+
+/** method-aware 写 fetch：网络错误映射 ApiError network_error（与 client.ts 同款语义）。 */
+async function writeFetch(
   url: string,
+  method: WriteMethod,
   headers: Record<string, string>,
   body: unknown,
 ): Promise<Response> {
   try {
     return await fetch(url, {
-      method: 'POST',
+      method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     })
@@ -1015,6 +1161,66 @@ async function readLooseJson(response: Response, what: string): Promise<unknown>
   } catch {
     throw malformed(`${what} 响应 2xx 但 body 非 JSON`)
   }
+}
+
+function readCreatedSession(body: unknown, what: string): CreatedSession {
+  if (
+    !isRecord(body) ||
+    Array.isArray(body) ||
+    typeof body['id'] !== 'string' ||
+    body['id'] === ''
+  ) {
+    throw malformed(`${what} 响应缺非空 id`)
+  }
+  return body as CreatedSession
+}
+
+/** 会话归档/取消归档；archived 缺省为当前 epoch-ms，null 表示取消归档。 */
+export async function archiveSession(
+  sid: string,
+  directory: string,
+  mode: ApiMode = 'v2',
+  archived: number | null = Date.now(),
+): Promise<CreatedSession> {
+  if (sid === '') throw new TypeError('archiveSession: sid 不得为空')
+  if (archived !== null && !Number.isFinite(archived)) {
+    throw new TypeError('archiveSession: archived 须为有限数值或 null')
+  }
+  const response = await modeWrite(mode, {
+    method: 'PATCH',
+    legacyPath: `/session/${encodeURIComponent(sid)}`,
+    directory,
+    body: { time: { archived } },
+  })
+  return readCreatedSession(await readLooseJson(response, 'archive session'), 'archive session')
+}
+
+/** 删除会话；成功响应体无消费语义（兼容 200 boolean 与 204）。 */
+export async function deleteSession(
+  sid: string,
+  directory: string,
+  mode: ApiMode = 'v2',
+): Promise<void> {
+  if (sid === '') throw new TypeError('deleteSession: sid 不得为空')
+  await modeWrite(mode, {
+    method: 'DELETE',
+    legacyPath: `/session/${encodeURIComponent(sid)}`,
+    directory,
+  })
+}
+
+/** 创建会话；按 Wave 2 最小输入发送 directory。 */
+export async function createSession(
+  directory: string,
+  mode: ApiMode = 'v2',
+): Promise<CreatedSession> {
+  const response = await modeWrite(mode, {
+    method: 'POST',
+    legacyPath: '/session',
+    directory,
+    body: { directory },
+  })
+  return readCreatedSession(await readLooseJson(response, 'create session'), 'create session')
 }
 
 /**

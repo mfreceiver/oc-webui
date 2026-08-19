@@ -48,6 +48,15 @@ describe('useProjectFavorites', () => {
     expect(f.favorites.value).toEqual(['/p/beta'])
   })
 
+  it('addFavorite 幂等：已收藏目录不反向移除，未收藏目录头插', () => {
+    localStorage.setItem(KEY, JSON.stringify(['/p/alpha']))
+    const f = fresh()
+    f.addFavorite('/p/alpha/')
+    expect(f.favorites.value).toEqual(['/p/alpha'])
+    f.addFavorite('/p/beta')
+    expect(f.favorites.value).toEqual(['/p/beta', '/p/alpha'])
+  })
+
   it('normalize 键去重：同键不同原始形态视为同一收藏（存储保留原值）', () => {
     localStorage.setItem(KEY, JSON.stringify(['/p/alpha']))
     const f = fresh()

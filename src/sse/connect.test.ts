@@ -102,13 +102,28 @@ function start(
   mode: 'v2' | 'v3' = 'v2',
   onFrame?: (frame: SseFrame) => void,
   wireVersion?: number,
-): { scope: EffectScope; state: Ref<SseState> } {
+): { scope: EffectScope; state: Ref<SseState> & { reconnect(): void } } {
   const scope = effectScope()
   const state = scope.run(() => useControlSse(mode, undefined, onFrame, wireVersion))!
   return { scope, state }
 }
 
 describe('useControlSse', () => {
+  it('reconnect() 中止当前连接并立即以同一配置重建', async () => {
+    respond = () => sseResponse([], 200, true)
+    const { scope, state } = start('v3', undefined, 4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toHaveLength(1)
+    const firstSignal = calls[0].signal
+
+    state.reconnect()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(firstSignal.aborted).toBe(true)
+    expect(calls).toHaveLength(2)
+    expect(calls[1].url).toBe('/slimapi/events?v=4')
+    scope.stop()
+  })
   it('sends the required constant headers on connect', async () => {
     respond = () => sseResponse(['data: hi\n\n'])
     const { scope } = start()

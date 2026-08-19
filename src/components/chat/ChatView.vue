@@ -34,6 +34,10 @@ import { useMessages } from '../../composables/useMessages'
 import { useTokenStream } from '../../composables/useTokenStream'
 import { ensureHighlighter, fileLinksEnabled, renderMarkdown } from '../../markdown/renderer'
 import { useCatalogs } from '../../composables/useCatalogs'
+import {
+  useModelCatalog,
+  type SelectedModel,
+} from '../../composables/useModelCatalog'
 import { useStreamPacer } from '../../composables/useStreamPacer'
 import { dirBasename } from '../../utils/path'
 import { buildRenderBlocks, omittedRefForPart, isFoldExpanded } from '../../chat/blocks'
@@ -91,6 +95,8 @@ const directoryRef = computed<string>(() => props.directory)
 /** 选中 agent（会话内状态；null = 默认不指定）。选中态持有在本组件——
  *  ChatComposer 为纯受控展示（F6 同源语义）。 */
 const selectedAgent = ref<string | null>(null)
+/** 选中模型（会话内受控状态；null = provider 自动选择）。 */
+const selectedModel = ref<SelectedModel | null>(null)
 
 /** catalog 按需加载（§6.1 红线：directory 跟随会话资源目录；目录切换重拉）。 */
 const {
@@ -101,6 +107,12 @@ const {
   load: loadCatalogs,
   refresh: refreshCatalogs,
 } = useCatalogs(directoryRef)
+const {
+  providers: modelProviders,
+  loading: modelsLoading,
+  error: modelsError,
+  refresh: refreshModels,
+} = useModelCatalog(directoryRef)
 
 /**
  * 会话/目录边界：均重置 agent 选择——
@@ -113,12 +125,29 @@ watch(
   () => [props.sessionId, props.directory] as const,
   () => {
     selectedAgent.value = null
+    selectedModel.value = null
   },
 )
 
 function onSelectAgent(name: string | null): void {
   selectedAgent.value = name
 }
+
+function onSelectModel(model: SelectedModel | null): void {
+  selectedModel.value = model
+}
+
+/** 同目录 refresh 也可能删除模型；catalog 落地后立即淘汰陈旧选择。 */
+watch(modelProviders, (providers) => {
+  const selected = selectedModel.value
+  if (selected === null) return
+  const exists = providers.some(
+    (provider) =>
+      provider.id === selected.providerID &&
+      provider.models.some((model) => model.id === selected.modelID),
+  )
+  if (!exists) selectedModel.value = null
+})
 
 const {
   messages,
@@ -163,6 +192,8 @@ onMounted(() => {
   })
   // M3：catalog 按需加载（useCatalogs 惰性——挂载即首次 load）。
   void loadCatalogs()
+  // Wave 2：provider/model catalog 同样按需加载，失败由独立横幅重试。
+  void refreshModels()
 })
 onUnmounted(() => {
   cancelIdleFreshReadRetry()
@@ -172,14 +203,13 @@ onUnmounted(() => {
 // 集成层（MainShell）经模板 ref 投递 SSE 帧：
 //  - onDigest：选中会话的 digest → 节流首页刷新；
 //  - onResync：server.connected / resync → 节流恢复。
-// §4.3 右栏数据源（ContextTab 连接状态卡 / 会话卡）：消息与 token 诊断快照。
+// §4.3 右栏数据源：原始消息供 DiffTab，窄类型行投影供 ContextTab。
 const messageCount = computed(() => messages.value.length)
 const diagnostics = computed<TokenStreamDiagnostics>(() => ({
   status: token.status.value,
   heartbeatCount: token.heartbeatCount.value,
   lastEventAt: token.lastEventAt.value,
 }))
-defineExpose({ onDigest, onResync, sessionMessages: messages, messageCount, diagnostics })
 
 /* ---------------------------------------------------------------------------
  * markdown file 链接点击 → 右栏 FilesTab 联动（§4.1：P3 起由弹面板改为
@@ -323,6 +353,35 @@ function stringFieldOf(m: MessageSkeleton, key: string): string | null {
   return typeof v === 'string' && v !== '' ? v : null
 }
 
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** assistant info.tokens 显式窄化，避免右栏直接消费开放字段。 */
+function tokensOf(m: MessageSkeleton): MessageRow['tokens'] {
+  const value = m.info?.['tokens']
+  if (typeof value !== 'object' || value === null) return null
+  const record = value as Record<string, unknown>
+  const total = finiteNumber(record.total)
+  if (total === undefined) return null
+  const cache =
+    typeof record.cache === 'object' && record.cache !== null
+      ? (record.cache as Record<string, unknown>)
+      : null
+  return {
+    total,
+    input: finiteNumber(record.input),
+    output: finiteNumber(record.output),
+    reasoning: finiteNumber(record.reasoning),
+    cache: cache
+      ? {
+          read: finiteNumber(cache.read),
+          write: finiteNumber(cache.write),
+        }
+      : undefined,
+  }
+}
+
 function partsOf(m: MessageSkeleton): Array<{ id?: string; [key: string]: unknown }> {
   return Array.isArray(m.parts) ? m.parts : []
 }
@@ -376,7 +435,9 @@ const rows = computed<MessageRow[]>(() => {
       time: relTime(updatedOf(m)),
       clock: clockOf(m),
       agent: stringFieldOf(m, 'agent'),
+      providerID: stringFieldOf(m, 'providerID'),
       model: stringFieldOf(m, 'modelID') ?? stringFieldOf(m, 'model'),
+      tokens: tokensOf(m),
       blocks,
       isExpanded,
       expanding: id !== null && expanding.value.has(id),
@@ -384,6 +445,16 @@ const rows = computed<MessageRow[]>(() => {
       expandRefs: messageRefs,
     }
   })
+})
+
+defineExpose({
+  onDigest,
+  onResync,
+  sessionMessages: rows,
+  sessionMessageSkeletons: messages,
+  modelProviders,
+  messageCount,
+  diagnostics,
 })
 
 /** Fold 高度变化不会必然改变 rows.length；把展开态与运行态组成签名，
@@ -454,6 +525,13 @@ async function send(text: string): Promise<void> {
           catalogsLoaded.value && selectedAgent.value !== null
             ? selectedAgent.value
             : undefined,
+        model:
+          selectedModel.value === null
+            ? undefined
+            : {
+                providerID: selectedModel.value.providerID,
+                modelID: selectedModel.value.modelID,
+              },
       },
       props.directory,
       props.mode,
@@ -837,6 +915,10 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         agent 目录加载失败：{{ catalogsError }}
         <button type="button" data-testid="message-catalog-retry" @click="refreshCatalogs()">重试</button>
       </p>
+      <p v-if="modelsError" class="chat-view__banner" data-testid="message-model-catalog-error">
+        模型目录加载失败：{{ modelsError }}
+        <button type="button" data-testid="message-model-catalog-retry" @click="refreshModels()">重试</button>
+      </p>
 
       <StatusSlot
         :questions="sessionQuestions"
@@ -861,6 +943,9 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         :agent-name="selectedAgent"
         :agents="catalogAgents"
         :agents-loading="catalogsLoading"
+        :selected-model="selectedModel"
+        :providers="modelProviders"
+        :models-loading="modelsLoading"
         :disabled="authorityBusy"
         :streaming="tokenStreaming"
         :aborting="aborting"
@@ -868,6 +953,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         @send="send"
         @abort="abort"
         @select-agent="onSelectAgent"
+        @select-model="onSelectModel"
       />
     </template>
   </section>

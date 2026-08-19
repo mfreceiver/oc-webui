@@ -25,7 +25,7 @@
  * never break the read loop.
  */
 
-import { onScopeDispose, ref } from 'vue'
+import { onScopeDispose, ref, type Ref } from 'vue'
 import { V3_WIRE_VERSION, wireVersionParam, type ApiMode } from '../api/protocol'
 import { createSseParser, type SseFrame, type SseParser } from './parse'
 import { createSseReplayDedup } from './replay'
@@ -59,6 +59,8 @@ export interface SseState {
   /** Most recent frames (bounded, newest last). */
   frames: SseFrameSummary[]
 }
+
+export type ControlSseState = Ref<SseState> & { reconnect(): void }
 
 /** Sidecar heartbeat frame event name (sse/global_hub.py:428). */
 const HEARTBEAT_EVENT = 'server.heartbeat'
@@ -94,7 +96,7 @@ export function useControlSse(
   urlOverride?: string,
   onFrame?: (frame: SseFrame) => void,
   wireVersion: number = V3_WIRE_VERSION,
-) {
+): ControlSseState {
   const url =
     urlOverride ??
     (mode === 'v3'
@@ -111,8 +113,9 @@ export function useControlSse(
     frames: [],
   })
 
-  const controller = new AbortController()
+  let controller = new AbortController()
   let stopped = false
+  let generation = 0
   let retryMs = INITIAL_RETRY_MS
   // Last `id:` seen on any connection so far (WHATWG Last-Event-ID reconnect
   // semantics). Survives the per-connection parser: on reconnect a non-empty
@@ -194,24 +197,24 @@ export function useControlSse(
   }
 
   /** Abortable sleep — resolves early when the connection is torn down. */
-  function wait(ms: number): Promise<void> {
+  function wait(ms: number, signal: AbortSignal): Promise<void> {
     return new Promise((resolve) => {
-      if (controller.signal.aborted) {
+      if (signal.aborted) {
         resolve()
         return
       }
       function done(): void {
         clearTimeout(timer)
-        controller.signal.removeEventListener('abort', done)
+        signal.removeEventListener('abort', done)
         resolve()
       }
       const timer = setTimeout(done, ms)
-      controller.signal.addEventListener('abort', done, { once: true })
+      signal.addEventListener('abort', done, { once: true })
     })
   }
 
-  async function run(): Promise<void> {
-    while (!stopped) {
+  async function run(runGeneration: number, runController: AbortController): Promise<void> {
+    while (!stopped && runGeneration === generation) {
       try {
         state.value.status = 'connecting'
         state.value.connected = false
@@ -221,7 +224,7 @@ export function useControlSse(
           : baseHeaders
         const res = await fetch(url, {
           headers,
-          signal: controller.signal,
+          signal: runController.signal,
           cache: 'no-store',
         })
         if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`.trim())
@@ -260,24 +263,37 @@ export function useControlSse(
         state.value.connected = false
         state.value.status = 'connecting'
       } catch (err) {
-        if (stopped || controller.signal.aborted) return
+        if (stopped || runController.signal.aborted || runGeneration !== generation) return
         state.value.connected = false
         state.value.status = 'error'
         state.value.lastError = err instanceof Error ? err.message : String(err)
       }
-      if (stopped) return
-      await wait(retryMs)
+      if (stopped || runGeneration !== generation) return
+      await wait(retryMs, runController.signal)
       retryMs = Math.min(retryMs * 2, MAX_RETRY_MS) // 1s → 2s → 4s … capped 30s
     }
   }
 
+  function reconnect(): void {
+    if (stopped) return
+    generation += 1
+    controller.abort()
+    controller = new AbortController()
+    retryMs = INITIAL_RETRY_MS
+    state.value.connected = false
+    state.value.status = 'connecting'
+    state.value.lastError = null
+    void run(generation, controller)
+  }
+
   function stop(): void {
     stopped = true
+    generation += 1
     controller.abort()
   }
 
   onScopeDispose(stop)
-  void run()
+  void run(generation, controller)
 
-  return state
+  return Object.assign(state, { reconnect })
 }

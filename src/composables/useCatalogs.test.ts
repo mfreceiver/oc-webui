@@ -21,6 +21,15 @@ vi.mock('../api/endpoints', () => ({
 const AGENTS_A: AgentEntry[] = [
   { name: 'build', mode: 'subagent', native: true, description: '构建代理' },
   { name: 'ghost', hidden: true },
+  { name: 'plan', mode: 'primary', description: '规划代理' },
+  { name: 'general', mode: 'all' },
+  { name: 'default-mode' },
+  { name: 'future-mode', mode: 'future' },
+]
+const VISIBLE_AGENTS_A = [
+  { name: 'plan', mode: 'primary', description: '规划代理' },
+  { name: 'general', mode: 'all' },
+  { name: 'default-mode' },
 ]
 const AGENTS_B: AgentEntry[] = [{ name: 'plan' }]
 
@@ -41,7 +50,7 @@ describe('useCatalogs', () => {
     expect(getAgents).toHaveBeenCalledWith('/work')
     // M5：command 清单移除——load 不再发起 /slimapi/command 请求。
     expect(getCommands).not.toHaveBeenCalled()
-    expect(c.agents.value).toStrictEqual(AGENTS_A)
+    expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A)
     expect(c.loaded.value).toBe(true)
     expect(c.loading.value).toBe(false)
     expect(c.error.value).toBeNull()
@@ -109,7 +118,7 @@ describe('useCatalogs', () => {
     await c.load() // 失败未落地 → 重试（非 refresh 也可）
     expect(c.error.value).toBeNull()
     expect(c.loaded.value).toBe(true)
-    expect(c.agents.value).toStrictEqual(AGENTS_A)
+    expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A)
   })
 
   it('refresh 失败保留旧数据 + error（可重试恢复）', async () => {
@@ -118,12 +127,12 @@ describe('useCatalogs', () => {
     vi.mocked(getAgents).mockRejectedValueOnce(new Error('刷新失败'))
     await c.refresh()
     expect(c.error.value).toBe('刷新失败')
-    expect(c.agents.value).toStrictEqual(AGENTS_A) // 旧数据兜底保留
+    expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A) // 旧数据兜底保留
     expect(c.loaded.value).toBe(true)
 
     await c.refresh()
     expect(c.error.value).toBeNull()
-    expect(c.agents.value).toStrictEqual(AGENTS_A)
+    expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A)
   })
 
   it('同目录在途 load() 去重（只发一次请求）', async () => {
@@ -172,7 +181,7 @@ describe('useCatalogs', () => {
     const c = useCatalogs(dir)
     await c.load()
     expect(c.loaded.value).toBe(true)
-    expect(c.agents.value).toStrictEqual(AGENTS_A)
+    expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A)
 
     dir.value = '/b'
     await nextTick()

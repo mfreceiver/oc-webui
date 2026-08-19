@@ -73,15 +73,25 @@ function toggleFavorite(dir: string): void {
   persist(favorites.value)
 }
 
+/** 幂等添加：已收藏时保持原顺序，不得像 toggle 一样反向移除。 */
+function addFavorite(dir: string): void {
+  const key = normalizeDirKey(dir)
+  if (key === '' || favoriteKeys.value.has(key)) return
+  const original = dir.trim()
+  favorites.value = [original, ...favorites.value].slice(0, MAX_FAVORITES)
+  persist(favorites.value)
+}
+
 export interface UseProjectFavoritesReturn {
   favorites: Ref<string[]>
   favoriteKeys: ComputedRef<Set<string>>
   isFavorite(dir: string): boolean
+  addFavorite(dir: string): void
   toggleFavorite(dir: string): void
 }
 
 export function useProjectFavorites(): UseProjectFavoritesReturn {
-  return { favorites, favoriteKeys, isFavorite, toggleFavorite }
+  return { favorites, favoriteKeys, isFavorite, addFavorite, toggleFavorite }
 }
 
 /** 测试钩子：模块单例状态重置为 storage 当前内容（模拟冷启动重读）。 */

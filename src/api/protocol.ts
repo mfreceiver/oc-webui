@@ -14,6 +14,8 @@ export const API_PATHS = {
   events: '/slimapi/events',
   agent: '/slimapi/agent',
   command: '/slimapi/command',
+  file: '/slimapi/file',
+  providers: '/slimapi/config/providers',
   /** q/p 跨目录聚合端点（M2 Wave2-Q，无参数）。 */
   questions: '/slimapi/questions',
   permissions: '/slimapi/permissions',
@@ -27,6 +29,10 @@ export function messagesPath(sid: string): string {
 /** 单会话精拉路由（F10 v3 read_groups session_single，B5a-5 digest changed 定向发现用）。 */
 export function sessionPath(sid: string): string {
   return `/slimapi/session/${encodeURIComponent(sid)}`
+}
+/** 子会话路由使用 sessions（复数）前缀，与单会话 session 路由不同。 */
+export function sessionChildrenPath(sid: string): string {
+  return `/slimapi/sessions/${encodeURIComponent(sid)}/children`
 }
 export function messageFullPath(sid: string, mid: string): string {
   return `${messagesPath(sid)}/full/${encodeURIComponent(mid)}`
@@ -358,6 +364,37 @@ export interface DirectoryEntry {
   activeRootSessionCount?: number
   archivedRootSessionCount?: number
   archivedOnly?: boolean
+}
+
+/** GET /slimapi/file 的闭合目录项投影（LegacyEntry 白名单）。 */
+export interface LegacyEntry {
+  name: string
+  path: string
+  absolute: string
+  type: 'file' | 'directory'
+  ignored: boolean
+}
+
+/** GET /slimapi/config/providers 的闭合模型投影；敏感/opaque 字段不得穿透。 */
+export interface ProviderModelEntry {
+  id: string
+  name: string
+  limit: {
+    context: number
+  }
+}
+
+/** GET /slimapi/config/providers 的闭合 provider 投影。 */
+export interface ProviderEntry {
+  id: string
+  name: string
+  models: ProviderModelEntry[]
+}
+
+/** POST /slimapi/session 最小成功响应；其余会话字段保持兼容。 */
+export interface CreatedSession {
+  id: string
+  [key: string]: unknown
 }
 
 /** GET /slimapi/agent catalog skeleton（catalog 字段除 name 外保持宽松透传）。 */

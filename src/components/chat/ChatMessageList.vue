@@ -16,14 +16,28 @@ export interface MessageRow {
   time: string
   /** §3.3 footer 用 hh:mm（本地时）；time.updated 缺失/非法 → null。 */
   clock: string | null
-  /** info.agent / info.modelID||info.model（开放字段防御性窄化；缺失 → null）。 */
+  /** info.agent / info.providerID / info.modelID||info.model（开放字段防御性窄化）。 */
   agent: string | null
+  providerID: string | null
   model: string | null
+  /** assistant info.tokens 的显式窄类型投影；缺失或 total 非数值 → null。 */
+  tokens: MessageTokenUsage | null
   blocks: RenderBlock[]
   isExpanded: boolean
   expanding: boolean
   error: string | null
   expandRefs: ExpandRef[]
+}
+
+export interface MessageTokenUsage {
+  total: number
+  input?: number
+  output?: number
+  reasoning?: number
+  cache?: {
+    read?: number
+    write?: number
+  }
 }
 
 /** Fold 视觉锚定上下文（ChatMessageList provide，AssistantMessageRow inject）。 */

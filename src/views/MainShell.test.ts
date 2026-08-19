@@ -27,8 +27,12 @@ import type {
 import { ApiError } from '../api/client'
 import {
   abortSession,
+  archiveSession,
+  createSession,
+  deleteSession,
   detectApiMode,
   getAgents,
+  getChildren,
   getCommands,
   getDirectories,
   getExpand,
@@ -70,6 +74,10 @@ vi.mock('../api/endpoints', async (importOriginal) => ({
   getCommands: vi.fn(),
   sendPrompt: vi.fn(),
   abortSession: vi.fn(),
+  archiveSession: vi.fn(),
+  createSession: vi.fn(),
+  deleteSession: vi.fn(),
+  getChildren: vi.fn(),
 }))
 
 const health: HealthResponse = {
@@ -173,9 +181,9 @@ function sseFetchCount(): number {
   return fetchMock.mock.calls.filter((c) => String(c[0]).includes('/slimapi/events')).length
 }
 
-async function mountShell(): Promise<VueWrapper> {
+async function mountShell(favorites: string[] = ['/p/alpha']): Promise<VueWrapper> {
   // 近期会话数据源仅覆盖收藏目录（useRecentSessions favSessions 语义）——预置收藏。
-  localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+  localStorage.setItem('oc-webui:project-favorites', JSON.stringify(favorites))
   __resetFavoritesFromStorage()
   wrapper = mount(MainShell)
   await flushPromises()
@@ -200,7 +208,7 @@ async function clickRecheck(w: VueWrapper): Promise<void> {
 
 /** 选中左侧第一行会话 → 中栏挂载 ChatView。 */
 async function selectFirstSession(w: VueWrapper): Promise<void> {
-  const row = w.find('.session-row')
+  const row = w.find('[data-testid="session-select"]')
   if (!row.exists()) throw new Error('未找到会话行')
   await row.trigger('click')
   await flushPromises()
@@ -276,6 +284,10 @@ beforeEach(() => {
   vi.mocked(getCommands).mockReset().mockResolvedValue([])
   vi.mocked(sendPrompt).mockReset().mockResolvedValue({})
   vi.mocked(abortSession).mockReset().mockResolvedValue(undefined)
+  vi.mocked(archiveSession).mockReset().mockResolvedValue({ id: 'archived' })
+  vi.mocked(deleteSession).mockReset().mockResolvedValue(undefined)
+  vi.mocked(createSession).mockReset().mockResolvedValue({ id: 'sess-new' })
+  vi.mocked(getChildren).mockReset().mockResolvedValue([])
   readers = []
   fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
     if (sseShouldFail && String(input).includes('/slimapi/events')) {
@@ -464,7 +476,7 @@ describe('MainShell SSE 帧派发 e2e（迁移自 HomeView F1/F2/F3/B5b-2）', (
     expect(vi.mocked(getSessionStatus).mock.calls.length).toBeGreaterThan(statusBase)
   })
 
-  it('F2：缓冲饱和（60 帧）后第 60 帧 digest 仍被消费；心跳计数右栏可见', async () => {
+  it('F2：缓冲饱和（60 帧）后第 60 帧 digest 仍被消费；ContextTab 不再承载连接诊断', async () => {
     vi.useFakeTimers()
     const w = await mountShellFake()
     await selectFirstSession(w)
@@ -478,10 +490,10 @@ describe('MainShell SSE 帧派发 e2e（迁移自 HomeView F1/F2/F3/B5b-2）', (
     // 第 60 帧（最新）digest 被接线消费 → 5s 节流窗排干后触发 status 重拉
     await vi.advanceTimersByTimeAsync(5_000)
     expect(vi.mocked(getSessionStatus).mock.calls.length).toBeGreaterThan(statusBase)
-    // 心跳计数（frames 恒 50 截断后仍单调递增）在 ContextTab 可见
+    // Wave 2 M3：连接诊断已抽成独立组件，ContextTab 只保留会话信息。
     await w.get('[data-testid="rightpane-tab-context"]').trigger('click')
     await flushPromises()
-    expect(w.get('[data-testid="context-sse-heartbeats"]').text()).toContain('59')
+    expect(w.find('[data-testid="context-conn-card"]').exists()).toBe(false)
   })
 
   it('F3：server.connected 帧 → 5s 窗口合并后全量恢复（directories+sessions+statuses）', async () => {
@@ -753,6 +765,86 @@ describe('MainShell M3（serverMerge 透传 / 重连横幅）', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(w.find('[data-testid="reconnect-banner"]').exists()).toBe(false)
     expect(sseFetchCount()).toBeGreaterThanOrEqual(2)
+  })
+})
+
+describe('MainShell Wave 2 会话动作与新建会话', () => {
+  async function clickTeleported(testId: string): Promise<void> {
+    const element = document.body.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)
+    if (element === null) throw new Error(`未找到 ${testId}`)
+    element.click()
+    await flushPromises()
+    await flushPromises()
+  }
+
+  it('归档完整子树后显式 refresh；当前选中会话位于子树内时清空', async () => {
+    vi.mocked(getSessions).mockResolvedValue(pageOf([
+      sessionOf('root', '/p/alpha'),
+      { ...sessionOf('child', '/p/alpha'), parentID: 'root' },
+    ]))
+    vi.mocked(getChildren).mockImplementation(async (sid) =>
+      sid === 'root' ? [{ ...sessionOf('child', '/p/alpha'), parentID: 'root' }] : [],
+    )
+    const w = await mountShell()
+    await w.findAll('[data-testid="session-select"]')[1].trigger('click')
+    await flushPromises()
+    expect(w.getComponent(ChatView).props('sessionId')).toBe('child')
+    const refreshBase = vi.mocked(getSessions).mock.calls.length
+
+    await w.findAll('[data-testid="session-menu-trigger"]')[0].trigger('click')
+    await clickTeleported('session-action-archive')
+    await clickTeleported('session-confirm-ok')
+
+    expect(archiveSession).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(archiveSession).mock.calls.map((call) => call[0])).toEqual(['root', 'child'])
+    expect(vi.mocked(getSessions).mock.calls.length).toBeGreaterThan(refreshBase)
+    expect(w.findComponent(ChatView).exists()).toBe(false)
+  })
+
+  it('删除根失败时补删剩余子树并显示部分失败计数', async () => {
+    vi.mocked(getSessions).mockResolvedValue(pageOf([sessionOf('root', '/p/alpha')]))
+    vi.mocked(getChildren).mockImplementation(async (sid) =>
+      sid === 'root'
+        ? [sessionOf('child-ok', '/p/alpha'), sessionOf('child-fail', '/p/alpha')]
+        : [],
+    )
+    vi.mocked(deleteSession).mockImplementation(async (sid) => {
+      if (sid === 'root' || sid === 'child-fail') throw new Error('delete failed')
+    })
+    const w = await mountShell()
+    await w.get('[data-testid="session-menu-trigger"]').trigger('click')
+    await clickTeleported('session-action-delete')
+    await clickTeleported('session-confirm-ok')
+
+    expect(vi.mocked(deleteSession).mock.calls.map((call) => call[0])).toEqual([
+      'root',
+      'child-ok',
+      'child-fail',
+    ])
+    expect(w.text()).toContain('成功 1 / 失败 2')
+  })
+
+  it('点击无会话 linked 项目仍记录目录；新建会话优先使用该目录并进入空聊天', async () => {
+    const w = await mountShell(['/p/alpha', '/p/beta'])
+    const beta = w.findAll('[data-testid="linked-project-row"]').find((row) => row.text().includes('/p/beta'))
+    if (beta === undefined) throw new Error('未找到 Beta 项目')
+    await beta.trigger('click')
+    await w.get('[data-testid="create-session"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    expect(createSession).toHaveBeenCalledWith('/p/beta', 'v2')
+    expect(w.getComponent(ChatView).props()).toMatchObject({ sessionId: 'sess-new', directory: '/p/beta' })
+  })
+
+  it('无项目偏好时使用当前选中会话目录创建；失败显示 toast', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    vi.mocked(createSession).mockRejectedValueOnce(new Error('create boom'))
+    await w.get('[data-testid="create-session"]').trigger('click')
+    await flushPromises()
+    expect(createSession).toHaveBeenCalledWith('/p/alpha', 'v2')
+    expect(w.text()).toContain('新建会话失败')
   })
 })
 

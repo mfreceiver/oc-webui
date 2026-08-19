@@ -26,6 +26,9 @@ import { errorCopy } from '../api/errorCopy'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
 import type { HealthResponse, ProbeOutcome, VersionGateResult } from '../api/health'
 import {
+  archiveSession,
+  createSession,
+  deleteSession,
   detectApiMode,
   permissionReply,
   questionReject,
@@ -38,12 +41,14 @@ import type {
   PermissionReplyValue,
   QpControlFrame,
   QuestionEntry,
+  SessionSkeleton,
 } from '../api/protocol'
 import { useBreakpoint } from '../composables/useBreakpoint'
 import { usePendingCards } from '../composables/usePendingCards'
 import { normalizeDirKey, useProjectFavorites } from '../composables/useProjectFavorites'
 import { useRecentSessions } from '../composables/useRecentSessions'
 import { useSessionList } from '../composables/useSessionList'
+import { useSessionSubtree } from '../composables/useSessionSubtree'
 import { recordSidDirectory } from '../composables/sidDirectoryCache'
 import { useControlSse } from '../sse/connect'
 import type { SseFrame } from '../sse/parse'
@@ -51,6 +56,7 @@ import ChatView from '../components/chat/ChatView.vue'
 import { IconInfo, IconMenu } from '../components/chat/icons'
 import LeftPane from '../components/panes/LeftPane.vue'
 import RightPane from '../components/panes/RightPane.vue'
+import SessionConfirmDialog from '../components/panes/SessionConfirmDialog.vue'
 
 type Phase = 'checking' | 'mode-failed' | 'gate-failed' | 'probing' | 'probe-failed' | 'ready'
 
@@ -87,6 +93,7 @@ const ReadyShell = defineComponent({
     const favs = useProjectFavorites()
     const recent = useRecentSessions({ favorites: favs.favorites })
     const cards = usePendingCards(toRef(props, 'mode'))
+    const subtree = useSessionSubtree()
 
     /** 断点（§1.3）与抽屉态：two 档右栏抽屉、one 档双侧抽屉；断点切换一律收起。 */
     const layout = useBreakpoint()
@@ -106,7 +113,17 @@ const ReadyShell = defineComponent({
 
     /** 选中会话 + 聊天视图实例（digest/resync 投递目标）。 */
     const selected = ref<SelectedSession | null>(null)
+    const selectedProjectDirectory = ref<string | null>(null)
     const msgView = ref<InstanceType<typeof ChatView> | null>(null)
+    const busySessionIds = reactive(new Set<string>())
+    const createLoading = ref(false)
+    interface SessionConfirmation {
+      action: 'archive' | 'delete'
+      session: SessionSkeleton
+      ids: string[]
+      returnFocusEl: HTMLElement | null
+    }
+    const confirmation = ref<SessionConfirmation | null>(null)
 
     /** 轻量 toast（linked 项目无会话等瞬时提示）。 */
     const toast = ref<string | null>(null)
@@ -362,13 +379,14 @@ const ReadyShell = defineComponent({
      */
     const sseDisconnected = computed(() => sse.value.lastError !== null && !sse.value.connected)
 
-    function onSelectSession(s: SelectedSession): void {
+    function onSelectSession(s: SelectedSession, preserveProject = false): void {
       // rev-sgpt F2：directory 非空字符串才允许选中；缺失/空 → 保持当前视图不动。
       if (typeof s.directory !== 'string' || s.directory === '') {
         console.warn('[MainShell] 会话缺少非空 directory，不可选中：', s.id)
         return
       }
       selected.value = { id: s.id, directory: s.directory }
+      if (!preserveProject) selectedProjectDirectory.value = null
       // 抽屉态选择后收起（two/one 档左栏/右栏抽屉不遮挡中栏）。
       leftOpen.value = false
       rightOpen.value = false
@@ -376,6 +394,7 @@ const ReadyShell = defineComponent({
 
     /** §2.3：点击 linked 项目 = 选中该目录最近活跃会话；无会话 → toast。 */
     function onProjectClick(directory: string): void {
+      selectedProjectDirectory.value = directory
       const candidates = recent.sessions.value.filter((s) => s.directory === directory)
       if (candidates.length === 0) {
         showToast('该项目暂无会话')
@@ -393,7 +412,110 @@ const ReadyShell = defineComponent({
           best = s
         }
       }
-      onSelectSession({ id: best.id, directory: best.directory })
+      onSelectSession({ id: best.id, directory: best.directory }, true)
+    }
+
+    async function requestSessionAction(payload: {
+      session: SessionSkeleton
+      returnFocusEl: HTMLElement | null
+    }, action: 'archive' | 'delete'): Promise<void> {
+      if (busySessionIds.has(payload.session.id)) return
+      try {
+        const snapshot = await subtree.collect(payload.session.id, payload.session.directory, {
+          mode: props.mode,
+          selectedWireVersion: props.selectedWireVersion,
+        })
+        confirmation.value = {
+          action,
+          session: payload.session,
+          ids: snapshot.ids,
+          returnFocusEl: payload.returnFocusEl,
+        }
+        if (snapshot.failedParentIds.length > 0) {
+          showToast(`${snapshot.failedParentIds.length} 个分支无法读取，将处理已发现的会话`)
+        }
+      } catch (error) {
+        showToast(`读取子会话失败：${errorCopy(error)}`)
+      }
+    }
+
+    function clearSelectedIfDeleted(ids: Set<string>): void {
+      if (selected.value !== null && ids.has(selected.value.id)) selected.value = null
+    }
+
+    async function confirmSessionAction(): Promise<void> {
+      const current = confirmation.value
+      if (current === null || busySessionIds.has(current.session.id)) return
+      busySessionIds.add(current.session.id)
+      confirmation.value = null
+
+      let success = 0
+      let failed = 0
+      const changed = new Set<string>()
+      try {
+        if (current.action === 'archive') {
+          const archivedAt = Date.now()
+          const outcomes = await Promise.allSettled(
+            current.ids.map((id) => archiveSession(id, current.session.directory, props.mode, archivedAt)),
+          )
+          outcomes.forEach((result, index) => {
+            const id = current.ids[index]!
+            if (result.status === 'fulfilled') {
+              success += 1
+              changed.add(id)
+            } else failed += 1
+          })
+        } else {
+          try {
+            await deleteSession(current.session.id, current.session.directory, props.mode)
+            success = current.ids.length
+            for (const id of current.ids) changed.add(id)
+          } catch {
+            failed = 1
+            const remaining = current.ids.filter((id) => id !== current.session.id)
+            const outcomes = await Promise.allSettled(
+              remaining.map((id) => deleteSession(id, current.session.directory, props.mode)),
+            )
+            outcomes.forEach((result, index) => {
+              const id = remaining[index]!
+              if (result.status === 'fulfilled') {
+                success += 1
+                changed.add(id)
+              } else failed += 1
+            })
+          }
+        }
+        clearSelectedIfDeleted(changed)
+        await recent.refresh()
+        showToast(failed > 0
+          ? `成功 ${success} / 失败 ${failed}`
+          : current.action === 'archive'
+            ? `已归档 ${success} 个会话`
+            : `已删除 ${success} 个会话`)
+      } finally {
+        busySessionIds.delete(current.session.id)
+      }
+    }
+
+    async function onCreateSession(): Promise<void> {
+      if (createLoading.value) return
+      const directory = selectedProjectDirectory.value
+        ?? selected.value?.directory
+        ?? favs.favorites.value[0]
+      if (directory === undefined || directory === '') {
+        showToast('没有可用于新建会话的目录')
+        return
+      }
+      createLoading.value = true
+      try {
+        const created = await createSession(directory, props.mode)
+        onSelectSession({ id: created.id, directory }, selectedProjectDirectory.value !== null)
+        void recent.refresh()
+      } catch (error) {
+        showToast(`新建会话失败：${errorCopy(error)}`)
+      } finally {
+        createLoading.value = false
+      }
     }
 
     return () =>
@@ -419,7 +541,11 @@ const ReadyShell = defineComponent({
           },
           [
             h(LeftPane, {
-              sseStatus: sse.value.status,
+              sse: sse.value,
+              tokenDiagnostics: msgView.value?.diagnostics ?? null,
+              mode: props.mode,
+              wireVersion: props.selectedWireVersion,
+              drawerOpen: layout.value !== 'one' || leftOpen.value,
               sessions: recent.sessions.value,
               statuses: recent.statuses.value,
               activityByKey: recent.activityByKey.value,
@@ -432,12 +558,27 @@ const ReadyShell = defineComponent({
               favorites: favs.favorites.value,
               directories: directoriesForPane.value,
               selectedId: selected.value?.id ?? null,
+              busySessionIds,
+              createLoading: createLoading.value,
               onSelect: (p: SelectedSession) => onSelectSession(p),
               onLoadMore: () => {
                 void recent.loadMore()
               },
               onProjectClick,
               onUnlink: (d: string) => favs.toggleFavorite(d),
+              onLinked: (d: string) => {
+                selectedProjectDirectory.value = d
+                showToast('项目已 link')
+              },
+              onArchive: (payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }) => {
+                void requestSessionAction(payload, 'archive')
+              },
+              onDelete: (payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }) => {
+                void requestSessionAction(payload, 'delete')
+              },
+              onToast: showToast,
+              onCreateSession: () => { void onCreateSession() },
+              onReconnect: () => sse.reconnect(),
             }),
           ],
         ),
@@ -578,20 +719,26 @@ const ReadyShell = defineComponent({
               mode: props.mode,
               wireVersion: props.selectedWireVersion,
               session: selectedSkeleton.value,
-              sessionStatus: selectedStatus.value,
-              messageCount: msgView.value?.messageCount ?? 0,
-              messages: msgView.value?.sessionMessages ?? [],
-              sse: sse.value,
-              tokenDiagnostics: msgView.value?.diagnostics ?? null,
-              favorites: favs.favorites.value,
-              directories: directoriesForPane.value,
-              statuses: recent.statuses.value,
+              messages: msgView.value?.sessionMessageSkeletons ?? [],
+              contextMessages: msgView.value?.sessionMessages ?? [],
+              providers: msgView.value?.modelProviders ?? [],
             }),
           ],
         ),
         toast.value !== null
           ? h('div', { class: 'shell__toast', role: 'status' }, toast.value)
           : null,
+        h(SessionConfirmDialog, {
+          open: confirmation.value !== null,
+          action: confirmation.value?.action ?? 'archive',
+          sessionName: confirmation.value?.session.title
+            ?? confirmation.value?.session.id.slice(0, 8)
+            ?? '',
+          childCount: Math.max(0, (confirmation.value?.ids.length ?? 1) - 1),
+          returnFocus: confirmation.value?.returnFocusEl ?? null,
+          onClose: () => { confirmation.value = null },
+          onConfirm: () => { void confirmSessionAction() },
+        }),
       ])
   },
 })

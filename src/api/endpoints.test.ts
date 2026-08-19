@@ -2042,3 +2042,240 @@ describe('§5.3 回滚开关（整体版本重协商降回 v3，非 per-feature�
     await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 4 })
   })
 })
+
+/* ---------------------------------------------------------------------------
+ * Wave 2 批次 1：method-aware 写路径 + 文件/模型/会话端点
+ * ------------------------------------------------------------------------- */
+
+describe('Wave 2 modeWrite 方法与双模语义', () => {
+  const cases = [
+    {
+      method: 'PATCH',
+      mode: 'v2',
+      path: '/session/ses_1',
+      invoke: async () => (await loadEndpoints()).archiveSession('ses_1', '/work', 'v2', 123),
+    },
+    {
+      method: 'PATCH',
+      mode: 'v3',
+      path: '/slimapi/session/ses_1',
+      invoke: async () => (await loadEndpoints()).archiveSession('ses_1', '/work', 'v3', 123),
+    },
+    {
+      method: 'DELETE',
+      mode: 'v2',
+      path: '/session/ses_1',
+      invoke: async () => (await loadEndpoints()).deleteSession('ses_1', '/work', 'v2'),
+    },
+    {
+      method: 'DELETE',
+      mode: 'v3',
+      path: '/slimapi/session/ses_1',
+      invoke: async () => (await loadEndpoints()).deleteSession('ses_1', '/work', 'v3'),
+    },
+    {
+      method: 'POST',
+      mode: 'v2',
+      path: '/session',
+      invoke: async () => (await loadEndpoints()).createSession('/work', 'v2'),
+    },
+    {
+      method: 'POST',
+      mode: 'v3',
+      path: '/slimapi/session',
+      invoke: async () => (await loadEndpoints()).createSession('/work', 'v3'),
+    },
+  ] as const
+
+  it.each(cases)('$method $mode 成功：保留路径、目录绑定与方法', async ({ method, mode, path, invoke }) => {
+    installFetch(() => (method === 'DELETE' ? new Response(null, { status: 204 }) : jsonResponse({ id: 'ses_new' })))
+
+    await invoke()
+    expect(calls).toHaveLength(1)
+    expect(calls[0].method).toBe(method)
+    expect(pathOf(calls[0].url)).toBe(path)
+    if (method === 'DELETE') {
+      expect(calls[0].body).toBeUndefined()
+      expect(headerGet(calls[0].headers, 'content-type')).toBeUndefined()
+    }
+    if (mode === 'v2') {
+      expect(queryOf(calls[0].url).toString()).toBe('')
+      expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe('/work')
+      expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBe('2')
+    } else {
+      expect(queryOf(calls[0].url).get('v')).toBe('3')
+      expect(queryOf(calls[0].url).get('directory')).toBe('/work')
+      expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBeUndefined()
+      expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBeUndefined()
+    }
+  })
+
+  it.each(cases)('$method $mode 失败：统一解析 ApiError', async ({ invoke }) => {
+    installFetch(() => jsonResponse({ code: 'write_rejected' }, { status: 409 }))
+    await expect(invoke()).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'write_rejected',
+      httpStatus: 409,
+    })
+    expect(calls).toHaveLength(1)
+  })
+
+  it('PATCH body 支持 epoch-ms 与 null 两种 archived 形状', async () => {
+    installFetch(() => jsonResponse({ id: 'ses_1' }))
+    const { archiveSession } = await loadEndpoints()
+
+    await archiveSession('ses_1', '/work', 'v2', 1_726_000_000_000)
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ time: { archived: 1_726_000_000_000 } })
+
+    await archiveSession('ses_1', '/work', 'v2', null)
+    expect(JSON.parse(calls[1].body ?? '')).toEqual({ time: { archived: null } })
+  })
+
+  it('POST createSession 发送最小 body {directory}', async () => {
+    installFetch(() => jsonResponse({ id: 'ses_new', title: 'New session' }))
+    const { createSession } = await loadEndpoints()
+    await expect(createSession('/work', 'v2')).resolves.toMatchObject({ id: 'ses_new' })
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ directory: '/work' })
+  })
+
+  it('PATCH v3 跟随已协商 selectedWireVersion，不硬编码 v=3', async () => {
+    installFetch(
+      route(
+        () => jsonResponse(VERSIONS_V4),
+        () => jsonResponse({ id: 'ses_1' }),
+      ),
+    )
+    const { archiveSession, detectApiMode } = await loadEndpoints()
+    await detectApiMode()
+    await archiveSession('ses_1', '/work', 'v3', 123)
+    expect(queryOf(calls[1].url).get('v')).toBe('4')
+  })
+
+  it.each([
+    ['archiveSession', async () => (await loadEndpoints()).archiveSession('s', '', 'v2', 1)],
+    ['deleteSession', async () => (await loadEndpoints()).deleteSession('s', '', 'v3')],
+    ['createSession', async () => (await loadEndpoints()).createSession('', 'v2')],
+  ])('%s 空目录 fail-closed 且不发 fetch', async (_name, invoke) => {
+    installFetch(() => jsonResponse({}))
+    await expect(invoke()).rejects.toThrow(TypeError)
+    expect(calls).toHaveLength(0)
+  })
+})
+
+describe('Wave 2 只读端点双模与闭合投影', () => {
+  const modeV2 = { mode: 'v2', selectedWireVersion: 2 } as const
+  const modeV3 = { mode: 'v3', selectedWireVersion: 3 } as const
+
+  it.each([
+    [modeV2, '/file', false],
+    [modeV3, '/slimapi/file', true],
+  ] as const)('listDir：$mode 双模路径与 LegacyEntry 闭合字段', async (mode, expectedPath, usesQuery) => {
+    const raw = [
+      {
+        name: 'src',
+        path: 'src',
+        absolute: '/work/src',
+        type: 'directory',
+        ignored: false,
+        extra: 'drop-me',
+      },
+    ]
+    installFetch(() => jsonResponse(raw))
+    const { listDir } = await loadEndpoints()
+
+    await expect(listDir('/work', '/work', mode)).resolves.toEqual([
+      { name: 'src', path: 'src', absolute: '/work/src', type: 'directory', ignored: false },
+    ])
+    expect(pathOf(calls[0].url)).toBe(expectedPath)
+    expect(queryOf(calls[0].url).get('path')).toBe('/work')
+    expect(queryOf(calls[0].url).get('directory')).toBe(usesQuery ? '/work' : null)
+    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe(usesQuery ? undefined : '/work')
+  })
+
+  it('getProviders：仅返回闭合 DTO，明文 key/env/options 与其它字段不外泄', async () => {
+    installFetch(() =>
+      jsonResponse({
+        providers: [
+          {
+            id: 'provider-a',
+            name: 'Provider A',
+            source: 'config',
+            env: ['PROVIDER_KEY'],
+            key: 'sk-plaintext-secret',
+            options: { apiKey: 'another-secret' },
+            models: {
+              'model-a': {
+                id: 'model-a',
+                providerID: 'provider-a',
+                name: 'Model A',
+                limit: { context: 128_000, output: 8_192 },
+                options: { reasoning: true },
+                headers: { Authorization: 'Bearer secret' },
+              },
+            },
+          },
+        ],
+        default: { 'provider-a': 'model-a' },
+      }),
+    )
+    const { getProviders } = await loadEndpoints()
+
+    const result = await getProviders('/work', modeV3)
+    expect(result).toEqual([
+      {
+        id: 'provider-a',
+        name: 'Provider A',
+        models: [{ id: 'model-a', name: 'Model A', limit: { context: 128_000 } }],
+      },
+    ])
+    expect(JSON.stringify(result)).not.toContain('sk-plaintext-secret')
+    expect(JSON.stringify(result)).not.toContain('PROVIDER_KEY')
+    expect(JSON.stringify(result)).not.toContain('options')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/config/providers')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/work')
+  })
+
+  it('getProviders：畸形响应错误不携带原始敏感字段', async () => {
+    installFetch(() => jsonResponse({ providers: [{ key: 'must-not-leak' }] }))
+    const { getProviders } = await loadEndpoints()
+    const error = await getProviders('/work', modeV2).catch((caught) => caught)
+    expect(error).toMatchObject({ code: 'malformed_response', fields: {} })
+    expect(String(error)).not.toContain('must-not-leak')
+    expect(pathOf(calls[0].url)).toBe('/config/providers')
+    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe('/work')
+  })
+
+  it('getProviders：HTTP 错误也不把原始响应敏感字段带入 ApiError', async () => {
+    installFetch(() =>
+      jsonResponse(
+        {
+          code: 'provider_error',
+          message: 'must-not-leak-message',
+          key: 'must-not-leak-key',
+        },
+        { status: 500 },
+      ),
+    )
+    const { getProviders } = await loadEndpoints()
+    const error = await getProviders('/work', modeV3).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ code: 'provider_error', fields: {} })
+    expect(
+      typeof error === 'object' && error !== null && 'fields' in error ? error.fields : null,
+    ).toEqual({})
+    expect(String(error)).not.toContain('must-not-leak')
+  })
+
+  it.each([
+    [modeV2, '/session/ses%2Fchild/children', false],
+    [modeV3, '/slimapi/sessions/ses%2Fchild/children', true],
+  ] as const)('getChildren：$mode 使用实际 sid 路径并返回 skeleton 数组', async (mode, expectedPath, usesQuery) => {
+    const child = { id: 'child_1', directory: '/work', parentID: 'ses/child', title: 'Child' }
+    installFetch(() => jsonResponse([child]))
+    const { getChildren } = await loadEndpoints()
+
+    await expect(getChildren('ses/child', '/work', mode)).resolves.toEqual([child])
+    expect(pathOf(calls[0].url)).toBe(expectedPath)
+    expect(queryOf(calls[0].url).get('directory')).toBe(usesQuery ? '/work' : null)
+    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe(usesQuery ? undefined : '/work')
+  })
+})

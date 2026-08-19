@@ -8,7 +8,7 @@ import { dirBasename } from '../../utils/path'
 
 /**
  * link 项目对话框（redesign §2.4）：打开时 getDirectories() 过滤已 favorite，
- * 行 = 色点 + basename + 完整路径 + rootSessionCount；点击 = toggleFavorite 并关闭；
+ * 行 = 色点 + basename + 完整路径 + rootSessionCount；点击 = 幂等收藏并关闭；
  * 空态「没有更多可 link 的项目」。
  */
 const props = defineProps<{
@@ -21,7 +21,7 @@ const emit = defineEmits<{
   linked: [directory: string]
 }>()
 
-const { favoriteKeys, toggleFavorite } = useProjectFavorites()
+const { favoriteKeys, addFavorite } = useProjectFavorites()
 
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -53,7 +53,7 @@ watch(
 )
 
 function onPick(directory: string): void {
-  toggleFavorite(directory)
+  addFavorite(directory)
   emit('linked', directory)
   emit('close')
 }

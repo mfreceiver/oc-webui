@@ -1,8 +1,7 @@
 <script setup lang="ts">
 /**
  * 聊天输入区（redesign §3.7 ChatComposer，自 MessageInput 迁移）：
- *  - Agent 按钮 + 弹出层（AgentCommandPicker 的 catalog 过滤逻辑保留：
- *    hidden !== true 才列出；「默认（不指定）」= null）；
+ *  - Agent / Model chip + 共享键盘弹出层；catalog 已在数据层过滤；
  *  - textarea 自动增高，max 3 行；Enter 换行 / Ctrl(Cmd)+Enter 发送；
  *  - Send / Stop 切换（streaming 时显示 Stop）；Stop 经 StopConfirmDialog
  *    确认后 emit abort（abortError 存在时跳过确认直接重试——语义自
@@ -10,7 +9,9 @@
  *  - F6 受控组件：文本所有权在父级（modelValue），发送不自清空。
  */
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
+import type { ProviderEntry } from '../../api/protocol'
 import type { AgentEntry } from '../../composables/useCatalogs'
+import type { SelectedModel } from '../../composables/useModelCatalog'
 import StopConfirmDialog from './StopConfirmDialog.vue'
 import { IconAgent, IconSend, IconStop } from './icons'
 
@@ -33,6 +34,12 @@ const props = defineProps<{
   agents?: AgentEntry[]
   /** catalog 加载中。 */
   agentsLoading?: boolean
+  /** 当前选中模型（null/undefined = provider 自动选择）。 */
+  selectedModel?: SelectedModel | null
+  /** 目录级 provider/model catalog。 */
+  providers?: ProviderEntry[]
+  /** model catalog 加载中。 */
+  modelsLoading?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -40,6 +47,7 @@ const emit = defineEmits<{
   send: [text: string]
   abort: []
   selectAgent: [name: string | null]
+  selectModel: [model: SelectedModel | null]
 }>()
 
 /** 受控代理：textarea 的 v-model 直连父级草稿。 */
@@ -89,23 +97,145 @@ watch(
 )
 watch(() => props.sessionId, closeConfirm)
 
-/* ---- Agent 弹出层（AgentCommandPicker 过滤逻辑保留：hidden !== true） ---- */
-const agentOpen = ref(false)
-const visibleAgents = computed(() => (props.agents ?? []).filter((a) => a.hidden !== true))
+/* ---- Agent / Model 共享弹出层键盘协议 ---- */
+type PickerKind = 'agent' | 'model'
+interface ModelOption extends SelectedModel {
+  name: string
+}
 
-function toggleAgentPanel(): void {
+const openPicker = ref<PickerKind | null>(null)
+const activeOptionIndex = ref(0)
+const agentTriggerEl = ref<HTMLButtonElement | null>(null)
+const modelTriggerEl = ref<HTMLButtonElement | null>(null)
+const agentPanelEl = ref<HTMLDivElement | null>(null)
+const modelPanelEl = ref<HTMLDivElement | null>(null)
+// agent 已由 useCatalogs 按 allowlist 过滤；这里不重复解释 wire 字段。
+const visibleAgents = computed(() => props.agents ?? [])
+const modelOptions = computed<ModelOption[]>(() =>
+  (props.providers ?? []).flatMap((provider) =>
+    provider.models.map((model) => ({
+      providerID: provider.id,
+      modelID: model.id,
+      name: model.name || model.id,
+    })),
+  ),
+)
+const agentOpen = computed(() => openPicker.value === 'agent')
+const modelOpen = computed(() => openPicker.value === 'model')
+const modelLabel = computed(() => {
+  const selected = props.selectedModel
+  return selected == null ? '默认' : `${selected.providerID}/${selected.modelID}`
+})
+
+function optionCount(kind: PickerKind): number {
+  return 1 + (kind === 'agent' ? visibleAgents.value.length : modelOptions.value.length)
+}
+
+function selectedIndex(kind: PickerKind): number {
+  if (kind === 'agent') {
+    if (props.agentName == null) return 0
+    const index = visibleAgents.value.findIndex((agent) => agent.name === props.agentName)
+    return index < 0 ? 0 : index + 1
+  }
+  if (props.selectedModel == null) return 0
+  const index = modelOptions.value.findIndex(
+    (model) =>
+      model.providerID === props.selectedModel?.providerID &&
+      model.modelID === props.selectedModel?.modelID,
+  )
+  return index < 0 ? 0 : index + 1
+}
+
+function focusOption(kind: PickerKind): void {
+  const panel = kind === 'agent' ? agentPanelEl.value : modelPanelEl.value
+  panel
+    ?.querySelector<HTMLButtonElement>(`[data-picker-index="${activeOptionIndex.value}"]`)
+    ?.focus()
+}
+
+function open(kind: PickerKind, index = selectedIndex(kind)): void {
   if (props.disabled) return
-  agentOpen.value = !agentOpen.value
+  openPicker.value = kind
+  activeOptionIndex.value = Math.min(Math.max(index, 0), optionCount(kind) - 1)
+  void nextTick(() => focusOption(kind))
+}
+
+function closePicker(restoreFocus: boolean): void {
+  const previous = openPicker.value
+  openPicker.value = null
+  if (!restoreFocus || previous === null) return
+  void nextTick(() => {
+    ;(previous === 'agent' ? agentTriggerEl.value : modelTriggerEl.value)?.focus()
+  })
+}
+
+function togglePicker(kind: PickerKind): void {
+  if (openPicker.value === kind) closePicker(false)
+  else open(kind)
+}
+
+function onTriggerKeydown(kind: PickerKind, event: KeyboardEvent): void {
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    open(kind)
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    open(kind, optionCount(kind) - 1)
+  } else if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    togglePicker(kind)
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    closePicker(true)
+  }
 }
 
 function pickAgent(name: string | null): void {
   emit('selectAgent', name)
-  agentOpen.value = false
+  closePicker(true)
 }
 
-watch(() => props.sessionId, () => {
-  agentOpen.value = false
-})
+function pickModel(model: SelectedModel | null): void {
+  emit('selectModel', model)
+  closePicker(true)
+}
+
+function chooseActive(kind: PickerKind): void {
+  const index = activeOptionIndex.value
+  if (kind === 'agent') pickAgent(index === 0 ? null : (visibleAgents.value[index - 1]?.name ?? null))
+  else {
+    const model = modelOptions.value[index - 1]
+    pickModel(
+      index === 0 || model === undefined
+        ? null
+        : { providerID: model.providerID, modelID: model.modelID },
+    )
+  }
+}
+
+function onPanelKeydown(kind: PickerKind, event: KeyboardEvent): void {
+  const count = optionCount(kind)
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    const delta = event.key === 'ArrowDown' ? 1 : -1
+    activeOptionIndex.value = (activeOptionIndex.value + delta + count) % count
+    focusOption(kind)
+  } else if (event.key === 'Home' || event.key === 'End') {
+    event.preventDefault()
+    activeOptionIndex.value = event.key === 'Home' ? 0 : count - 1
+    focusOption(kind)
+  } else if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    chooseActive(kind)
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    closePicker(true)
+  } else if (event.key === 'Tab') {
+    closePicker(false)
+  }
+}
+
+watch(() => props.sessionId, () => closePicker(false))
 
 /* ---- textarea 自动增高（max 3 行） ---- */
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
@@ -152,45 +282,146 @@ const placeholder = computed(() => {
 
 <template>
   <div class="composer" data-testid="message-input">
-    <!-- Agent 按钮 + 弹出层（§3.7） -->
-    <div class="composer__agent">
+    <!-- Agent / Model chips：单开弹层，共享键盘协议。 -->
+    <div class="composer__pickers">
+      <div class="composer__picker">
       <button
+        ref="agentTriggerEl"
         type="button"
-        class="composer__agent-btn"
+        class="composer__picker-btn"
         data-testid="composer-agent-btn"
         :disabled="disabled"
         :aria-expanded="agentOpen"
-        @click="toggleAgentPanel"
+        aria-haspopup="listbox"
+        aria-controls="composer-agent-listbox"
+        @click="togglePicker('agent')"
+        @keydown="onTriggerKeydown('agent', $event)"
       >
         <IconAgent :size="14" />
         <span data-testid="composer-agent-label">{{ agentName ?? 'Agent' }}</span>
       </button>
-      <div v-if="agentOpen" class="composer__agent-overlay" @click="agentOpen = false"></div>
-      <div v-if="agentOpen" class="composer__agent-panel" data-testid="composer-agent-panel" role="listbox">
+      <div
+        v-if="openPicker !== null"
+        class="composer__picker-overlay"
+        data-testid="composer-picker-overlay"
+        @click="closePicker(false)"
+      ></div>
+      <div
+        v-if="agentOpen"
+        id="composer-agent-listbox"
+        ref="agentPanelEl"
+        class="composer__picker-panel"
+        data-testid="composer-agent-panel"
+        role="listbox"
+        aria-label="Agent"
+        @keydown="onPanelKeydown('agent', $event)"
+      >
         <button
           type="button"
-          class="composer__agent-option"
-          :class="{ 'composer__agent-option--active': agentName == null }"
+          class="composer__picker-option"
+          :class="{ 'composer__picker-option--active': agentName == null }"
           data-testid="composer-agent-default"
+          data-picker-index="0"
+          role="option"
+          :aria-selected="agentName == null"
+          @focus="activeOptionIndex = 0"
           @click="pickAgent(null)"
         >
           默认（不指定）
         </button>
-        <p v-if="agentsLoading" class="composer__agent-loading">加载中…</p>
+        <p v-if="agentsLoading" class="composer__picker-message">加载中…</p>
         <button
-          v-for="a in visibleAgents"
+          v-for="(a, index) in visibleAgents"
           :key="a.name"
           type="button"
-          class="composer__agent-option"
-          :class="{ 'composer__agent-option--active': agentName === a.name }"
+          class="composer__picker-option"
+          :class="{ 'composer__picker-option--active': agentName === a.name }"
           :data-testid="`composer-agent-option-${a.name}`"
+          :data-picker-index="index + 1"
+          role="option"
+          :aria-selected="agentName === a.name"
+          @focus="activeOptionIndex = index + 1"
           @click="pickAgent(a.name)"
         >
-          {{ a.name }}
+          <span>{{ a.name }}</span><span v-if="agentName === a.name" aria-hidden="true">✓</span>
         </button>
-        <p v-if="!agentsLoading && visibleAgents.length === 0" class="composer__agent-loading">
+        <p v-if="!agentsLoading && visibleAgents.length === 0" class="composer__picker-message">
           无可用 agent
         </p>
+      </div>
+      </div>
+
+      <div class="composer__picker">
+        <button
+          ref="modelTriggerEl"
+          type="button"
+          class="composer__picker-btn"
+          data-testid="composer-model-btn"
+          :disabled="disabled"
+          :aria-expanded="modelOpen"
+          aria-haspopup="listbox"
+          aria-controls="composer-model-listbox"
+          @click="togglePicker('model')"
+          @keydown="onTriggerKeydown('model', $event)"
+        >
+          <span data-testid="composer-model-label">模型: {{ modelLabel }}</span>
+        </button>
+        <div
+          v-if="modelOpen"
+          id="composer-model-listbox"
+          ref="modelPanelEl"
+          class="composer__picker-panel composer__picker-panel--model"
+          data-testid="composer-model-panel"
+          role="listbox"
+          aria-label="模型"
+          @keydown="onPanelKeydown('model', $event)"
+        >
+          <button
+            type="button"
+            class="composer__picker-option"
+            :class="{ 'composer__picker-option--active': selectedModel == null }"
+            data-testid="composer-model-default"
+            data-picker-index="0"
+            role="option"
+            :aria-selected="selectedModel == null"
+            @focus="activeOptionIndex = 0"
+            @click="pickModel(null)"
+          >
+            <span>默认（自动）</span><span v-if="selectedModel == null" aria-hidden="true">✓</span>
+          </button>
+          <template v-for="provider in providers ?? []" :key="provider.id">
+            <p
+              class="composer__picker-group"
+              :data-testid="`composer-model-provider-${provider.id}`"
+            >
+              {{ provider.name || provider.id }}
+            </p>
+            <button
+              v-for="model in provider.models"
+              :key="`${provider.id}/${model.id}`"
+              type="button"
+              class="composer__picker-option"
+              :class="{
+                'composer__picker-option--active':
+                  selectedModel?.providerID === provider.id && selectedModel?.modelID === model.id,
+              }"
+              :data-testid="`composer-model-option-${provider.id}-${model.id}`"
+              :data-picker-index="modelOptions.findIndex((item) => item.providerID === provider.id && item.modelID === model.id) + 1"
+              role="option"
+              :aria-selected="selectedModel?.providerID === provider.id && selectedModel?.modelID === model.id"
+              @focus="activeOptionIndex = modelOptions.findIndex((item) => item.providerID === provider.id && item.modelID === model.id) + 1"
+              @click="pickModel({ providerID: provider.id, modelID: model.id })"
+            >
+              <span>{{ model.name || model.id }}</span>
+              <span
+                v-if="selectedModel?.providerID === provider.id && selectedModel?.modelID === model.id"
+                aria-hidden="true"
+              >✓</span>
+            </button>
+          </template>
+          <p v-if="modelsLoading" class="composer__picker-message">加载中…</p>
+          <p v-else-if="modelOptions.length === 0" class="composer__picker-message">无可用模型</p>
+        </div>
       </div>
     </div>
 
@@ -247,13 +478,20 @@ const placeholder = computed(() => {
   padding: var(--sp-2) var(--sp-4) var(--sp-3);
 }
 
-/* Agent 按钮 + 弹出层 */
-.composer__agent {
-  position: relative;
+/* Agent / Model chips + 共享弹出层 */
+.composer__pickers {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
   align-self: flex-start;
+  max-width: 100%;
 }
 
-.composer__agent-btn {
+.composer__picker {
+  position: relative;
+}
+
+.composer__picker-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
@@ -265,23 +503,24 @@ const placeholder = computed(() => {
   background: var(--surface);
 }
 
-.composer__agent-btn:not(:disabled):hover {
+.composer__picker-btn:not(:disabled):hover {
   background: var(--surface-c);
   color: var(--on-surface);
 }
 
-.composer__agent-overlay {
+.composer__picker-overlay {
   position: fixed;
   inset: 0;
   z-index: 40;
 }
 
-.composer__agent-panel {
+.composer__picker-panel {
   position: absolute;
   bottom: calc(100% + var(--sp-1));
   left: 0;
   z-index: 41;
   min-width: 200px;
+  max-width: min(360px, calc(100vw - 32px));
   max-height: 240px;
   overflow-y: auto;
   display: flex;
@@ -292,7 +531,16 @@ const placeholder = computed(() => {
   box-shadow: var(--elev-2);
 }
 
-.composer__agent-option {
+.composer__picker-panel--model {
+  min-width: 260px;
+}
+
+.composer__picker-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  width: 100%;
   padding: var(--sp-2) var(--sp-3);
   font-size: var(--fs-small);
   color: var(--on-surface);
@@ -300,19 +548,27 @@ const placeholder = computed(() => {
   border-radius: var(--r-md);
 }
 
-.composer__agent-option:hover {
+.composer__picker-option:hover,
+.composer__picker-option:focus-visible {
   background: var(--surface-c-highest);
 }
 
-.composer__agent-option--active {
+.composer__picker-option--active {
   color: var(--primary);
   font-weight: 600;
 }
 
-.composer__agent-loading {
+.composer__picker-message,
+.composer__picker-group {
   padding: var(--sp-2) var(--sp-3);
   font-size: var(--fs-caption);
   color: var(--on-surface-variant);
+}
+
+.composer__picker-group {
+  padding-bottom: var(--sp-1);
+  color: var(--primary);
+  font-weight: 600;
 }
 
 /* 输入行 */

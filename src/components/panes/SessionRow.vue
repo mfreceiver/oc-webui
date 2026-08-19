@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import { dirBasename } from '../../utils/path'
 import { formatRelativeTime } from '../../utils/time'
+import SessionActionMenu from './SessionActionMenu.vue'
 
 /**
  * 近期会话行（redesign §2.2）：56px 高、10px 目录色点、标题 + dirBasename·相对时间
@@ -19,12 +20,26 @@ const props = defineProps<{
   /** 该 sid 有待处理 question/permission 卡片（usePendingCards）。 */
   hasPending?: boolean
   selected?: boolean
+  /** 归档/删除正在执行；只禁用动作菜单，仍允许切换会话。 */
+  busy?: boolean
+  /** 窄屏抽屉关闭时收起 Teleport 菜单。 */
+  drawerOpen?: boolean
 }>()
 
 const emit = defineEmits<{
   /** 选中事件必须携带 directory（用于中栏资源目录绑定）。 */
   select: [payload: { id: string; directory: string }]
+  archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  toast: [message: string]
 }>()
+
+const menuOpen = ref(false)
+const menuButton = ref<HTMLButtonElement | null>(null)
+
+watch(() => props.drawerOpen, (open) => {
+  if (open === false) menuOpen.value = false
+})
 
 const title = computed(() => {
   const t = props.session.title?.trim()
@@ -50,41 +65,73 @@ const badge = computed<'pending' | 'retry' | 'busy' | null>(() => {
 function onClick(): void {
   emit('select', { id: props.session.id, directory: props.session.directory })
 }
+
+function requestAction(action: 'archive' | 'delete'): void {
+  const payload = { session: props.session, returnFocusEl: menuButton.value }
+  if (action === 'archive') emit('archive', payload)
+  else emit('delete', payload)
+}
 </script>
 
 <template>
-  <button
-    type="button"
+  <div
     class="session-row"
     :class="{ 'session-row--selected': selected }"
-    :aria-pressed="selected ? 'true' : 'false'"
-    @click="onClick"
   >
-    <span class="session-row__dot" :style="{ backgroundColor: color }" aria-hidden="true" />
-    <span class="session-row__text">
-      <span class="session-row__title">{{ title }}</span>
-      <span class="session-row__subtitle">{{ subtitle }}</span>
-    </span>
-    <span v-if="badge === 'pending'" class="session-row__badge" data-testid="badge-pending">
-      <span class="session-row__warn-dot" title="有待处理项" aria-label="有待处理项" />
-    </span>
-    <span v-else-if="badge === 'retry'" class="session-row__badge session-row__badge--retry" data-testid="badge-retry">
-      <span class="session-row__warn-dot" aria-hidden="true" />重试中
-    </span>
-    <span v-else-if="badge === 'busy'" class="session-row__badge" data-testid="badge-busy">
-      <span class="spinner" title="忙碌中" aria-label="忙碌中" />
-    </span>
-  </button>
+    <button
+      type="button"
+      class="session-row__select"
+      data-testid="session-select"
+      :aria-pressed="selected ? 'true' : 'false'"
+      @click="onClick"
+    >
+      <span class="session-row__dot" :style="{ backgroundColor: color }" aria-hidden="true" />
+      <span class="session-row__text">
+        <span class="session-row__title">{{ title }}</span>
+        <span class="session-row__subtitle">{{ subtitle }}</span>
+      </span>
+      <span v-if="badge === 'pending'" class="session-row__badge" data-testid="badge-pending">
+        <span class="session-row__warn-dot" title="有待处理项" aria-label="有待处理项" />
+      </span>
+      <span v-else-if="badge === 'retry'" class="session-row__badge session-row__badge--retry" data-testid="badge-retry">
+        <span class="session-row__warn-dot" aria-hidden="true" />重试中
+      </span>
+      <span v-else-if="badge === 'busy'" class="session-row__badge" data-testid="badge-busy">
+        <span class="spinner" title="忙碌中" aria-label="忙碌中" />
+      </span>
+      <span v-if="busy" class="spinner" data-testid="session-operation-spinner" title="操作中" aria-label="操作中" />
+    </button>
+    <button
+      ref="menuButton"
+      type="button"
+      class="session-row__menu"
+      data-testid="session-menu-trigger"
+      aria-label="会话操作"
+      aria-haspopup="menu"
+      :aria-expanded="menuOpen"
+      :disabled="busy"
+      @click.stop="menuOpen = !menuOpen"
+    >
+      ⋯
+    </button>
+    <SessionActionMenu
+      :open="menuOpen"
+      :anchor="menuButton"
+      :session-id="session.id"
+      :disabled="busy"
+      @close="menuOpen = false"
+      @action="requestAction($event)"
+      @toast="emit('toast', $event)"
+    />
+  </div>
 </template>
 
 <style scoped>
 .session-row {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
   width: 100%;
   height: 56px;
-  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-md);
   text-align: left;
 }
@@ -97,6 +144,36 @@ function onClick(): void {
 .session-row--selected:hover {
   background: var(--secondary-container);
 }
+
+.session-row__select {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  height: 100%;
+  flex: 1;
+  padding: var(--sp-2) 4px var(--sp-2) var(--sp-3);
+  text-align: left;
+}
+
+.session-row__menu {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  margin-right: 4px;
+  border-radius: 8px;
+  color: var(--on-surface-variant);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.session-row__menu:hover,
+.session-row__menu:focus-visible {
+  background: var(--surface-c);
+  outline: none;
+}
+
+.session-row__menu:disabled { opacity: 0.45; }
 
 .session-row__dot {
   flex: none;

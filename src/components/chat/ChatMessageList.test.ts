@@ -69,6 +69,8 @@ function textRow(id: string, text: string, role = 'assistant'): MessageRow {
     clock: null,
     agent: null,
     model: null,
+    providerID: null,
+    tokens: null,
     blocks: buildRenderBlocks(
       [{ id: `${id}-p0`, type: 'text', text } as RawPart],
       { messageId: id },
@@ -94,6 +96,8 @@ function foldRow(id: string, status: 'success' | 'running' = 'success'): Message
     clock: null,
     agent: null,
     model: null,
+    providerID: null,
+    tokens: null,
     blocks: buildRenderBlocks(parts, { messageId: id }),
     isExpanded: false,
     expanding: false,

@@ -35,7 +35,7 @@ export interface AgentEntry {
   name: string
   description?: string
   mode?: string
-  /** 选择器过滤 hidden !== true（原样存储，过滤在视图层）。 */
+  /** API 原始隐藏标志；useCatalogs 在数据边界过滤后 UI 通常只收到 false/缺省。 */
   hidden?: boolean
   native?: boolean
 }
@@ -54,6 +54,15 @@ function narrowAgent(entry: ApiAgentEntry): AgentEntry {
   if (typeof entry.hidden === 'boolean') out.hidden = entry.hidden
   if (typeof entry.native === 'boolean') out.native = entry.native
   return out
+}
+
+/**
+ * Wave 2 R8：agent 模式显式 allowlist。未知/未来 mode fail-closed，不得因为
+ * `mode !== 'subagent'` 而意外进入主选择器。
+ */
+function isVisibleAgent(entry: ApiAgentEntry): boolean {
+  if (entry.hidden === true) return false
+  return entry.mode == null || entry.mode === 'primary' || entry.mode === 'all'
 }
 
 export interface UseCatalogsReturn {
@@ -111,7 +120,7 @@ export function useCatalogs(directoryRef: Ref<string>): UseCatalogsReturn {
     try {
       const a = await getAgents(directory)
       if (seq !== current) return // 目录已切换 → 本响应作废
-      agents.value = a.map(narrowAgent)
+      agents.value = a.filter(isVisibleAgent).map(narrowAgent)
       loadedDirectory.value = directory
     } catch (err) {
       if (seq !== current) return

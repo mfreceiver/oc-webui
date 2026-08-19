@@ -12,7 +12,6 @@
 import { computed, ref, watch } from 'vue'
 import { getExpand } from '../../api/endpoints'
 import type { ApiMode, InfoSummaryDiffsFragmentData, MessageSkeleton, SessionSkeleton } from '../../api/protocol'
-import { useRightPane } from '../../composables/useRightPane'
 
 const props = defineProps<{
   sessionId: string
@@ -24,8 +23,6 @@ const props = defineProps<{
   /** 当前会话消息（expandRef 扫描源）。 */
   messages: MessageSkeleton[]
 }>()
-
-const { setDiffPaths } = useRightPane()
 
 /* ------------------------------ ① 统计条 ------------------------------ */
 
@@ -127,8 +124,6 @@ async function expandDiffs(): Promise<void> {
       .filter((e): e is DiffFileEntry => e !== null)
     diffFiles.value = entries
     expandState.value = 'loaded'
-    // 与 FilesTab 共享（§4.1 来源④）：diff 展开结果路径并入文件列表。
-    setDiffPaths(entries.map((e) => e.path))
   } catch (error) {
     if (seq !== expandSeq || props.sessionId !== sid) return
     diffFiles.value = []
@@ -145,7 +140,6 @@ watch(
     diffFiles.value = []
     expandedPaths.value = new Set()
     expandError.value = null
-    setDiffPaths([])
     if (diffMessageId.value !== null && canExpand.value) {
       void expandDiffs()
     } else {

@@ -152,7 +152,9 @@ export function classifyPart(part: RawPart): PartClass {
       : undefined
     return { kind: 'reasoning', ...(ref === undefined ? {} : { omitted: ref }) }
   }
-  if (type === 'question') return { kind: 'hidden' }
+  if (type === 'question' || type === 'step-start' || type === 'step-finish') {
+    return { kind: 'hidden' }
+  }
   if (type === 'patch') return { kind: 'tool', category: 'EDITS', foldable: true }
   if (type === 'tool') {
     const tool = typeof part['tool'] === 'string' ? (part['tool'] as string) : ''

@@ -7,10 +7,11 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatView from './ChatView.vue'
-import FilePreview from './FilePreview.vue'
+import type { MessageRow } from './ChatMessageList.vue'
+import RightPane from '../panes/RightPane.vue'
 import { useRightPane } from '../../composables/useRightPane'
-import { abortSession, getAgents, getCommands, getExpand, getMessageFull, getMessages, sendPrompt } from '../../api/endpoints'
-import type { AgentEntry, MessageSkeleton, Page } from '../../api/protocol'
+import { abortSession, getAgents, getCommands, getExpand, getMessageFull, getMessages, getProviders, sendPrompt } from '../../api/endpoints'
+import type { AgentEntry, MessageSkeleton, Page, ProviderEntry } from '../../api/protocol'
 import { resetFoldExpansionForTests } from '../../chat/blocks'
 
 // 终审 F2：mock 工厂改为 importOriginal 展开——parseFileContentHref（点击拦截
@@ -27,6 +28,7 @@ vi.mock('../../api/endpoints', async (importOriginal) => ({
   // M3：并行 api lane 未合并——运行时由 mock 提供（useCatalogs 经命名空间导入调用）。
   getAgents: vi.fn(),
   getCommands: vi.fn(),
+  getProviders: vi.fn(),
 }))
 
 /**
@@ -131,6 +133,7 @@ beforeEach(() => {
   // M3：catalog 默认空成功（个别测试自行 override）。
   vi.mocked(getAgents).mockReset().mockResolvedValue([])
   vi.mocked(getCommands).mockReset().mockResolvedValue([])
+  vi.mocked(getProviders).mockReset().mockResolvedValue([])
   // rev-1 MINOR-2：Wave 2 用例共享模块级 Fold 状态——顶层统一重置，
   // 消除 anchor-fold 等跨用例键的顺序依赖（独立运行/随机排序安全）。
   resetFoldExpansionForTests()
@@ -1447,10 +1450,13 @@ describe('ChatView M2：assistant 展开态 markdown', () => {
  * ======================================================================= */
 
 describe('ChatView M3：agent 选择器', () => {
-  it('挂载即按需加载当前目录 agent catalog；picker 渲染 agent 选项（hidden 过滤）；不再请求 command', async () => {
+  it('挂载即按需加载当前目录 agent catalog；只展示显式 allowlist agent；不再请求 command', async () => {
     vi.mocked(getAgents).mockResolvedValue([
       { name: 'build', mode: 'subagent', native: true, description: '构建代理' },
       { name: 'ghost', hidden: true },
+      { name: 'plan', mode: 'primary' },
+      { name: 'general', mode: 'all' },
+      { name: 'future', mode: 'future' },
     ])
     const wrapper = mountView()
     await flushPromises()
@@ -1463,8 +1469,11 @@ describe('ChatView M3：agent 选择器', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="composer-agent-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="composer-agent-default"]').exists()).toBe(true) // 「默认（不指定）」项
-    expect(wrapper.find('[data-testid="composer-agent-option-build"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="composer-agent-option-build"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="composer-agent-option-ghost"]').exists()).toBe(false) // hidden 过滤
+    expect(wrapper.find('[data-testid="composer-agent-option-plan"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="composer-agent-option-general"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="composer-agent-option-future"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="picker-command-item"]').exists()).toBe(false)
   })
 
@@ -1600,6 +1609,132 @@ describe('ChatView M3：agent 选择器', () => {
 })
 
 /* =========================================================================
+ * Wave 2：模型 catalog / 受控选择 / 发送透传
+ * ======================================================================= */
+
+const MODEL_PROVIDERS: ProviderEntry[] = [
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    models: [{ id: 'gpt-5', name: 'GPT-5', limit: { context: 200_000 } }],
+  },
+]
+
+describe('ChatView Wave 2：模型选择器', () => {
+  it('加载模型目录，选择后发送透传 providerID/modelID；默认项清除 model', async () => {
+    vi.mocked(getProviders).mockResolvedValue(MODEL_PROVIDERS)
+    const wrapper = mountView()
+    await flushPromises()
+    expect(getProviders).toHaveBeenCalledWith('/work')
+
+    await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="composer-model-option-openai-gpt-5"]').trigger('click')
+    await wrapper.get('[data-testid="message-input-text"]').setValue('指定模型')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    expect(sendPrompt).toHaveBeenLastCalledWith(
+      'sess-abcdef123456',
+      {
+        parts: [{ type: 'text', text: '指定模型' }],
+        model: { providerID: 'openai', modelID: 'gpt-5' },
+      },
+      '/work',
+      'v2',
+    )
+
+    await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="composer-model-default"]').trigger('click')
+    await wrapper.get('[data-testid="message-input-text"]').setValue('自动模型')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    expect(sendPrompt).toHaveBeenLastCalledWith(
+      'sess-abcdef123456',
+      { parts: [{ type: 'text', text: '自动模型' }] },
+      '/work',
+      'v2',
+    )
+  })
+
+  it('selectedModel 在 session 与 directory 边界重置，目录切换重拉 provider', async () => {
+    vi.mocked(getProviders).mockResolvedValue(MODEL_PROVIDERS)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="composer-model-option-openai-gpt-5"]').trigger('click')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('openai/gpt-5')
+
+    await wrapper.setProps({ sessionId: 'sess-next' })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('模型: 默认')
+
+    await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="composer-model-option-openai-gpt-5"]').trigger('click')
+    await wrapper.setProps({ directory: '/repo2' })
+    await flushPromises()
+    expect(getProviders).toHaveBeenLastCalledWith('/repo2')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('模型: 默认')
+  })
+
+  it('模型目录失败显示独立横幅，点击重试成功后恢复模型选项', async () => {
+    vi.mocked(getProviders)
+      .mockRejectedValueOnce(new Error('models 503'))
+      .mockResolvedValueOnce(MODEL_PROVIDERS)
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="message-model-catalog-error"]').text()).toContain('models 503')
+
+    await wrapper.get('[data-testid="message-model-catalog-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-model-catalog-error"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-model-option-openai-gpt-5"]').exists()).toBe(true)
+  })
+
+  it('向右栏 expose MessageRow 投影的 providerID/tokens，并保留 Diff 所需骨架消息', async () => {
+    const source: MessageSkeleton = {
+      info: {
+        id: 'usage-1',
+        role: 'assistant',
+        providerID: 'openai',
+        modelID: 'gpt-5',
+        tokens: {
+          total: 32_000,
+          input: 20_000,
+          output: 8_000,
+          reasoning: 2_000,
+          cache: { read: 1_500, write: 500 },
+        },
+      },
+      parts: [{ id: 'usage-1-p0', type: 'text', text: 'done' }],
+    }
+    vi.mocked(getMessages).mockResolvedValue(pageOf([source]))
+    const wrapper = mountView()
+    await flushPromises()
+
+    const exposed = wrapper.vm as unknown as {
+      sessionMessages: MessageRow[]
+      sessionMessageSkeletons: MessageSkeleton[]
+    }
+    expect(exposed.sessionMessages[0]).toMatchObject({
+      role: 'assistant',
+      providerID: 'openai',
+      model: 'gpt-5',
+      tokens: {
+        total: 32_000,
+        input: 20_000,
+        output: 8_000,
+        reasoning: 2_000,
+        cache: { read: 1_500, write: 500 },
+      },
+    })
+    expect(exposed.sessionMessageSkeletons).toEqual([source])
+  })
+})
+
+/* =========================================================================
  * B5b-3 终审 F2（redesign §4.1 改写）：file 链接点击 → 右栏 FilePreview 生产消费通路。
  * 链路：真实 markdown file 链接（renderer 开关开启产出 <a>）→ ChatView
  * 点击委托拦截（preventDefault，不发生浏览器原始 JSON 导航）→ useRightPane
@@ -1648,6 +1783,7 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
         })
         const path = url.split('?')[0]
         if (path === '/slimapi/versions') return jsonResponse(VERSIONS_V3)
+        if (path === '/slimapi/file') return jsonResponse([])
         if (path === '/slimapi/file/content') return content()
         return jsonResponse({}, { status: 404 })
       }),
@@ -1696,16 +1832,23 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
     return defaultPrevented
   }
 
-  /**
-   * 右栏消费端：以 FilesTab 同款 props 挂载 FilePreview（消费 openFile 投递的
-   * 请求 → 真实 getFileContent → fetch 规范请求 → 五分类渲染）。
-   * ChatView 侧只保链路级；分类深覆盖见 FilePreview.test.ts（12 例）。
-   */
-  async function mountPreviewFromPane(): Promise<ReturnType<typeof mount>> {
+  /** 真 RightPane → 条件挂载 FilesTab → onMounted 消费既存 fileRequest → FilePreview。 */
+  async function mountRightPaneFromRequest(): Promise<ReturnType<typeof mount>> {
     const pane = useRightPane()
     const req = pane.fileRequest.value
     if (!req) throw new Error('openFile 未投递请求')
-    const preview = mount(FilePreview, { props: { directory: req.directory, path: req.path } })
+    const preview = mount(RightPane, {
+      props: {
+        sessionId: 'sess-1',
+        directory: req.directory,
+        mode: 'v3',
+        wireVersion: 3,
+        session: { id: 'sess-1', directory: req.directory },
+        messages: [],
+        contextMessages: [],
+        providers: [],
+      },
+    })
     await flushPromises()
     return preview
   }
@@ -1744,7 +1887,7 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
     expect(pane.fileRequest.value).toEqual({ directory: '/work', path: 'docs/a.txt' })
     expect(wrapper.find('[data-testid="file-panel"]').exists()).toBe(false) // 旧模态已删（P4）
 
-    const preview = await mountPreviewFromPane()
+    const preview = await mountRightPaneFromRequest()
     expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('text')
     expect(preview.get('[data-testid="file-text"]').text()).toBe('文件内容 ABC')
 
@@ -1768,7 +1911,7 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
     await clickFileAnchor(wrapper)
     await flushPromises()
 
-    const preview = await mountPreviewFromPane()
+    const preview = await mountRightPaneFromRequest()
     expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('image')
     const img = preview.get('[data-testid="file-image"]')
     expect(img.attributes('src')).toBe(`data:image/png;base64,${PNG_B64}`) // 仅 data URL 白名单
@@ -1791,7 +1934,7 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
     await clickFileAnchor(wrapper)
     await flushPromises()
 
-    const preview = await mountPreviewFromPane()
+    const preview = await mountRightPaneFromRequest()
     expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('download')
     expect(preview.find('[data-testid="file-image"]').exists()).toBe(false)
     expect(preview.find('[data-testid="file-download"]').exists()).toBe(true)
@@ -1809,7 +1952,7 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
     await clickFileAnchor(wrapper)
     await flushPromises()
 
-    const preview = await mountPreviewFromPane()
+    const preview = await mountRightPaneFromRequest()
     expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('unsupported')
     expect(preview.get('[data-testid="file-unsupported"]').text()).toContain('mimeType')
     expect(preview.find('[data-testid="file-download"]').exists()).toBe(false)
@@ -1831,7 +1974,7 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
     await clickFileAnchor(wrapper)
     await flushPromises()
 
-    const preview = await mountPreviewFromPane()
+    const preview = await mountRightPaneFromRequest()
     expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('failed')
     const errText = preview.get('[data-testid="file-error"]').text()
     expect(errText).toContain('大小')

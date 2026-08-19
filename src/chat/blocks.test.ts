@@ -105,14 +105,15 @@ describe('classifyPart', () => {
     })).toEqual({ kind: 'tag' })
   })
 
-  it('reasoning → Reasoning；patch → EDITS 折叠；其余 type → Tag', () => {
+  it('reasoning → Reasoning；patch → EDITS 折叠；step 边界隐藏；其余 type → Tag', () => {
     expect(classifyPart(reasoningPart('p1', '想'))).toEqual({ kind: 'reasoning' })
     expect(classifyPart({ id: 'p1', type: 'patch', files: [] })).toEqual({
       kind: 'tool',
       category: 'EDITS',
       foldable: true,
     })
-    expect(classifyPart({ id: 'p1', type: 'step-start' })).toEqual({ kind: 'tag' })
+    expect(classifyPart({ id: 'p1', type: 'step-start' })).toEqual({ kind: 'hidden' })
+    expect(classifyPart({ id: 'p2', type: 'step-finish' })).toEqual({ kind: 'hidden' })
     expect(classifyPart({ id: 'p1' })).toEqual({ kind: 'tag' })
   })
 })
@@ -265,11 +266,18 @@ describe('buildRenderBlocks', () => {
     expect(blocks[1]).toMatchObject({ placeholder: true })
   })
 
-  it('非 text/reasoning/tool part → Tag 块 `[type]`，并打断折叠段', () => {
-    const parts = [toolPart('p0', 'read'), { id: 'p1', type: 'step-start' }, toolPart('p2', 'bash')]
+  it('step-start/step-finish 不渲染且不打断折叠段', () => {
+    const parts = [
+      toolPart('p0', 'read'),
+      { id: 'p1', type: 'step-start' },
+      { id: 'p2', type: 'step-finish' },
+      toolPart('p3', 'bash'),
+    ]
     const blocks = buildRenderBlocks(parts, opts)
-    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tag', 'tool-run'])
-    expect(blocks[1]).toMatchObject({ kind: 'tag', text: '[step-start]' })
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]?.kind).toBe('fold')
+    if (blocks[0]?.kind !== 'fold') return
+    expect(blocks[0].entries.map((entry) => entry.part.id)).toEqual(['p0', 'p3'])
   })
 
   it('part 缺 id → 不折叠：平铺独立 ToolRun（rev MAJOR-1：idx 键 prepend 后漂移，折叠仅对稳定 id 启用）', () => {

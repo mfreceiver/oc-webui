@@ -23,25 +23,59 @@ defineProps<{
   /** 有待处理 question/permission 卡片的 sid 集合。 */
   pendingSids: ReadonlySet<string>
   selectedId: string | null
+  collapsed?: boolean
+  busySessionIds?: ReadonlySet<string>
+  createLoading?: boolean
+  drawerOpen?: boolean
 }>()
 
 const emit = defineEmits<{
   select: [payload: { id: string; directory: string }]
   loadMore: []
+  toggleCollapse: []
+  createSession: []
+  archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  toast: [message: string]
 }>()
 </script>
 
 <template>
-  <section class="recent" aria-label="近期会话">
+  <section class="recent" :class="{ 'recent--collapsed': collapsed }" aria-label="近期会话">
     <header class="recent__header">
-      <h2 class="pane-title">近期会话</h2>
-      <span v-if="loading" class="spinner" aria-label="刷新中" />
+      <h2 class="pane-title">
+        近期会话 <span class="pane-count" data-testid="recent-section-count">{{ sessions.length }}</span>
+      </h2>
+      <div class="recent__actions">
+        <span v-if="loading" class="spinner" aria-label="刷新中" />
+        <button
+          type="button"
+          class="recent__create"
+          data-testid="create-session"
+          :disabled="createLoading"
+          aria-label="新会话"
+          title="新会话"
+          @click="emit('createSession')"
+        >
+          {{ createLoading ? '…' : '+' }}
+        </button>
+        <button
+          type="button"
+          class="collapse-toggle"
+          data-testid="recent-collapse-toggle"
+          :aria-expanded="!collapsed"
+          :aria-label="collapsed ? '展开近期会话' : '折叠近期会话'"
+          @click="emit('toggleCollapse')"
+        >
+          {{ collapsed ? '›' : '⌄' }}
+        </button>
+      </div>
     </header>
 
-    <p v-if="degraded || partial.length > 0" class="recent__notice">列表可能不完整</p>
-    <p v-else-if="error" class="recent__notice recent__notice--error">{{ error }}</p>
+    <p v-if="!collapsed && (degraded || partial.length > 0)" class="recent__notice">列表可能不完整</p>
+    <p v-else-if="!collapsed && error" class="recent__notice recent__notice--error">{{ error }}</p>
 
-    <div class="recent__scroll">
+    <div v-if="!collapsed" class="recent__scroll">
       <p v-if="sessions.length === 0 && !loading" class="recent__empty">暂无会话</p>
       <SessionRow
         v-for="s in sessions"
@@ -51,7 +85,12 @@ const emit = defineEmits<{
         :status="statuses[`${s.directory}\0${s.id}`] ?? null"
         :has-pending="pendingSids.has(s.id)"
         :selected="selectedId === s.id"
+        :busy="busySessionIds?.has(s.id)"
+        :drawer-open="drawerOpen"
         @select="emit('select', $event)"
+        @archive="emit('archive', $event)"
+        @delete="emit('delete', $event)"
+        @toast="emit('toast', $event)"
       />
       <div v-if="hasMore" class="recent__more">
         <button type="button" class="recent__more-btn" :disabled="loading" @click="emit('loadMore')">
@@ -68,6 +107,11 @@ const emit = defineEmits<{
   flex-direction: column;
   flex: 1 1 60%;
   min-height: 0;
+}
+
+.recent--collapsed {
+  flex: none;
+  min-height: auto;
 }
 
 .recent__header {
@@ -87,6 +131,46 @@ const emit = defineEmits<{
   font-weight: 600;
   color: var(--on-surface-variant);
   letter-spacing: 0.02em;
+}
+
+.pane-count {
+  color: var(--on-surface-variant);
+  font-weight: 400;
+}
+
+.recent__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.collapse-toggle {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-surface-variant);
+  border-radius: var(--r-pill);
+}
+
+.recent__create {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-pill);
+  color: var(--on-surface-variant);
+  font-size: var(--fs-title);
+}
+
+.recent__create:hover:not(:disabled) { background: var(--surface-c); color: var(--on-surface); }
+.recent__create:disabled { opacity: 0.5; }
+
+.collapse-toggle:hover {
+  color: var(--on-surface);
+  background: var(--surface-c);
 }
 
 .recent__notice {

@@ -1,0 +1,178 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+
+export interface UsageTokenDetails {
+  total: number
+  input?: number
+  output?: number
+  reasoning?: number
+  cache?: {
+    read?: number
+    write?: number
+  }
+}
+
+const props = defineProps<{
+  usage: UsageTokenDetails
+  limit: number
+}>()
+
+const formatter = new Intl.NumberFormat('en-US')
+const radius = 42
+const circumference = 2 * Math.PI * radius
+
+const ratio = computed(() =>
+  props.limit > 0 ? Math.max(0, props.usage.total / props.limit) : 0,
+)
+const displayRatio = computed(() => Math.min(ratio.value, 1))
+const percentage = computed(() => Math.round(ratio.value * 100))
+const level = computed(() => {
+  if (ratio.value < 0.25) return 'low'
+  if (ratio.value < 0.5) return 'medium'
+  if (ratio.value < 0.75) return 'high'
+  return 'critical'
+})
+const dashOffset = computed(() => circumference * (1 - displayRatio.value))
+
+const details = computed(() => {
+  const rows: Array<{ label: string; value: number; testid: string }> = [
+    { label: 'total / limit', value: props.usage.total, testid: 'usage-total' },
+  ]
+  if (props.usage.input !== undefined)
+    rows.push({ label: 'input', value: props.usage.input, testid: 'usage-input' })
+  if (props.usage.output !== undefined)
+    rows.push({ label: 'output', value: props.usage.output, testid: 'usage-output' })
+  if (props.usage.reasoning !== undefined)
+    rows.push({ label: 'reasoning', value: props.usage.reasoning, testid: 'usage-reasoning' })
+  if (props.usage.cache?.read !== undefined)
+    rows.push({ label: 'cache read', value: props.usage.cache.read, testid: 'usage-cache-read' })
+  if (props.usage.cache?.write !== undefined)
+    rows.push({ label: 'cache write', value: props.usage.cache.write, testid: 'usage-cache-write' })
+  return rows
+})
+
+function formatDetail(label: string, value: number): string {
+  return label === 'total / limit'
+    ? `${formatter.format(value)} / ${formatter.format(props.limit)}`
+    : formatter.format(value)
+}
+</script>
+
+<template>
+  <div
+    data-testid="usage-ring"
+    class="usage-ring"
+    :data-level="level"
+    role="meter"
+    aria-label="上下文用量"
+    aria-valuemin="0"
+    :aria-valuemax="limit"
+    :aria-valuenow="usage.total"
+  >
+    <div class="usage-ring__visual">
+      <svg class="usage-ring__svg" viewBox="0 0 100 100" aria-hidden="true">
+        <circle data-testid="usage-ring-circle" class="usage-ring__track" cx="50" cy="50" :r="radius" />
+        <circle
+          data-testid="usage-ring-circle"
+          class="usage-ring__progress"
+          cx="50"
+          cy="50"
+          :r="radius"
+          :stroke-dasharray="circumference"
+          :stroke-dashoffset="dashOffset"
+        />
+      </svg>
+      <strong data-testid="usage-percent">{{ percentage }}%</strong>
+    </div>
+
+    <dl class="usage-ring__details">
+      <div v-for="row in details" :key="row.label" class="usage-ring__detail">
+        <dt>{{ row.label }}</dt>
+        <dd :data-testid="row.testid">{{ formatDetail(row.label, row.value) }}</dd>
+      </div>
+    </dl>
+  </div>
+</template>
+
+<style scoped>
+.usage-ring {
+  --usage-color: var(--primary);
+  display: grid;
+  grid-template-columns: 5.25rem minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+}
+
+.usage-ring[data-level='medium'] {
+  --usage-color: var(--state-success-fg);
+}
+
+.usage-ring[data-level='high'] {
+  --usage-color: var(--state-warning-fg);
+}
+
+.usage-ring[data-level='critical'] {
+  --usage-color: var(--error);
+}
+
+.usage-ring__visual {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+}
+
+.usage-ring__svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.usage-ring__track,
+.usage-ring__progress {
+  fill: none;
+  stroke-width: 8;
+}
+
+.usage-ring__track {
+  stroke: var(--surface-c-high);
+}
+
+.usage-ring__progress {
+  stroke: var(--usage-color);
+  stroke-linecap: round;
+  transition: stroke-dashoffset 160ms ease;
+}
+
+.usage-ring__visual strong {
+  color: var(--on-surface);
+  font-size: var(--fs-small);
+}
+
+.usage-ring__details {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+}
+
+.usage-ring__detail {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-caption);
+}
+
+.usage-ring__detail dt {
+  color: var(--on-surface-variant);
+}
+
+.usage-ring__detail dd {
+  margin: 0;
+  color: var(--on-surface);
+  font-variant-numeric: tabular-nums;
+}
+</style>

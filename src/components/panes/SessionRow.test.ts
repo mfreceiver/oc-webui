@@ -86,10 +86,38 @@ describe('SessionRow 行内容与事件', () => {
   it('点击 emit select 且携带 id 与 directory', async () => {
     const session = makeSession()
     const wrapper = mount(SessionRow, { props: { session } })
-    await wrapper.trigger('click')
+    await wrapper.get('[data-testid="session-select"]').trigger('click')
     const events = wrapper.emitted('select')
     expect(events).toHaveLength(1)
     expect(events![0]).toEqual([{ id: session.id, directory: session.directory }])
+  })
+
+  it('使用非交互 wrapper + 独立选择/菜单按钮，菜单点击不触发 select', async () => {
+    const wrapper = mount(SessionRow, { props: { session: makeSession() } })
+    expect(wrapper.element.tagName).toBe('DIV')
+    expect(wrapper.findAll('button')).toHaveLength(2)
+    await wrapper.get('[data-testid="session-menu-trigger"]').trigger('click')
+    expect(wrapper.emitted('select')).toBeUndefined()
+    expect(document.body.querySelector('[data-testid="session-action-menu"]')).not.toBeNull()
+    wrapper.unmount()
+  })
+
+  it('busy 时显示行内 spinner 并禁用菜单按钮', () => {
+    const wrapper = mount(SessionRow, { props: { session: makeSession(), busy: true } })
+    expect(wrapper.find('[data-testid="session-operation-spinner"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="session-menu-trigger"]').element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('抽屉关闭时关闭已打开的动作菜单', async () => {
+    const wrapper = mount(SessionRow, {
+      attachTo: document.body,
+      props: { session: makeSession(), drawerOpen: true },
+    })
+    await wrapper.get('[data-testid="session-menu-trigger"]').trigger('click')
+    expect(document.body.querySelector('[data-testid="session-action-menu"]')).not.toBeNull()
+    await wrapper.setProps({ drawerOpen: false })
+    expect(document.body.querySelector('[data-testid="session-action-menu"]')).toBeNull()
+    wrapper.unmount()
   })
 
   it('副标题包含目录 basename', () => {
