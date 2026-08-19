@@ -1,0 +1,911 @@
+<script setup lang="ts">
+// 中栏聊天主视图（redesign §3，自 MessageView 迁移）。
+// 行为正确性关键逻辑一行不改地迁移：
+//  - useMessages/useTokenStream/useCatalogs 接线（onAuthoritySettled/serverMerge 透传）；
+//  - liveInList 判定与 session_idle→refreshImmediate 交接门（authorityRefreshMessageID/
+//    idleNeedsFreshRead/authorityFreshRead/completeAuthorityRefresh/onAuthoritySettled）；
+//  - liveHandover watch → token.clearLive；defineExpose({onDigest,onResync})；
+//  - expand 缓存（expandCache 纯函数）与 rows 分组管线（buildRenderBlocks）。
+// 模板按 §3 重写：ChatTopBar / ChatMessageList（用户气泡+助手全宽）/ StatusSlot /
+// ChatComposer；滚动锚定与自动分页下沉 ChatMessageList；流式渲染走 useStreamPacer。
+import { computed, onMounted, onUnmounted, provide, ref, toRef, watch } from 'vue'
+import {
+  V3_WIRE_VERSION,
+  type ApiMode,
+  type ExpandCategory,
+  type ExpandFragmentResponse,
+  type ExpandRef,
+  type MessageSkeleton,
+  type PermissionEntry,
+  type PermissionReplyValue,
+  type QuestionEntry,
+  type SessionStatusEntry,
+} from '../../api/protocol'
+import { abortSession, parseFileContentHref, sendPrompt } from '../../api/endpoints'
+import { errorCopy } from '../../api/errorCopy'
+import {
+  expandEnvelopeMatches,
+  expandRefKey as refKey,
+  expandRefSignature as refSignature,
+  upsertExpandCache,
+  type CachedExpand,
+} from '../../chat/expandCache'
+import { useMessages } from '../../composables/useMessages'
+import { useTokenStream } from '../../composables/useTokenStream'
+import { ensureHighlighter, fileLinksEnabled, renderMarkdown } from '../../markdown/renderer'
+import { useCatalogs } from '../../composables/useCatalogs'
+import { useStreamPacer } from '../../composables/useStreamPacer'
+import { dirBasename } from '../../utils/path'
+import { buildRenderBlocks, omittedRefForPart, isFoldExpanded } from '../../chat/blocks'
+import ChatTopBar from './ChatTopBar.vue'
+import ChatMessageList, { BODY_CLICK_KEY, formatClock, type MessageRow } from './ChatMessageList.vue'
+import ChatComposer from './ChatComposer.vue'
+import StatusSlot from './StatusSlot.vue'
+import { useRightPane, type TokenStreamDiagnostics } from '../../composables/useRightPane'
+
+const props = withDefaults(defineProps<{
+  sessionId: string
+  directory: string
+  /** 双模（v2/v3）：写端点与 token 流 URL/头分叉，由 MainShell 检测后下传。 */
+  mode: ApiMode
+  /** Request-level selected wire version shared by token stream and expand requests. */
+  selectedWireVersion?: number
+  /** serverMerge 能力探测结果（health.features.serverMerge === true）。 */
+  serverMerge?: boolean
+  /** 顶栏标题（会话 title；缺省回退 id 前 8 位）。 */
+  sessionTitle?: string | null
+  /** 当前会话状态（左栏 digest 驱动；StatusSlot Retry/Running 数据源）。 */
+  sessionStatus?: SessionStatusEntry | null
+  /** 控制面 SSE 连接态（顶栏状态点）。 */
+  sseConnected?: boolean
+  /** 选中会话的 question/permission 卡片（MainShell 已按 sessionID 过滤）。 */
+  questions?: QuestionEntry[]
+  permissions?: PermissionEntry[]
+  /** q/p 卡片动作 per-key latch（`directory ${id}`）。 */
+  pendingKeys?: string[]
+  /** q/p 卡片动作错误（key 同上）。 */
+  actionErrors?: Record<string, string>
+  /** q/p 卡片已失效提示（一次性，可关闭）。 */
+  staleNotice?: string | null
+  /** one 档：顶栏显示左抽屉按钮；two/one 档：显示右抽屉按钮。 */
+  showLeftToggle?: boolean
+  showRightToggle?: boolean
+}>(), { selectedWireVersion: V3_WIRE_VERSION })
+
+const emit = defineEmits<{
+  toggleLeft: []
+  toggleRight: []
+  questionReply: [card: QuestionEntry, answers: string[][]]
+  questionReject: [card: QuestionEntry]
+  permissionReply: [card: PermissionEntry, value: PermissionReplyValue, message?: string]
+  dismissStaleNotice: []
+}>()
+
+// F2（rev-sgpt 终审）：directory 必填非空——会话资源按目录绑定，缺失属编程错误。
+const directoryRef = computed<string>(() => props.directory)
+
+/* --------------------------------------------------------------------------
+ * M3（Wave 1）：agent 选择器接线（M5 起 command 清单移除——仅 agent）
+ * ------------------------------------------------------------------------ */
+
+/** 选中 agent（会话内状态；null = 默认不指定）。选中态持有在本组件——
+ *  ChatComposer 为纯受控展示（F6 同源语义）。 */
+const selectedAgent = ref<string | null>(null)
+
+/** catalog 按需加载（§6.1 红线：directory 跟随会话资源目录；目录切换重拉）。 */
+const {
+  agents: catalogAgents,
+  loading: catalogsLoading,
+  error: catalogsError,
+  loaded: catalogsLoaded,
+  load: loadCatalogs,
+  refresh: refreshCatalogs,
+} = useCatalogs(directoryRef)
+
+/**
+ * 会话/目录边界：均重置 agent 选择——
+ *  - 会话边界：选择不跨会话残留；
+ *  - F4（rev-sgpt）：agent catalog 随目录绑定（§6.1），selectedAgent 是
+ *    目录派生状态，切目录即失效（旧目录选中的 agent 不得存活到新目录）。
+ * 残余窗口（目录切换在途期）由 send() 的 catalogsLoaded 守卫兜底。
+ */
+watch(
+  () => [props.sessionId, props.directory] as const,
+  () => {
+    selectedAgent.value = null
+  },
+)
+
+function onSelectAgent(name: string | null): void {
+  selectedAgent.value = name
+}
+
+const {
+  messages,
+  loading,
+  loadingMore,
+  refreshing,
+  recovering,
+  error,
+  recoveryError,
+  hasMore,
+  expanded,
+  expanding,
+  expandErrors,
+  loadInitial,
+  loadMore,
+  refresh,
+  refreshImmediate,
+  expandMessage,
+  retryRecovery,
+  onDigest,
+  onResync,
+} = useMessages(toRef(props, 'sessionId'), {
+  directory: directoryRef,
+  onAuthoritySettled: () => onAuthoritySettled(),
+  // M3 Wave2：serverMerge 能力探测结果透传（缺省 false 等价现状——skeleton 客户端展开）。
+  serverMerge: props.serverMerge === true,
+})
+
+// Token 流（M2）：挂载开流、卸载/切换关闭（composable 内 watch sid + scope dispose）。
+// resync 帧上抛 → useMessages.onResync；session_idle 走 onSessionIdle 交接门。
+const token = useTokenStream(toRef(props, 'sessionId'), toRef(props, 'mode'), {
+  onResync: () => onResync(),
+  wireVersion: props.selectedWireVersion,
+  onSessionIdle: () => onSessionIdle(),
+})
+const highlighterReady = ref(false)
+onMounted(() => {
+  token.open()
+  void ensureHighlighter().then((ready) => {
+    // renderer.ts stays pure/module-scoped; this dependency invalidates existing rows/live HTML.
+    highlighterReady.value = ready
+  })
+  // M3：catalog 按需加载（useCatalogs 惰性——挂载即首次 load）。
+  void loadCatalogs()
+})
+onUnmounted(() => {
+  cancelIdleFreshReadRetry()
+  token.close()
+})
+
+// 集成层（MainShell）经模板 ref 投递 SSE 帧：
+//  - onDigest：选中会话的 digest → 节流首页刷新；
+//  - onResync：server.connected / resync → 节流恢复。
+// §4.3 右栏数据源（ContextTab 连接状态卡 / 会话卡）：消息与 token 诊断快照。
+const messageCount = computed(() => messages.value.length)
+const diagnostics = computed<TokenStreamDiagnostics>(() => ({
+  status: token.status.value,
+  heartbeatCount: token.heartbeatCount.value,
+  lastEventAt: token.lastEventAt.value,
+}))
+defineExpose({ onDigest, onResync, sessionMessages: messages, messageCount, diagnostics })
+
+/* ---------------------------------------------------------------------------
+ * markdown file 链接点击 → 右栏 FilesTab 联动（§4.1：P3 起由弹面板改为
+ * useRightPane.openFile；事件委托经 BODY_CLICK_KEY 注入到各消息行/流式文本，
+ * 非 file 链接不受影响）。VITE_ENABLE_FILE_LINKS 语义不变：只控制 renderer
+ * 是否产链接（此为纵深防御），右栏本身不读它。
+ * ------------------------------------------------------------------------- */
+const { openFile } = useRightPane()
+
+/** v-html 容器统一点击委托。 */
+function onMessageBodyClick(event: MouseEvent): void {
+  if (!fileLinksEnabled()) return // 开关关闭：renderer 不产链接，此为纵深防御
+  const anchor = (event.target as Element | null)?.closest?.('a')
+  if (!anchor) return
+  const href = anchor.getAttribute('href')
+  if (href === null) return
+  const parsed = parseFileContentHref(href)
+  if (parsed === null) return
+  event.preventDefault() // 不发生浏览器原始导航（打开 JSON API）
+  openFile(parsed)
+}
+provide(BODY_CLICK_KEY, onMessageBodyClick)
+
+// 缓存纯语义（键/签名/envelope 校验/FIFO 上限）在 src/chat/expandCache.ts。
+const expandedFragments = ref(new Map<string, CachedExpand>())
+
+/**
+ * category → fragment data 字段 → 回填目标 part 字段映射。
+ * 规格边界：part_url/part_source/part_snapshot 当前在 blocks.ts 渲染为无内容
+ * 语义的 tag，无 ExpandCard 入口——映射保留是为未来内容渲染升级直接可用。
+ */
+const EXPAND_DATA_FIELD: Partial<Record<ExpandCategory, string>> = {
+  part_text: 'text',
+  part_reasoning: 'text',
+  part_state_output: 'output',
+  part_state_error: 'error',
+  part_state_input_full: 'input',
+  part_state_metadata_full: 'metadata',
+  part_state_attachments: 'attachments',
+  part_url: 'url',
+  part_source: 'source',
+  part_snapshot: 'snapshot',
+}
+
+function responsePayload(expandRef: ExpandRef, response: ExpandFragmentResponse): unknown {
+  const data = response.data as unknown as Record<string, unknown>
+  const field = EXPAND_DATA_FIELD[expandRef.category]
+  return field === undefined ? undefined : data[field]
+}
+
+function responseText(expandRef: ExpandRef, response: ExpandFragmentResponse): string | null {
+  const value = responsePayload(expandRef, response)
+  return typeof value === 'string' ? value : null
+}
+
+function expandedPart(part: { [key: string]: unknown }, expandRefs: ExpandRef[]): { [key: string]: unknown } {
+  const ref = omittedRefForPart(part, expandRefs)
+  if (ref === undefined) return part
+  const cached = expandedFragments.value.get(refKey(ref))
+  if (cached === undefined || cached.signature !== refSignature(ref)) return part
+  const value = responsePayload(ref, cached.response)
+  if (value === undefined || value === null) return part
+  if (ref.category === 'part_text' || ref.category === 'part_reasoning') return { ...part, text: value }
+  const stateFields: Record<string, string> = {
+    part_state_output: 'output', part_state_error: 'error', part_state_input_full: 'input',
+    part_state_metadata_full: 'metadata', part_state_attachments: 'attachments',
+  }
+  const field = stateFields[ref.category]
+  if (field !== undefined) {
+    const state = typeof part.state === 'object' && part.state !== null ? part.state as Record<string, unknown> : {}
+    return { ...part, state: { ...state, [field]: value } }
+  }
+  const partFields: Partial<Record<ExpandCategory, string>> = {
+    part_url: 'url',
+    part_source: 'source',
+    part_snapshot: 'snapshot',
+  }
+  const target = partFields[ref.category]
+  return target === undefined ? part : { ...part, [target]: value }
+}
+
+function onExpanded(expandRef: ExpandRef, response: ExpandFragmentResponse): void {
+  if (!expandEnvelopeMatches(expandRef, response)) return
+  expandedFragments.value = upsertExpandCache(expandedFragments.value, expandRef, response)
+}
+
+function invalidateExpandCache(current: MessageSkeleton[]): void {
+  const valid = new Map<string, string>()
+  for (const message of current) {
+    const messageRefs = Array.isArray(message.info?.expandRefs) ? message.info.expandRefs : []
+    for (const part of partsOf(message)) {
+      const ref = omittedRefForPart(part, messageRefs)
+      if (ref !== undefined) valid.set(refKey(ref), refSignature(ref))
+    }
+  }
+  const next = new Map<string, CachedExpand>()
+  for (const [key, cached] of expandedFragments.value) {
+    if (valid.get(key) === cached.signature) next.set(key, cached)
+  }
+  expandedFragments.value = next
+}
+
+watch(messages, invalidateExpandCache, { deep: true })
+
+/** 缺省角色（info.role 缺失时不空白）。 */
+function roleOf(m: MessageSkeleton): string {
+  const role = m.info?.role
+  return typeof role === 'string' && role !== '' ? role : '?'
+}
+
+/** info.time.updated（ISO）安全读取。 */
+function updatedOf(m: MessageSkeleton): string | undefined {
+  const time = m.info?.['time']
+  if (typeof time === 'object' && time !== null && 'updated' in time) {
+    const updated = (time as { updated?: unknown }).updated
+    if (typeof updated === 'string') return updated
+  }
+  return undefined
+}
+
+/** 简单相对时间（与左栏相同规则；按 lane 约定复制而非 import）。 */
+function relTime(iso?: string): string {
+  if (!iso) return '—'
+  const t = Date.parse(iso)
+  if (Number.isNaN(t)) return '—'
+  const diff = Date.now() - t
+  if (diff < 60_000) return '刚刚'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
+  return `${Math.floor(diff / 86_400_000)} 天前`
+}
+
+/** §3.3 footer 时钟（hh:mm；本地时区）。 */
+function clockOf(m: MessageSkeleton): string | null {
+  return formatClock(updatedOf(m))
+}
+
+/** §3.3 用户气泡 footer 的 agent/model（info 开放字段，防御性窄化）。 */
+function stringFieldOf(m: MessageSkeleton, key: string): string | null {
+  const v = m.info?.[key]
+  return typeof v === 'string' && v !== '' ? v : null
+}
+
+function partsOf(m: MessageSkeleton): Array<{ id?: string; [key: string]: unknown }> {
+  return Array.isArray(m.parts) ? m.parts : []
+}
+
+/**
+ * rows computed 同时完成分组（buildRenderBlocks）与 markdown 预计算
+ * （live 流不经过此管线——useTokenStream liveParts 既有直渲路径不变）。
+ * 消息无 id → messageId=null → 折叠分组关闭。
+ */
+const rows = computed<MessageRow[]>(() => {
+  void highlighterReady.value
+  return messages.value.map((m, i) => {
+    const rawId = m.info?.id
+    const id = typeof rawId === 'string' && rawId !== '' ? rawId : null
+    const isExpanded = id !== null && expanded.value.has(id)
+    const role = roleOf(m)
+    // assistant 展开态走 markdown（renderMarkdown sanitize 后 v-html）；
+    // user 消息与摘要态保持纯文本插值（{{ }} 天然转义）。
+    const mdEnabled = isExpanded && role === 'assistant'
+    const messageRefs = Array.isArray(m.info?.expandRefs) ? m.info.expandRefs : []
+    const blocks = buildRenderBlocks(partsOf(m), { messageId: id, expandRefs: messageRefs }).map((block) => {
+      if (block.kind === 'conversation') {
+        const ref = block.omitted
+        const cached = ref === undefined ? undefined : expandedFragments.value.get(refKey(ref))
+        const text = ref !== undefined && cached !== undefined && cached.signature === refSignature(ref) ? responseText(ref, cached.response) : block.text
+        const next = cached !== undefined && text !== null ? { ...block, text, omitted: undefined } : block
+        return mdEnabled && !next.placeholder && next.omitted === undefined
+          ? { ...next, html: renderMarkdown(next.text) }
+          : next
+      }
+      if (block.kind === 'reasoning' && block.omitted !== undefined) {
+        const cached = expandedFragments.value.get(refKey(block.omitted))
+        const text = cached !== undefined && cached.signature === refSignature(block.omitted) ? responseText(block.omitted, cached.response) : null
+        return text === null ? block : { ...block, part: expandedPart(block.part, messageRefs), omitted: undefined }
+      }
+      if (block.kind === 'tool-run') {
+        return { ...block, part: expandedPart(block.part, messageRefs) }
+      }
+      if (block.kind === 'fold') {
+        return {
+          ...block,
+          entries: block.entries.map((entry) => ({ ...entry, part: expandedPart(entry.part, messageRefs) })),
+        }
+      }
+      return block
+    })
+    return {
+      key: id ?? `idx${i}`,
+      id,
+      role,
+      time: relTime(updatedOf(m)),
+      clock: clockOf(m),
+      agent: stringFieldOf(m, 'agent'),
+      model: stringFieldOf(m, 'modelID') ?? stringFieldOf(m, 'model'),
+      blocks,
+      isExpanded,
+      expanding: id !== null && expanding.value.has(id),
+      error: id !== null ? (expandErrors.value[id] ?? null) : null,
+      expandRefs: messageRefs,
+    }
+  })
+})
+
+/** Fold 高度变化不会必然改变 rows.length；把展开态与运行态组成签名，
+ *  供跟底逻辑感知自动展开带来的布局变化。 */
+const expandedFoldSignature = computed(() => rows.value
+  .flatMap((row) => row.blocks
+    .filter((block) => block.kind === 'fold')
+    .map((block) => `${block.foldKey}:${block.hasRunning ? 'running' : 'idle'}:${isFoldExpanded(block.foldKey) ? 'open' : 'closed'}`))
+  .join('|'))
+
+/** 列表为空时的初始加载态（全屏态；loadMore/refresh 不置 loading）。 */
+const initialLoading = computed(() => loading.value)
+
+/**
+ * 列表为空时的错误态（含重试）。恢复失败优先于普通错误展示，重试按钮按
+ * 状态分派：recoveryError → retryRecovery（完整冷启动），普通 error → loadInitial。
+ */
+const initialIsRecovery = computed(
+  () => messages.value.length === 0 && recoveryError.value !== null,
+)
+const initialError = computed(() =>
+  messages.value.length === 0 ? (recoveryError.value ?? error.value) : null,
+)
+/** 恢复失败横幅（列表非空时；重试走 retryRecovery，不降级 refresh）。 */
+const bannerRecoveryError = computed(() =>
+  messages.value.length > 0 ? recoveryError.value : null,
+)
+/** 列表非空时的普通刷新/翻页失败横幅（列表保持旧数据；重试走 refresh）。 */
+const bannerError = computed(() =>
+  messages.value.length > 0 && recoveryError.value === null ? error.value : null,
+)
+
+/** 权威加载在途（与翻页按钮同公式）——展开按钮同步禁用，防死态交错。 */
+const authorityBusy = computed(() => loading.value || refreshing.value || recovering.value)
+
+function expand(mid: string): void {
+  void expandMessage(mid)
+}
+
+/* --------------------------------------------------------------------------
+ * M2：发送 / token 流式 / abort
+ * ------------------------------------------------------------------------ */
+
+/** 发送链路（§6.1 红线：directory 用 props 传入的资源目录，mode 同 props）。 */
+const sending = ref(false)
+const sendError = ref<string | null>(null)
+/**
+ * F6 草稿所有权在父级：ChatComposer 受控（v-model）。发送乐观清空；
+ * 失败恢复 merge 策略——仅当用户未在发送期间重新输入（当前框为空）才回填，
+ * 用户已重新输入则不打扰（新草稿优先，失败原因仍可见于横幅）。
+ */
+const draft = ref('')
+
+async function send(text: string): Promise<void> {
+  const trimmed = text.trim()
+  if (trimmed === '' || sending.value) return
+  sending.value = true
+  sendError.value = null
+  draft.value = '' // 乐观清空：成功路径即时爽快（F6）
+  try {
+    await sendPrompt(
+      props.sessionId,
+      {
+        parts: [{ type: 'text', text: trimmed }],
+        // M3：选中 agent 随发送透传。catalog 未就绪（跨目录切换在途/失败）时
+        // selectedAgent 可能仍是旧目录的陈旧选择，不得附到当前目录的写请求。
+        agent:
+          catalogsLoaded.value && selectedAgent.value !== null
+            ? selectedAgent.value
+            : undefined,
+      },
+      props.directory,
+      props.mode,
+    )
+    // 终态不在此处落地：流式渲染由 token 流驱动，权威列表由 digest → refresh 覆盖。
+  } catch (err) {
+    sendError.value = errorCopy(err)
+    // 失败恢复：仅当框为空（用户未在发送期间重新输入）才回填旧稿。
+    if (draft.value.trim() === '') draft.value = trimmed
+  } finally {
+    sending.value = false
+  }
+}
+
+/** §3.6 LastError 行的「重发」：草稿仍持有失败文本（发送失败已回填）。 */
+function resend(): void {
+  if (draft.value.trim() === '') return
+  void send(draft.value)
+}
+
+/** 中止当前生成（abortSession 写端点）。失败不静默——提示+可重试。 */
+const aborting = ref(false)
+const abortError = ref<{ message: string; messageID: string } | null>(null)
+
+async function abort(): Promise<void> {
+  if (aborting.value) return
+  const generationID = token.liveMessageID.value
+  const previousError = abortError.value
+  // 重试按钮属于失败时捕获的 generation；新 turn/session 已切换时，
+  // 清掉旧错误但绝不发 session 级 abort，避免误杀新生成。
+  if (
+    generationID === null ||
+    !token.active.value ||
+    (previousError !== null && previousError.messageID !== generationID)
+  ) {
+    abortError.value = null
+    return
+  }
+  aborting.value = true
+  try {
+    await abortSession(props.sessionId, props.directory, props.mode)
+    if (token.liveMessageID.value === generationID) abortError.value = null
+  } catch (err) {
+    if (token.liveMessageID.value === generationID) {
+      abortError.value = {
+        message: errorCopy(err),
+        messageID: generationID,
+      }
+    }
+  } finally {
+    aborting.value = false
+  }
+}
+
+/**
+ * 终态权威覆盖判定：live 消息已出现在权威列表（digest → refresh 落地）→
+ * 流式 live 区块消失。id 读取规则与 rows 一致（info.id 字符串）。
+ */
+const liveInList = computed(() => {
+  const mid = token.liveMessageID.value
+  if (mid === null) return false
+  return messages.value.some((m) => m.info?.['id'] === mid)
+})
+
+/**
+ * F2/F10/F11/F12/F13：唯一的 live→权威证据门。
+ * idleNeedsFreshRead 只由 session_idle 置位；authorityFreshRead 只记录一次
+ * session_idle 之后发起的 refreshImmediate 原始 fresh page 结果。列表 merge 后
+ * 是否含 live ID 不参与证据判定。
+ */
+const authorityRefreshMessageID = ref<string | null>(null)
+const idleNeedsFreshRead = ref(false)
+const authorityFreshRead = ref<{ messageID: string; freshIds: Set<string> } | null>(null)
+const idleReadGen = ref(0)
+const idleFreshReadInFlight = ref<{ messageID: string; gen: number } | null>(null)
+let idleFreshReadRetryTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelIdleFreshReadRetry(): void {
+  idleFreshReadInFlight.value = null
+  if (idleFreshReadRetryTimer !== null) {
+    clearTimeout(idleFreshReadRetryTimer)
+    idleFreshReadRetryTimer = null
+  }
+}
+
+function resetAuthorityRefreshGate(): void {
+  cancelIdleFreshReadRetry()
+  idleReadGen.value += 1
+  authorityRefreshMessageID.value = null
+  idleNeedsFreshRead.value = false
+  authorityFreshRead.value = null
+}
+
+function scheduleIdleFreshReadRetry(): void {
+  if (idleFreshReadRetryTimer !== null) return
+  // A failed read may have been invalidated by a concurrent recovery. Delay the
+  // retry so recovery settlement and its existing compensation hook can settle
+  // first; the timer is shared by all failures in the current idle generation.
+  idleFreshReadRetryTimer = setTimeout(() => {
+    idleFreshReadRetryTimer = null
+    const messageID = authorityRefreshMessageID.value
+    if (
+      !idleNeedsFreshRead.value ||
+      idleFreshReadInFlight.value !== null ||
+      messageID === null ||
+      token.liveMessageID.value !== messageID ||
+      !token.liveDone.value
+    ) {
+      return
+    }
+    void completeAuthorityRefresh(messageID, idleReadGen.value)
+  }, 5_000)
+}
+
+async function completeAuthorityRefresh(messageID: string, readGen = idleReadGen.value): Promise<void> {
+  const inFlight = idleFreshReadInFlight.value
+  // F14：同一 idle 代次只允许一个读；更新后的 idle 代次可以接管，
+  // 旧请求由 refreshImmediate 的代次闸门自然作废。
+  if (inFlight?.gen === readGen) return
+  const request = { messageID, gen: readGen }
+  idleFreshReadInFlight.value = request
+  let result: Awaited<ReturnType<typeof refreshImmediate>> | null = null
+  try {
+    result = await refreshImmediate(messageID)
+    if (request.gen !== idleReadGen.value) return
+    if (result.status !== 'refreshed') {
+      if (
+        result.status === 'failed' &&
+        idleNeedsFreshRead.value &&
+        authorityRefreshMessageID.value === messageID &&
+        token.liveMessageID.value === messageID &&
+        token.liveDone.value
+      ) {
+        scheduleIdleFreshReadRetry()
+      }
+      return
+    }
+    if (
+      token.liveMessageID.value === messageID &&
+      token.liveDone.value &&
+      authorityRefreshMessageID.value === messageID
+    ) {
+      // I2：成功 fresh read 已经完成；freshIds 为空/不含 live 时也必须记录
+      // 这次判定，但不得把 merge 后列表中的旧 live 当作证据。
+      idleNeedsFreshRead.value = false
+      authorityFreshRead.value = { messageID, freshIds: result.freshIds }
+    }
+  } finally {
+    if (idleFreshReadInFlight.value?.gen === request.gen) idleFreshReadInFlight.value = null
+    // F14：若旧读结算时仍有更新 idle 代次待服务，且新入口尚未占用闸，
+    // 补发当前代次的读；新 turn 已通过 resetAuthorityRefreshGate 使需求失效。
+    const currentMessageID = authorityRefreshMessageID.value
+    const currentGen = idleReadGen.value
+    if (
+      request.gen !== currentGen &&
+      idleFreshReadInFlight.value === null &&
+      idleFreshReadRetryTimer === null &&
+      idleNeedsFreshRead.value &&
+      currentMessageID !== null &&
+      token.liveMessageID.value === currentMessageID &&
+      token.liveDone.value
+    ) {
+      void completeAuthorityRefresh(currentMessageID, currentGen)
+    }
+  }
+}
+
+function onSessionIdle(): void {
+  const messageID = token.liveMessageID.value
+  if (messageID === null) return
+  cancelIdleFreshReadRetry()
+  authorityRefreshMessageID.value = messageID
+  idleNeedsFreshRead.value = true
+  authorityFreshRead.value = null
+  idleReadGen.value += 1
+  void completeAuthorityRefresh(messageID, idleReadGen.value)
+}
+
+function onAuthoritySettled(): void {
+  // F10/F12：recovery/loadInitial may have occupied the authority read when
+  // session_idle arrived. Completion itself is never evidence; issue the one
+  // post-idle read only after the in-flight operation has settled.
+  const messageID = authorityRefreshMessageID.value
+  if (
+    !idleNeedsFreshRead.value ||
+    idleFreshReadInFlight.value !== null ||
+    idleFreshReadRetryTimer !== null ||
+    messageID === null ||
+    token.liveMessageID.value !== messageID ||
+    !token.liveDone.value
+  ) {
+    return
+  }
+  void completeAuthorityRefresh(messageID, idleReadGen.value)
+}
+
+async function retryMessageRefresh(): Promise<void> {
+  const messageID = authorityRefreshMessageID.value
+  if (messageID !== null) {
+    await completeAuthorityRefresh(messageID)
+    return
+  }
+  await refresh()
+}
+
+async function retryInitialLoad(): Promise<void> {
+  const messageID = authorityRefreshMessageID.value
+  if (messageID !== null) {
+    await completeAuthorityRefresh(messageID)
+    return
+  }
+  await loadInitial()
+}
+
+watch(token.liveMessageID, (messageID, previousID) => {
+  if (messageID !== previousID) {
+    // A snapshot and session_idle can share one SSE chunk. In that case the
+    // idle callback installs the new marker before Vue flushes this watcher;
+    // preserve that same-generation gate instead of erasing it as "new turn".
+    if (authorityRefreshMessageID.value !== messageID) resetAuthorityRefreshGate()
+    abortError.value = null
+  }
+})
+watch(token.liveDone, (done) => {
+  if (!done) resetAuthorityRefreshGate()
+})
+
+/**
+ * F2/F10/F11/F12/F13：交接必须同时满足 generation 终态与 I1 原始 fresh
+ * page 证据；merge 后列表含 ID、旧 full、早于 idle 的 recovery 响应均不够。
+ */
+const liveHandover = computed(
+  () => {
+    const mid = token.liveMessageID.value
+    const evidence = authorityFreshRead.value
+    return (
+      mid !== null &&
+      liveInList.value &&
+      token.liveDone.value &&
+      !idleNeedsFreshRead.value &&
+      evidence !== null &&
+      evidence.messageID === mid &&
+      evidence.freshIds.has(mid)
+    )
+  },
+)
+
+/**
+ * 交接成立 → token 流 live 态即刻清理（clearLive 幂等）——否则
+ * token.active 永真，ChatComposer 停在停止形态、live 区块残留。watch
+ * 合成值使 done 与 digest 的任意先后顺序都能触发一次交接。
+ */
+watch(liveHandover, (settled) => {
+  if (settled) {
+    abortError.value = null
+    resetAuthorityRefreshGate()
+    token.clearLive()
+  }
+})
+
+/**
+ * 流式形态 = token 在追踪 live 消息 **且** 交接未成立。
+ * 仅 token.active 不够——权威+终态接管后必须回到发送形态。
+ */
+const tokenStreaming = computed(() => token.active.value && !liveHandover.value)
+
+/** live 区块可见：token 流在流式中 且 交接（权威覆盖 + 终态）未成立。 */
+const showLive = computed(() => token.active.value && !liveHandover.value)
+
+/** live 消息存在被截断的 part（服务端 oversized/超限弃流）。 */
+const liveTruncated = computed(() => token.liveTruncated.value)
+
+/**
+ * token 流断开 = lastError 非空且 generation 未终态（session_idle 落定后
+ * 不再提示）。重连策略不变（useTokenStream 既有指数退避 + Last-Event-ID 续连）。
+ */
+const streamReconnecting = computed(
+  () => token.lastError.value !== null && !token.liveDone.value,
+)
+
+/** §3.6 Connecting：token 流连接中（重连退避期间亦显示）。 */
+const connecting = computed(() => token.status.value === 'connecting')
+
+/* --------------------------------------------------------------------------
+ * §3.4：流式文本节流渲染（useStreamPacer：150ms 窗口；窗口外首字节立即、
+ * liveDone 终态 flush）。displayText 是 live 渲染唯一数据源。
+ * ------------------------------------------------------------------------ */
+const pacer = useStreamPacer(token.liveText, token.liveDone)
+
+/* --------------------------------------------------------------------------
+ * §3.6 StatusSlot 数据源：选中会话的 q/p 卡片由 MainShell 全量下传，
+ * 此处按 sessionID 过滤（PendingCards 全量展示 → StatusSlot 会话内展示）。
+ * ------------------------------------------------------------------------ */
+const sessionQuestions = computed(() =>
+  (props.questions ?? []).filter((q) => q.sessionID === props.sessionId),
+)
+const sessionPermissions = computed(() =>
+  (props.permissions ?? []).filter((p) => p.sessionID === props.sessionId),
+)
+
+/** 顶栏标题/副标题。tooltip 携带完整标识（无 title 时 = 完整会话 id，旧行为等价迁移）。 */
+const topbarTitle = computed(() => props.sessionTitle?.trim() || props.sessionId.slice(0, 8))
+const topbarTitleFull = computed(() => props.sessionTitle?.trim() || props.sessionId)
+const topbarSubtitle = computed(() => dirBasename(props.directory))
+
+/* StatusSlot 事件转发（模板内不构造多参 emit 调用）。 */
+function onQuestionReply(card: QuestionEntry, answers: string[][]): void {
+  emit('questionReply', card, answers)
+}
+function onQuestionReject(card: QuestionEntry): void {
+  emit('questionReject', card)
+}
+function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, message?: string): void {
+  emit('permissionReply', card, value, message)
+}
+</script>
+
+<template>
+  <section class="chat-view" data-testid="chat-view">
+    <ChatTopBar
+      :title="topbarTitle"
+      :full-title="topbarTitleFull"
+      :subtitle="topbarSubtitle"
+      :connected="sseConnected === true"
+      :show-left-toggle="showLeftToggle"
+      :show-right-toggle="showRightToggle"
+      @toggle-left="emit('toggleLeft')"
+      @toggle-right="emit('toggleRight')"
+    />
+
+    <p v-if="initialLoading" class="chat-view__state" data-testid="message-loading">加载中…</p>
+    <div v-else-if="initialError && !recovering" class="chat-view__state" data-testid="message-error">
+      <span>{{ initialError }}</span>
+      <button
+        v-if="initialIsRecovery"
+        type="button"
+        data-testid="message-recovery-retry"
+        @click="retryRecovery()"
+      >
+        重试（重新同步）
+      </button>
+      <button v-else type="button" data-testid="message-retry" @click="retryInitialLoad()">重试</button>
+    </div>
+    <template v-else>
+      <ChatMessageList
+        :rows="rows"
+        :expanded-fold-signature="expandedFoldSignature"
+        :session-id="sessionId"
+        :directory="directory"
+        :mode="mode"
+        :selected-wire-version="selectedWireVersion"
+        :token-streaming="tokenStreaming"
+        :authority-busy="authorityBusy"
+        :has-more="hasMore"
+        :loading-more="loadingMore"
+        :refreshing="refreshing"
+        :recovering="recovering"
+        :banner-recovery-error="bannerRecoveryError"
+        :banner-error="bannerError"
+        :stream-reconnecting="streamReconnecting"
+        :show-live="showLive"
+        :live-text="pacer.displayText.value"
+        :live-done="token.liveDone.value"
+        :live-truncated="liveTruncated"
+        @load-more="loadMore()"
+        @retry-recovery="retryRecovery()"
+        @retry-refresh="retryMessageRefresh()"
+        @expand="expand"
+        @expanded="onExpanded"
+      />
+
+      <!-- abort 失败横幅（重试走 abort 的 generation 守卫逻辑）。 -->
+      <p v-if="abortError" class="chat-view__banner" data-testid="message-abort-error">
+        中止失败：{{ abortError.message }}
+        <button type="button" data-testid="message-abort-retry" :disabled="aborting" @click="abort">
+          {{ aborting ? '重试中…' : '重试中止' }}
+        </button>
+      </p>
+      <!-- agent catalog 失败横幅（错误不缓存：重试强制重拉）。 -->
+      <p v-if="catalogsError" class="chat-view__banner" data-testid="message-catalog-error">
+        agent 目录加载失败：{{ catalogsError }}
+        <button type="button" data-testid="message-catalog-retry" @click="refreshCatalogs()">重试</button>
+      </p>
+
+      <StatusSlot
+        :questions="sessionQuestions"
+        :permissions="sessionPermissions"
+        :pending-keys="pendingKeys ?? []"
+        :action-errors="actionErrors ?? {}"
+        :stale-notice="!!staleNotice"
+        :status="sessionStatus ?? null"
+        :send-error="sendError"
+        :connecting="connecting"
+        :streaming="tokenStreaming"
+        @question-reply="onQuestionReply"
+        @question-reject="onQuestionReject"
+        @permission-reply="onPermissionReply"
+        @dismiss-stale-notice="emit('dismissStaleNotice')"
+        @resend="resend"
+      />
+
+      <ChatComposer
+        v-model="draft"
+        :session-id="props.sessionId"
+        :agent-name="selectedAgent"
+        :agents="catalogAgents"
+        :agents-loading="catalogsLoading"
+        :disabled="authorityBusy"
+        :streaming="tokenStreaming"
+        :aborting="aborting"
+        :abort-error="abortError?.message"
+        @send="send"
+        @abort="abort"
+        @select-agent="onSelectAgent"
+      />
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.chat-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg);
+}
+
+.chat-view__state {
+  margin: var(--sp-4);
+  font-size: var(--fs-body);
+  color: var(--on-surface-variant);
+}
+
+.chat-view__state button,
+.chat-view__banner button {
+  margin-left: var(--sp-2);
+  padding: 2px var(--sp-3);
+  font-size: var(--fs-small);
+  color: var(--on-surface);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-sm);
+  background: var(--surface-c);
+}
+
+.chat-view__banner {
+  flex: none;
+  margin: 0 var(--sp-4) var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-small);
+  color: var(--on-error-container);
+  background: var(--error-container);
+  border-radius: var(--r-md);
+}
+</style>

@@ -437,9 +437,14 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       // 部分失败（M4A-004）：成功目录照常落地，失败目录进 partial 细提示。
       partial.value = failedDirs
       error.value = null
+      // 客户端收藏过滤（与 v4 路径同款不变量）：legacy 扇出按目录逐收藏拉取，
+      // 服务端 directory 过滤仅是约定——非收藏/缺 directory 的会话在渲染前
+      // 即被排除（新左栏按收藏目录分组落地，不存在「行渲染但目录无主」态）。
+      const favKeys = new Set(dirs.map(normalizeDirKey))
       const merged = results
         .flatMap((r) => (r.page.ok ? r.page.items : []))
         .filter((s) => !s.time?.archived)
+        .filter((s) => favKeys.has(normalizeDirKey(s.directory)))
       merged.sort(compareDesc)
       fullMerged.value = merged // N2：截断前快照（activityByKey 不随 top 截断丢失）
       sessions.value = merged.slice(0, top)

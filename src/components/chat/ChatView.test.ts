@@ -6,17 +6,19 @@
  */
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import MessageView from './MessageView.vue'
-import { abortSession, getAgents, getCommands, getExpand, getMessageFull, getMessages, sendPrompt } from '../api/endpoints'
-import type { AgentEntry, MessageSkeleton, Page } from '../api/protocol'
-import { resetFoldExpansionForTests } from '../chat/blocks'
+import ChatView from './ChatView.vue'
+import FilePreview from './FilePreview.vue'
+import { useRightPane } from '../../composables/useRightPane'
+import { abortSession, getAgents, getCommands, getExpand, getMessageFull, getMessages, sendPrompt } from '../../api/endpoints'
+import type { AgentEntry, MessageSkeleton, Page } from '../../api/protocol'
+import { resetFoldExpansionForTests } from '../../chat/blocks'
 
 // 终审 F2：mock 工厂改为 importOriginal 展开——parseFileContentHref（点击拦截
 // 反解）与 getFileContent（FileViewer 真实拉取）必须走真实实现，页面级用例方能
 // 断言「点击 → 规范 /slimapi/file/content?directory=&path= 请求」全链路；其余
 // API 端点维持 vi.fn 覆盖（useMessages/catalogs 等不受网络影响）。
-vi.mock('../api/endpoints', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../api/endpoints')>()),
+vi.mock('../../api/endpoints', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api/endpoints')>()),
   getMessages: vi.fn(),
   getMessageFull: vi.fn(),
   getExpand: vi.fn(),
@@ -72,6 +74,14 @@ function textMsg(id: string, text: string, role = 'user'): MessageSkeleton {
   }
 }
 
+/** 缺 time 的消息骨架（§3.3 footer 回退链：clock null → 相对时间 '—'）。 */
+function noTimeMsg(id: string, role = 'user'): MessageSkeleton {
+  return {
+    info: { id, role },
+    parts: [{ id: `${id}-p0`, type: 'text', text: '无时间戳' }],
+  }
+}
+
 /** 无 renderable 内容的消息骨架：sidecar 追加 thin_placeholder_* part（skeleton.py:448-452）。 */
 function placeholderMsg(id: string, role = 'assistant'): MessageSkeleton {
   return {
@@ -93,12 +103,21 @@ function pageOf(items: MessageSkeleton[], nextCursor: string | null = null): Pag
   return { items, nextCursor, complete: nextCursor === null }
 }
 
-function mountView(props: { sessionId?: string; directory?: string; mode?: 'v2' | 'v3' } = {}) {
-  return mount(MessageView, {
+function mountView(props: {
+  sessionId?: string
+  directory?: string
+  mode?: 'v2' | 'v3'
+  /** 顶栏抽屉按钮显示（one/two 档由 MainShell 下传；缺省隐藏=three 档）。 */
+  showLeftToggle?: boolean
+  showRightToggle?: boolean
+} = {}) {
+  return mount(ChatView, {
     props: {
       sessionId: props.sessionId ?? 'sess-abcdef123456',
       directory: props.directory ?? '/work', // F2：必填非空
       mode: props.mode ?? 'v2',
+      ...(props.showLeftToggle !== undefined ? { showLeftToggle: props.showLeftToggle } : {}),
+      ...(props.showRightToggle !== undefined ? { showRightToggle: props.showRightToggle } : {}),
     },
   })
 }
@@ -128,27 +147,31 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('MessageView', () => {
+describe('ChatView', () => {
   it('renders mixed skeletons: text summary, role/time header, placeholder row, session id shorthand', async () => {
     vi.mocked(getMessages)
       .mockReset()
-      .mockResolvedValue(pageOf([textMsg('m1', '你好，世界'), placeholderMsg('m2')]))
+      .mockResolvedValue(
+        pageOf([textMsg('m1', '你好，世界'), noTimeMsg('m2'), placeholderMsg('m3')]),
+      )
     const wrapper = mountView()
     await flushPromises()
-    // 头部：会话 id 缩略（前 12 位）
-    expect(wrapper.get('[data-testid="message-sid"]').text()).toContain('sess-abcdef1')
-    expect(wrapper.get('[data-testid="message-sid"]').attributes('title')).toBe(
+    // 顶栏：会话标题（无 sessionTitle prop → id 前 8 位回退）
+    expect(wrapper.get('[data-testid="chat-topbar-title"]').text()).toContain('sess-abc')
+    expect(wrapper.get('[data-testid="chat-topbar-title"]').attributes('title')).toBe(
       'sess-abcdef123456',
     )
     const items = wrapper.findAll('[data-testid="message-item"]')
-    expect(items).toHaveLength(2)
-    // 文本消息：role + 相对时间 + 文本摘要
-    expect(items[0]!.get('[data-testid="message-role"]').text()).toBe('user')
-    expect(items[0]!.get('[data-testid="message-time"]').text()).toBe('3 分钟前')
+    expect(items).toHaveLength(3)
+    // 文本消息：§3.3 行 footer 改 hh:mm 时钟（旧相对时间降为缺失回退）+ 文本摘要
+    expect(items[0]!.get('[data-testid="message-time"]').text()).toMatch(/^\d{2}:\d{2}$/)
     expect(items[0]!.get('[data-testid="message-text"]').text()).toBe('你好，世界')
+    // 回退链覆盖：time 缺失 → clock null → 相对时间 '—'（relTime 兜底不回归）。
+    expect(items[1]!.get('[data-testid="message-time"]').text()).toBe('—')
+    expect(items[1]!.get('[data-testid="message-text"]').text()).toBe('无时间戳')
     // placeholder 消息：占位行 + 加载全文按钮（R4：正常态非错误）
-    expect(items[1]!.get('[data-testid="message-placeholder"]').text()).toContain('[未展开消息]')
-    expect(items[1]!.get('[data-testid="message-expand"]').text()).toBe('加载全文')
+    expect(items[2]!.get('[data-testid="message-placeholder"]').text()).toContain('[未展开消息]')
+    expect(items[2]!.get('[data-testid="message-expand"]').text()).toBe('加载全文')
     expect(wrapper.find('[data-testid="message-expand-error"]').exists()).toBe(false)
   })
 
@@ -202,16 +225,17 @@ describe('MessageView', () => {
     expect(wrapper.get('[data-testid="message-text"]').text()).toBe('重试后的全文')
   })
 
-  it('load-more prepends older messages above and hides at cursor exhaustion', async () => {
+  it('load-more（滚动自动分页）prepends older messages above and stops at cursor exhaustion', async () => {
+    // 新设计无加载按钮：ChatMessageList 滚动近顶 emit loadMore；此处直接经组件
+    // emit 触发（滚动几何驱动路径由 ChatMessageList.test.ts 覆盖）。
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValueOnce(pageOf([textMsg('m2', '二'), textMsg('m3', '三')], 'cur-1'))
       .mockResolvedValueOnce(pageOf([textMsg('m1', '一')], null))
     const wrapper = mountView()
     await flushPromises()
-    const more = wrapper.get('[data-testid="message-load-more"]')
-    expect(more.text()).toBe('加载更早消息')
-    await more.trigger('click')
+    const list = wrapper.findComponent({ name: 'ChatMessageList' })
+    list.vm.$emit('loadMore')
     expect(getMessages).toHaveBeenLastCalledWith('sess-abcdef123456', {
       before: 'cur-1',
       limit: 50,
@@ -222,7 +246,10 @@ describe('MessageView', () => {
     expect(items).toHaveLength(3)
     expect(items[0]!.get('[data-testid="message-text"]').text()).toBe('一') // 更旧在最上
     expect(items[2]!.get('[data-testid="message-text"]').text()).toBe('三') // 最新在底
-    expect(wrapper.find('[data-testid="message-load-more"]').exists()).toBe(false) // 游标尽
+    // 游标尽（complete）→ hasMore=false → 再 emit 不再发请求
+    list.vm.$emit('loadMore')
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(2)
   })
 
   it('shows the empty state for a session without messages', async () => {
@@ -272,11 +299,14 @@ describe('MessageView', () => {
     expect(getMessageFull).toHaveBeenCalledWith('sess-abcdef123456', 'm2', '/work')
   })
 
-  it('emits back from the header button (reserved for the integration lane)', async () => {
-    const wrapper = mountView()
+  it('emits toggleLeft/toggleRight from the topbar drawer buttons', async () => {
+    // 抽屉按钮仅 one/two 档显示（showLeft/showRightToggle props）——构造显示条件。
+    const wrapper = mountView({ showLeftToggle: true, showRightToggle: true })
     await flushPromises()
-    await wrapper.get('[data-testid="message-back"]').trigger('click')
-    expect(wrapper.emitted('back')).toHaveLength(1)
+    await wrapper.get('[data-testid="chat-topbar-left"]').trigger('click')
+    await wrapper.get('[data-testid="chat-topbar-right"]').trigger('click')
+    expect(wrapper.emitted('toggleLeft')).toHaveLength(1)
+    expect(wrapper.emitted('toggleRight')).toHaveLength(1)
   })
 
   it('shows the recovery indicator during an exposed onResync cold-start (F1)', async () => {
@@ -485,7 +515,7 @@ function stubTokenStream(): {
   return handle
 }
 
-describe('MessageView M2：发送与 token 流', () => {
+describe('ChatView M2：发送与 token 流', () => {
   it('发送链路：sendPrompt 携带 sessionId/text parts/directory/mode；成功乐观清空；失败横幅+草稿恢复', async () => {
     const wrapper = mountView({ mode: 'v3' })
     await flushPromises()
@@ -501,12 +531,12 @@ describe('MessageView M2：发送与 token 流', () => {
     // F6：成功路径乐观清空（父级所有权）。
     expect((wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value).toBe('')
 
-    // 发送失败 → 独立横幅 + F6：草稿恢复到输入框（仅当框为空）。
+    // 发送失败 → 独立横幅（§3.6 迁入 StatusSlot LastError 档）+ F6：草稿恢复到输入框（仅当框为空）。
     vi.mocked(sendPrompt).mockReset().mockRejectedValue(new Error('连接不可用'))
     await wrapper.get('[data-testid="message-input-text"]').setValue('再试一次')
     await wrapper.get('[data-testid="message-input-send"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="message-send-error"]').text()).toContain('连接不可用')
+    expect(wrapper.get('[data-testid="status-last-error"]').text()).toContain('连接不可用')
     expect(sendPrompt).toHaveBeenCalledTimes(1)
     expect((wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value).toBe('再试一次')
   })
@@ -528,14 +558,14 @@ describe('MessageView M2：发送与 token 流', () => {
     rejectSend(new Error('网络断开'))
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="message-send-error"]').text()).toContain('网络断开')
+    expect(wrapper.get('[data-testid="status-last-error"]').text()).toContain('网络断开')
     // 旧稿不回填——当前框非空（用户新输入优先，merge 策略）。
     expect((wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value).toBe(
       '发送期间的新草稿',
     )
   })
 
-  it('token 流渲染与 abort：v3 URL 带 ?v=3；live 区块 markdown 渲染「生成中…」；abort 按钮触发 abortSession', async () => {
+  it('token 流渲染与 abort：v3 URL 带 ?v=3；live 流式期纯文本、完成后一次性 markdown（§3.4）；abort 经确认对话框触发 abortSession', async () => {
     const stream = stubTokenStream()
     const wrapper = mountView({ mode: 'v3' })
     await flushPromises()
@@ -557,17 +587,33 @@ describe('MessageView M2：发送与 token 流', () => {
       text: '结论',
     })
     await flushPromises()
+    // §3.4 useStreamPacer 150ms 节流窗：窗口内 chunk 延迟到期统一 flush——waitFor 实时钟落地。
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="message-live-body"]').text()).toContain('结论'))
 
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="message-live-hint"]').text()).toBe('生成中…')
-    const html = wrapper.get('[data-testid="message-live-body"]').html()
-    expect(html).toContain('正在生成')
-    expect(html).toContain('<strong>重点</strong>') // markdown 真渲染（renderer 输出）
-    expect(html).toContain('结论')
+    const body = wrapper.get('[data-testid="message-live-body"]')
+    // §3.4：流式期纯文本渲染——markdown 字面量原样展示，不跑解析（无 <strong>）。
+    expect(body.text()).toContain('正在生成 **重点**')
+    expect(body.text()).toContain('结论')
+    expect(body.html()).not.toContain('<strong>')
 
+    // §3.4：完成后一次性 markdown——session_idle → liveDone → StreamingText 切换
+    // renderMarkdown（权威交接前的 live 区块内完成形态切换，一次不抖动）。
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="message-live-body"]').html()).toContain('<strong>重点</strong>') // markdown 真渲染（renderer 输出）
+    expect(wrapper.get('[data-testid="message-live-body"]').html()).toContain('结论')
+
+    // §3.7：Stop 经 StopConfirmDialog 确认后 emit abort（旧「二连击按钮内确认」已迁出；
+    // 对话框 Teleport 到 body，DOM 断言走 document，交互经组件 emit 驱动）。
     await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
-    expect(wrapper.get('[data-testid="message-input-abort"]').text()).toContain('确认停止？')
-    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    const dialog = wrapper.findComponent({ name: 'StopConfirmDialog' })
+    expect(dialog.exists()).toBe(true)
+    expect(dialog.props('open')).toBe(true)
+    expect(document.body.querySelector('[data-testid="stop-confirm"]')?.textContent).toContain('确认停止')
+    dialog.vm.$emit('confirm')
+    await flushPromises()
     expect(abortSession).toHaveBeenCalledWith('sess-abcdef123456', '/work', 'v3')
   })
 
@@ -1291,8 +1337,10 @@ describe('MessageView M2：发送与 token 流', () => {
       text: '生成中',
     })
     await flushPromises()
+    // §3.7：Stop 确认对话框（Teleport 到 body）——经组件 emit 确认后 abort。
+    // §3.7：Stop 确认对话框（Teleport 到 body）——经组件 emit 确认后 abort。
     await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
-    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
     await flushPromises()
     expect(wrapper.get('[data-testid="message-abort-error"]').text()).toContain('HTTP 503')
     expect(wrapper.get('[data-testid="message-abort-retry"]').text()).toContain('重试中止')
@@ -1315,8 +1363,9 @@ describe('MessageView M2：发送与 token 流', () => {
       text: '旧 turn',
     })
     await flushPromises()
+    // §3.7：Stop 确认对话框（Teleport 到 body）——经组件 emit 确认后 abort。
     await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
-    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
     await flushPromises()
     expect(wrapper.find('[data-testid="message-abort-error"]').exists()).toBe(true)
 
@@ -1348,7 +1397,7 @@ describe('MessageView M2：发送与 token 流', () => {
   })
 })
 
-describe('MessageView M2：assistant 展开态 markdown', () => {
+describe('ChatView M2：assistant 展开态 markdown', () => {
   it('assistant full 消息文本 part 走 renderMarkdown；user 消息保持纯文本转义', async () => {
     vi.mocked(getMessages)
       .mockReset()
@@ -1397,7 +1446,7 @@ describe('MessageView M2：assistant 展开态 markdown', () => {
  * M3（Wave 1）：agent 选择器接线（M5 起 command 清单移除——仅 agent）
  * ======================================================================= */
 
-describe('MessageView M3：agent 选择器', () => {
+describe('ChatView M3：agent 选择器', () => {
   it('挂载即按需加载当前目录 agent catalog；picker 渲染 agent 选项（hidden 过滤）；不再请求 command', async () => {
     vi.mocked(getAgents).mockResolvedValue([
       { name: 'build', mode: 'subagent', native: true, description: '构建代理' },
@@ -1409,19 +1458,26 @@ describe('MessageView M3：agent 选择器', () => {
     expect(getAgents).toHaveBeenCalledWith('/work')
     // M5：command 清单移除——UI 挂载不再发起 /slimapi/command 请求。
     expect(getCommands).not.toHaveBeenCalled()
-    const options = wrapper.get('[data-testid="picker-agent-select"]').findAll('option')
-    expect(options).toHaveLength(2) // 默认项 + build（ghost hidden 过滤）
-    expect(options[1]!.text()).toContain('build')
+    // §3.7：[Agent] 弹出层（旧 picker-agent-select → composer-agent-* 链）。
+    await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-agent-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="composer-agent-default"]').exists()).toBe(true) // 「默认（不指定）」项
+    expect(wrapper.find('[data-testid="composer-agent-option-build"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="composer-agent-option-ghost"]').exists()).toBe(false) // hidden 过滤
     expect(wrapper.find('[data-testid="picker-command-item"]').exists()).toBe(false)
   })
 
-  it('选择 agent → MessageInput chip 展示；发送透传 agent；chip 清除后再发送不带 agent', async () => {
+  it('选择 agent → 按钮标签展示；发送透传 agent；「默认（不指定）」清除后再发送不带 agent', async () => {
     vi.mocked(getAgents).mockResolvedValue([{ name: 'build' }])
     const wrapper = mountView()
     await flushPromises()
 
-    await wrapper.get('[data-testid="picker-agent-select"]').setValue('build')
-    expect(wrapper.get('[data-testid="message-input-agent-chip"]').text()).toContain('build')
+    await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="composer-agent-option-build"]').trigger('click')
+    // 旧 chip 展示 → §3.7 [Agent] 按钮标签展示当前 agent。
+    expect(wrapper.get('[data-testid="composer-agent-label"]').text()).toContain('build')
 
     await wrapper.get('[data-testid="message-input-text"]').setValue('第一条')
     await wrapper.get('[data-testid="message-input-send"]').trigger('click')
@@ -1432,8 +1488,11 @@ describe('MessageView M3：agent 选择器', () => {
       'v2',
     )
 
-    await wrapper.get('[data-testid="message-input-agent-chip"]').trigger('click')
-    expect(wrapper.find('[data-testid="message-input-agent-chip"]').exists()).toBe(false)
+    // 旧 chip 点击清除 → 弹出层「默认（不指定）」。
+    await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="composer-agent-default"]').trigger('click')
+    expect(wrapper.get('[data-testid="composer-agent-label"]').text()).not.toContain('build')
     await wrapper.get('[data-testid="message-input-text"]').setValue('第二条')
     await wrapper.get('[data-testid="message-input-send"]').trigger('click')
     expect(sendPrompt).toHaveBeenLastCalledWith(
@@ -1448,14 +1507,18 @@ describe('MessageView M3：agent 选择器', () => {
     vi.mocked(getAgents).mockResolvedValue([{ name: 'build' }])
     const wrapper = mountView()
     await flushPromises()
-    await wrapper.get('[data-testid="picker-agent-select"]').setValue('build')
-    expect(wrapper.get('[data-testid="message-input-agent-chip"]').text()).toContain('build')
+    await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="composer-agent-option-build"]').trigger('click')
+    expect(wrapper.get('[data-testid="composer-agent-label"]').text()).toContain('build')
 
     await wrapper.setProps({ sessionId: 'sess-nextsession1' })
     await flushPromises()
-    expect(wrapper.find('[data-testid="message-input-agent-chip"]').exists()).toBe(false)
-    // catalog 随目录（非会话）——agent 列表保持可用。
-    expect(wrapper.get('[data-testid="picker-agent-select"]').findAll('option')).toHaveLength(2)
+    expect(wrapper.get('[data-testid="composer-agent-label"]').text()).not.toContain('build') // 选择已重置
+    // catalog 随目录（非会话）——agent 列表保持可用（弹出层仍有 build）。
+    await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-agent-option-build"]').exists()).toBe(true)
   })
 
   it('directory 变化重拉 catalog（§6.1 资源目录绑定）', async () => {
@@ -1479,7 +1542,10 @@ describe('MessageView M3：agent 选择器', () => {
     await wrapper.get('[data-testid="message-catalog-retry"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="message-catalog-error"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="picker-agent-select"]').findAll('option')).toHaveLength(2)
+    await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-agent-default"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="composer-agent-option-build"]').exists()).toBe(true)
   })
 
   it('F4：跨目录切换重置 agent 选择；catalog 未就绪期 sendPrompt 不带 agent 字段', async () => {
@@ -1487,8 +1553,10 @@ describe('MessageView M3：agent 选择器', () => {
     const wrapper = mountView()
     await flushPromises()
     // A 目录（/work）已就绪：选中 build。
-    await wrapper.get('[data-testid="picker-agent-select"]').setValue('build')
-    expect(wrapper.get('[data-testid="message-input-agent-chip"]').text()).toContain('build')
+    await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="composer-agent-option-build"]').trigger('click')
+    expect(wrapper.get('[data-testid="composer-agent-label"]').text()).toContain('build')
 
     // 切目录 B：catalog 挂起在途 → 未就绪；selectedAgent 为目录派生状态，
     // 随目录切换重置（sessionId 未变也重置——目录边界独立于会话边界）。
@@ -1498,10 +1566,12 @@ describe('MessageView M3：agent 选择器', () => {
       .mockImplementationOnce(() => new Promise<AgentEntry[]>((resolve) => (releaseB = resolve)))
     await wrapper.setProps({ directory: '/repo2' })
     await flushPromises()
-    // UI 诚实：A 的选项已清空（仅默认项）+ loading 期间选择器禁用 + chip 消失。
-    expect(wrapper.get('[data-testid="picker-agent-select"]').findAll('option')).toHaveLength(1)
-    expect(wrapper.get('[data-testid="picker-agent-select"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.find('[data-testid="message-input-agent-chip"]').exists()).toBe(false)
+    // UI 诚实：A 的选项已清空（无 option 按钮）+ loading 空态 + 标签回到 Agent。
+    await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-agent-option-build"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="composer-agent-panel"]').text()).toContain('加载中…')
+    expect(wrapper.get('[data-testid="composer-agent-label"]').text()).not.toContain('build')
 
     await wrapper.get('[data-testid="message-input-text"]').setValue('hi')
     await wrapper.get('[data-testid="message-input-send"]').trigger('click')
@@ -1516,7 +1586,8 @@ describe('MessageView M3：agent 选择器', () => {
     // 未重新选择前发送仍不带 agent。
     releaseB([{ name: 'plan' }])
     await flushPromises()
-    expect(wrapper.get('[data-testid="picker-agent-select"]').findAll('option')).toHaveLength(2)
+    expect(wrapper.find('[data-testid="composer-agent-option-build"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="composer-agent-option-plan"]').exists()).toBe(true)
     await wrapper.get('[data-testid="message-input-text"]').setValue('again')
     await wrapper.get('[data-testid="message-input-send"]').trigger('click')
     expect(sendPrompt).toHaveBeenLastCalledWith(
@@ -1529,865 +1600,23 @@ describe('MessageView M3：agent 选择器', () => {
 })
 
 /* =========================================================================
- * M3（Wave 2 Lane B）：errorCopy 接线 / serverMerge 透传 / token 流重连提示
- * ======================================================================= */
-import { ApiError } from '../api/client'
-
-describe('MessageView M3 Wave2：errorCopy 接线', () => {
-  it('发送失败文案走 errorCopy：ApiError(network_error) → 中文映射', async () => {
-    vi.mocked(sendPrompt)
-      .mockReset()
-      .mockRejectedValue(
-        new ApiError({ code: 'network_error', message: '网络请求失败 /slimapi/prompt', httpStatus: 0 }),
-      )
-    const wrapper = mountView()
-    await flushPromises()
-
-    await wrapper.get('[data-testid="message-input-text"]').setValue('帮我修一个 bug')
-    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
-    await flushPromises()
-
-    const banner = wrapper.get('[data-testid="message-send-error"]').text()
-    expect(banner).toContain('发送失败')
-    expect(banner).toContain('网络不可达，请检查 tailnet 连接')
-    expect(banner).not.toContain('网络请求失败 /slimapi/prompt')
-  })
-
-  it('中止失败文案走 errorCopy：ApiError(network_error) → 中文映射', async () => {
-    const stream = stubTokenStream()
-    vi.mocked(abortSession)
-      .mockReset()
-      .mockRejectedValue(
-        new ApiError({ code: 'network_error', message: '网络请求失败 /slimapi/abort', httpStatus: 0 }),
-      )
-    const wrapper = mountView()
-    await flushPromises()
-    stream.push('message.part.snapshot', {
-      sessionID: 'sess-abcdef123456',
-      messageID: 'lm1',
-      partID: 'p0',
-      text: '生成中',
-    })
-    await flushPromises()
-
-    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
-    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
-    await flushPromises()
-
-    const banner = wrapper.get('[data-testid="message-abort-error"]').text()
-    expect(banner).toContain('中止失败')
-    expect(banner).toContain('网络不可达，请检查 tailnet 连接')
-  })
-})
-
-describe('MessageView M3 Wave2：token 流重连提示（重连 UX 补强）', () => {
-  it('流断开（lastError 非空 && generation 未终态）→ 「流式连接中断，重连中…」；重连成功后消失', async () => {
-    vi.useFakeTimers()
-    let calls = 0
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (): Promise<Response> => {
-        calls += 1
-        if (calls === 1) {
-          return { ok: false, status: 500, statusText: 'Internal Server Error' } as unknown as Response
-        }
-        return new Response(new ReadableStream<Uint8Array>({ start() {} }), {
-          status: 200,
-          headers: { 'Content-Type': 'text/event-stream' },
-        })
-      }),
-    )
-    const wrapper = mountView()
-    await vi.advanceTimersByTimeAsync(0)
-
-    // 首连失败 → lastError 非空、liveDone=false → 提示可见。
-    expect(wrapper.find('[data-testid="message-stream-reconnect"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="message-stream-reconnect"]').text()).toContain('流式连接中断，重连中')
-
-    // 退避 1s → 重连成功（lastError 清空）→ 提示消失。
-    await vi.advanceTimersByTimeAsync(1_000)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(wrapper.find('[data-testid="message-stream-reconnect"]').exists()).toBe(false)
-  })
-})
-
-describe('MessageView M3 Wave2：serverMerge 透传（doMock useMessages 契约锁定）', () => {
-  afterEach(() => {
-    vi.doUnmock('../composables/useMessages')
-    vi.resetModules()
-  })
-
-  /** 局部 doMock useMessages（真实实现包裹 spy），重导入 MessageView 后断言透传形状。 */
-  async function mountWithSpy(props: { serverMerge?: boolean }) {
-    vi.resetModules()
-    vi.doMock('../composables/useMessages', async (importOriginal) => {
-      const actual = await importOriginal<typeof import('../composables/useMessages')>()
-      return { useMessages: vi.fn(actual.useMessages) }
-    })
-    const { default: MessageViewFresh } = await import('./MessageView.vue')
-    const { useMessages } = await import('../composables/useMessages')
-    const wrapper = mount(MessageViewFresh, {
-      props: { sessionId: 'sess-abcdef123456', directory: '/work', mode: 'v2', ...props },
-    })
-    await flushPromises()
-    return { wrapper, useMessages: vi.mocked(useMessages) }
-  }
-
-  it('serverMerge prop → useMessages opts.serverMerge === true', async () => {
-    const { wrapper, useMessages } = await mountWithSpy({ serverMerge: true })
-    expect(useMessages).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ serverMerge: true, directory: expect.anything() }),
-    )
-    wrapper.unmount()
-  })
-
-  it('缺省不传 serverMerge → opts.serverMerge === false（缺省等价现状）', async () => {
-    const { wrapper, useMessages } = await mountWithSpy({})
-    expect(useMessages).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ serverMerge: false, directory: expect.anything() }),
-    )
-    wrapper.unmount()
-  })
-})
-
-/* ---------------------------------------------------------------------------
- * M4B（m4-plan §3）：工具卡片折叠——MessageView 接线（grouper 驱动渲染）。
- * ------------------------------------------------------------------------- */
-
-/** 工具消息骨架（parts 由用例给全量 part 形状，assistant 轮）。 */
-function toolMsg(id: string, parts: Array<Record<string, unknown>>): MessageSkeleton {
-  return {
-    info: { id, role: 'assistant', time: { created: isoAgo(3 * 60_000), updated: isoAgo(3 * 60_000) } },
-    parts: parts as MessageSkeleton['parts'],
-  }
-}
-
-function toolRun(id: string, tool: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
-  return { id, type: 'tool', tool, state: { status: 'success' }, ...extra }
-}
-
-describe('MessageView M4B：工具卡片折叠', () => {
-  beforeEach(() => {
-    // 模块级展开记忆跨用例隔离。
-    resetFoldExpansionForTests()
-  })
-
-  it('连续 tool ≥2 折叠为折叠条（类别+计数），缺省不显示卡片', async () => {
-    vi.mocked(getMessages).mockResolvedValue(
-      pageOf([
-        toolMsg('mt', [
-          toolRun('p0', 'read', { state: { status: 'success', input: { path: '/w/a.ts' } } }),
-          toolRun('p1', 'bash', { state: { status: 'success', input: { command: 'pnpm test' } } }),
-          toolRun('p2', 'read', { state: { status: 'success', input: { path: '/w/b.ts' } } }),
-        ]),
-      ]),
-    )
-    const wrapper = mountView()
-    await flushPromises()
-    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(0)
-    expect(wrapper.find('[data-testid="tool-fold-cat-READS"]').text()).toContain('2')
-    expect(wrapper.find('[data-testid="tool-fold-cat-SHELL"]').text()).toContain('1')
-    wrapper.unmount()
-  })
-
-  it('点击折叠条展开 → 逐 part 卡片（含摘要）；再点收起', async () => {
-    vi.mocked(getMessages).mockResolvedValue(
-      pageOf([
-        toolMsg('mt', [
-          toolRun('p0', 'read', { state: { status: 'success', input: { path: '/w/a.ts' } } }),
-          toolRun('p1', 'bash', { state: { status: 'success', input: { command: 'pnpm test' } } }),
-        ]),
-      ]),
-    )
-    const wrapper = mountView()
-    await flushPromises()
-    const bar = wrapper.find('[data-testid="tool-fold-bar"]')
-    await bar.trigger('click')
-    const cards = wrapper.findAll('[data-testid="part-card"]')
-    expect(cards.length).toBe(2)
-    const titles = cards.map((c) => c.find('[data-testid="tool-card-title"]').text())
-    expect(titles).toEqual(['/w/a.ts', 'pnpm test'])
-    await wrapper.find('[data-testid="tool-fold-bar"]').trigger('click')
-    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(0)
-    wrapper.unmount()
-  })
-
-  it('Fold 内 omitted tool 展开后缓存回填，收起再展开不重复请求（MINOR-1）', async () => {
-    const ref = {
-      category: 'part_state_input_full',
-      messageID: 'mt',
-      partID: 'p1',
-      href: '/expand/input',
-    } as const
-    vi.mocked(getMessages).mockResolvedValue(pageOf([
-      toolMsg('mt', [
-        toolRun('p0', 'read'),
-        toolRun('p1', 'bash', { state: { status: 'success', input: null }, expandRefs: [ref] }),
-      ]),
-    ]))
-    const result = { category: ref.category, messageID: ref.messageID, partID: ref.partID, data: { input: { command: 'pnpm test' } } }
-    vi.mocked(getExpand).mockResolvedValue(result)
-    const wrapper = mountView()
-    await flushPromises()
-    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
-    expect(wrapper.get('[data-testid="expand-card"]')).toBeTruthy()
-    await wrapper.get('[data-testid="expand-action"]').trigger('click')
-    await flushPromises()
-    expect(getExpand).toHaveBeenCalledTimes(1)
-    expect(wrapper.find('[data-testid="expand-action"]').exists()).toBe(false)
-    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
-    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
-    expect(wrapper.find('[data-testid="expand-action"]').exists()).toBe(false)
-    const titles = wrapper.findAll('[data-testid="tool-card-title"]')
-    expect(titles[titles.length - 1]?.text()).toBe('pnpm test')
-    expect(getExpand).toHaveBeenCalledTimes(1)
-    wrapper.unmount()
-  })
-
-  it('单 tool 不折叠：直接渲染一张工具卡片（无折叠条）', async () => {
-    vi.mocked(getMessages).mockResolvedValue(
-      pageOf([
-        toolMsg('mt', [toolRun('p0', 'read', { state: { input: { path: '/w/only.ts' } } })]),
-      ]),
-    )
-    const wrapper = mountView()
-    await flushPromises()
-    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(false)
-    const cards = wrapper.findAll('[data-testid="part-card"]')
-    expect(cards.length).toBe(1)
-    expect(cards[0]!.find('[data-testid="tool-card-title"]').text()).toBe('/w/only.ts')
-    wrapper.unmount()
-  })
-
-  it('text 硬缝：text 打断折叠段，两侧各自独立卡片', async () => {
-    vi.mocked(getMessages).mockResolvedValue(
-      pageOf([
-        toolMsg('mt', [
-          toolRun('p0', 'read'),
-          { id: 'p1', type: 'text', text: '中间说明' },
-          toolRun('p2', 'bash'),
-        ]),
-      ]),
-    )
-    const wrapper = mountView()
-    await flushPromises()
-    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(2)
-    expect(wrapper.find('[data-testid="message-text"]').text()).toBe('中间说明')
-    wrapper.unmount()
-  })
-
-  it('reasoning 硬缝：独立 THINKING 卡片且打断折叠段', async () => {
-    vi.mocked(getMessages).mockResolvedValue(
-      pageOf([
-        toolMsg('mt', [
-          toolRun('p0', 'read'),
-          { id: 'p1', type: 'reasoning', text: '先想想' },
-          toolRun('p2', 'bash'),
-        ]),
-      ]),
-    )
-    const wrapper = mountView()
-    await flushPromises()
-    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(false)
-    const cards = wrapper.findAll('[data-testid="part-card"]')
-    expect(cards.length).toBe(3)
-    expect(cards[1]!.find('[data-testid="tool-card-title"]').text()).toBe('思考')
-    expect(cards[1]!.text()).toContain('先想想')
-    wrapper.unmount()
-  })
-
-  it('question tool part 隐藏且不打断折叠（跨 hidden 连续折叠）', async () => {
-    vi.mocked(getMessages).mockResolvedValue(
-      pageOf([
-        toolMsg('mt', [
-          toolRun('p0', 'read'),
-          toolRun('p1', 'question'),
-          toolRun('p2', 'bash'),
-        ]),
-      ]),
-    )
-    const wrapper = mountView()
-    await flushPromises()
-    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(true)
-    await wrapper.find('[data-testid="tool-fold-bar"]').trigger('click')
-    // question 隐藏：展开后只有 read/bash 两张卡
-    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(2)
-    wrapper.unmount()
-  })
-
-  it('task 独立 ToolRun：不折叠（与相邻 tool 各自成卡）', async () => {
-    vi.mocked(getMessages).mockResolvedValue(
-      pageOf([
-        toolMsg('mt', [
-          toolRun('p0', 'read'),
-          toolRun('p1', 'task', {
-            state: { status: 'running', input: { description: '分析代码库' } },
-          }),
-          toolRun('p2', 'bash'),
-        ]),
-      ]),
-    )
-    const wrapper = mountView()
-    await flushPromises()
-    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(false)
-    const cards = wrapper.findAll('[data-testid="part-card"]')
-    expect(cards.length).toBe(3)
-    expect(cards[1]!.find('[data-testid="tool-card-title"]').text()).toBe('分析代码库')
-    wrapper.unmount()
-  })
-
-  it('展开记忆跨组件重建：卸载重挂后仍展开', async () => {
-    const msg = toolMsg('mt', [
-      toolRun('p0', 'read', { state: { input: { path: '/w/a.ts' } } }),
-      toolRun('p1', 'bash', { state: { input: { command: 'ls' } } }),
-    ])
-    vi.mocked(getMessages).mockResolvedValue(pageOf([msg]))
-    const first = mountView()
-    await flushPromises()
-    await first.find('[data-testid="tool-fold-bar"]').trigger('click')
-    expect(first.findAll('[data-testid="part-card"]').length).toBe(2)
-    first.unmount()
-
-    // 组件重建（同消息 → 同 foldKey）不重置展开记忆。
-    const second = mountView()
-    await flushPromises()
-    expect(second.findAll('[data-testid="part-card"]').length).toBe(2)
-    second.unmount()
-  })
-
-  it('既有弱标签行为保留：非 tool/text/reasoning part 渲染 [type]', async () => {
-    vi.mocked(getMessages).mockResolvedValue(
-      pageOf([toolMsg('mt', [{ id: 'p0', type: 'step-start' }])]),
-    )
-    const wrapper = mountView()
-    await flushPromises()
-    expect(wrapper.find('[data-testid="message-part-tag"]').text()).toBe('[step-start]')
-    wrapper.unmount()
-  })
-
-  it('无 type 的 thin placeholder：渲染 [未展开消息]+加载全文且可展开（rev BLOCKER-1）', async () => {
-    // fixture 对齐 useMessages.test.ts placeholderMsg：parts 无 type/text，
-    // 仅 {id:'thin_placeholder_*', messageID}——按 type 判定会落 [part] 弱标签。
-    vi.mocked(getMessages).mockReset().mockResolvedValue(
-      pageOf([toolMsg('m1', [{ id: 'thin_placeholder_m1', messageID: 'm1' }])]),
-    )
-    const wrapper = mountView()
-    await flushPromises()
-    // 不落弱标签；渲染占位行 + 展开入口。
-    const tags = wrapper.findAll('[data-testid="message-part-tag"]')
-    expect(tags.map((t) => t.text())).not.toContain('[part]')
-    const ph = wrapper.get('[data-testid="message-placeholder"]')
-    expect(ph.text()).toContain('[未展开消息]')
-    // 按钮可点 → 触发 /full 拉取（beforeEach 默认 getMessageFull→textMsg('m1','全文')）。
-    await wrapper.get('[data-testid="message-expand"]').trigger('click')
-    expect(getMessageFull).toHaveBeenCalledWith('sess-abcdef123456', 'm1', '/work')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="message-placeholder"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-text"]').text()).toBe('全文')
-    wrapper.unmount()
-  })
-
-  it('消息无 id：连续 tool 平铺不折叠（rev MAJOR-1：展开记忆键不稳定的消息禁用折叠）', async () => {
-    const noIdMsg = {
-      info: { role: 'assistant', time: { created: isoAgo(60_000), updated: isoAgo(60_000) } },
-      parts: [
-        toolRun('p0', 'read', { state: { status: 'success', input: { path: '/w/a.ts' } } }),
-        toolRun('p1', 'bash', { state: { status: 'success', input: { command: 'ls' } } }),
-      ],
-    } as MessageSkeleton
-    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([noIdMsg]))
-    const wrapper = mountView()
-    await flushPromises()
-    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(2)
-    wrapper.unmount()
-  })
-
-  it('展开记忆跨分页前插稳定：prepend 旧消息后 fold 仍展开（rev MAJOR-1）', async () => {
-    const msg = toolMsg('mt', [
-      toolRun('p0', 'read', { state: { input: { path: '/w/a.ts' } } }),
-      toolRun('p1', 'bash', { state: { input: { command: 'ls' } } }),
-    ])
-    vi.mocked(getMessages)
-      .mockReset()
-      .mockResolvedValueOnce(pageOf([msg], 'cur-1'))
-      .mockResolvedValueOnce(pageOf([textMsg('m0', '更早')], null))
-    const wrapper = mountView()
-    await flushPromises()
-    await wrapper.find('[data-testid="tool-fold-bar"]').trigger('click')
-    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(2)
-    // 加载更早：旧消息前插（行索引整体后移），foldKey=mt|p0 不受影响。
-    await wrapper.get('[data-testid="message-load-more"]').trigger('click')
-    await flushPromises()
-    const items = wrapper.findAll('[data-testid="message-item"]')
-    expect(items).toHaveLength(2) // m0 前插成功
-    expect(wrapper.find('[data-testid="tool-fold-bar"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid="part-card"]').length).toBe(2) // 仍展开
-    wrapper.unmount()
-  })
-})
-
-describe('MessageView #2：限高内滚（滚动容器与跟底）', () => {
-  // happy-dom 无布局引擎：滚动几何（scrollHeight/scrollTop/clientHeight）恒 0。
-  // 跟底相关断言以 mock 三级几何 + 派发原生 scroll 事件驱动状态机（atBottom /
-  // 悬浮按钮 / scrollToBottom 目标值）。content-visibility（#3 渲染 lazy）与
-  // overflow-anchor（前插锚定）为浏览器渲染行为，happy-dom 不支持——前者已
-  // 在样式注释声明降级语义，后者经 Chrome 原生 overflow-anchor 生效，均不在
-  // 此单测（行为依赖运行时浏览器）。
-
-  /** 给滚动容器贴上可写的 mock 几何（原位覆盖原型 getter/setter）。 */
-  function stubScrollGeometry(el: HTMLElement, scrollHeight: number, clientHeight: number, scrollTop: number): void {
-    Object.defineProperty(el, 'scrollHeight', { configurable: true, value: scrollHeight })
-    Object.defineProperty(el, 'clientHeight', { configurable: true, value: clientHeight })
-    Object.defineProperty(el, 'scrollTop', { configurable: true, writable: true, value: scrollTop })
-  }
-
-  it('手动展开/折叠在非锁底状态补偿 FoldBar 锚点位移', async () => {
-    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([toolMsg('anchor-fold', [
-      toolRun('p0', 'read', { state: { status: 'success', input: { path: '/a' } } }),
-      toolRun('p1', 'bash', { state: { status: 'success', input: { command: 'ls' } } }),
-    ])]))
-    const wrapper = mountView()
-    await flushPromises()
-    const scroll = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
-    stubScrollGeometry(scroll, 2000, 500, 1000)
-    scroll.dispatchEvent(new Event('scroll'))
-    await flushPromises()
-
-    const anchor = wrapper.get('[data-testid="tool-fold-bar"]').element.parentElement as HTMLElement
-    let top = 400
-    vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => ({ top } as DOMRect))
-    const rafs: Array<FrameRequestCallback> = []
-    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { rafs.push(cb); return rafs.length })
-    vi.stubGlobal('cancelAnimationFrame', vi.fn())
-
-    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
-    top = 300
-    await flushPromises()
-    rafs.shift()!(0)
-    rafs.shift()!(0)
-    expect(scroll.scrollTop).toBe(900)
-
-    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
-    top = 360
-    await flushPromises()
-    rafs.shift()!(0)
-    rafs.shift()!(0)
-    expect(scroll.scrollTop).toBe(960)
-    wrapper.unmount()
-  })
-
-  it('手动 toggle 锁底时跳过补偿，连续 toggle 只应用最新代次，切会话清除挂起回调', async () => {
-    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([toolMsg('anchor-fold', [
-      toolRun('p0', 'read', { state: { status: 'success', input: { path: '/a' } } }),
-      toolRun('p1', 'bash', { state: { status: 'success', input: { command: 'ls' } } }),
-    ])]))
-    const wrapper = mountView()
-    await flushPromises()
-    const scroll = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
-    stubScrollGeometry(scroll, 2000, 500, 1500)
-    scroll.scrollTop = 1500
-    scroll.dispatchEvent(new Event('scroll'))
-    await flushPromises()
-    const anchor = wrapper.find('[data-testid="tool-fold-bar"]').element.parentElement as HTMLElement
-    let top = 400
-    vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => ({ top } as DOMRect))
-    const rafs: Array<FrameRequestCallback> = []
-    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { rafs.push(cb); return rafs.length })
-    vi.stubGlobal('cancelAnimationFrame', vi.fn())
-
-    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
-    top = 250
-    await flushPromises()
-    expect(rafs).toHaveLength(0)
-    expect(scroll.scrollTop).toBe(2000) // 锁底由跟底机制负责，不走锚点补偿
-
-    scroll.scrollTop = 1000
-    scroll.dispatchEvent(new Event('scroll'))
-    await flushPromises()
-    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
-    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
-    top = 350
-    await flushPromises()
-    while (rafs.length > 0) rafs.shift()!(0)
-    expect(scroll.scrollTop).toBe(1100)
-
-    // —— rev-1 MINOR-1：真实验证切会话使挂起补偿失效 ——
-    // 前段结束后 rafs 已排空、scrollTop=1100（解锁态）。再发起一次 toggle 但
-    // **不排空 rafs**（制造在途补偿），改变锚元素 top 使 Δ≠0，随后切会话：
-    // 代次 bump + 取消挂起回调。
-    top = 300
-    await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
-    await flushPromises()
-    expect(rafs.length).toBeGreaterThan(0) // 存在挂起的 nextTick/rAF 补偿链
-    top = 250 // Δ = -50：若代次校验失效，drain 时将写入 scrollTop-50
-    await wrapper.setProps({ sessionId: 'sess-reset' })
-    await flushPromises()
-    // 切会话后新数据与旧同构（rows.length 不变→初始滚底 watch 不触发），
-    // scrollTop 停留在 1100。排空迟到的补偿回调——代次校验必须丢弃，
-    // 否则 1100-50=1050。
-    while (rafs.length > 0) rafs.shift()!(0)
-    expect(scroll.scrollTop).toBe(1100)
-    expect(rafs).toHaveLength(0)
-    wrapper.unmount()
-  })
-
-  it('运行中 fold 自动展开时仅在锁底状态滚动，解锁后不打扰', async () => {
-    vi.useFakeTimers()
-    const geom = new WeakMap<object, number>()
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
-      configurable: true,
-      get: () => 2000,
-    })
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get: () => 500,
-    })
-    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
-      configurable: true,
-      get(this: HTMLElement) { return geom.get(this) ?? 0 },
-      set(this: HTMLElement, value: number) { geom.set(this, value) },
-    })
-    try {
-      const folded = toolMsg('running-fold', [
-        toolRun('p0', 'bash', { state: { status: 'success', input: { command: 'old' } } }),
-        toolRun('p1', 'read', { state: { status: 'success', input: { path: '/old' } } }),
-      ])
-      const running = toolMsg('running-fold', [
-        toolRun('p0', 'bash', { state: { status: 'running', input: { command: 'new' } } }),
-        toolRun('p1', 'read', { state: { status: 'success', input: { path: '/new' } } }),
-      ])
-      vi.mocked(getMessages).mockReset()
-        .mockResolvedValueOnce(pageOf([folded]))
-        .mockResolvedValueOnce(pageOf([running]))
-        .mockResolvedValueOnce(pageOf([folded]))
-        .mockResolvedValueOnce(pageOf([running]))
-      const wrapper = mountView()
-      await flushPromises()
-      const el = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
-      el.scrollTop = 1500
-      ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({ sessionID: 'sess-abcdef123456' })
-      await vi.advanceTimersByTimeAsync(6_000)
-      await flushPromises()
-      expect(el.scrollTop).toBe(2000)
-
-      el.scrollTop = 1000
-      el.dispatchEvent(new Event('scroll'))
-      await flushPromises()
-      ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({ sessionID: 'sess-abcdef123456' })
-      await vi.advanceTimersByTimeAsync(6_000)
-      await flushPromises()
-      expect(el.scrollTop).toBe(1000)
-      wrapper.unmount()
-    } finally {
-      vi.useRealTimers()
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTop
-    }
-  })
-
-  it('列表渲染后滚动容器存在，既有 testid 保留；初始 loading 全屏态无滚动容器', async () => {
-    const wrapper = mountView()
-    await flushPromises()
-    expect(wrapper.find('[data-testid="message-scroll"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="message-item"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="message-input"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="message-back"]').exists()).toBe(true)
-    wrapper.unmount()
-
-    // 初始加载挂起：全屏「加载中…」态不渲染滚动容器
-    let release!: (p: Page<MessageSkeleton>) => void
-    vi.mocked(getMessages).mockReset().mockImplementationOnce(
-      () => new Promise<Page<MessageSkeleton>>((resolve) => (release = resolve)),
-    )
-    const loading = mountView()
-    await flushPromises()
-    expect(loading.find('[data-testid="message-loading"]').exists()).toBe(true)
-    expect(loading.find('[data-testid="message-scroll"]').exists()).toBe(false)
-    release(pageOf([textMsg('m1', '你好')]))
-    await flushPromises()
-    await flushPromises()
-    expect(loading.find('[data-testid="message-scroll"]').exists()).toBe(true)
-    loading.unmount()
-  })
-
-  it('跟底状态机：距底 <80px 锁底；滚到中部解锁且悬浮「回到底部」；点击即回底并重新锁底', async () => {
-    const wrapper = mountView()
-    await flushPromises()
-    const el = wrapper.find('[data-testid="message-scroll"]').element as HTMLElement
-    stubScrollGeometry(el, 2000, 500, 1500) // 距底 0 → 锁底（默认 true）
-    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(false)
-
-    el.scrollTop = 1000 // 中部：距底 500 ≥ 80 → 解锁
-    el.dispatchEvent(new Event('scroll'))
-    await flushPromises()
-    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
-
-    await wrapper.get('[data-testid="message-jump"]').trigger('click') // 回底
-    await flushPromises()
-    expect(el.scrollTop).toBe(2000)
-    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('锁底时新消息落地自动滚底；解锁（上翻）后新消息不打扰；回底后恢复跟底', async () => {
-    vi.useFakeTimers()
-    // 切会话会重进 initialLoading 全屏态 → 滚动容器卸载重建：几何 mock 必须挂
-    // 在原型上（每个新节点继承），不能像前两个测试那样打在旧实例上。
-    const geom = new WeakMap<object, { st: number }>()
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
-      configurable: true,
-      get() {
-        return 1500
-      },
-    })
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get() {
-        return 500
-      },
-    })
-    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return geom.get(this)?.st ?? 0
-      },
-      set(this: HTMLElement, v: number) {
-        geom.set(this, { st: v })
-      },
-    })
-    try {
-      const wrapper = mountView()
-      await flushPromises()
-      const scroll0 = wrapper.find('[data-testid="message-scroll"]').element as HTMLElement
-      expect(scroll0.scrollTop).toBe(1500) // 初始列表落地 → 自动置底
-
-      // 切会话（重新进入）→ 新会话列表落地后自动滚到底部
-      vi.mocked(getMessages).mockResolvedValue(
-        pageOf([textMsg('m1', '你好，世界'), textMsg('m2', '第二条')]),
-      )
-      await wrapper.setProps({ sessionId: 'sess-other' })
-      await flushPromises()
-      await flushPromises()
-      const el = wrapper.find('[data-testid="message-scroll"]').element as HTMLElement
-      expect(el).not.toBe(scroll0) // 容器随 loading 全屏态重建（行为契约）
-      expect(el.scrollTop).toBe(1500) // 切会话初始置底
-
-      // 上翻解锁
-      el.scrollTop = 500 // 距底 500 ≥ 80 → 解锁
-      el.dispatchEvent(new Event('scroll'))
-      await flushPromises()
-      expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
-      // digest 新消息 → 5s trailing 刷新落地 → 解锁期不自动滚底
-      vi.mocked(getMessages).mockResolvedValue(
-        pageOf([textMsg('m1', '你好，世界'), textMsg('m2', '新消息'), textMsg('m3', '又一条')]),
-      )
-      ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({
-        sessionID: 'sess-other',
-      })
-      await vi.advanceTimersByTimeAsync(6_000)
-      await flushPromises()
-      expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(3)
-      expect(el.scrollTop).toBe(500) // 不打扰：停留原位
-      // 手动回底 → 锁底恢复；接下来的消息会继续自动跟底
-      await wrapper.get('[data-testid="message-jump"]').trigger('click')
-      await flushPromises()
-      expect(el.scrollTop).toBe(1500)
-      expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(false)
-      wrapper.unmount()
-    } finally {
-      vi.useRealTimers()
-      // 清理原型覆盖，避免污染同文件其它测试
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTop
-    }
-  })
-
-  it('rev-1 F3 竞态防御：锁底组新内容滚到新底；解锁组新内容停留原位（nextTick 回调复查 atBottom）', async () => {
-    vi.useFakeTimers()
-    // 同上一测试：切会话会重建容器 → prototype 级几何，各元素独立值。
-    // 注：Vue scheduler 的 watch 回调与 nextTick 回调在同一微任务翻车内排
-    // 队执行，测试环境无法在两者之间精确注入用户滚动事件（窗口不可分割）。
-    // 竞态语义以下列二分验证：锁底组（新内容到达 → 滚到新底）与解锁组
-    // （新内容到达 → 停留原位）。生产防御（rev-1 F1）为 nextTick 回调内
-    // 复查 `atBottom` 才滚底——即使回调执行时用户已上滚解锁，也放弃滚底。
-    const geom = new WeakMap<object, { sh: number; ch: number; st: number }>()
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return geom.get(this)?.sh ?? 1500
-      },
-    })
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return geom.get(this)?.ch ?? 500
-      },
-    })
-    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return geom.get(this)?.st ?? 0
-      },
-      set(this: HTMLElement, v: number) {
-        const g = geom.get(this) ?? { sh: 1500, ch: 500, st: 0 }
-        geom.set(this, { ...g, st: v })
-      },
-    })
-    try {
-      const wrapper = mountView()
-      await flushPromises()
-      const el = wrapper.find('[data-testid="message-scroll"]').element as HTMLElement
-      expect(el.scrollTop).toBe(1500) // 初始列表落地 → 自动置底
-
-      // —— 锁底组：新内容撑高 → 自动滚到新底（F1 修复不破坏跟底）
-      let resolveLocked!: (p: Page<MessageSkeleton>) => void
-      vi.mocked(getMessages).mockImplementationOnce(
-        () => new Promise<Page<MessageSkeleton>>((resolve) => (resolveLocked = resolve)),
-      )
-      ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({
-        sessionID: 'sess-abcdef123456',
-      })
-      await vi.advanceTimersByTimeAsync(5_000) // trailing 到期 → refresh 发起，fetch 挂起
-      resolveLocked(pageOf([textMsg('m1', '你好，世界'), textMsg('m2', '第二条')]))
-      geom.set(el, { sh: 2400, ch: 500, st: 1500 }) // 内容变多：scrollHeight 增长
-      await flushPromises()
-      expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(2)
-      expect(el.scrollTop).toBe(2400) // 锁底 → 滚到新底部
-
-      // —— 解锁组：上翻解锁后新内容到达 → 停留原位（回调已调度也放弃滚底）
-      el.scrollTop = 500 // 解锁：距底 1400 ≥ 80
-      el.dispatchEvent(new Event('scroll'))
-      await flushPromises() // 响应式渲染刷新：jump 按钮依 computed 出现
-      expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
-      let resolveUnlocked!: (p: Page<MessageSkeleton>) => void
-      vi.mocked(getMessages).mockImplementationOnce(
-        () => new Promise<Page<MessageSkeleton>>((resolve) => (resolveUnlocked = resolve)),
-      )
-      ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({
-        sessionID: 'sess-abcdef123456',
-      })
-      await vi.advanceTimersByTimeAsync(5_000) // trailing 到期 → refresh 发起，fetch 挂起
-      resolveUnlocked(
-        pageOf([textMsg('m1', '你好，世界'), textMsg('m2', '第二条'), textMsg('m3', '又一条')]),
-      )
-      geom.set(el, { sh: 3200, ch: 500, st: 500 }) // 内容继续变多
-      await flushPromises()
-      expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(3)
-      expect(el.scrollTop).toBe(500) // 解锁中 → 不滚底（F1 防御生效）
-      expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
-      wrapper.unmount()
-    } finally {
-      vi.useRealTimers()
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTop
-    }
-  })
-
-  it('rev-1 终判 F3（确定性窗口）：guard 冻结期解锁 → 释放后放弃滚底（删除复查必红）', async () => {
-    vi.useFakeTimers()
-    // 几何 stub 同款（prototype 级；本测试无 remount，但保持一致性）
-    const geom = new WeakMap<object, { sh: number; ch: number; st: number }>()
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return geom.get(this)?.sh ?? 1500
-      },
-    })
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return geom.get(this)?.ch ?? 500
-      },
-    })
-    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return geom.get(this)?.st ?? 0
-      },
-      set(this: HTMLElement, v: number) {
-        const g = geom.get(this) ?? { sh: 1500, ch: 500, st: 0 }
-        geom.set(this, { ...g, st: v })
-      },
-    })
-    try {
-      vi.mocked(getMessages)
-        .mockReset()
-        .mockResolvedValue(pageOf([textMsg('m1', '你好，世界'), textMsg('m2', '第二条')]))
-      const wrapper = mountView()
-      await flushPromises()
-      const el = wrapper.find('[data-testid="message-scroll"]').element as HTMLElement
-      expect(el.scrollTop).toBe(1500) // 初始置底 → 锁底态
-
-      // —— hold 模式：组件内 nextTick() 返回受控 deferred（guard 冻结）
-      nextTickControl.mode = 'hold'
-      nextTickControl.deferred = null
-
-      let resolveNew!: (p: Page<MessageSkeleton>) => void
-      vi.mocked(getMessages).mockImplementationOnce(
-        () => new Promise<Page<MessageSkeleton>>((resolve) => (resolveNew = resolve)),
-      )
-      ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({
-        sessionID: 'sess-abcdef123456',
-      })
-      await vi.advanceTimersByTimeAsync(5_000) // trailing 到期 → refresh 发起
-      resolveNew(
-        pageOf([
-          textMsg('m1', '你好，世界'),
-          textMsg('m2', '第二条'),
-          textMsg('m3', '又一条'),
-          textMsg('m4', '第四条'),
-        ]),
-      )
-      await flushPromises() // watcher 已执行：锁底确认 → nextTick() 冻结 → guard 挂在 deferred 上
-
-      // 窗口建立铁证：watcher 确实调度了 guard（deferred 已被领取）
-      expect(nextTickControl.deferred).not.toBeNull()
-
-      // —— 竞态窗口内（guard 冻结中）：用户上滚解锁（1500-600-500=400 ≥ 80）
-      el.scrollTop = 600
-      el.dispatchEvent(new Event('scroll'))
-      await flushPromises()
-      expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true) // atBottom=false
-
-      // —— 释放 guard：复查 atBottom=false → 放弃滚底。
-      // 回归区分力（构造性）：若删除组件内复查（回归 .then(scrollToBottom)），
-      // 释放即执行 el.scrollTop = scrollHeight(1500) ≠ 600 → 断言必红。
-      nextTickControl.deferred!.resolve()
-      await flushPromises()
-      expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(4)
-      expect(el.scrollTop).toBe(600) // 停留原位
-      wrapper.unmount()
-    } finally {
-      nextTickControl.mode = 'auto'
-      nextTickControl.deferred = null
-      vi.useRealTimers()
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTop
-    }
-  })
-})
-
-/* =========================================================================
- * B5b-3 终审 F2：file 链接点击 → FileViewer 生产消费通路（页面级）。
- * 链路：真实 markdown file 链接（renderer 开关开启产出 <a>）→ MessageView
- * 点击委托拦截（preventDefault，不发生浏览器原始 JSON 导航）→ FileViewer
- * （真实 getFileContent → detectApiMode → modeGet v3）→ fetch 规范
+ * B5b-3 终审 F2（redesign §4.1 改写）：file 链接点击 → 右栏 FilePreview 生产消费通路。
+ * 链路：真实 markdown file 链接（renderer 开关开启产出 <a>）→ ChatView
+ * 点击委托拦截（preventDefault，不发生浏览器原始 JSON 导航）→ useRightPane
+ * .openFile({directory,path})（tab 切 files + 请求投递；旧模态 FileViewer 已于
+ * P4 删除）→ 右栏 FilesTab 同款 props 挂 FilePreview（真实 getFileContent →
+ * detectApiMode → modeGet v3）→ fetch 规范
  * /slimapi/file/content?path=&v=3&directory= 请求。五分类逐例覆盖。
  * ======================================================================= */
 
-describe('MessageView B5b-3 F2：file 链接点击 → FileViewer', () => {
-  // stubEnv 无文件级复位（仅 unstubAllGlobals）——本 describe 内自复位。
+describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePreview', () => {
+  // stubEnv 无文件级复位（仅 unstubAllGlobals）——本 describe 内自复位；
+  // useRightPane 为模块级单例——右栏联动状态同样复位，防跨用例泄漏。
   afterEach(() => {
     vi.unstubAllEnvs()
+    const pane = useRightPane()
+    pane.fileRequest.value = null
+    pane.tab.value = 'context'
   })
 
   const PNG_B64 =
@@ -2467,23 +1696,39 @@ describe('MessageView B5b-3 F2：file 链接点击 → FileViewer', () => {
     return defaultPrevented
   }
 
+  /**
+   * 右栏消费端：以 FilesTab 同款 props 挂载 FilePreview（消费 openFile 投递的
+   * 请求 → 真实 getFileContent → fetch 规范请求 → 五分类渲染）。
+   * ChatView 侧只保链路级；分类深覆盖见 FilePreview.test.ts（12 例）。
+   */
+  async function mountPreviewFromPane(): Promise<ReturnType<typeof mount>> {
+    const pane = useRightPane()
+    const req = pane.fileRequest.value
+    if (!req) throw new Error('openFile 未投递请求')
+    const preview = mount(FilePreview, { props: { directory: req.directory, path: req.path } })
+    await flushPromises()
+    return preview
+  }
+
   it('开关默认关闭：file 链接不渲染为可点击 <a>（现状维持，renderer gate）', async () => {
     const wrapper = await mountWithFileLink()
     expect(wrapper.find('[data-testid="message-md"] a').exists()).toBe(false)
     expect(wrapper.find('[data-testid="file-panel"]').exists()).toBe(false)
+    expect(useRightPane().fileRequest.value).toBeNull() // 未投递右栏
     wrapper.unmount()
   })
 
-  it('外链点击不拦截（无 file-panel，默认导航不被 preventDefault）', async () => {
+  it('外链点击不拦截（无右栏投递，默认导航不被 preventDefault）', async () => {
     vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
     const wrapper = await mountWithFileLink('[外部](https://example.com/x)')
     const prevented = await clickFileAnchor(wrapper)
     expect(prevented).toBe(false)
     expect(wrapper.find('[data-testid="file-panel"]').exists()).toBe(false)
+    expect(useRightPane().fileRequest.value).toBeNull() // 非 file 链接不投递
     wrapper.unmount()
   })
 
-  it('text 分类：点击 → FileViewer 挂载 + 规范请求 + 无原始导航 + 文本预览', async () => {
+  it('text 分类：点击 → 右栏联动（files tab + 请求投递）+ FileViewer 规范请求 + 无原始导航 + 文本预览', async () => {
     vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
     const wrapper = await mountWithFileLink()
     installFileFetch(() => jsonResponse({ type: 'text', content: '文件内容 ABC' }))
@@ -2493,9 +1738,15 @@ describe('MessageView B5b-3 F2：file 链接点击 → FileViewer', () => {
 
     expect(prevented).toBe(true) // preventDefault：不发生浏览器原始 JSON 导航
     expect(window.location.href).toBe(`${ORIGIN}/`) // 页面未跳转
-    expect(wrapper.find('[data-testid="file-panel"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('text')
-    expect(wrapper.get('[data-testid="file-text"]').text()).toBe('文件内容 ABC')
+    // §4.1 链路：不再挂模态 FileViewer —— openFile 投递右栏（tab=files + 请求）。
+    const pane = useRightPane()
+    expect(pane.tab.value).toBe('files')
+    expect(pane.fileRequest.value).toEqual({ directory: '/work', path: 'docs/a.txt' })
+    expect(wrapper.find('[data-testid="file-panel"]').exists()).toBe(false) // 旧模态已删（P4）
+
+    const preview = await mountPreviewFromPane()
+    expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('text')
+    expect(preview.get('[data-testid="file-text"]').text()).toBe('文件内容 ABC')
 
     // 规范请求：modeGet v3 → /slimapi/file/content?path=…&v=3&directory=…
     const contentCall = calls.find((c) => pathOf(c.url) === '/slimapi/file/content')
@@ -2503,10 +1754,7 @@ describe('MessageView B5b-3 F2：file 链接点击 → FileViewer', () => {
     expect(queryOf(contentCall!.url).get('directory')).toBe('/work')
     expect(queryOf(contentCall!.url).get('path')).toBe('docs/a.txt')
     expect(queryOf(contentCall!.url).get('v')).toBe('3')
-
-    // 关闭面板卸载 FileViewer
-    await wrapper.get('[data-testid="file-panel-close"]').trigger('click')
-    expect(wrapper.find('[data-testid="file-panel"]').exists()).toBe(false)
+    preview.unmount()
     wrapper.unmount()
   })
 
@@ -2520,9 +1768,11 @@ describe('MessageView B5b-3 F2：file 链接点击 → FileViewer', () => {
     await clickFileAnchor(wrapper)
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('image')
-    const img = wrapper.get('[data-testid="file-image"]')
+    const preview = await mountPreviewFromPane()
+    expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('image')
+    const img = preview.get('[data-testid="file-image"]')
     expect(img.attributes('src')).toBe(`data:image/png;base64,${PNG_B64}`) // 仅 data URL 白名单
+    preview.unmount()
     wrapper.unmount()
   })
 
@@ -2541,9 +1791,11 @@ describe('MessageView B5b-3 F2：file 链接点击 → FileViewer', () => {
     await clickFileAnchor(wrapper)
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('download')
-    expect(wrapper.find('[data-testid="file-image"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="file-download"]').exists()).toBe(true)
+    const preview = await mountPreviewFromPane()
+    expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('download')
+    expect(preview.find('[data-testid="file-image"]').exists()).toBe(false)
+    expect(preview.find('[data-testid="file-download"]').exists()).toBe(true)
+    preview.unmount()
     wrapper.unmount()
   })
 
@@ -2557,10 +1809,12 @@ describe('MessageView B5b-3 F2：file 链接点击 → FileViewer', () => {
     await clickFileAnchor(wrapper)
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('unsupported')
-    expect(wrapper.get('[data-testid="file-unsupported"]').text()).toContain('mimeType')
-    expect(wrapper.find('[data-testid="file-download"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="file-image"]').exists()).toBe(false)
+    const preview = await mountPreviewFromPane()
+    expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('unsupported')
+    expect(preview.get('[data-testid="file-unsupported"]').text()).toContain('mimeType')
+    expect(preview.find('[data-testid="file-download"]').exists()).toBe(false)
+    expect(preview.find('[data-testid="file-image"]').exists()).toBe(false)
+    preview.unmount()
     wrapper.unmount()
   })
 
@@ -2577,10 +1831,12 @@ describe('MessageView B5b-3 F2：file 链接点击 → FileViewer', () => {
     await clickFileAnchor(wrapper)
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('failed')
-    const errText = wrapper.get('[data-testid="file-error"]').text()
+    const preview = await mountPreviewFromPane()
+    expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('failed')
+    const errText = preview.get('[data-testid="file-error"]').text()
     expect(errText).toContain('大小')
-    expect(wrapper.find('[data-testid="file-download"]').exists()).toBe(false) // 413 非下载
+    expect(preview.find('[data-testid="file-download"]').exists()).toBe(false) // 413 非下载
+    preview.unmount()
     wrapper.unmount()
   })
 })

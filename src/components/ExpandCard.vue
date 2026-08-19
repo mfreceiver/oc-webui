@@ -120,9 +120,35 @@ const isText = computed(() => props.expandRef.category === 'part_text' || props.
 </template>
 
 <style scoped>
-.expand-card { padding: 0.35rem 0.5rem; border: 1px dashed var(--border); border-radius: 6px; color: var(--text); }
-.expand-card button { margin-left: 0.5rem; font: inherit; cursor: pointer; }
+/* §3.5 工具卡族换 token：surfaceVariant 半透明底、6px 圆角、虚线换 outlineVariant。 */
+.expand-card {
+  padding: 6px 10px;
+  border: 1px dashed var(--outline-variant);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--surface-variant) 50%, transparent);
+  color: var(--on-surface);
+  font-size: var(--fs-small);
+}
+.expand-card button {
+  margin-left: var(--sp-2);
+  font: inherit;
+  font-size: var(--fs-small);
+  color: var(--primary);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
 .expand-card button:disabled { cursor: default; opacity: 0.6; }
 .expand-card__text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.expand-card__pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.expand-card__pre {
+  margin: 0;
+  padding: var(--sp-2);
+  border-radius: var(--r-xs);
+  background: var(--surface-c);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 </style>

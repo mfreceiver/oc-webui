@@ -1,284 +1,248 @@
-:root {
-  --text: #5b5566;
-  --text-h: #14101d;
+/* ---------------------------------------------------------------------------
+ * oc-webui 设计系统 token 表（redesign-plan §5，全量替换旧 style.css）。
+ * 色值逐项核实自 ocdroid ui/theme/Color.kt 与 ui/theme/SemanticColors.kt。
+ * 主题：默认跟随 prefers-color-scheme；:root[data-theme="light"|"dark"] 手动
+ * 覆盖（属性选择器特异性高于 media query 内的 :root，html 属性恒优先）。
+ * ------------------------------------------------------------------------- */
+
+/* ============================ 5.1 颜色 ============================ */
+
+:root,
+:root[data-theme='light'] {
+  /* brand & text */
+  --primary: #3b5cf6;
+  --on-primary: #ffffff;
+  --primary-container: #d7e3ff;
+  --on-primary-container: #001a41;
+  --secondary-container: #d3e4f8;
+  --on-secondary-container: #101c2b;
+  /* surfaces */
   --bg: #fafafa;
-  --panel-bg: #ffffff;
-  --border: #e4e2e8;
-  --code-bg: #f2f0ea;
-  --ok: #1a9c60;
-  --warn: #b8860b;
-  --fail: #c23e3e;
+  --on-bg: #161616;
+  --surface: #ffffff;
+  --on-surface: #161616;
+  --surface-variant: #f2f2f2;
+  --on-surface-variant: #5c5c5c;
+  --surface-c-low: #fafafa;
+  --surface-c: #f2f2f2;
+  --surface-c-high: #eeeeee;
+  --surface-c-highest: #dbdbdb;
+  /* lines */
+  --outline: #808080;
+  --outline-variant: rgba(20, 0, 0, 0.08); /* #14000000 */
+  /* error */
+  --error: #b82d35;
+  --error-container: #fceceb;
+  --on-error-container: #410002;
+  /* semantic (light values) */
+  --state-success-fg: #157a3b;
+  --state-info-fg: #2c47c8;
+  --state-warning-fg: #8a5a00;
+  --state-slim-fg: #1565c0;
+  /* diff (fixed, theme-independent) */
+  --diff-modified-fg: #ffa726;
+  --diff-added-fg: #66bb6a;
+  --diff-deleted-fg: #ef5350;
+  --diff-untracked-fg: #90a4ae;
+  /* inverse */
+  --inverse-surface: #242424;
+  --inverse-primary: #9db5f5;
 
-  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --mono: ui-monospace, Consolas, monospace;
+  color-scheme: light;
+}
 
-  font: 15px/1.5 var(--sans);
-  color-scheme: light dark;
-  color: var(--text);
-  background: var(--bg);
-  -webkit-font-smoothing: antialiased;
+:root[data-theme='dark'] {
+  --primary: #8fa3f8;
+  --on-primary: #0f1a4e;
+  --primary-container: #26367e;
+  --on-primary-container: #dbe1ff;
+  --secondary-container: #3a485c;
+  --on-secondary-container: #d3e4f8;
+  --bg: #080808;
+  --on-bg: #fafafa;
+  --surface: #161616;
+  --on-surface: #fafafa;
+  --surface-variant: #2e2e2e;
+  --on-surface-variant: #aeaeae;
+  --surface-c-low: #242424;
+  --surface-c: #2e2e2e;
+  --surface-c-high: #3a3a3a;
+  --surface-c-highest: #5c5c5c;
+  --outline: #808080;
+  --outline-variant: rgba(255, 255, 255, 0.08); /* #14ffffff */
+  --error: #f17471;
+  --error-container: #461516;
+  --on-error-container: #ffdad6;
+  --state-success-fg: #6bd586;
+  --state-info-fg: #9db5ff;
+  --state-warning-fg: #ffb74d;
+  --state-slim-fg: #64b5f6;
+  /* diff fixed 同 light（不随主题变，上方 light 块已定义） */
+  --inverse-surface: #5c5c5c;
+  --inverse-primary: #1b5fd3;
+
+  color-scheme: dark;
 }
 
 @media (prefers-color-scheme: dark) {
+  /* 未显式设置 data-theme 时跟随系统；:root[data-theme] 特异性更高，手动覆盖恒优先。 */
   :root {
-    --text: #9ca3af;
-    --text-h: #f3f4f6;
-    --bg: #141519;
-    --panel-bg: #1b1d23;
-    --border: #2e303a;
-    --code-bg: #22242c;
-    --ok: #34c98e;
-    --warn: #e0b341;
-    --fail: #ef7070;
+    --primary: #8fa3f8;
+    --on-primary: #0f1a4e;
+    --primary-container: #26367e;
+    --on-primary-container: #dbe1ff;
+    --secondary-container: #3a485c;
+    --on-secondary-container: #d3e4f8;
+    --bg: #080808;
+    --on-bg: #fafafa;
+    --surface: #161616;
+    --on-surface: #fafafa;
+    --surface-variant: #2e2e2e;
+    --on-surface-variant: #aeaeae;
+    --surface-c-low: #242424;
+    --surface-c: #2e2e2e;
+    --surface-c-high: #3a3a3a;
+    --surface-c-highest: #5c5c5c;
+    --outline: #808080;
+    --outline-variant: rgba(255, 255, 255, 0.08); /* #14ffffff */
+    --error: #f17471;
+    --error-container: #461516;
+    --on-error-container: #ffdad6;
+    --state-success-fg: #6bd586;
+    --state-info-fg: #9db5ff;
+    --state-warning-fg: #ffb74d;
+    --state-slim-fg: #64b5f6;
+    /* diff fixed 同 light */
+    --inverse-surface: #5c5c5c;
+    --inverse-primary: #1b5fd3;
+
+    color-scheme: dark;
   }
+}
+
+/* 目录色点调色板（16 色，useDirectoryColor：djb2(path) % 16，浅深主题共用，
+   与 ocdroid SemanticColors.agentPalette 一致）：
+   #6CB4EE #E8A838 #66BB6A #AB7FD0 #5B9BD5 #ED7D31 #70AD47 #9B72CF
+   #E06666 #4ECDC4 #F4B942 #6C8EBF #CC6B99 #7EC8A0 #D4A76A #8FBCBB */
+
+/* ====================== 5.2 间距 / 圆角 / 字号 / 图标 ====================== */
+
+:root {
+  /* 4px 网格 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  /* 圆角（ocdroid Shape.kt 5 档 + pill） */
+  --r-xs: 4px;
+  --r-sm: 6px; /* tool 卡 */
+  --r-md: 8px;
+  --r-lg: 10px; /* 通用卡/输入框 */
+  --r-xl: 12px; /* 气泡/Q卡/对话框 */
+  --r-pill: 999px;
+  /* 字号 */
+  --fs-caption: 11px;
+  --fs-small: 12px;
+  --fs-body: 14px;
+  --fs-title: 15px;
+  --fs-large: 18px;
+  /* 图标 */
+  --icon-xs: 14px;
+  --icon-sm: 18px;
+  --icon-md: 24px;
+  --icon-lg: 28px;
+  --icon-xl: 32px;
+  /* 阴影（仅 FAB/对话框/抽屉） */
+  --elev-1: 0 1px 3px rgba(0, 0, 0, 0.12);
+  --elev-2: 0 4px 16px rgba(0, 0, 0, 0.16);
+  /* 字族（正文系统栈；代码 ui-monospace 栈 13px） */
+  --font-sans:
+    system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
+}
+
+/* ============================ 基础 reset ============================ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-font-smoothing: antialiased;
+  text-size-adjust: 100%;
 }
 
 body {
   margin: 0;
+  font: var(--fs-body) / 1.55 var(--font-sans);
+  color: var(--on-bg);
+  background: var(--bg);
 }
 
 #app {
-  min-height: 100svh;
+  min-height: 100dvh;
 }
 
-h1 {
-  font-weight: 600;
-  color: var(--text-h);
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+input,
+textarea {
+  font: inherit;
+  color: inherit;
 }
 
 code,
 pre {
-  font-family: var(--mono);
+  font-family: var(--font-mono);
+  font-size: 13px;
 }
 
 pre {
-  background: var(--code-bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 0.75rem;
-  overflow-x: auto;
-  font-size: 12.5px;
-  line-height: 1.45;
   margin: 0;
+  background: var(--surface-variant);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-sm);
+  padding: var(--sp-3);
+  overflow-x: auto;
+  line-height: 1.45;
 }
 
-/* ---------------------------------------------------------------------------
- * M4B（m4-plan §3）：工具卡片折叠。折叠条透明背景（弱化为时间线噪音）；
- * 卡片 surface 底 + 边框 + chevron 旋转（展开态）。
- * ------------------------------------------------------------------------- */
-:root {
-  --surface: #f6f8fa;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --surface: #22242c; /* 与 --code-bg 同族（暗色下 #f6f8fa 过亮） */
+/* 通用 spinner（12px 默认；busy 徽标 / 刷新指示复用） */
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 
-.tool-fold-bar {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin: 0.15rem 0;
-  padding: 0.15rem 0.6rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent; /* 折叠态：透明背景 */
-  color: var(--text);
-  font: 12px/1.4 var(--sans);
-  cursor: pointer;
-}
-
-.tool-fold-bar:hover:not(:disabled) {
-  border-color: var(--text);
-  color: var(--text-h);
-}
-
-.tool-fold-bar:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.tool-fold-bar__cat {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.2rem;
-}
-
-.tool-fold-bar__icon {
-  font-size: 11px;
-}
-
-.tool-fold-bar__count {
-  font-variant-numeric: tabular-nums;
-}
-
-.tool-fold-bar__chevron {
+.spinner {
   display: inline-block;
-  transform: rotate(0deg);
-  transition: transform 0.15s ease;
-}
-
-.tool-fold-bar--expanded .tool-fold-bar__chevron {
-  transform: rotate(90deg);
-}
-
-.tool-card {
-  margin: 0.15rem 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface, #f6f8fa); /* 展开态卡片本体：surface 底 + 边框 */
-  overflow: hidden;
-}
-
-.tool-card__head {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  min-width: 0;
-  padding: 0.3rem 0.6rem;
-  font-size: 12.5px;
-}
-
-.tool-card__icon {
-  flex: none;
-}
-
-.tool-card__title {
-  color: var(--text-h);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tool-card__subtitle {
-  flex: none;
-  color: var(--text);
-  font-size: 11px;
-}
-
-.tool-card__status {
-  flex: none;
-  margin-left: auto;
-  padding: 0 0.35rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  font-size: 11px;
-}
-
-.tool-card__status--success {
-  color: var(--ok);
-  border-color: var(--ok);
-}
-
-.tool-card__status--running {
-  color: var(--warn);
-  border-color: var(--warn);
-}
-
-.tool-card__status--error {
-  color: var(--fail);
-  border-color: var(--fail);
-}
-
-.tool-card__chevron {
-  flex: none;
-  display: inline-block;
-  transform: rotate(0deg);
-  transition: transform 0.15s ease;
-}
-
-.tool-card--expanded .tool-card__chevron {
-  transform: rotate(90deg);
-}
-
-.tool-card__body {
-  padding: 0 0.6rem 0.35rem;
-  color: var(--text);
-  font-size: 12px;
-}
-
-.tool-card__body:empty {
-  display: none;
-}
-
-.part-card__line {
-  margin: 0.1rem 0;
-  overflow-wrap: anywhere;
-}
-
-.part-card__line--mono {
-  font-family: var(--mono);
-  color: var(--text-h);
-}
-
-/* ---------------------------------------------------------------------------
- * #2（用户需求）：限高内滚 app-shell。
- * 进入会话时聊天界面框在固定视口高度内：外层 .home 100dvh 不滚，页眉/相位行
- * 固定；.panels 主体 flex:1 收剩余高度（HomeView scoped 给 grid 行
- * minmax(0,1fr)，列内容撑满后各自内部滚动）。ReadyShell 经 h() 渲染无
- * scopeId——.workspace/.sidebar 布局放此处全局段（特异性低于组件 scoped，
- * 仅补充组件未声明的 overflow/flex 属性，不与任何既有规则冲突）。
- * rev-1 F2（MAJOR）：视口锁定仅对 ready 相位生效——.home--ready 前缀
- * （HomeView 模板给 <main> 挂 phase==='ready' 时的 class）。非 ready 相位
- * （gate/probe/mode-failed 检查页）无 app-shell 上下文：.home 恢复文档流
- * 自然高度（body 滚动），.panels 不受限高裁剪——长检查内容可滚动查看。
- * 非 ready 的 .panels--single（grid-template-rows:auto）本就按内容高度排。
- * ------------------------------------------------------------------------- */
-.home--ready {
-  height: 100dvh;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  box-sizing: border-box; /* 与 max-width/padding 共存：视口内布局，不滚动不溢出 */
-}
-
-.home--ready > h1,
-.home--ready > .phase {
-  flex-shrink: 0; /* 顶栏固定，主体 .panels flex:1 吸收剩余 */
-}
-
-.home--ready .panels {
-  flex: 1;
-  min-height: 0;
-  overflow: hidden; /* 列内各自滚动，列盒不向外溢出 */
-}
-
-/* 左栏（ReadyShell 渲染的 .workspace）：撑满行高；Sidebar 为唯一纵向滚动面，
-   sse-strip / pending-cards 固定不滚。 */
-.home--ready .workspace {
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.home--ready .workspace > .sidebar {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.home--ready .workspace > .sse-strip,
-.home--ready .workspace > .pending-cards {
-  flex: 0 0 auto;
-}
-
-/* 中栏（MessageView）：撑满行高后内部 flex 列内滚（header 固定 + 消息滚动区
-   flex:1 + 输入区固定，见 MessageView.vue scoped）。grid item 行高由
-   grid-template-rows:minmax(0,1fr) 约束，此处补 min-height 防御。 */
-.home--ready .message-view {
-  height: 100%;
-  min-height: 0;
-}
-
-/* #2 移动端 <60rem：单列二态——选中会话时聊天区全屏（左栏隐藏）；返回
-   （MessageView back emit → selected=null）移除 class → 左栏恢复。 */
-@media (max-width: 60rem) {
-  /* home--ready 前缀与 app-shell 段保持一致（rev-1 NOTE-1）：selected 只能
-     由 ReadyShell 产生（ready 子集），行为等价但选择器语义显式。 */
-  .home--ready.home--selected .workspace {
-    display: none;
-  }
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--outline-variant);
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
 }

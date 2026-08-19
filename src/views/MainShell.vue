@@ -1,0 +1,1074 @@
+<script setup lang="ts">
+// MainShell（redesign §6.P0）：三栏外壳 + 启动编排。
+//
+// 启动链（loading/error/ready phases）与 SSE 帧派发逻辑自 HomeView.vue 原样迁移，
+// 行为等价：
+//   mode-detect：detectApiMode()（裸 GET /slimapi/versions）
+//     ├─ 失败（网络错/畸形）→ mode-failed：「无法判定服务模式」+ 重试，零下游请求
+//     └─ v2 | v3 → checking（getHealth(mode) + checkVersionGate(h, wire 版本)；零下游）
+//          ├─ 门闩 fail → gate-failed：原因展示，「重新检测」从 mode-detect 重来
+//          └─ pass → probing（probeEndpoints(mode) 5 GET）
+//               ├─ 含 fail（404+thin_route_not_found）→ probe-failed：不挂 SSE
+//               └─ ok / 含 warn → ready：此刻才建 SSE 连接 + 会话列表
+//
+// ready 态 ReadyShell（内联 defineComponent + h()——useControlSse /
+// useRecentSessions 等须在组件 setup 生命周期内创建且受 ready v-if 门控，卸载即
+// 断连清理）承载三栏外壳：左栏 LeftPane（P1）+ 中栏（MessageView / 占位）+
+// 右栏占位（P3 填充）。selected / msgView 收进 ReadyShell 内部——SSE digest /
+// resync 由 handleSseFrame 直接投递给选中会话的 MessageView（等价 HomeView 的
+// @digest/@resync 上抛再下投）。
+//
+// 断点（§1.3）：three ≥1280 / two ≥768 / one <768；two 档右栏 fixed 抽屉，
+// one 档双侧抽屉（遮罩 rgba(0,0,0,.32)，200ms ease-out）。
+import { computed, defineComponent, h, onMounted, reactive, ref, toRef, watch, type PropType } from 'vue'
+import { ApiError } from '../api/client'
+import { errorCopy } from '../api/errorCopy'
+import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
+import type { HealthResponse, ProbeOutcome, VersionGateResult } from '../api/health'
+import {
+  detectApiMode,
+  permissionReply,
+  questionReject,
+  questionReply,
+} from '../api/endpoints'
+import { SSE_EVENTS, type ApiMode } from '../api/protocol'
+import type {
+  DigestPayload,
+  PermissionEntry,
+  PermissionReplyValue,
+  QpControlFrame,
+  QuestionEntry,
+} from '../api/protocol'
+import { useBreakpoint } from '../composables/useBreakpoint'
+import { usePendingCards } from '../composables/usePendingCards'
+import { normalizeDirKey, useProjectFavorites } from '../composables/useProjectFavorites'
+import { useRecentSessions } from '../composables/useRecentSessions'
+import { useSessionList } from '../composables/useSessionList'
+import { recordSidDirectory } from '../composables/sidDirectoryCache'
+import { useControlSse } from '../sse/connect'
+import type { SseFrame } from '../sse/parse'
+import ChatView from '../components/chat/ChatView.vue'
+import { IconInfo, IconMenu } from '../components/chat/icons'
+import LeftPane from '../components/panes/LeftPane.vue'
+import RightPane from '../components/panes/RightPane.vue'
+
+type Phase = 'checking' | 'mode-failed' | 'gate-failed' | 'probing' | 'probe-failed' | 'ready'
+
+const PHASE_LABELS: Record<Phase, string> = {
+  checking: '启动自检：health / 版本门闩',
+  'mode-failed': '无法判定服务模式（fail-closed，已停止一切下游请求）',
+  'gate-failed': '版本门闩未通过（fail-closed，已停止一切下游请求）',
+  probing: '能力探测：5 个加性端点',
+  'probe-failed': '能力探测未通过（fail-closed，SSE 未启动）',
+  ready: '就绪：门闩通过，SSE 已启动',
+}
+
+/** 选中会话（中栏 MessageView 数据源）。
+ *  directory 为非空 string（rev-sgpt F2 视图侧不变量）：骨架 directory 缺失/空
+ *  时不允许选中——禁止 {id, directory:null} 形态把消息请求降级到 sidecar 默认
+ *  目录（读错会话）；API 层 fail-closed 校验之外的第二道消费端防线。 */
+interface SelectedSession {
+  id: string
+  directory: string
+}
+
+/** ready 态三栏工作区：LeftPane（近期会话 + linked 项目）+ 中栏 + 右栏占位。 */
+const ReadyShell = defineComponent({
+  name: 'ReadyShell',
+  props: {
+    mode: { type: String as PropType<ApiMode>, required: true },
+    selectedWireVersion: { type: Number, required: true },
+    serverMerge: { type: Boolean, required: true },
+  },
+  setup(props) {
+    // 列表先于 SSE 创建——冷启动请求先行，SSE 帧若早到由各 composable 的
+    // pendingDigest 补偿路径兜住（onDigest/onResync 内部处理）。
+    const list = useSessionList()
+    const favs = useProjectFavorites()
+    const recent = useRecentSessions({ favorites: favs.favorites })
+    const cards = usePendingCards(toRef(props, 'mode'))
+
+    /** 断点（§1.3）与抽屉态：two 档右栏抽屉、one 档双侧抽屉；断点切换一律收起。 */
+    const layout = useBreakpoint()
+    const leftOpen = ref(false)
+    const rightOpen = ref(false)
+    watch(layout, () => {
+      leftOpen.value = false
+      rightOpen.value = false
+    })
+    const showOverlay = computed(() =>
+      layout.value === 'one'
+        ? leftOpen.value || rightOpen.value
+        : layout.value === 'two'
+          ? rightOpen.value
+          : false,
+    )
+
+    /** 选中会话 + 聊天视图实例（digest/resync 投递目标）。 */
+    const selected = ref<SelectedSession | null>(null)
+    const msgView = ref<InstanceType<typeof ChatView> | null>(null)
+
+    /** 轻量 toast（linked 项目无会话等瞬时提示）。 */
+    const toast = ref<string | null>(null)
+    let toastTimer: ReturnType<typeof setTimeout> | undefined
+    function showToast(msg: string): void {
+      toast.value = msg
+      if (toastTimer !== undefined) clearTimeout(toastTimer)
+      toastTimer = setTimeout(() => {
+        toast.value = null
+      }, 3200)
+    }
+
+    /**
+     * N2（rev-sgpt M2 复审）：动作失败描述按 action owner 归属——键与
+     * pendingActions 同源（`${directory}\u0000${id}`）。成功只清自己的键，
+     * 失败只写自己的键——并发卡片操作互不覆盖/互不清除。
+     */
+    const actionErrors = reactive(new Map<string, string>())
+    const staleNotice = ref(false)
+    /** 下发 PendingCards 的普通对象形态（Vue props 传 Map 不惯用）。 */
+    const cardErrors = computed(() => Object.fromEntries(actionErrors))
+
+    /**
+     * F4（rev-sgpt M2 终审）：per-card 写动作 in-flight 门闩。键 =
+     * `${directory}\u0000${id}`（directory 一律取 card.directory，§6.1 红线）。
+     */
+    const pendingActions = reactive(new Set<string>())
+    const pendingKeys = computed(() => [...pendingActions])
+
+    function cardKey(directory: string, id: string): string {
+      return `${directory}\u0000${id}`
+    }
+
+    function actionErrMsg(error: unknown, what: string): string {
+      return `${what}：${errorCopy(error)}`
+    }
+
+    function cardIsAlive(key: string): boolean {
+      return (
+        cards.questions.value.some((c) => cardKey(c.directory, c.id) === key) ||
+        cards.permissions.value.some((c) => cardKey(c.directory, c.id) === key)
+      )
+    }
+
+    function isMissingCardError(error: unknown): boolean {
+      if (!(error instanceof ApiError) || error.httpStatus < 400 || error.httpStatus >= 500) {
+        return false
+      }
+      return /not[_-]?found/i.test(error.code)
+    }
+
+    /** §6.1 资源目录绑定红线：directory 一律取 card.directory，绝不读 UI 当前选中目录。 */
+    async function actQuestionReply(card: QuestionEntry, answers: string[][]): Promise<void> {
+      const key = cardKey(card.directory, card.id)
+      if (pendingActions.has(key)) return
+      pendingActions.add(key)
+      try {
+        await questionReply(card.id, answers, card.directory, props.mode)
+        if (!pendingActions.has(key)) return
+        actionErrors.delete(key)
+        // question 无 resolved IMMEDIATE 帧 → 本地乐观移除 + refresh 兜底。
+        cards.questions.value = cards.questions.value.filter(
+          (c) => !(c.directory === card.directory && c.id === card.id),
+        )
+        void cards.refresh()
+      } catch (error) {
+        if (!pendingActions.has(key) || !cardIsAlive(key)) return
+        if (isMissingCardError(error)) {
+          actionErrors.delete(key)
+          staleNotice.value = true
+          cards.questions.value = cards.questions.value.filter(
+            (c) => !(c.directory === card.directory && c.id === card.id),
+          )
+          return
+        }
+        actionErrors.set(key, actionErrMsg(error, '提交回答失败'))
+      } finally {
+        pendingActions.delete(key)
+      }
+    }
+
+    async function actQuestionReject(card: QuestionEntry): Promise<void> {
+      const key = cardKey(card.directory, card.id)
+      if (pendingActions.has(key)) return
+      pendingActions.add(key)
+      try {
+        await questionReject(card.id, card.directory, props.mode)
+        if (!pendingActions.has(key)) return
+        actionErrors.delete(key)
+        cards.questions.value = cards.questions.value.filter(
+          (c) => !(c.directory === card.directory && c.id === card.id),
+        )
+        void cards.refresh()
+      } catch (error) {
+        if (!pendingActions.has(key) || !cardIsAlive(key)) return
+        if (isMissingCardError(error)) {
+          actionErrors.delete(key)
+          staleNotice.value = true
+          cards.questions.value = cards.questions.value.filter(
+            (c) => !(c.directory === card.directory && c.id === card.id),
+          )
+          return
+        }
+        actionErrors.set(key, actionErrMsg(error, '拒绝提问失败'))
+      } finally {
+        pendingActions.delete(key)
+      }
+    }
+
+    async function actPermissionReply(
+      card: PermissionEntry,
+      value: PermissionReplyValue,
+      message?: string,
+    ): Promise<void> {
+      const key = cardKey(card.directory, card.id)
+      if (pendingActions.has(key)) return
+      pendingActions.add(key)
+      try {
+        await permissionReply(card.sessionID, card.id, value, card.directory, message, props.mode)
+        if (!pendingActions.has(key)) return
+        actionErrors.delete(key)
+        // resolved SSE 帧也会乐观移除；本地立即移除更稳（帧丢失不悬挂）。
+        cards.permissions.value = cards.permissions.value.filter(
+          (c) => !(c.directory === card.directory && c.id === card.id),
+        )
+        void cards.refresh()
+      } catch (error) {
+        if (!pendingActions.has(key) || !cardIsAlive(key)) return
+        if (isMissingCardError(error)) {
+          actionErrors.delete(key)
+          staleNotice.value = true
+          cards.permissions.value = cards.permissions.value.filter(
+            (c) => !(c.directory === card.directory && c.id === card.id),
+          )
+          return
+        }
+        actionErrors.set(key, actionErrMsg(error, '权限应答失败'))
+      } finally {
+        pendingActions.delete(key)
+      }
+    }
+
+    // 卡片消失（乐观移除/SSE resolved/重拉替换）→ 清掉其残留错误键。
+    watch([() => cards.questions.value, () => cards.permissions.value], ([qs, ps]) => {
+      const alive = new Set<string>()
+      for (const c of qs) alive.add(cardKey(c.directory, c.id))
+      for (const c of ps) alive.add(cardKey(c.directory, c.id))
+      for (const k of actionErrors.keys()) {
+        if (!alive.has(k)) actionErrors.delete(k)
+      }
+    })
+
+    /**
+     * P1 徽标数据源：有 pending question/permission 卡片的 sessionID 集合
+     * （SessionRow hasPending prop，优先级最高徽标）。
+     */
+    const pendingSids = computed<ReadonlySet<string>>(() => {
+      const sids = new Set<string>()
+      for (const c of cards.questions.value) sids.add(c.sessionID)
+      for (const c of cards.permissions.value) sids.add(c.sessionID)
+      return sids
+    })
+
+    /**
+     * LeftPane 计数数据源（§2.3）：/directories 权威结果；pending/failed →
+     * null（LinkedProjectsSection 降级显示「—」，不误判空）。
+     */
+    const directoriesForPane = computed(() =>
+      list.directoriesState.value === 'loaded' ? list.directories.value : null,
+    )
+
+    /** 中栏 ChatView 顶栏标题（左栏 digest 数据源复用；title 缺失回退 null → id 前 8 位）。 */
+    const selectedTitle = computed(() => {
+      if (selected.value === null) return null
+      const hit = recent.sessions.value.find((s) => s.id === selected.value!.id)
+      return hit?.title ?? null
+    })
+
+    /** 中栏 StatusSlot Retry/Running 数据源（statuses 键 `${directory} ${id}`，与 cardKey 同形）。 */
+    const selectedStatus = computed(() => {
+      if (selected.value === null) return null
+      return recent.statuses.value[cardKey(selected.value.directory, selected.value.id)] ?? null
+    })
+
+    /** 右栏 ContextTab 会话卡 / DiffTab 统计条数据源（左栏骨架列表复用，零新请求）。 */
+    const selectedSkeleton = computed(() => {
+      if (selected.value === null) return null
+      return recent.sessions.value.find((s) => s.id === selected.value!.id) ?? null
+    })
+
+    /** P2 遗留项落地（P3）：cards 全局 loading/error/directoryErrors 同步横幅。
+     *  挂载点决策：中栏 reconnect 横幅之下——这些错误作用于中栏 q/p 卡片
+     *  （reply/reject/恢复），挂在卡片交互发生的栏可见性最高；ContextTab
+     *  是「状态总览」默认折叠在右栏 tab 里，错误藏进去违背发现性。 */
+    const cardsSyncIssue = computed<string | null>(() => {
+      if (cards.error.value !== null && cards.error.value !== '') return cards.error.value
+      if (cards.directoryErrors.value.length > 0) {
+        return `${cards.directoryErrors.value.length} 个目录的待处理卡片同步失败，可稍后重试`
+      }
+      if (cards.loading.value) return '正在同步待处理问题与权限…'
+      return null
+    })
+
+    // F1：业务事件直递——useControlSse 的 onFrame 在解析器派发处同步逐帧回调，
+    // 每帧恰一次、不受 frames 50 帧诊断缓冲淘汰影响。分发（自 HomeView 原样迁移）：
+    //   session.digest → JSON.parse(f.data) → recordSidDirectory + list.onDigest
+    //     + recent.onDigest + 选中会话 MessageView.onDigest；解析失败静默忽略；
+    //   server.connected / resync → list.onResync + recent.onResync +
+    //     MessageView.onResync（断网重连恢复消息流；reason 无关一律全量回退）；
+    //   message（缺省 event 名——q/p 六 IMMEDIATE 帧）→ question./permission.
+    //     前缀过滤 → cards.onEvent；其余（server.heartbeat 等）不触发重拉。
+    function handleSseFrame(frame: SseFrame): void {
+      if (frame.event === SSE_EVENTS.digest) {
+        try {
+          const payload = JSON.parse(frame.data) as DigestPayload
+          if (
+            typeof payload.sessionID === 'string' &&
+            typeof payload.directory === 'string' &&
+            payload.directory !== ''
+          ) {
+            recordSidDirectory(payload.sessionID, payload.directory)
+          }
+          list.onDigest(payload)
+          recent.onDigest()
+          if (selected.value !== null) msgView.value?.onDigest(payload)
+        } catch {
+          // data 非法 JSON → 忽略该帧，等权威 status 刷新纠正。
+        }
+      } else if (frame.event === SSE_EVENTS.connected || frame.event === SSE_EVENTS.resync) {
+        list.onResync()
+        recent.onResync()
+        if (selected.value !== null) msgView.value?.onResync()
+      } else if (frame.event === 'message') {
+        try {
+          const qp = JSON.parse(frame.data) as QpControlFrame
+          if (
+            typeof qp?.type === 'string' &&
+            (qp.type.startsWith('question.') || qp.type.startsWith('permission.'))
+          ) {
+            cards.onEvent(qp)
+          }
+        } catch {
+          // 非法 JSON / 非对象 data → 忽略（未知事件类型由 onEvent 安全过滤）。
+        }
+      }
+    }
+    // SSE 连接跟随统一 selectedWireVersion（v2 头 / v3 ?v= query）。
+    const sse = useControlSse(props.mode, undefined, handleSseFrame, props.selectedWireVersion)
+
+    /**
+     * 控制面断开可见性：lastError 非空（至少失败过一次）且当前未连接 →
+     * 中栏顶部细横幅「连接已断开，正在重连…」；重连成功即消失。
+     */
+    const sseDisconnected = computed(() => sse.value.lastError !== null && !sse.value.connected)
+
+    function onSelectSession(s: SelectedSession): void {
+      // rev-sgpt F2：directory 非空字符串才允许选中；缺失/空 → 保持当前视图不动。
+      if (typeof s.directory !== 'string' || s.directory === '') {
+        console.warn('[MainShell] 会话缺少非空 directory，不可选中：', s.id)
+        return
+      }
+      selected.value = { id: s.id, directory: s.directory }
+      // 抽屉态选择后收起（two/one 档左栏/右栏抽屉不遮挡中栏）。
+      leftOpen.value = false
+      rightOpen.value = false
+    }
+
+    /** §2.3：点击 linked 项目 = 选中该目录最近活跃会话；无会话 → toast。 */
+    function onProjectClick(directory: string): void {
+      const candidates = recent.sessions.value.filter((s) => s.directory === directory)
+      if (candidates.length === 0) {
+        showToast('该项目暂无会话')
+        return
+      }
+      let best = candidates[0]!
+      let bestTs = -Infinity
+      for (const s of candidates) {
+        const ts =
+          recent.activityByKey.value[`${normalizeDirKey(s.directory)}\u0000${s.id}`] ??
+          Number(s.time?.updated) ??
+          0
+        if (ts > bestTs) {
+          bestTs = ts
+          best = s
+        }
+      }
+      onSelectSession({ id: best.id, directory: best.directory })
+    }
+
+    return () =>
+      h('div', { class: ['shell', `shell--${layout.value}`], 'data-testid': 'shell' }, [
+        showOverlay.value
+          ? h('div', {
+              class: 'shell__overlay',
+              onClick: () => {
+                leftOpen.value = false
+                rightOpen.value = false
+              },
+            })
+          : null,
+        // 左栏：three/two 档为 grid 列；one 档为 fixed 左抽屉。
+        h(
+          'div',
+          {
+            class: [
+              'shell__left',
+              layout.value === 'one' ? 'shell__left--drawer' : null,
+              layout.value === 'one' && leftOpen.value ? 'is-open' : null,
+            ],
+          },
+          [
+            h(LeftPane, {
+              sseStatus: sse.value.status,
+              sessions: recent.sessions.value,
+              statuses: recent.statuses.value,
+              activityByKey: recent.activityByKey.value,
+              degraded: recent.degraded.value,
+              partial: recent.partial.value,
+              hasMore: recent.hasMore.value,
+              recentLoading: recent.loading.value,
+              recentError: recent.error.value,
+              pendingSids: pendingSids.value,
+              favorites: favs.favorites.value,
+              directories: directoriesForPane.value,
+              selectedId: selected.value?.id ?? null,
+              onSelect: (p: SelectedSession) => onSelectSession(p),
+              onLoadMore: () => {
+                void recent.loadMore()
+              },
+              onProjectClick,
+              onUnlink: (d: string) => favs.toggleFavorite(d),
+            }),
+          ],
+        ),
+        // 中栏（§3）：SSE 重连横幅（§3.9，恢复 300ms 淡出见样式）+ ChatView / 空态。
+        h('div', { class: 'shell__center' }, [
+          sseDisconnected.value
+            ? h(
+                'div',
+                { class: 'shell__reconnect', 'data-testid': 'reconnect-banner', role: 'status' },
+                '连接已断开，正在重连…',
+              )
+            : null,
+          cardsSyncIssue.value !== null
+            ? h(
+                'div',
+                { class: 'shell__cards-sync', 'data-testid': 'cards-sync-banner', role: 'status' },
+                cardsSyncIssue.value,
+              )
+            : null,
+          !warnBannerDismissed.value && probeWarnings.value.length > 0
+            ? h(
+                'div',
+                { class: 'shell__warn', 'data-testid': 'startup-warn-banner', role: 'status' },
+                [
+                  h(
+                    'span',
+                    { class: 'shell__warn-text' },
+                    `能力探测告警：${probeWarnings.value
+                      .map((r) => `${r.path}（${r.detail ?? 'warn'}）`)
+                      .join('；')}`,
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'shell__warn-dismiss',
+                      'aria-label': '关闭告警',
+                      onClick: () => {
+                        warnBannerDismissed.value = true
+                      },
+                    },
+                    '×',
+                  ),
+                ],
+              )
+            : null,
+          selected.value !== null
+            ? h(ChatView, {
+                ref: msgView,
+                sessionId: selected.value.id,
+                directory: selected.value.directory,
+                mode: props.mode,
+                selectedWireVersion: props.selectedWireVersion,
+                serverMerge: props.serverMerge,
+                sessionTitle: selectedTitle.value,
+                sessionStatus: selectedStatus.value,
+                sseConnected: sse.value.connected,
+                questions: cards.questions.value,
+                permissions: cards.permissions.value,
+                pendingKeys: pendingKeys.value,
+                actionErrors: cardErrors.value,
+                staleNotice: staleNotice.value ? '该卡片已被处理，列表已刷新' : null,
+                showLeftToggle: layout.value === 'one',
+                showRightToggle: layout.value !== 'three',
+                onToggleLeft: () => {
+                  leftOpen.value = true
+                },
+                onToggleRight: () => {
+                  rightOpen.value = true
+                },
+                onQuestionReply: (card: QuestionEntry, answers: string[][]) => {
+                  void actQuestionReply(card, answers)
+                },
+                onQuestionReject: (card: QuestionEntry) => {
+                  void actQuestionReject(card)
+                },
+                onPermissionReply: (
+                  card: PermissionEntry,
+                  value: PermissionReplyValue,
+                  message?: string,
+                ) => {
+                  void actPermissionReply(card, value, message)
+                },
+                onDismissStaleNotice: () => {
+                  staleNotice.value = false
+                },
+              })
+            : [
+                // 空态（§3.1）：非 three 档保留抽屉入口顶栏（图标体系 icons.ts）。
+                layout.value !== 'three'
+                  ? h('header', { class: 'shell__topbar' }, [
+                      layout.value === 'one'
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              class: 'shell__topbtn',
+                              'aria-label': '打开左栏',
+                              onClick: () => {
+                                leftOpen.value = true
+                              },
+                            },
+                            [h(IconMenu, { size: 18 })],
+                          )
+                        : null,
+                      h('span', { class: 'shell__topbar-title' }, 'oc-webui'),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'shell__topbtn',
+                          'aria-label': '打开右栏',
+                          onClick: () => {
+                            rightOpen.value = true
+                          },
+                        },
+                        [h(IconInfo, { size: 18 })],
+                      ),
+                    ])
+                  : null,
+                h('div', { class: 'shell__placeholder' }, '从左侧选择一个会话'),
+              ],
+        ]),
+        // 右栏（P3）：three 档为 grid 列；two/one 档为 fixed 右抽屉。
+        h(
+          'div',
+          {
+            class: [
+              'shell__right',
+              layout.value !== 'three' ? 'shell__right--drawer' : null,
+              layout.value !== 'three' && rightOpen.value ? 'is-open' : null,
+            ],
+          },
+          [
+            h(RightPane, {
+              sessionId: selected.value?.id ?? null,
+              directory: selected.value?.directory ?? null,
+              mode: props.mode,
+              wireVersion: props.selectedWireVersion,
+              session: selectedSkeleton.value,
+              sessionStatus: selectedStatus.value,
+              messageCount: msgView.value?.messageCount ?? 0,
+              messages: msgView.value?.sessionMessages ?? [],
+              sse: sse.value,
+              tokenDiagnostics: msgView.value?.diagnostics ?? null,
+              favorites: favs.favorites.value,
+              directories: directoriesForPane.value,
+              statuses: recent.statuses.value,
+            }),
+          ],
+        ),
+        toast.value !== null
+          ? h('div', { class: 'shell__toast', role: 'status' }, toast.value)
+          : null,
+      ])
+  },
+})
+
+const phase = ref<Phase>('checking')
+/** true while the startup chain is in flight (guards re-entry, disables button). */
+const running = ref(false)
+const mode = ref<ApiMode>('v2')
+const selectedWireVersion = ref(2)
+const health = ref<HealthResponse | null>(null)
+const healthError = ref<string | null>(null)
+const versionGate = ref<VersionGateResult | null>(null)
+const probe = ref<ProbeOutcome | null>(null)
+/** serverMerge 能力探测结果（health.features.serverMerge === true）。
+ *  启动链重跑先复位；health 成功落地后按 features 判定，经 prop 下传 MessageView
+ *  （useMessages opts.serverMerge 的数据源；缺省 false 等价现状）。 */
+const serverMerge = ref(false)
+
+/** P4：探测含 warn 时在 ready 态仍给出可关闭的告警条（HealthPanel 删除后
+ *  的告警可见性承接——warn 不阻塞启动，但降级端点必须对用户可见）。 */
+const warnBannerDismissed = ref(false)
+const probeWarnings = computed(() =>
+  (probe.value?.results ?? []).filter((r) => r.status === 'warn'),
+)
+
+const isBusy = computed(() => running.value)
+
+async function runStartup(): Promise<void> {
+  if (running.value) return
+  running.value = true
+  phase.value = 'checking'
+  health.value = null
+  healthError.value = null
+  versionGate.value = null
+  probe.value = null
+  warnBannerDismissed.value = false
+  serverMerge.value = false
+  let modeDetected = false
+  try {
+    // 步骤 0：模式判定（成功被 API 层缓存；失败不缓存，recheck 可重探）。
+    const info = await detectApiMode()
+    modeDetected = true
+    mode.value = info.mode
+    selectedWireVersion.value = info.selectedWireVersion
+    // 步骤 1：health + 版本门闩（比较统一协商出的 selectedWireVersion）。
+    health.value = await getHealth(info.mode, '', info.selectedWireVersion)
+    serverMerge.value = health.value.features.serverMerge === true
+    const gate = checkVersionGate(health.value, info.selectedWireVersion)
+    versionGate.value = gate
+    if (gate.status !== 'pass') {
+      phase.value = 'gate-failed'
+      return
+    }
+    // 步骤 2：能力探测（v3 路径跟随 selectedWireVersion）。
+    phase.value = 'probing'
+    probe.value = await probeEndpoints(info.mode, '', info.selectedWireVersion)
+    phase.value = probe.value.ok ? 'ready' : 'probe-failed'
+  } catch (error) {
+    // 网络 / HTTP 错误一律 fail-closed：模式未定 → mode-failed；其后 → gate-failed。
+    health.value = null
+    const message =
+      error instanceof ApiError && error.httpStatus > 0
+        ? `${errorCopy(error)}（HTTP ${error.httpStatus}）`
+        : errorCopy(error)
+    if (!modeDetected) {
+      healthError.value = `无法判定服务模式：${message}`
+      phase.value = 'mode-failed'
+      return
+    }
+    healthError.value = message
+    if (error instanceof ApiError) {
+      versionGate.value = versionGateFromApiError(error) ?? null
+    }
+    phase.value = 'gate-failed'
+  } finally {
+    running.value = false
+  }
+}
+
+onMounted(() => {
+  void runStartup()
+})
+</script>
+
+<template>
+  <main class="main-shell">
+    <!-- SSE + 会话列表仅在 ready 挂载：门闩/探测 fail-closed 期间零连接零请求 -->
+    <ReadyShell
+      v-if="phase === 'ready'"
+      :mode="mode"
+      :selected-wire-version="selectedWireVersion"
+      :server-merge="serverMerge"
+    />
+    <!-- 非 ready：启动 loading / 失败页（自检诊断 + 重试；HealthPanel 已删，内联实现）。 -->
+    <div v-else class="startup">
+      <h1 class="startup__wordmark">oc-webui</h1>
+      <p class="startup__phase" :data-phase="phase">{{ PHASE_LABELS[phase] }}</p>
+
+      <div class="startup__header">
+        <h2 class="startup__title">启动自检</h2>
+        <button
+          type="button"
+          class="startup__recheck"
+          :disabled="isBusy"
+          @click="runStartup"
+        >
+          {{ isBusy ? '检测中…' : '重新检测' }}
+        </button>
+      </div>
+
+      <p v-if="healthError" class="startup__error" role="alert">
+        无法连接 sidecar：{{ healthError }}。请确认网络与 serve mount 配置后重试。
+      </p>
+
+      <h3 class="startup__subtitle">版本门闩</h3>
+      <p
+        v-if="versionGate"
+        class="startup__gate"
+        :class="versionGate.status === 'pass' ? 'startup__gate--pass' : 'startup__gate--fail'"
+      >
+        <strong>{{ versionGate.status === 'pass' ? 'PASS' : 'FAIL' }}</strong>
+        <span>
+          客户端 wire 版本 {{ versionGate.clientVersion }}<template
+            v-if="versionGate.accepted && versionGate.accepted.length >= 2"
+          >
+            / sidecar 接受 {{ versionGate.accepted[0] }}–{{ versionGate.accepted[1] }}</template
+          >
+        </span>
+        <span v-if="versionGate.reason" class="startup__gate-reason">{{ versionGate.reason }}</span>
+      </p>
+      <p v-else class="startup__muted">未获得版本信息</p>
+
+      <h3 class="startup__subtitle">能力门闩（5 个加性端点）</h3>
+      <p
+        v-if="probe"
+        class="startup__probe-summary"
+        :class="probe.ok ? 'startup__probe-summary--ok' : 'startup__probe-summary--fail'"
+      >
+        {{ probe.ok ? 'PASS：全部 5 个加性端点可用' : 'FAIL：存在 404 thin_route_not_found（sidecar 版本过旧）' }}
+      </p>
+      <p v-else class="startup__muted">（尚未检测）</p>
+      <ul v-if="probe" class="startup__probe-list">
+        <li v-for="item in probe.results" :key="item.path" class="startup__probe-item">
+          <span
+            class="startup__badge"
+            :class="`startup__badge--${item.status}`"
+          >{{ item.status }}</span>
+          <code class="startup__probe-path">{{ item.path }}</code>
+          <span class="startup__muted">
+            HTTP {{ item.httpStatus ?? '—' }}<template v-if="item.errorCode"> · {{ item.errorCode }}</template><template v-if="item.detail"> · {{ item.detail }}</template>
+          </span>
+        </li>
+      </ul>
+    </div>
+  </main>
+</template>
+
+<style scoped>
+.main-shell {
+  height: 100dvh;
+  background: var(--bg);
+  color: var(--on-surface);
+}
+
+/* 启动 loading / 失败页（非 ready）。 */
+.startup {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: var(--sp-6);
+}
+
+.startup__wordmark {
+  font-size: var(--fs-section);
+  margin: 0 0 var(--sp-2);
+}
+
+.startup__phase {
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-small);
+  color: var(--on-surface-variant);
+}
+
+/* 启动自检诊断（内联自 HealthPanel，token 化）。 */
+.startup__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+}
+
+.startup__title {
+  margin: 0;
+  font-size: var(--fs-body);
+}
+
+.startup__recheck {
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-small);
+  color: var(--primary);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.startup__recheck:disabled {
+  opacity: 0.5;
+}
+
+.startup__error {
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-small);
+  color: var(--on-error-container);
+  background: var(--error-container);
+  border-radius: var(--r-md);
+}
+
+.startup__subtitle {
+  margin: var(--sp-4) 0 var(--sp-1);
+  font-size: var(--fs-small);
+  color: var(--on-surface);
+}
+
+.startup__muted {
+  font-size: var(--fs-small);
+  color: var(--on-surface-variant);
+}
+
+.startup__gate strong,
+.startup__badge {
+  display: inline-block;
+  min-width: 3rem;
+  padding: 1px var(--sp-2);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--on-primary);
+  text-align: center;
+}
+
+.startup__gate--pass strong,
+.startup__badge--ok {
+  background: #2e9e5b;
+}
+
+.startup__gate--fail strong,
+.startup__badge--fail {
+  background: var(--error);
+}
+
+.startup__badge--warn {
+  background: #b58900;
+}
+
+.startup__gate-reason {
+  display: block;
+  margin-top: var(--sp-1);
+  font-size: var(--fs-small);
+  color: var(--on-surface-variant);
+}
+
+.startup__probe-summary {
+  margin: var(--sp-1) 0;
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+
+.startup__probe-summary--ok {
+  color: #2e9e5b;
+}
+
+.startup__probe-summary--fail {
+  color: var(--error);
+}
+
+.startup__probe-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.startup__probe-item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  font-size: var(--fs-small);
+}
+
+.startup__probe-path {
+  font-size: var(--fs-caption);
+}
+
+/* ReadyShell 经 h() 渲染（无本 SFC scopeId），样式经 :deep() 穿透。 */
+
+/* ---- 三栏外壳（§1.3） ---- */
+:deep(.shell) {
+  display: grid;
+  height: 100dvh;
+  background: var(--bg);
+}
+
+:deep(.shell--three) {
+  grid-template-columns: clamp(280px, 22vw, 320px) minmax(0, 1fr) clamp(340px, 26vw, 400px);
+}
+
+:deep(.shell--two) {
+  grid-template-columns: clamp(280px, 30vw, 320px) minmax(0, 1fr);
+}
+
+:deep(.shell--one) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:deep(.shell__left) {
+  min-height: 0;
+  border-right: 1px solid var(--outline-variant);
+}
+
+:deep(.shell__right) {
+  min-height: 0;
+  border-left: 1px solid var(--outline-variant);
+  background: var(--bg);
+}
+
+:deep(.shell__center) {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 抽屉（two 档右栏 / one 档双侧）：200ms ease-out，遮罩 rgba(0,0,0,.32)。 */
+:deep(.shell__left--drawer),
+:deep(.shell__right--drawer) {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  z-index: 30;
+  background: var(--bg);
+  box-shadow: var(--elev-2);
+  transition: transform 200ms ease-out;
+}
+
+:deep(.shell__left--drawer) {
+  left: 0;
+  width: min(320px, 85vw);
+  transform: translateX(-100%);
+}
+
+:deep(.shell__right--drawer) {
+  right: 0;
+  width: min(400px, 90vw);
+  transform: translateX(100%);
+}
+
+:deep(.shell__left--drawer.is-open),
+:deep(.shell__right--drawer.is-open) {
+  transform: translateX(0);
+}
+
+:deep(.shell__overlay) {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  background: rgba(0, 0, 0, 0.32);
+}
+
+/* two/one 档顶栏：抽屉按钮移顶栏两侧。 */
+:deep(.shell__topbar) {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 48px;
+  padding: 0 var(--sp-3);
+  border-bottom: 1px solid var(--outline-variant);
+}
+
+:deep(.shell__topbar-title) {
+  flex: 1;
+  text-align: center;
+  font-size: var(--fs-title);
+  font-weight: 600;
+}
+
+:deep(.shell__topbtn) {
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-pill);
+  font-size: 18px;
+  color: var(--on-surface-variant);
+}
+
+:deep(.shell__topbtn:hover) {
+  background: var(--surface-c);
+}
+
+/* 控制面 SSE 断开细横幅。 */
+:deep(.shell__reconnect) {
+  flex: none;
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-caption);
+  color: var(--state-warning-fg);
+  border-bottom: 1px dashed var(--state-warning-fg);
+  background: var(--surface-c-low);
+}
+
+/* cards 同步状态横幅（P2 遗留项）：挂中栏 reconnect 之下，与 reconnect 同族。 */
+:deep(.shell__cards-sync) {
+  flex: none;
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-caption);
+  color: var(--state-warning-fg);
+  border-bottom: 1px dashed var(--state-warning-fg);
+  background: var(--surface-c-low);
+}
+
+:deep(.shell__warn) {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-caption);
+  color: var(--state-warning-fg);
+  border-bottom: 1px solid var(--state-warning-fg);
+  background: var(--surface-c-low);
+}
+
+:deep(.shell__warn-text) {
+  flex: 1;
+  min-width: 0;
+}
+
+:deep(.shell__warn-dismiss) {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: var(--fs-body);
+  line-height: 1;
+  padding: 0 var(--sp-1);
+}
+
+:deep(.shell__placeholder) {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-surface-variant);
+  font-size: var(--fs-body);
+}
+
+/* 右栏（P3 起由 RightPane 自带背景/边框填充，MainShell 只提供容器高度）。 */
+:deep(.right-pane) {
+  height: 100%;
+}
+
+/* 轻量 toast。 */
+:deep(.shell__toast) {
+  position: fixed;
+  left: 50%;
+  bottom: var(--sp-8);
+  transform: translateX(-50%);
+  z-index: 60;
+  padding: var(--sp-2) var(--sp-4);
+  border-radius: var(--r-pill);
+  background: var(--on-surface);
+  color: var(--bg);
+  font-size: var(--fs-small);
+  box-shadow: var(--elev-1);
+}
+</style>

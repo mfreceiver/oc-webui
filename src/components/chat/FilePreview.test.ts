@@ -1,4 +1,4 @@
-// FileViewer.test.ts —— B5b-3（PHASE-5 L7）：/file 通路查看器。
+// FilePreview.test.ts —— B5b-3（PHASE-5 L7）：/file 通路查看器。
 //
 // fixture 纪律（工单测试行）：全部使用真实 wire 形态的 LegacyContent——
 // {type:"text",content} / {type:"binary",content:<真 base64>,encoding:"base64",mimeType:"image/png"}；
@@ -7,15 +7,15 @@
 // 该分支不可达——防御纵深仍需单测，fixture 明确标注为防御层非 wire 形态）。
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import FileViewer, {
+import FilePreview, {
   classifyLegacyContent,
   TEXT_PREVIEW_MAX_CHARS,
-} from './FileViewer.vue'
-import { ApiError } from '../api/client'
-import type { LegacyContent } from '../api/protocol'
+} from './FilePreview.vue'
+import { ApiError } from '../../api/client'
+import type { LegacyContent } from '../../api/protocol'
 
 const { getFileContent } = vi.hoisted(() => ({ getFileContent: vi.fn() }))
-vi.mock('../api/endpoints', () => ({ getFileContent }))
+vi.mock('../../api/endpoints', () => ({ getFileContent }))
 
 /* --------------------------- Blob URL / a[click] mock --------------------------- */
 
@@ -53,7 +53,7 @@ const PNG_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
 function viewer(props: Partial<{ directory: string; path: string; autoLoad: boolean }> = {}) {
-  return mount(FileViewer, {
+  return mount(FilePreview, {
     props: { directory: '/work', path: 'docs/README.md', ...props },
   })
 }
@@ -66,7 +66,7 @@ function apiError(init: { code: string; message?: string; httpStatus: number }):
   })
 }
 
-describe('FileViewer：分类① type=text', () => {
+describe('FilePreview：分类① type=text', () => {
   it('纯文本节点展示裸 content（非 JSON 包装），文件名取 path 末段，emit loaded', async () => {
     const body: LegacyContent = { type: 'text', content: 'hello\n文件内容' }
     getFileContent.mockResolvedValue(body)
@@ -81,7 +81,7 @@ describe('FileViewer：分类① type=text', () => {
   })
 })
 
-describe('FileViewer：分类② 白名单 MIME data URL 预览', () => {
+describe('FilePreview：分类② 白名单 MIME data URL 预览', () => {
   it('真 PNG wire 形态（base64+encoding+mimeType）→ data: URL <img>，无外链', async () => {
     getFileContent.mockResolvedValue({
       type: 'binary',
@@ -113,7 +113,7 @@ describe('FileViewer：分类② 白名单 MIME data URL 预览', () => {
   })
 })
 
-describe('FileViewer：分类③ 白名单外合法 binary → Blob 下载', () => {
+describe('FilePreview：分类③ 白名单外合法 binary → Blob 下载', () => {
   it('SVG（白名单外，绝不预览）→ a[download]，文件名取 path 末段，Blob URL 用后 revoke', async () => {
     const svgB64 = btoa('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')
     getFileContent.mockResolvedValue({
@@ -145,7 +145,7 @@ describe('FileViewer：分类③ 白名单外合法 binary → Blob 下载', () 
   })
 })
 
-describe('FileViewer：分类④ fail-safe 不预览', () => {
+describe('FilePreview：分类④ fail-safe 不预览', () => {
   it('缺失 mimeType → 不预览不下载，降级提示', async () => {
     getFileContent.mockResolvedValue({ type: 'binary', content: PNG_B64, encoding: 'base64' })
     const wrapper = viewer({ path: 'x.png' })
@@ -183,7 +183,7 @@ describe('FileViewer：分类④ fail-safe 不预览', () => {
   })
 })
 
-describe('FileViewer：错误语义（413/403/其它）', () => {
+describe('FilePreview：错误语义（413/403/其它）', () => {
   it('413 response_too_large → 错误提示 + 指引，绝不提供下载（未持有 content）', async () => {
     getFileContent.mockRejectedValue(apiError({ code: 'response_too_large', httpStatus: 413 }))
     const wrapper = viewer()
@@ -215,7 +215,7 @@ describe('FileViewer：错误语义（413/403/其它）', () => {
   })
 })
 
-describe('FileViewer：「过大」分流 a)——渲染阈值超限但已持有 content', () => {
+describe('FilePreview：「过大」分流 a)——渲染阈值超限但已持有 content', () => {
   it('超限文本不注入 DOM，转 Blob 下载（阈值注释工单依据）', async () => {
     const oversized = 'x'.repeat(TEXT_PREVIEW_MAX_CHARS + 1)
     getFileContent.mockResolvedValue({ type: 'text', content: oversized })
@@ -233,7 +233,7 @@ describe('FileViewer：「过大」分流 a)——渲染阈值超限但已持有
   })
 })
 
-describe('FileViewer：生命周期', () => {
+describe('FilePreview：生命周期', () => {
   it('autoLoad=false：用户触发加载', async () => {
     getFileContent.mockResolvedValue({ type: 'text', content: 'later' })
     const wrapper = viewer({ autoLoad: false })
@@ -297,7 +297,7 @@ describe('classifyLegacyContent：纯函数分类（防御层）', () => {
   })
 
   it('未知 type → fail-safe unsupported（防御层：非 wire 形态，正常请求被 endpoints 层挡下）', () => {
-    // 明确非真实 wire 形态——仅验证 FileViewer 自身分类的防御纵深
+    // 明确非真实 wire 形态——仅验证 FilePreview 自身分类的防御纵深
     const nonWire = { type: 'image', content: PNG_B64 } as unknown as LegacyContent
     expect(classifyLegacyContent(nonWire).kind).toBe('unsupported')
   })
@@ -305,13 +305,13 @@ describe('classifyLegacyContent：纯函数分类（防御层）', () => {
 
 /* =========================================================================
  * 终审 F6：非法 MIME 字符串 → fail-safe（不预览、不建 Blob、无下载按钮）。
- * 分类位置决策：FileViewer 单层（endpoints 保持传输层结构校验，非法 MIME 仍
+ * 分类位置决策：FilePreview 单层（endpoints 保持传输层结构校验，非法 MIME 仍
  * 到达查看器落入 unsupported，而非变成请求失败）。
  * ======================================================================= */
 
-describe('FileViewer 终审 F6：非法 MIME 语法 fail-safe', () => {
+describe('FilePreview 终审 F6：非法 MIME 语法 fail-safe', () => {
   it('isLegalMimeType：type/subtype 结构 + 可选参数段（token 或带引号值）', async () => {
-    const { isLegalMimeType } = await import('./FileViewer.vue')
+    const { isLegalMimeType } = await import('./FilePreview.vue')
     // 合法
     expect(isLegalMimeType('image/png')).toBe(true)
     expect(isLegalMimeType('text/plain; charset=utf-8')).toBe(true) // 参数段（可选）
@@ -387,9 +387,9 @@ describe('FileViewer 终审 F6：非法 MIME 语法 fail-safe', () => {
  * 参数名与未引号参数值维持通用 token 语法不受影响。
  * ======================================================================= */
 
-describe('FileViewer rev-2 F6：RFC 6838 restricted-name 边界', () => {
+describe('FilePreview rev-2 F6：RFC 6838 restricted-name 边界', () => {
   it('isLegalMimeType：通配与 token-legal-but-restricted-illegal 形态拒绝', async () => {
-    const { isLegalMimeType } = await import('./FileViewer.vue')
+    const { isLegalMimeType } = await import('./FilePreview.vue')
     // 评委指定边界：结构上是合法 HTTP token，但非 restricted-name
     expect(isLegalMimeType('image/*')).toBe(false) // 通配 subtype
     expect(isLegalMimeType('*/png')).toBe(false) // 通配 type（首字符 * 亦非法）

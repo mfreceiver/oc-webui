@@ -50,6 +50,44 @@ const entries = computed(() => {
       <span class="tool-fold-bar__icon" aria-hidden="true">{{ e.icon }}</span>
       <span class="tool-fold-bar__count">{{ e.count }}</span>
     </span>
-    <span class="tool-fold-bar__chevron" aria-hidden="true">{{ expanded ? '▾' : '▸' }}</span>
+    <span
+      class="tool-fold-bar__chevron"
+      :class="{ 'tool-fold-bar__chevron--open': expanded }"
+      aria-hidden="true"
+      >▸</span
+    >
   </button>
 </template>
+
+<style scoped>
+/* §3.5 FoldBar：图标+计数单行，箭头旋转 200ms。 */
+.tool-fold-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--surface-variant) 50%, transparent);
+  color: var(--on-surface-variant);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+  text-align: left;
+}
+.tool-fold-bar:disabled { cursor: default; opacity: 0.6; }
+.tool-fold-bar__cat {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.tool-fold-bar__icon { font-size: var(--fs-small); }
+.tool-fold-bar__count { font-size: var(--fs-caption); font-weight: 500; }
+.tool-fold-bar__chevron {
+  margin-left: auto;
+  transition: transform 200ms ease-out;
+}
+.tool-fold-bar__chevron--open { transform: rotate(90deg); }
+</style>

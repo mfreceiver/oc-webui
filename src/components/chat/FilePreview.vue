@@ -1,5 +1,6 @@
 <script lang="ts">
-// B5b-3（PHASE-5 L7）：/file 通路查看器。
+// FilePreview（redesign §4.1）：/file 通路内容预览，由 FileViewer.vue 逐字迁入
+// （右栏 FilesTab 下半区；FileViewer 本体 P4 删除）。分类与安全语义不变：
 // 消费 GET /slimapi/file/content 的 LegacyContent {type, content}（JSON 载荷，
 // 非原始字节；v3-contract §10.a file 组）。四分类（工单 §2.2 B5b-3）：
 //  1) type "text" → 纯文本节点展示（插值即 textContent，无 v-html/无注入面）；
@@ -15,7 +16,7 @@
 //  - 「过大」分流 a)：渲染阈值超限但已持有 content → 转 Blob 下载（预览入口降级
 //    为下载按钮）；
 //  - Blob URL 用后 revoke（点击下载后立即；组件卸载/参数替换时兜底回收）。
-import type { LegacyContent } from '../api/protocol'
+import type { LegacyContent } from '../../api/protocol'
 
 /** data URL 预览白名单（工单：显式四项；SVG/HTML 一律不预览——白名单外走下载）。 */
 export const IMAGE_PREVIEW_MIME_WHITELIST: ReadonlySet<string> = new Set([
@@ -126,9 +127,9 @@ export function classifyLegacyContent(body: LegacyContent): FileViewClass {
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ApiError } from '../api/client'
-import { errorCopy } from '../api/errorCopy'
-import { getFileContent } from '../api/endpoints'
+import { ApiError } from '../../api/client'
+import { errorCopy } from '../../api/errorCopy'
+import { getFileContent } from '../../api/endpoints'
 // LegacyContent 类型复用上方 <script> 模块作用域导入（两 script 块合并为同一模块，
 // 重复 import 同名绑定会造成 TS 重复标识符）。
 
@@ -346,36 +347,52 @@ defineExpose({ load })
 </template>
 
 <style scoped>
+/* redesign §5 token 化（FileViewer 旧变量 --border/--text 已随 token 表移除）。 */
 .file-viewer {
-  padding: 0.35rem 0.5rem;
-  border: 1px dashed var(--border);
-  border-radius: 6px;
-  color: var(--text);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px dashed var(--outline-variant);
+  border-radius: var(--r-sm);
+  color: var(--on-surface);
+  font-size: var(--fs-body);
 }
 .file-viewer__head {
   display: block;
-  margin-bottom: 0.25rem;
+  margin-bottom: var(--sp-1);
 }
 .file-viewer__name {
   font-family: var(--font-mono, monospace);
-  font-size: 0.85em;
-  opacity: 0.85;
+  font-size: var(--fs-small);
+  color: var(--on-surface-variant);
   overflow-wrap: anywhere;
 }
 .file-viewer button {
   font: inherit;
   cursor: pointer;
+  color: var(--primary);
+  background: none;
+  border: none;
+  padding: var(--sp-1) 0;
 }
 .file-viewer__hint {
   display: block;
-  margin: 0.25rem 0;
+  margin: var(--sp-1) 0;
+  color: var(--on-surface-variant);
+  font-size: var(--fs-small);
 }
 .file-viewer__pre {
   margin: 0;
+  padding: var(--sp-2);
+  background: var(--surface-variant);
+  border-radius: var(--r-sm);
+  font-family: var(--font-mono, monospace);
+  font-size: 13px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  max-height: 60vh;
+  overflow-y: auto;
 }
 .file-viewer__img {
   max-width: 100%;
+  border-radius: var(--r-sm);
 }
 </style>

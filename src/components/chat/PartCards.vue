@@ -233,6 +233,7 @@ const bodyLines = computed<string[]>(() => {
 </template>
 
 <style scoped>
-.part-card__diff-add { color: var(--ok); }
-.part-card__diff-delete { color: var(--fail); }
+/* §3.5 diff 语义色：固定色 token，不随主题切换。 */
+.part-card__diff-add { color: var(--diff-added-fg); }
+.part-card__diff-delete { color: var(--diff-deleted-fg); }
 </style>

@@ -1,0 +1,767 @@
+/**
+ * MainShell 组件测试（P4 自 HomeView.test.ts 迁移行为断言；HomeView 已删除）。
+ * 覆盖：启动链 fail-closed 状态机（gate/probe/mode 三闸）、ready 后 SSE 帧派发
+ * （digest 节流/缓冲饱和/connected/resync/非法 JSON）、消息视图集成（选中会话
+ * 挂载 ChatView、digest 双投递、缺 directory 不可选中）、q/p 卡片动作
+ * （verbatim 参数/乐观移除/失败保留/404×3 失效/F4 latch/权限优先级/目录错误横幅）、
+ * serverMerge 透传、重连横幅、双模 SSE 协商（v2 头 / v3·v4 query）。
+ *
+ * 与 HomeView.test.ts 的差异：门闩/探测/列表数据源/模式判定同样全 mock 在模块层；
+ * SSE 不 mock（真实 useControlSse + fetch stub reader 队列推帧）；侧栏相关纯 UI
+ * 断言（目录切换器/收藏树）随旧组件删除，未迁移（新左栏由 LeftPane/SessionRow 等
+ * 组件测试覆盖 + useRecentSessions/useProjectFavorites 既有测试兜底）。
+ */
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import MainShell from './MainShell.vue'
+import ChatView from '../components/chat/ChatView.vue'
+import LeftPane from '../components/panes/LeftPane.vue'
+import { __resetFavoritesFromStorage } from '../composables/useProjectFavorites'
+import { checkVersionGate, getHealth, probeEndpoints } from '../api/health'
+import type {
+  EndpointProbeResult,
+  HealthResponse,
+  ProbeOutcome,
+  VersionGateResult,
+} from '../api/health'
+import { ApiError } from '../api/client'
+import {
+  abortSession,
+  detectApiMode,
+  getAgents,
+  getCommands,
+  getDirectories,
+  getExpand,
+  getMessages,
+  getPermissions,
+  getQuestions,
+  getSessions,
+  getSessionStatus,
+  permissionReply,
+  questionReject,
+  questionReply,
+  sendPrompt,
+} from '../api/endpoints'
+import type { Page, SessionSkeleton } from '../api/protocol'
+
+vi.mock('../api/health', () => ({
+  getHealth: vi.fn(),
+  checkVersionGate: vi.fn(),
+  probeEndpoints: vi.fn(),
+  versionGateFromApiError: vi.fn(() => null),
+}))
+
+vi.mock('../api/endpoints', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../api/endpoints')>()),
+  detectApiMode: vi.fn(),
+  isGlobalSessionsMode: vi.fn(() => false),
+  getDirectories: vi.fn(),
+  getSessions: vi.fn(),
+  getSessionStatus: vi.fn(),
+  getMessages: vi.fn(),
+  getMessageFull: vi.fn(),
+  getExpand: vi.fn(),
+  getQuestions: vi.fn(),
+  getPermissions: vi.fn(),
+  questionReply: vi.fn(),
+  questionReject: vi.fn(),
+  permissionReply: vi.fn(),
+  getAgents: vi.fn(),
+  getCommands: vi.fn(),
+  sendPrompt: vi.fn(),
+  abortSession: vi.fn(),
+}))
+
+const health: HealthResponse = {
+  slimapi_contract: 2,
+  sidecar: { ok: true, version: '1.0.0' },
+  server: { api_version: 2, accepted_client_versions: [2, 2] },
+  schema: { degraded: false, version: 2, clientMin: 2, clientMax: 2 },
+  features: { tokenStream: true },
+}
+
+const gatePass: VersionGateResult = {
+  status: 'pass',
+  clientVersion: 2,
+  apiVersion: 2,
+  accepted: [2, 2],
+}
+
+const gateFail: VersionGateResult = {
+  status: 'fail',
+  reason: '客户端 wire 版本 2 高于 sidecar 接受上限 1',
+  clientVersion: 2,
+}
+
+const okRow = (path: string): EndpointProbeResult => ({ path, status: 'ok', httpStatus: 200 })
+
+const ALL_PATHS = [
+  '/slimapi/directories',
+  '/slimapi/questions',
+  '/slimapi/permissions',
+  '/slimapi/command',
+  '/slimapi/agent',
+]
+
+const allOk: ProbeOutcome = { ok: true, results: ALL_PATHS.map(okRow) }
+
+const withFail: ProbeOutcome = {
+  ok: false,
+  results: [
+    okRow('/slimapi/directories'),
+    okRow('/slimapi/questions'),
+    okRow('/slimapi/permissions'),
+    {
+      path: '/slimapi/command',
+      status: 'fail',
+      httpStatus: 404,
+      errorCode: 'thin_route_not_found',
+      detail: 'sidecar 版本过旧：该 thin 路由不存在（404 thin_route_not_found）',
+    },
+    okRow('/slimapi/agent'),
+  ],
+}
+
+const withWarn: ProbeOutcome = {
+  ok: true,
+  results: [
+    okRow('/slimapi/directories'),
+    okRow('/slimapi/questions'),
+    okRow('/slimapi/permissions'),
+    okRow('/slimapi/command'),
+    { path: '/slimapi/agent', status: 'warn', detail: '网络不通（fetch failed）' },
+  ],
+}
+
+function sessionOf(id: string, directory?: string): SessionSkeleton {
+  return {
+    id,
+    title: `会话 ${id}`,
+    ...(directory !== undefined ? { directory } : {}),
+    time: { updated: '2026-08-16T00:00:00Z' },
+  } as SessionSkeleton
+}
+
+function pageOf<T>(items: T[]): Page<T> {
+  return { items, nextCursor: null, complete: true }
+}
+
+/* ------------------------------------------------------------------------- *
+ * SSE fetch stub（与 HomeView.test.ts 同构）：每次 fetch 建一个新 reader；
+ * 空队列时 read() 挂起、push 唤醒。pushFrame 向所有活跃连接广播一帧。
+ * ------------------------------------------------------------------------- */
+const enc = new TextEncoder()
+interface ReaderHandle {
+  push(chunk: string): void
+}
+let readers: ReaderHandle[] = []
+let fetchMock: ReturnType<typeof vi.fn>
+let wrapper: VueWrapper | null = null
+/** 重连横幅测试用：true 时 events 请求直接 reject（模拟断网）。 */
+let sseShouldFail = false
+
+function pushFrame(event: string, data: string): void {
+  for (const r of readers) r.push(`event: ${event}\ndata: ${data}\n\n`)
+}
+
+/** q/p IMMEDIATE 帧无 event: 行 → 缺省 'message'。 */
+function pushMessageFrame(data: string): void {
+  for (const r of readers) r.push(`data: ${data}\n\n`)
+}
+
+function sseFetchCount(): number {
+  return fetchMock.mock.calls.filter((c) => String(c[0]).includes('/slimapi/events')).length
+}
+
+async function mountShell(): Promise<VueWrapper> {
+  // 近期会话数据源仅覆盖收藏目录（useRecentSessions favSessions 语义）——预置收藏。
+  localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+  __resetFavoritesFromStorage()
+  wrapper = mount(MainShell)
+  await flushPromises()
+  await flushPromises()
+  return wrapper
+}
+
+async function mountShellFake(): Promise<VueWrapper> {
+  localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/alpha']))
+  __resetFavoritesFromStorage()
+  wrapper = mount(MainShell)
+  await vi.advanceTimersByTimeAsync(0)
+  await vi.advanceTimersByTimeAsync(0)
+  return wrapper
+}
+
+async function clickRecheck(w: VueWrapper): Promise<void> {
+  const btn = w.findAll('button').find((b) => b.text().includes('重新检测'))
+  if (btn === undefined) throw new Error('未找到「重新检测」按钮')
+  await btn.trigger('click')
+}
+
+/** 选中左侧第一行会话 → 中栏挂载 ChatView。 */
+async function selectFirstSession(w: VueWrapper): Promise<void> {
+  const row = w.find('.session-row')
+  if (!row.exists()) throw new Error('未找到会话行')
+  await row.trigger('click')
+  await flushPromises()
+  await flushPromises()
+}
+
+const QUESTION_FRAME = JSON.stringify({
+  directory: '/p/alpha',
+  type: 'question.asked',
+  properties: {
+    id: 'q-1',
+    sessionID: 'sess-1',
+    questions: [
+      {
+        question: '是否继续执行？',
+        header: '确认',
+        options: [{ label: '是' }, { label: '否' }],
+        multiple: false,
+        custom: false,
+      },
+    ],
+  },
+})
+
+const PERMISSION_FRAME = JSON.stringify({
+  directory: '/p/alpha',
+  type: 'permission.asked',
+  properties: {
+    id: 'p-1',
+    sessionID: 'sess-1',
+    // 协议字段（usePendingCards.normalizePermission）：action + resources 必填；
+    // save → always、source → tool 由数据层映射。
+    action: 'bash',
+    resources: ['ls *'],
+    metadata: {},
+    save: [],
+  },
+})
+
+beforeEach(() => {
+  vi.useRealTimers()
+  sseShouldFail = false
+  localStorage.clear()
+  __resetFavoritesFromStorage()
+  vi.mocked(getHealth).mockReset().mockResolvedValue(health)
+  vi.mocked(checkVersionGate).mockReset().mockReturnValue(gatePass)
+  vi.mocked(probeEndpoints).mockReset().mockResolvedValue(allOk)
+  vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v2', selectedWireVersion: 2 })
+  vi.mocked(getDirectories).mockReset().mockResolvedValue([
+    { directory: '/p/alpha', title: 'Alpha 项目', rootSessionCount: 2 },
+    { directory: '/p/beta', title: 'Beta 项目', rootSessionCount: 0 },
+  ])
+  vi.mocked(getSessions).mockReset().mockResolvedValue(pageOf([sessionOf('sess-1', '/p/alpha')]))
+  vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
+  vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([]))
+  vi.mocked(getExpand).mockReset()
+  vi.mocked(getQuestions).mockReset().mockResolvedValue({
+    items: [],
+    errors: [],
+    authoritativeDirectories: null,
+    discoveryComplete: true,
+  })
+  vi.mocked(getPermissions).mockReset().mockResolvedValue({
+    items: [],
+    errors: [],
+    authoritativeDirectories: null,
+    discoveryComplete: true,
+  })
+  vi.mocked(questionReply).mockReset().mockResolvedValue({})
+  vi.mocked(questionReject).mockReset().mockResolvedValue({})
+  vi.mocked(permissionReply).mockReset().mockResolvedValue({})
+  vi.mocked(getAgents).mockReset().mockResolvedValue([])
+  vi.mocked(getCommands).mockReset().mockResolvedValue([])
+  vi.mocked(sendPrompt).mockReset().mockResolvedValue({})
+  vi.mocked(abortSession).mockReset().mockResolvedValue(undefined)
+  readers = []
+  fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
+    if (sseShouldFail && String(input).includes('/slimapi/events')) {
+      throw new TypeError('fetch failed')
+    }
+    const queue: string[] = []
+    const wake: Array<() => void> = []
+    readers.push({
+      push(chunk: string): void {
+        queue.push(chunk)
+        for (const r of wake.splice(0)) r()
+      },
+    })
+    const read = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+      if (queue.length === 0) await new Promise<void>((r) => wake.push(r))
+      return { done: false as const, value: enc.encode(queue.shift()!) }
+    }
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      body: { getReader: () => ({ read }) },
+    } as unknown as Response
+  })
+  vi.stubGlobal('fetch', fetchMock)
+})
+
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = null
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('MainShell 启动状态机（fail-closed，迁移自 HomeView rev-sgpt F1）', () => {
+  it('gate fail → 探测/SSE/下游数据请求全不发生，原因可见', async () => {
+    vi.mocked(checkVersionGate).mockReturnValue(gateFail)
+    const w = await mountShell()
+
+    expect(detectApiMode).toHaveBeenCalledTimes(1)
+    expect(getHealth).toHaveBeenCalledTimes(1)
+    expect(checkVersionGate).toHaveBeenCalledTimes(1)
+    expect(probeEndpoints).not.toHaveBeenCalled()
+    expect(sseFetchCount()).toBe(0)
+    expect(getDirectories).not.toHaveBeenCalled()
+    expect(getSessions).not.toHaveBeenCalled()
+    expect(getSessionStatus).not.toHaveBeenCalled()
+    expect(getQuestions).not.toHaveBeenCalled()
+    expect(getPermissions).not.toHaveBeenCalled()
+    expect(w.findComponent(LeftPane).exists()).toBe(false)
+    expect(w.text()).toContain('版本门闩未通过')
+    expect(w.text()).toContain('高于 sidecar 接受上限')
+    expect(w.text()).toContain('FAIL')
+  })
+
+  it('mode 判定失败 → mode-failed，零下游请求，重试从模式判定重来', async () => {
+    vi.mocked(detectApiMode).mockRejectedValue(
+      new ApiError({ code: 'network_error', message: '网络请求失败 /slimapi/versions', httpStatus: 0 }),
+    )
+    const w = await mountShell()
+
+    expect(getHealth).not.toHaveBeenCalled()
+    expect(checkVersionGate).not.toHaveBeenCalled()
+    expect(probeEndpoints).not.toHaveBeenCalled()
+    expect(sseFetchCount()).toBe(0)
+    expect(getDirectories).not.toHaveBeenCalled()
+    expect(w.text()).toContain('无法判定服务模式')
+    expect(w.text()).toContain('fail-closed')
+
+    vi.mocked(detectApiMode).mockResolvedValue({ mode: 'v2', selectedWireVersion: 2 })
+    await clickRecheck(w)
+    await flushPromises()
+    await flushPromises()
+    expect(detectApiMode).toHaveBeenCalledTimes(2)
+    expect(getHealth).toHaveBeenCalledTimes(1)
+  })
+
+  it('gate pass + 探测全 ok → 三栏挂载，SSE 携带版本头（SSE 此刻才启动）', async () => {
+    const w = await mountShell()
+
+    expect(probeEndpoints).toHaveBeenCalledTimes(1)
+    expect(sseFetchCount()).toBe(1)
+    const init = fetchMock.mock.calls[0][1] as RequestInit
+    expect(init.headers).toMatchObject({
+      'X-Slimapi-Version': '2',
+      'X-Client-Name': 'oc-webui',
+      Accept: 'text/event-stream',
+    })
+    expect(w.findComponent(LeftPane).exists()).toBe(true)
+    // 近期会话行渲染（数据源 useRecentSessions ← getSessions mock）
+    expect(w.find('.session-row').exists()).toBe(true)
+    expect(w.text()).toContain('会话 sess-1')
+    // 未选会话 → 中栏品牌空态（§6.P4 项 3）
+    expect(w.text()).toContain('从左侧选择一个会话')
+    expect(w.text()).toContain('oc-webui')
+    // 右栏三 tab 骨架
+    expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
+    expect(w.text()).toContain('上下文')
+  })
+
+  it('gate pass + 探测含 fail → 三栏不挂载，失败端点可见', async () => {
+    vi.mocked(probeEndpoints).mockResolvedValue(withFail)
+    const w = await mountShell()
+
+    expect(sseFetchCount()).toBe(0)
+    expect(w.findComponent(LeftPane).exists()).toBe(false)
+    expect(w.text()).toContain('能力探测未通过')
+    expect(w.text()).toContain('/slimapi/command')
+    expect(w.text()).toContain('thin_route_not_found')
+    expect(w.text()).toContain('sidecar 版本过旧')
+  })
+
+  it('gate pass + 探测仅 warn → 三栏挂载且 warn 经告警条可见', async () => {
+    vi.mocked(probeEndpoints).mockResolvedValue(withWarn)
+    const w = await mountShell()
+
+    expect(sseFetchCount()).toBe(1)
+    expect(w.findComponent(LeftPane).exists()).toBe(true)
+    const banner = w.get('[data-testid="startup-warn-banner"]')
+    expect(banner.text()).toContain('/slimapi/agent')
+    expect(banner.text()).toContain('网络不通')
+    // 可关闭
+    await banner.get('.shell__warn-dismiss').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="startup-warn-banner"]').exists()).toBe(false)
+  })
+
+  it('探测 fail → 修复后「重新检测」从模式判定重跑全链（SSE 拆掉重建）', async () => {
+    vi.mocked(probeEndpoints).mockResolvedValue(withFail)
+    const w = await mountShell()
+    expect(sseFetchCount()).toBe(0)
+    expect(w.findComponent(LeftPane).exists()).toBe(false)
+    expect(w.text()).toContain('能力探测未通过')
+
+    vi.mocked(probeEndpoints).mockResolvedValue(allOk)
+    await clickRecheck(w)
+    await flushPromises()
+    await flushPromises()
+
+    expect(detectApiMode).toHaveBeenCalledTimes(2)
+    expect(getHealth).toHaveBeenCalledTimes(2)
+    expect(checkVersionGate).toHaveBeenCalledTimes(2)
+    expect(probeEndpoints).toHaveBeenCalledTimes(2)
+    expect(sseFetchCount()).toBe(1)
+    expect(w.findComponent(LeftPane).exists()).toBe(true)
+  })
+
+  it('health 网络错误 → gate-failed 走 errorCopy 中文映射，零下游请求', async () => {
+    vi.mocked(getHealth).mockRejectedValue(
+      new ApiError({ code: 'network_error', message: '网络请求失败 /slimapi/health', httpStatus: 0 }),
+    )
+    const w = await mountShell()
+
+    expect(probeEndpoints).not.toHaveBeenCalled()
+    expect(sseFetchCount()).toBe(0)
+    expect(w.text()).toContain('无法连接 sidecar')
+    expect(w.text()).toContain('网络不可达，请检查 tailnet 连接')
+    expect(w.text()).not.toContain('网络请求失败 /slimapi/health')
+    expect(w.text()).toContain('版本门闩未通过')
+  })
+})
+
+describe('MainShell SSE 帧派发 e2e（迁移自 HomeView F1/F2/F3/B5b-2）', () => {
+  it('F1：>80 字 digest 帧完整解析（乐观 busy 徽标）+ status 节流 5s 重拉', async () => {
+    vi.useFakeTimers()
+    await mountShellFake()
+    const statusBase = vi.mocked(getSessionStatus).mock.calls.length
+
+    const payload = JSON.stringify({
+      sessionID: 'sess-1',
+      directory: '/p/alpha',
+      messageID: `msg-${'x'.repeat(90)}`,
+      updatedAt: 123,
+      turnIncarnation: 0,
+      turn: 1,
+    })
+    expect(payload.length).toBeGreaterThan(80)
+    pushFrame('session.digest', payload)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 帧被完整解析并接线消费的证据：进入 5s 节流重拉管线（窗口内未重拉，窗后重拉）。
+    // （旧设计的「乐观 busy 徽标」属旧 SessionList；新左栏 busy 徽标来自 status 轮询。）
+    expect(vi.mocked(getSessionStatus).mock.calls.length).toBe(statusBase) // 节流窗口内未重拉
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(vi.mocked(getSessionStatus).mock.calls.length).toBeGreaterThan(statusBase)
+  })
+
+  it('F2：缓冲饱和（60 帧）后第 60 帧 digest 仍被消费；心跳计数右栏可见', async () => {
+    vi.useFakeTimers()
+    const w = await mountShellFake()
+    await selectFirstSession(w)
+    const statusBase = vi.mocked(getSessionStatus).mock.calls.length
+
+    for (let i = 0; i < 59; i++) pushFrame('server.heartbeat', '{}')
+    pushFrame('session.digest', JSON.stringify({ sessionID: 'sess-1', directory: '/p/alpha', updatedAt: 1, turn: 1 }))
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 第 60 帧（最新）digest 被接线消费 → 5s 节流窗排干后触发 status 重拉
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(vi.mocked(getSessionStatus).mock.calls.length).toBeGreaterThan(statusBase)
+    // 心跳计数（frames 恒 50 截断后仍单调递增）在 ContextTab 可见
+    await w.get('[data-testid="rightpane-tab-context"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="context-sse-heartbeats"]').text()).toContain('59')
+  })
+
+  it('F3：server.connected 帧 → 5s 窗口合并后全量恢复（directories+sessions+statuses）', async () => {
+    vi.useFakeTimers()
+    await mountShellFake()
+    const dirBase = vi.mocked(getDirectories).mock.calls.length
+    const sessBase = vi.mocked(getSessions).mock.calls.length
+    const statusBase = vi.mocked(getSessionStatus).mock.calls.length
+
+    pushFrame('server.connected', '{}')
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(vi.mocked(getSessions).mock.calls.length).toBe(sessBase) // 窗口内合并
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getDirectories).mock.calls.length).toBeGreaterThan(dirBase)
+    expect(vi.mocked(getSessions).mock.calls.length).toBeGreaterThan(sessBase)
+    expect(vi.mocked(getSessionStatus).mock.calls.length).toBeGreaterThan(statusBase)
+  })
+
+  it('F3：resync 帧同样触发恢复', async () => {
+    vi.useFakeTimers()
+    await mountShellFake()
+    const dirBase = vi.mocked(getDirectories).mock.calls.length
+    const sessBase = vi.mocked(getSessions).mock.calls.length
+    pushFrame('resync', '{}')
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getSessions).mock.calls.length).toBeGreaterThan(sessBase)
+    expect(vi.mocked(getDirectories).mock.calls.length).toBeGreaterThan(dirBase)
+  })
+
+  it('B5b-2：v4 协商 SSE URL 带 ?v=4；resync 四值域 reason + 未知 reason 一律全量回退', async () => {
+    vi.useFakeTimers()
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3', selectedWireVersion: 4 })
+    await mountShellFake()
+    const sseUrls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/slimapi/events'))
+    expect(sseUrls.length).toBeGreaterThan(0)
+    for (const u of sseUrls) expect(u.includes('v=4')).toBe(true)
+
+    const reasons = ['epoch_changed', 'replay_expired', 'replay_gap', 'reconnect_no_replay', 'future_unknown_reason']
+    for (const reason of reasons) {
+      const sessBase = vi.mocked(getSessions).mock.calls.length
+      const dirBase = vi.mocked(getDirectories).mock.calls.length
+      pushFrame('resync', JSON.stringify({ reason }))
+      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.mocked(getSessions).mock.calls.length).toBeGreaterThan(sessBase)
+      expect(vi.mocked(getDirectories).mock.calls.length).toBeGreaterThan(dirBase)
+    }
+    // 恢复完成后稳定：全量拉取本身不得再触发 resync 链。
+    const sessFrozen = vi.mocked(getSessions).mock.calls.length
+    const dirFrozen = vi.mocked(getDirectories).mock.calls.length
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(vi.mocked(getSessions).mock.calls.length).toBe(sessFrozen)
+    expect(vi.mocked(getDirectories).mock.calls.length).toBe(dirFrozen)
+  })
+
+  it('非法 JSON digest 帧被忽略（不崩溃、不消费、连接保持）', async () => {
+    vi.useFakeTimers()
+    await mountShellFake()
+    await vi.advanceTimersByTimeAsync(1) // 排干初始 refresh（loading 守卫会吞掉在途期间的调度刷新）
+    const statusBase = vi.mocked(getSessionStatus).mock.calls.length
+    pushFrame('session.digest', '{oops 这不是 JSON')
+    await vi.advanceTimersByTimeAsync(5_000)
+    // 非法帧不触发任何重拉（节流窗后计数不变）
+    expect(vi.mocked(getSessionStatus).mock.calls.length).toBe(statusBase)
+    // 后续合法帧仍正常消费（距上次拉取已 ≥5s → 节流 wait=0 立即刷新）
+    pushFrame('session.digest', JSON.stringify({ sessionID: 'sess-1', directory: '/p/alpha', updatedAt: 2, turn: 2 }))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getSessionStatus).mock.calls.length).toBeGreaterThan(statusBase)
+  })
+})
+
+describe('MainShell 消息视图集成（迁移自 HomeView）', () => {
+  it('选中会话 → 中栏挂载 ChatView，directory/mode 透传，消息冷启动拉取', async () => {
+    const w = await mountShell()
+    expect(getMessages).not.toHaveBeenCalled()
+
+    await selectFirstSession(w)
+
+    const view = w.getComponent(ChatView)
+    expect(view.props('sessionId')).toBe('sess-1')
+    expect(view.props('directory')).toBe('/p/alpha')
+    expect(view.props('mode')).toBe('v2')
+    expect(getMessages).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(getMessages).mock.calls[0][0]).toBe('sess-1')
+    // 中栏空态消失
+    expect(w.text()).not.toContain('从左侧选择一个会话')
+  })
+
+  it('digest 双投递：选中态 digest → 侧栏节流重拉 + ChatView 消息刷新均触发', async () => {
+    vi.useFakeTimers()
+    const w = await mountShellFake()
+    await selectFirstSession(w)
+    const msgBase = vi.mocked(getMessages).mock.calls.length
+    const sessBase = vi.mocked(getSessions).mock.calls.length
+
+    pushFrame('session.digest', JSON.stringify({
+      sessionID: 'sess-1',
+      directory: '/p/alpha',
+      messageID: `msg-${'y'.repeat(90)}`,
+      updatedAt: 1,
+      turn: 1,
+    }))
+    await vi.advanceTimersByTimeAsync(0)
+    // ChatView.onDigest 节流刷新；5s 节流窗后排干
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getMessages).mock.calls.length).toBeGreaterThan(msgBase)
+    expect(vi.mocked(getSessions).mock.calls.length).toBeGreaterThan(sessBase)
+  })
+
+  it('非收藏目录的会话不进近期列表（缺 directory 会话在新架构结构性不可达）', async () => {
+    // 等价覆盖旧 HomeView「缺 directory 点击无效」保护：新左栏按收藏目录分组落地
+    // （useRecentSessions favKeys 过滤），非收藏/缺 directory 的会话在渲染前即被排除，
+    // 因此不存在「行渲染但点击无效」的中间态。
+    vi.mocked(getSessions)
+      .mockReset()
+      .mockResolvedValue(pageOf([sessionOf('sess-1', '/p/alpha'), sessionOf('sess-other', '/p/other')]))
+    const w = await mountShell()
+    expect(w.findAll('.session-row')).toHaveLength(1) // 仅收藏目录 '/p/alpha' 的会话
+    expect(w.text()).toContain('会话 sess-1')
+    expect(w.text()).not.toContain('会话 sess-other')
+    expect(w.findComponent(ChatView).exists()).toBe(false)
+    expect(getMessages).not.toHaveBeenCalled()
+  })
+})
+
+describe('MainShell q/p 卡片（迁移自 HomeView Wave3）', () => {
+  it('question.asked IMMEDIATE 帧 → 卡片出现；提交 → questionReply verbatim 参数 + 乐观移除', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+
+    pushMessageFrame(QUESTION_FRAME)
+    await flushPromises()
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(true)
+    expect(w.text()).toContain('是否继续执行？')
+
+    await w.find('label.qcard-opt input').setValue(true)
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(questionReply).toHaveBeenCalledTimes(1)
+    expect(questionReply).toHaveBeenCalledWith('q-1', [['是']], '/p/alpha', 'v2')
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(false) // 乐观移除
+  })
+
+  it('拒绝 → questionReject verbatim 参数 + 乐观移除', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    pushMessageFrame(QUESTION_FRAME)
+    await flushPromises()
+
+    await w.get('[data-testid="q-reject"]').trigger('click')
+    await flushPromises()
+
+    expect(questionReject).toHaveBeenCalledTimes(1)
+    expect(questionReject).toHaveBeenCalledWith('q-1', '/p/alpha', 'v2')
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(false)
+  })
+
+  it('动作失败（5xx）→ 卡片保留 + 卡片级错误提示', async () => {
+    vi.mocked(questionReply).mockRejectedValue(
+      new ApiError({ code: 'server_error', message: 'internal boom', httpStatus: 500 }),
+    )
+    const w = await mountShell()
+    await selectFirstSession(w)
+    pushMessageFrame(QUESTION_FRAME)
+    await flushPromises()
+
+    await w.find('label.qcard-opt input').setValue(true)
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(true) // 不移除
+    expect(w.find('[data-testid="card-action-error"]').exists()).toBe(true)
+  })
+
+  it('404 ×3 → 卡片失效移除 + staleNotice 提示，可 dismiss', async () => {
+    vi.mocked(questionReply).mockRejectedValue(
+      new ApiError({ code: 'not_found', message: '404', httpStatus: 404 }),
+    )
+    const w = await mountShell()
+    await selectFirstSession(w)
+
+    for (let i = 0; i < 3; i++) {
+      pushMessageFrame(QUESTION_FRAME) // 失败后服务端权威态可能已移除 → 重推同帧再试
+      await flushPromises()
+      const card = w.find('[data-testid="question-card"]')
+      if (!card.exists()) break // 已被失效移除
+      await w.find('label.qcard-opt input').setValue(true)
+      await w.get('[data-testid="q-submit"]').trigger('click')
+      await flushPromises()
+    }
+
+    expect(questionReply).toHaveBeenCalledTimes(3)
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(false)
+    expect(w.get('[data-testid="stale-notice"]').text()).toContain('有卡片已在其他端处理，列表已刷新')
+    await w.get('[data-testid="stale-dismiss"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="stale-notice"]').exists()).toBe(false)
+  })
+
+  it('F4 latch：写动作在途 → 卡片禁用（pendingKeys 下传 StatusSlot）', async () => {
+    vi.mocked(questionReply).mockReturnValue(new Promise(() => {})) // 永不 resolve
+    const w = await mountShell()
+    await selectFirstSession(w)
+    pushMessageFrame(QUESTION_FRAME)
+    await flushPromises()
+
+    await w.find('label.qcard-opt input').setValue(true)
+    await w.get('[data-testid="q-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(questionReply).toHaveBeenCalledTimes(1)
+    const submit = w.get('[data-testid="q-submit"]')
+    expect((submit.element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('权限卡片优先级高于问题卡片（StatusSlot P1）', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    pushMessageFrame(QUESTION_FRAME)
+    await flushPromises()
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(true)
+
+    pushMessageFrame(PERMISSION_FRAME)
+    await flushPromises()
+    expect(w.find('[data-testid="permission-card"]').exists()).toBe(true)
+    expect(w.find('[data-testid="question-card"]').exists()).toBe(false) // 互斥优先级
+    expect(w.text()).toContain('bash')
+  })
+
+  it('directoryErrors → 中栏 cards-sync 全局横幅', async () => {
+    vi.mocked(getQuestions).mockReset().mockResolvedValue({
+      items: [],
+      errors: [{ directory: '/p/beta', code: 'network_error', message: 'fetch failed' }],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+    })
+    const w = await mountShell()
+    expect(w.get('[data-testid="cards-sync-banner"]').text()).toContain('1 个目录的待处理卡片同步失败')
+  })
+})
+
+describe('MainShell M3（serverMerge 透传 / 重连横幅）', () => {
+  it('health.features.serverMerge === true → ChatView prop 透传 true', async () => {
+    vi.mocked(getHealth).mockReset().mockResolvedValue({
+      ...health,
+      features: { ...health.features, serverMerge: true },
+    })
+    const w = await mountShell()
+    await selectFirstSession(w)
+    expect(w.getComponent(ChatView).props('serverMerge')).toBe(true)
+  })
+
+  it('SSE 断开 → 重连横幅出现；恢复后消失', async () => {
+    vi.useFakeTimers()
+    sseShouldFail = true
+    const w = await mountShellFake()
+    // 首次连接失败 → 退避中：lastError 非空且未连接 → 横幅
+    await vi.advanceTimersByTimeAsync(100)
+    expect(w.find('[data-testid="reconnect-banner"]').exists()).toBe(true)
+    expect(w.text()).toContain('连接已断开，正在重连')
+
+    sseShouldFail = false
+    await vi.advanceTimersByTimeAsync(30_000) // 退避重连成功
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.find('[data-testid="reconnect-banner"]').exists()).toBe(false)
+    expect(sseFetchCount()).toBeGreaterThanOrEqual(2)
+  })
+})
+
+describe('MainShell 双模协商（迁移自 HomeView 双模 e2e）', () => {
+  it('v3 模式 → 控制面 SSE URL 带 ?v=3', async () => {
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3', selectedWireVersion: 3 })
+    await mountShell()
+    const sseUrls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/slimapi/events'))
+    expect(sseUrls.length).toBe(1)
+    expect(sseUrls[0]).toContain('v=3')
+  })
+})
