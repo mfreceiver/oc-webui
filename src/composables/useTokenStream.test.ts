@@ -704,10 +704,10 @@ describe('useTokenStream F1（rev-sgpt B5b 终审：跨连接恢复游标不被�
   })
 })
 
-describe('§5.3 回滚开关（B5b 终审 F5：token SSE 链路断言②③）', () => {
-  it('断言②③：VITE_LEGACY_FAVORITE_FANOUT=1 → 整体协商降 v3 → token SSE URL ?v=3；全程零 ?v=4 请求', async () => {
+describe('§5.3 回滚开关（v2 方案：回退=代码改动+重部署，开关无运行时效果）', () => {
+  it('断言②③改写：VITE_LEGACY_FAVORITE_FANOUT=1 被忽略 → 协商门闩直选 4 → token SSE URL ?v=4；全程零 ?v=3 请求', async () => {
     vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '1')
-    // 路由：versions → 协商 JSON（走真实 endpoints 模块，开关逻辑所在）；
+    // 路由：versions → 协商 JSON（走真实 endpoints 模块，门闩逻辑所在）；
     // 流请求 → 默认 handle 路径（记录 request url/headers）。
     vi.stubGlobal(
       'fetch',
@@ -740,15 +740,15 @@ describe('§5.3 回滚开关（B5b 终审 F5：token SSE 链路断言②③）',
     const { detectApiMode } = await import('../api/endpoints')
     const mode = await detectApiMode()
     expect(mode.mode).toBe('v3')
-    expect(mode.selectedWireVersion).toBe(3) // 开关整体降回 v3
+    expect(mode.selectedWireVersion).toBe(4) // 开关不再整体降回 v3（v2 方案废除运行时降级）
 
     bundle = setup('sess-1', mode.mode, mode.selectedWireVersion)
     const h = await openFirst(bundle)
-    expect(h.request.url).toBe('/slimapi/sessions/sess-1/stream?v=3') // ② token SSE 用 v3
-    // ③ 全程无任何 ?v=4 请求（versions + 流一并断言）。
+    expect(h.request.url).toBe('/slimapi/sessions/sess-1/stream?v=4') // ② token SSE 用 v4
+    // ③ 全程无任何 ?v=3 请求（versions + 流一并断言）。
     const allUrls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]))
     expect(allUrls.length).toBeGreaterThan(0)
-    expect(allUrls.some((u) => u.includes('v=4'))).toBe(false)
+    expect(allUrls.some((u) => u.includes('v=3'))).toBe(false)
   })
 })
 

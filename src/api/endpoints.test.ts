@@ -111,9 +111,35 @@ describe('wire version helpers', () => {
     expect(v4FeatureEnabled(4, capabilities, 'qpImmediateFull')).toBe(false)
   })
 
-  it('V3 生产线禁用全局会话模式，即使 capability 响应包含 V4', async () => {
+  it('isGlobalSessionsMode：未协商（cachedMode=null）→ false（legacy 语义）', async () => {
     const { isGlobalSessionsMode } = await loadEndpoints()
     expect(isGlobalSessionsMode()).toBe(false)
+  })
+
+  it('isGlobalSessionsMode 双保险：selectedWireVersion=4 且 capabilities["4"].globalSessions===true 才 true', async () => {
+    // 门闩满足 → true
+    installFetch(route(versionsV4, () => jsonResponse({})))
+    {
+      const { detectApiMode, isGlobalSessionsMode } = await loadEndpoints()
+      await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 4 })
+      expect(isGlobalSessionsMode()).toBe(true)
+    }
+    // selectedWireVersion=4 但 globalSessions 缺失 → 协商层已降回 3 → false
+    installFetch(
+      route(
+        () =>
+          jsonResponse({
+            ...VERSIONS_V4,
+            capabilities: { '4': { auxiliaryFilters: true, sseReplay: true, qpImmediateFull: true } },
+          }),
+        () => jsonResponse({}),
+      ),
+    )
+    {
+      const { detectApiMode, isGlobalSessionsMode } = await loadEndpoints()
+      await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 3 })
+      expect(isGlobalSessionsMode()).toBe(false)
+    }
   })
 })
 
@@ -224,10 +250,61 @@ describe('detectApiMode', () => {
     await expect(detectApiMode()).rejects.toMatchObject({ code: 'unsupported_version' })
   })
 
-  it('V3-only：available [3,4] 固定选择 selectedWireVersion=3', async () => {
+  it('V3-only：available [3,4] 无 capabilities → 门闩不满足仍选 3', async () => {
     installFetch(route(() => jsonResponse({ current: 4, available: [3, 4] }), () => jsonResponse({})))
     const { detectApiMode } = await loadEndpoints()
     await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 3 })
+  })
+
+  /*
+   * T1 协商门闩矩阵（v4-adoption-plan Task 1）：
+   *   404→v2（上文 versions404 例）｜400 version_required→v2（上文例）｜[3]→3（上文 [2,3] 例）
+   *   [3,4]+cap→4｜[4]+cap→4（下方）｜[3,4]无cap→3（上方例）｜[4]无cap→fail-closed（上方例）
+   *   无交集→错误｜畸形→错误（下方/上文 malformed 例）
+   */
+  it('T1 门闩：[3,4] + capabilities["4"].globalSessions=true → selectedWireVersion=4', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({})))
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).resolves.toMatchObject({
+      mode: 'v3',
+      selectedWireVersion: 4,
+      versions: { current: 4, available: [3, 4] },
+    })
+  })
+
+  it('T1 门闩：仅 [4] + capabilities["4"].globalSessions=true → selectedWireVersion=4', async () => {
+    installFetch(
+      route(
+        () => jsonResponse({ ...VERSIONS_V4, available: [4] }),
+        () => jsonResponse({}),
+      ),
+    )
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 4 })
+  })
+
+  it('T1 门闩：[4] 但 globalSessions=false → fail-closed（无 3 可降级）', async () => {
+    installFetch(
+      route(
+        () =>
+          jsonResponse({
+            current: 4,
+            available: [4],
+            capabilities: { '4': { globalSessions: false, sseReplay: true } },
+          }),
+        () => jsonResponse({}),
+      ),
+    )
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'unsupported_version' })
+  })
+
+  it('T1 门闩：无交集（available 仅 [5]）→ fail-closed unsupported_version', async () => {
+    installFetch(
+      route(() => jsonResponse({ current: 5, available: [5] }), () => jsonResponse({})),
+    )
+    const { detectApiMode } = await loadEndpoints()
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'unsupported_version' })
   })
 
   it('available [2,3]（无 4）→ selectedWireVersion=3（clientSupported 含 4 但服务端未公告）', async () => {
@@ -358,7 +435,7 @@ describe('v3 模式', () => {
     expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe('3.1.3')
+    expect(headerGet(h, 'x-client-version')).toBe('3.1.4')
   })
 
   it('getSessions：complete=false 透传；roots 显式 true 缺省不发', async () => {
@@ -575,7 +652,7 @@ describe('v2 模式', () => {
     expect(headerGet(h, 'x-slimapi-version')).toBe('2')
     expect(headerGet(h, 'x-opencode-directory')).toBe('/d')
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe('3.1.3')
+    expect(headerGet(h, 'x-client-version')).toBe('3.1.4')
   })
 
   it('getSessions：X-Complete=false → complete=false', async () => {
@@ -1056,7 +1133,7 @@ describe('写路径 v3 模式（§10.b 收编路由：/slimapi 前缀 + ?v=3&dir
     expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe('3.1.3')
+    expect(headerGet(h, 'x-client-version')).toBe('3.1.4')
     expect(headerGet(h, 'content-type')).toBe('application/json')
     expect(JSON.parse(calls[0].body ?? '')).toEqual({ parts: [{ type: 'text', text: 'hi' }] })
   })
@@ -1279,7 +1356,7 @@ describe('q/p 聚合读端点', () => {
     expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe('3.1.3')
+    expect(headerGet(h, 'x-client-version')).toBe('3.1.4')
   })
 
   it('getPermissions（v3）：?v=3 零版本头', async () => {
@@ -1843,7 +1920,7 @@ const VERSIONS_V4 = {
 }
 const versionsV4 = () => jsonResponse(VERSIONS_V4)
 
-describe.skip('v4 模式 getSessions（B5b-1，保留为历史协议契约，不在 V3 生产线启用）', () => {
+describe('v4 模式 getSessions（B5b-1 契约；T1 门闩开放后经协商激活）', () => {
   it('URL 形态：?v=4&parent=none&cursor&limit=500，绝不携带 directory/roots/start', async () => {
     installFetch(
       route(versionsV4, () =>
@@ -1960,7 +2037,7 @@ describe.skip('v4 模式 getSessions（B5b-1，保留为历史协议契约，不
     })
   })
 
-  it('capability 缺键（globalSessions 非 true）→ fail-closed（F4：不发请求，无 v3 通道混发）', async () => {
+  it('capability 缺键（globalSessions 非 true）→ 协商层 fail-closed（T1：更早于 v4_feature_disabled 防线）', async () => {
     installFetch(
       route(
         () =>
@@ -1974,7 +2051,7 @@ describe.skip('v4 模式 getSessions（B5b-1，保留为历史协议契约，不
     )
     const { getSessions } = await loadEndpoints()
     await expect(getSessions({ parent: 'none' })).rejects.toMatchObject({
-      code: 'v4_feature_disabled',
+      code: 'unsupported_version',
     })
     expect(calls).toHaveLength(1) // 仅 versions 探测，sessions 请求未发出
   })
@@ -1993,12 +2070,89 @@ describe.skip('v4 模式 getSessions（B5b-1，保留为历史协议契约，不
     const page = await getSessions({ parent: 'none' })
     expect(page.items[0]).toEqual(item)
   })
+
+  /* -------- T1 tokens 列运行时解析（v4-adoption Task 1：B3 前置） -------- */
+
+  it('T1 tokens：五平铺列 tokens_* → item.tokenColumns 五列对象；无 tokens 字段则不注入', async () => {
+    const withTokens = {
+      id: 's1',
+      directory: '/w',
+      tokens_input: 120,
+      tokens_output: 80,
+      tokens_reasoning: 0,
+      tokens_cache_read: null,
+      tokens_cache_write: null,
+    }
+    const withoutTokens = { id: 's2', directory: '/w' }
+    installFetch(
+      route(
+        versionsV4,
+        () => jsonResponse({ items: [withTokens, withoutTokens], nextCursor: null, complete: true }),
+      ),
+    )
+    const { getSessions } = await loadEndpoints()
+    const page = await getSessions({ parent: 'none' })
+    expect(page.items[0].tokenColumns).toEqual({
+      input: 120,
+      output: 80,
+      reasoning: 0,
+      cache_read: 0, // null 显式归零（协议语义：未用即 0）
+      cache_write: 0,
+    })
+    expect(page.items[0].partial).toBeUndefined() // 全列合法 → 不标记不完整
+    expect(page.items[1].tokenColumns).toBeUndefined() // 无 tokens 字段：不注入空对象
+  })
+
+  it('T1 tokens：null 显式归零；非法值（负数/缺列/非数值类型）→ 列缺失 + partial=true', async () => {
+    const items = [
+      {
+        id: 's1',
+        directory: '/w',
+        tokens_input: null, // null → 0（显式未用）
+        tokens_output: -5, // 负数 → 缺失 + 不完整
+        tokens_reasoning: 'lots', // 非数值类型 → 缺失 + 不完整（JSON 无法承载非有限数，运行时防御分支同规）
+        // tokens_cache_read 缺失（undefined）→ 缺失 + 不完整
+        tokens_cache_write: 3,
+      },
+    ]
+    installFetch(
+      route(versionsV4, () => jsonResponse({ items, nextCursor: null, complete: true })),
+    )
+    const { getSessions } = await loadEndpoints()
+    const page = await getSessions({ parent: 'none' })
+    expect(page.items[0].tokenColumns).toEqual({
+      input: 0,
+      cache_write: 3,
+    })
+    expect(page.items[0].partial).toBe(true)
+  })
+
+  it('T1 tokens：条目级 partial/degraded 平铺字段透传到 SessionSkeleton', async () => {
+    installFetch(
+      route(
+        versionsV4,
+        () =>
+          jsonResponse({
+            items: [
+              { id: 's1', directory: '/w', tokens_input: 1, partial: true },
+              { id: 's2', directory: '/w', degraded: true },
+            ],
+            nextCursor: null,
+            complete: true,
+          }),
+      ),
+    )
+    const { getSessions } = await loadEndpoints()
+    const page = await getSessions({ parent: 'none' })
+    expect(page.items[0].partial).toBe(true)
+    expect(page.items[1].degraded).toBe(true)
+  })
 })
 
 /* ------------------ §5.3 回滚开关 VITE_LEGACY_FAVORITE_FANOUT ------------------ */
 
-describe('§5.3 回滚开关（整体版本重协商降回 v3，非 per-feature）', () => {
-  it('断言①③：开关=1 且 available 含 3 → 全端点 ?v=3；sessions 带 directory query（v3 形态）', async () => {
+describe('§5.3 回滚开关（v2 方案：回退=代码改动+重部署，无运行时降级开关）', () => {
+  it('断言①③改写：开关=1 也被忽略——协商只认 capabilities 门闩，全端点 ?v=4 v4 形态', async () => {
     vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '1')
     installFetch(
       route(versionsV4, (url) =>
@@ -2006,23 +2160,23 @@ describe('§5.3 回滚开关（整体版本重协商降回 v3，非 per-feature�
           ? jsonResponse({ items: [], nextCursor: null })
           : pathOf(url).endsWith('/status')
             ? jsonResponse({})
-            : jsonResponse({ items: [{ id: 's1', directory: '/w' }], complete: true }),
+            : jsonResponse({ items: [{ id: 's1', directory: '/w' }], nextCursor: null, complete: true }),
       ),
     )
     const { detectApiMode, getSessions, getMessages, getSessionStatus } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 3 })
-    await getSessions({ directory: '/w', roots: true, limit: 20 })
+    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 4 })
+    await getSessions({ parent: 'none' })
     const q = queryOf(calls[1].url)
-    expect(q.get('v')).toBe('3')
-    expect(q.get('directory')).toBe('/w') // v3 形态带 directory query 而非 v4 无参
-    expect(q.get('parent')).toBeNull() // 不发 v4 全局参数（两路径互斥）
+    expect(q.get('v')).toBe('4')
+    expect(q.get('parent')).toBe('none')
+    expect(q.get('directory')).toBeNull() // v4 全局形态；legacy directory 形态不再出现
     await getMessages('ses_1', { directory: '/w' })
-    expect(queryOf(calls[2].url).get('v')).toBe('3')
+    expect(queryOf(calls[2].url).get('v')).toBe('4')
     await getSessionStatus()
-    expect(queryOf(calls[3].url).get('v')).toBe('3') // 全端点一致 v=3，无 v3/v4 混跑
+    expect(queryOf(calls[3].url).get('v')).toBe('4') // 全端点一致 v=4，无 v3/v4 混跑
   })
 
-  it('开关=1 但 available 不含 3（v4-only）→ V3 生产线 fail-closed', async () => {
+  it('开关=1 且 v4-only + 门闩满足 → selectedWireVersion=4（不再 fail-closed）', async () => {
     vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '1')
     installFetch(
       route(
@@ -2031,17 +2185,17 @@ describe('§5.3 回滚开关（整体版本重协商降回 v3，非 per-feature�
       ),
     )
     const { detectApiMode, getSessions } = await loadEndpoints()
-    await expect(detectApiMode()).rejects.toMatchObject({ code: 'unsupported_version' })
-    expect(getSessions).toBeDefined()
+    await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 4 })
+    await expect(getSessions({ parent: 'none' })).resolves.toMatchObject({ items: [] })
   })
 
-  it('开关缺省/其它值 → 不影响 V3 协商（[3,4] → 3）', async () => {
+  it('开关缺省/其它值 → 协商结果与开关无关（[3,4]+cap → 4）', async () => {
     vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '0')
     installFetch(
       route(versionsV4, () => jsonResponse({ items: [], nextCursor: null, complete: true })),
     )
     const { detectApiMode } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 3 })
+    await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 4 })
   })
 })
 
@@ -2140,7 +2294,7 @@ describe('Wave 2 modeWrite 方法与双模语义', () => {
     expect(JSON.parse(calls[0].body ?? '')).toEqual({ directory: '/work' })
   })
 
-  it('PATCH v3 跟随已协商 selectedWireVersion，不硬编码 v=3', async () => {
+  it('PATCH v3 跟随已协商 selectedWireVersion，不硬编码 v=3（T1 后 VERSIONS_V4 协商出 4）', async () => {
     installFetch(
       route(
         () => jsonResponse(VERSIONS_V4),
@@ -2150,7 +2304,7 @@ describe('Wave 2 modeWrite 方法与双模语义', () => {
     const { archiveSession, detectApiMode } = await loadEndpoints()
     await detectApiMode()
     await archiveSession('ses_1', '/work', 'v3', 123)
-    expect(queryOf(calls[1].url).get('v')).toBe('3')
+    expect(queryOf(calls[1].url).get('v')).toBe('4')
   })
 
   it.each([
@@ -2235,6 +2389,36 @@ describe('Wave 2 只读端点双模与闭合投影', () => {
     expect(JSON.stringify(result)).not.toContain('options')
     expect(pathOf(calls[0].url)).toBe('/slimapi/config/providers')
     expect(queryOf(calls[0].url).get('directory')).toBe('/work')
+  })
+
+  it('T3 providers v4 fixture：无 env/key/options/apiKey 的投影形状正常通过且输出闭合投影', async () => {
+    // v4 sidecar 投影已在上游收敛——fixture 只含 id/name/models（无敏感/杂字段）。
+    installFetch(() =>
+      jsonResponse({
+        providers: [
+          {
+            id: 'provider-v4',
+            name: 'Provider V4',
+            models: {
+              'model-v4': { id: 'model-v4', name: 'Model V4', limit: { context: 128_000 } },
+            },
+          },
+        ],
+      }),
+    )
+    const { getProviders } = await loadEndpoints()
+    const result = await getProviders('/work', modeV3)
+    expect(result).toEqual([
+      {
+        id: 'provider-v4',
+        name: 'Provider V4',
+        models: [{ id: 'model-v4', name: 'Model V4', limit: { context: 128_000 } }],
+      },
+    ])
+    const json = JSON.stringify(result)
+    for (const banned of ['env', 'apiKey', 'options', 'key']) {
+      expect(json).not.toContain(banned)
+    }
   })
 
   it('getProviders：畸形响应错误不携带原始敏感字段', async () => {

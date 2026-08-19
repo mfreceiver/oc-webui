@@ -52,6 +52,11 @@ export interface SseState {
   connected: boolean
   status: SseConnectionStatus
   heartbeatCount: number
+  /**
+   * 当前 SSE epoch（16-hex）——v4 重放层唯一解析、此处只镜像（单一所有权）；
+   * wire=3 恒 null。消费侧（MainShell）据此做 epoch 恢复决策，不重复解析 meta。
+   */
+  epoch: string | null
   /** Epoch-ms of the most recently received frame (any kind). */
   lastEventAt: number | null
   /** Epoch-ms of the most recently received `server.heartbeat` frame. */
@@ -108,6 +113,7 @@ export function useControlSse(
     connected: false,
     status: 'connecting',
     heartbeatCount: 0,
+    epoch: null,
     lastEventAt: null,
     lastHeartbeatAt: null,
     lastError: null,
@@ -170,7 +176,12 @@ export function useControlSse(
     // onFrame，缺口帧照常投放（§5.2 恢复成本 O(缺口)）。meta/resync/heartbeat
     // 无 id 恒投放（meta epoch 在 admit 内观察——重连同 epoch 不重置世界，
     // 重放帧与断线前已投帧经 seq 自然去重）。
-    if (replayDedup !== null && !replayDedup.admit(frame)) return
+    if (replayDedup !== null) {
+      if (!replayDedup.admit(frame)) return
+      // T2（v4-adoption R1）：epoch 解析单一所有权在 replay 层——admit 内观察
+      // meta epoch 后镜像到 SseState，MainShell 只消费不解析。
+      state.value.epoch = replayDedup.epoch
+    }
     // B5b rev-2 F1（终止性）：接纳 continuity resync（v4 冻结值域 epoch_changed
     // /replay_expired/replay_gap/reconnect_no_replay，均无 id:）即同步清空跨连
     // 接恢复游标——且在业务恢复回调（onFrame → 全量 resync）之前完成。否则

@@ -4,6 +4,7 @@
  */
 import { ref, watch, type Ref } from 'vue'
 import { getProviders } from '../api/endpoints'
+import { errorCopy } from '../api/errorCopy'
 import type { ProviderEntry } from '../api/protocol'
 
 export interface SelectedModel {
@@ -16,6 +17,8 @@ export interface UseModelCatalogReturn {
   loading: Ref<boolean>
   error: Ref<string | null>
   refresh(): Promise<void>
+  /** 首次按需加载（已启动则 no-op——目录切换重拉由内部 watch 接管）。 */
+  ensure(): void
 }
 
 export function useModelCatalog(directoryRef: Ref<string>): UseModelCatalogReturn {
@@ -43,7 +46,8 @@ export function useModelCatalog(directoryRef: Ref<string>): UseModelCatalogRetur
       loadedDirectory.value = directory
     } catch (err) {
       if (seq !== current) return
-      error.value = err instanceof Error ? err.message : String(err)
+      // T3（R3）：错误链经 errorCopy() 转文案（ApiError 三码/网络/重试语义统一）。
+      error.value = errorCopy(err)
     } finally {
       if (seq === current) loading.value = false
     }
@@ -53,5 +57,10 @@ export function useModelCatalog(directoryRef: Ref<string>): UseModelCatalogRetur
     if (started) void refresh()
   })
 
-  return { providers, loading, error, refresh }
+  /** T3（ContextTab 消费）：首次按需加载；已启动后目录切换由上方 watch 自动重拉。 */
+  function ensure(): void {
+    if (!started) void refresh()
+  }
+
+  return { providers, loading, error, refresh, ensure }
 }

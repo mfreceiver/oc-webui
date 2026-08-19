@@ -199,10 +199,12 @@ export const V3_WIRE_VERSION = 3
  * B5a-1 版本协商常量（micro-PR，工单 §1.4/§2.1 B5a-1；单一改动点）：
  * ------------------------------------------------------------------------- */
 
-/** 客户端生产线支持的 wire 主版本为 **[3]**；
- *  V3 生产客户端只接受 available 中的 wire V3；V4 不进入生产协商。
- *  selectedWireVersion = highest(CLIENT_SUPPORTED_WIRE ∩ available)；空交集 → legacy fail-closed。 */
-export const CLIENT_SUPPORTED_WIRE: readonly number[] = [3]
+/** 客户端生产线支持的 wire 主版本为 **[3, 4]**（v4-adoption-plan Task 1）；
+ *  选 4 的启动门闩（协商层一次性校验）：available 含 4 **且**
+ *  capabilities["4"].globalSessions === true——不满足仍选 3（杜绝 UI 半激活）。
+ *  selectedWireVersion = highest(CLIENT_SUPPORTED_WIRE ∩ available)；空交集 → legacy fail-closed。
+ *  回退 v3 = 代码改动 + 重部署（非运行时降级）。 */
+export const CLIENT_SUPPORTED_WIRE: readonly number[] = [3, 4]
 
 /** v4 capabilities["4"] 能力键全集（v4-contract §3.1 四键；对齐工单 B5a-1 实现要点①）。
  *  B5a 阶段仅探测（selectedWireVersion 恒 3，不触发 V4 行为）。
@@ -315,6 +317,20 @@ export interface SessionsPage extends Page<SessionSkeleton> {
 }
 
 /** skeleton_session 投影（SESSION_KEYS + time/summary/revert 白名单，skeleton.py:548-563）。 */
+/** T1 tokens 列运行时解析（v4-adoption-plan Task 1，B3 前置）：
+ *  v4 sessions 条目五平铺列 tokens_{input,output,reasoning,cache_read,cache_write}
+ *  的客户端投影。协议语义（v4-contract §4.1）：
+ *  - `null` = 显式归零（「已统计、未使用」→ 0，与缺失语义不同）；
+ *  - 缺失（undefined）/ 非有限 / 负数 = 该列不可信 → 解析为**列缺失**（不注入该键）
+ *    并将条目标记 partial:true（视图层披露数据不完整）。 */
+export interface SessionTokenColumns {
+  input?: number
+  output?: number
+  reasoning?: number
+  cache_read?: number
+  cache_write?: number
+}
+
 export interface SessionSkeleton {
   id: string
   /** 工作目录（必填非空——v2-contract.md:55 每条目必带 directory；mvp-plan §6.1
@@ -326,6 +342,12 @@ export interface SessionSkeleton {
   model?: string
   time?: { created?: string; updated?: string; archived?: string }
   summary?: { additions?: number; deletions?: number; files?: number }
+  /** T1：v4 tokens 五列运行时解析投影（无 tokens_* 平铺列时不注入）。 */
+  tokenColumns?: SessionTokenColumns
+  /** T1：条目级数据不完整（tokens 非法值解析缺失 / wire 条目 partial 透传）。 */
+  partial?: boolean
+  /** T1：条目级数据源降级（wire 条目 degraded 透传）。 */
+  degraded?: boolean
   [key: string]: unknown
 }
 

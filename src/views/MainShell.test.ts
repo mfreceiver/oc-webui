@@ -17,6 +17,7 @@ import { nextTick, ref } from 'vue'
 import MainShell from './MainShell.vue'
 import ChatView from '../components/chat/ChatView.vue'
 import LeftPane from '../components/panes/LeftPane.vue'
+import ContextTab from '../components/panes/ContextTab.vue'
 import { __resetFavoritesFromStorage } from '../composables/useProjectFavorites'
 import { checkVersionGate, getHealth, probeEndpoints } from '../api/health'
 import type {
@@ -42,6 +43,7 @@ import {
   getQuestions,
   getSessions,
   getSessionStatus,
+  isGlobalSessionsMode,
   permissionReply,
   questionReject,
   questionReply,
@@ -396,7 +398,7 @@ describe('MainShell 启动状态机（fail-closed，迁移自 HomeView rev-sgpt 
     expect(w.text()).toContain('会话 sess-1')
     // 未选会话 → 中栏品牌空态（§6.P4 项 3）
     expect(w.text()).toContain('从左侧选择一个会话')
-    expect(w.text()).toContain('OC-WebUI v3.1.3')
+    expect(w.text()).toContain('OC-WebUI v3.1.4')
     // 右栏三 tab 骨架
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
     expect(w.text()).toContain('上下文')
@@ -1056,5 +1058,122 @@ describe('MainShell SF2 取消关联集成测试（修复叶子组件测试缺�
 
     // 项目行数不变
     expect(w.findAll('[data-testid="linked-project-row"]').length).toBe(rowsBefore)
+  })
+})
+
+
+/* ------------------------------------------------------------------------- *
+ * T2（v4-adoption-plan Task 2 / 审阅 R1）：SSE epoch 恢复策略——单一所有权
+ * （解析在 replay 层→SseState.epoch），MainShell 只消费。v4 恢复决策：
+ * 首个 meta 建基线 / 同 epoch 零全量 / epoch 变化恰一次全量 + epochBump /
+ * meta 缺失畸形→现状全量 / connected+meta 同批不双恢复。
+ * ------------------------------------------------------------------------- */
+describe('T2 SSE epoch 恢复策略（wire=4）', () => {
+  const E1 = '0123456789abcdef'
+  const E2 = 'fedcba9876543210'
+  const metaFrame = (epoch: string) =>
+    JSON.stringify({ capabilities: { sseReplay: true }, epoch, seqBase: 0 })
+
+  async function mountV4(): Promise<VueWrapper> {
+    vi.useFakeTimers()
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3', selectedWireVersion: 4 })
+    return await mountShellFake()
+  }
+
+  it('首个 meta = 建基线：meta+connected 不触发全量恢复（重放流已补齐）', async () => {
+    await mountV4()
+    const dirBase = vi.mocked(getDirectories).mock.calls.length
+    const sessBase = vi.mocked(getSessions).mock.calls.length
+    const statusBase = vi.mocked(getSessionStatus).mock.calls.length
+
+    pushFrame('slimapi.meta', metaFrame(E1))
+    pushFrame('server.connected', '{}')
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getDirectories).mock.calls.length).toBe(dirBase)
+    expect(vi.mocked(getSessions).mock.calls.length).toBe(sessBase)
+    expect(vi.mocked(getSessionStatus).mock.calls.length).toBe(statusBase)
+  })
+
+  it('同 epoch 重连（replay 成功）→ 不触发 full resync', async () => {
+    await mountV4()
+    pushFrame('slimapi.meta', metaFrame(E1))
+    pushFrame('server.connected', '{}')
+    await vi.advanceTimersByTimeAsync(0)
+
+    const dirBase = vi.mocked(getDirectories).mock.calls.length
+    const sessBase = vi.mocked(getSessions).mock.calls.length
+    // 重连：同 epoch meta + connected → 零全量。
+    pushFrame('slimapi.meta', metaFrame(E1))
+    pushFrame('server.connected', '{}')
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getDirectories).mock.calls.length).toBe(dirBase)
+    expect(vi.mocked(getSessions).mock.calls.length).toBe(sessBase)
+  })
+
+  it('epoch 变化 → 恰一次 full resync（epochBump 后无恢复循环）', async () => {
+    await mountV4()
+    pushFrame('slimapi.meta', metaFrame(E1))
+    pushFrame('server.connected', '{}')
+    await vi.advanceTimersByTimeAsync(0)
+
+    const dirBase = vi.mocked(getDirectories).mock.calls.length
+    pushFrame('slimapi.meta', metaFrame(E2))
+    pushFrame('server.connected', '{}')
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    // 恰一次：getDirectories 恰 +1（list 全量恢复），recent 走 global/legacy 刷新。
+    expect(vi.mocked(getDirectories).mock.calls.length).toBe(dirBase + 1)
+    // 稳定不再循环（epoch 已对齐，无后续帧）。
+    const sessFrozen = vi.mocked(getSessions).mock.calls.length
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(vi.mocked(getSessions).mock.calls.length).toBe(sessFrozen)
+    expect(vi.mocked(getDirectories).mock.calls.length).toBe(dirBase + 1)
+  })
+
+  it('meta 缺失/畸形 → 现状语义：connected 仍全量恢复（fail-closed）', async () => {
+    await mountV4()
+    const dirBase = vi.mocked(getDirectories).mock.calls.length
+    const sessBase = vi.mocked(getSessions).mock.calls.length
+    // 畸形 meta（非 JSON）→ replay 层不观察 epoch → SseState.epoch=null。
+    pushFrame('slimapi.meta', 'not-json')
+    pushFrame('server.connected', '{}')
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getDirectories).mock.calls.length).toBeGreaterThan(dirBase)
+    expect(vi.mocked(getSessions).mock.calls.length).toBeGreaterThan(sessBase)
+  })
+
+  it('connected+meta 同批到达 → 恰一次恢复（不双恢复）', async () => {
+    await mountV4()
+    pushFrame('slimapi.meta', metaFrame(E1))
+    pushFrame('server.connected', '{}')
+    await vi.advanceTimersByTimeAsync(0)
+
+    const dirBase = vi.mocked(getDirectories).mock.calls.length
+    // 同批（同一同步批）：meta(E2) 在 connected 之前/之后入流，微任务决策合并为一。
+    pushFrame('server.connected', '{}')
+    pushFrame('slimapi.meta', metaFrame(E2))
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getDirectories).mock.calls.length).toBe(dirBase + 1)
+  })
+
+  it('T1 pageDegraded 传递链：MainShell→RightPane→ContextTab prop sessionPageDegraded', async () => {
+    vi.useFakeTimers()
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3', selectedWireVersion: 4 })
+    vi.mocked(isGlobalSessionsMode).mockReset().mockReturnValue(true)
+    vi.mocked(getSessions).mockReset().mockResolvedValue({
+      items: [sessionOf('sess-1', '/p/alpha')],
+      nextCursor: null,
+      complete: true,
+      degraded: true,
+    })
+    const w = await mountShellFake()
+    await selectFirstSession(w)
+    await w.get('[data-testid="rightpane-tab-context"]').trigger('click')
+    await flushPromises()
+    expect(w.findComponent(ContextTab).props('sessionPageDegraded')).toBe(true)
   })
 })

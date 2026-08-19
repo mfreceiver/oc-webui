@@ -945,3 +945,116 @@ describe('useRecentSessions v4 全局模式（B5b-1）', () => {
     expect(api.partial.value).toEqual(['p/a', 'p/b']) // capped：满组与空组一并披露（normalize 键）
   })
 })
+
+/* ------------- T1：onDigest global-first（v4-adoption Task 1 / B1） ------------- */
+
+describe('useRecentSessions T1 onDigest global-first（wire=4）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockReset()
+    vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
+    vi.mocked(isGlobalSessionsMode).mockReturnValue(true)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
+  })
+
+  it('B1：已知收藏目录 digest → 零逐目录请求，合并为一次 global refresh（parent=none）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      gpage([sess('s1', '/p/a'), sess('s2', '/p/b')], null, true),
+    )
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.globalMode.value).toBe(true)
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    vi.mocked(getSessions).mockClear()
+
+    // 已知收藏目录 digest——legacy 语义会走 directionalRefreshLegacy，global-first 必须绕开
+    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(getSessions).toHaveBeenCalledTimes(0) // 5s 窗口内合并，且零逐目录请求
+    await vi.advanceTimersByTimeAsync(1)
+    expect(getSessions).toHaveBeenCalledTimes(1) // 恰一次合并 global refresh
+    // 全部调用均为 global 形态：无 directory/roots 逐目录参数
+    for (const call of vi.mocked(getSessions).mock.calls) {
+      expect(call[0]).toMatchObject({ parent: 'none', limit: 500 })
+      expect(call[0]).not.toHaveProperty('directory')
+      expect(call[0]).not.toHaveProperty('roots')
+    }
+  })
+
+  it('B1：连续 digest 合并为一次 global refresh（不逐帧重拉）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(gpage([], null, true))
+    const { api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    api.onDigest({ sessionID: 's1', directory: '/p/a' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    api.onDigest({ sessionID: 's2', directory: '/p/a' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    api.onDigest({ sessionID: 's3', directory: '/p/a' })
+    await vi.advanceTimersByTimeAsync(2_999)
+    expect(getSessions).toHaveBeenCalledTimes(0) // 全程在窗
+    await vi.advanceTimersByTimeAsync(1)
+    expect(getSessions).toHaveBeenCalledTimes(1) // 三帧合一
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessions).toHaveBeenCalledTimes(1) // 不重复补拉
+  })
+
+  it('B1：global refresh 在途中收 digest → 不重入（完成出窗后至多一次 trailing）', async () => {
+    let resolveFirst!: (v: ReturnType<typeof gpage>) => void
+    vi.mocked(getSessions).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve as typeof resolveFirst
+        }),
+    )
+    vi.mocked(getSessions).mockResolvedValueOnce(gpage([sess('s2', '/p/a')], null, true))
+    const { api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSessions).toHaveBeenCalledTimes(1) // 首拉在途
+
+    api.onDigest({ sessionID: 's1', directory: '/p/a' }) // 刷新中收 digest
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(getSessions).toHaveBeenCalledTimes(1) // 在途期间零新请求（不重入）
+
+    resolveFirst(gpage([sess('s1', '/p/a')], null, true))
+    await vi.advanceTimersByTimeAsync(1) // 出窗 → 恰一次 trailing 合并刷新
+    expect(getSessions).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessions).toHaveBeenCalledTimes(2) // 无多余补拉
+  })
+
+  it('B1：deleted 帧 → global 列表定点移除（零网络请求，不调度任何刷新）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      gpage([sess('s1', '/p/a', '2026-08-18T10:00:00Z'), sess('s2', '/p/a', '2026-08-17T10:00:00Z')], null, true),
+    )
+    const { api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s1', 's2'])
+    vi.mocked(getSessions).mockClear()
+
+    api.onDigest({ sessionID: 's1', directory: '/p/a', deleted: true })
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s2']) // 立即移除
+    expect(api.groupsByKey.value['p/a'].map((s) => s.id)).toEqual(['s2'])
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getSessions).toHaveBeenCalledTimes(0) // deleted 定点移除不触发网络
+  })
+
+  it('T1 pageDegraded：envelope degraded 透出为列表页级降级旗标', async () => {
+    vi.mocked(getSessions).mockResolvedValueOnce(
+      gpage([sess('s1', '/p/a')], null, true, true),
+    )
+    const { api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.pageDegraded.value).toBe(true)
+    expect(api.degraded.value).toBe(true)
+
+    vi.mocked(getSessions).mockResolvedValueOnce(gpage([sess('s1', '/p/a')], null, true))
+    await api.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.pageDegraded.value).toBe(false)
+  })
+})

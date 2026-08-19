@@ -4,6 +4,16 @@ import { ApiError } from './client'
 import { errorCopy } from './errorCopy'
 
 describe('errorCopy', () => {
+  describe('T3（v4-adoption R3）：v4 provider 三码文案', () => {
+    it.each([
+      { httpStatus: 405, code: 'method_not_applicable', copy: '该方法在 v4 视图不适用' },
+      { httpStatus: 502, code: 'provider_upstream_malformed', copy: '上游服务返回数据异常' },
+      { httpStatus: 413, code: 'provider_projection_limit', copy: '响应超出安全投影上限' },
+    ])('$httpStatus $code → $copy', ({ httpStatus, code, copy }) => {
+      expect(errorCopy(new ApiError({ code, message: `${code} (HTTP ${httpStatus})`, httpStatus }))).toBe(copy)
+    })
+  })
+
   it.each(['version_required', 'version_incompatible'])('版本门禁错误 %s 使用引导文案', (code) => {
     expect(errorCopy(new ApiError({ code, message: 'wire error', httpStatus: 400 }))).toContain(
       '版本不兼容，请检查 sidecar 版本',

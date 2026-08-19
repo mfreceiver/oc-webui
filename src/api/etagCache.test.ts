@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   cacheKey,
   clear,
+  epochBump,
   invalidate,
   lookup,
   peekGeneration,
+  peekGlobalGeneration,
   store,
   type EtagSnapshot,
 } from './etagCache'
@@ -141,5 +143,45 @@ describe('EtagSnapshot 形状', () => {
     const snap: EtagSnapshot<{ a: number }> | null = lookup('/s')
     expect(snap).not.toBeNull()
     expect(typeof snap!.generation).toBe('number')
+  })
+})
+
+/* Task 2（v4-adoption-plan / 审阅 B2）：epoch 全局代次——切换前在途请求不能回填。 */
+
+describe('etagCache T2 epoch 代次', () => {
+  afterEach(() => clear())
+
+  it('旧 epoch 的 miss 请求在 epochBump 后到达 200 → 双 CAS 拒绝，不回填', () => {
+    const key = cacheKey('/slimapi/sessions', [['v', '4'], ['parent', 'none']])
+    const capturedGeneration = peekGeneration(key) // miss 时捕获
+    const capturedGlobal = peekGlobalGeneration()
+    epochBump()
+    expect(store(key, 'W/"late"', { items: [] }, capturedGeneration, capturedGlobal)).toBe(false)
+    expect(lookup(key)).toBeNull()
+  })
+
+  it('旧 epoch 的命中请求迟到不覆盖：key 代次巧合一致也被全局代次拒绝', () => {
+    const key = cacheKey('/slimapi/sessions', [['v', '4']])
+    expect(store(key, 'W/"old"', { n: 1 }, peekGeneration(key))).toBe(true)
+    const snap = lookup<{ n: number }>(key)!
+    epochBump()
+    expect(lookup(key)).toBeNull() // bump 清空全部条目
+    // 新 epoch 重新写（fresh 捕获）
+    expect(store(key, 'W/"new"', { n: 2 }, peekGeneration(key), peekGlobalGeneration())).toBe(true)
+    // 旧 epoch 迟到的 200：key 代次经 bump 清零后新写恰好复用到同值——必须仍被拒
+    expect(store(key, 'W/"late"', { n: 3 }, snap.generation, snap.globalGeneration)).toBe(false)
+    const final = lookup<{ n: number }>(key)!
+    expect(final.etag).toBe('W/"new"')
+    expect(final.body.n).toBe(2)
+  })
+
+  it('v3/v4 同 path 互不命中（wire selector ?v= 维度隔离）', () => {
+    const k3 = cacheKey('/slimapi/sessions', [['v', '3']])
+    const k4 = cacheKey('/slimapi/sessions', [['v', '4']])
+    expect(store(k3, 'W/"3"', { w: 3 }, peekGeneration(k3))).toBe(true)
+    expect(lookup(k4)).toBeNull()
+    expect(store(k4, 'W/"4"', { w: 4 }, peekGeneration(k4))).toBe(true)
+    expect(lookup<{ w: number }>(k3)!.body.w).toBe(3)
+    expect(lookup<{ w: number }>(k4)!.body.w).toBe(4)
   })
 })

@@ -13,6 +13,7 @@ function mountPane() {
         lastEventAt: null,
         lastHeartbeatAt: null,
         heartbeatCount: 0,
+        epoch: null,
         lastError: null,
         frames: [],
       },
@@ -79,7 +80,7 @@ describe('LeftPane：分区折叠持久化', () => {
 
   it('显示统一的 V3 版本字标并将非错误连接状态灰度化', () => {
     const wrapper = mountPane()
-    expect(wrapper.get('.left-pane__wordmark').text()).toBe('OC-WebUI v3.1.3')
+    expect(wrapper.get('.left-pane__wordmark').text()).toBe('OC-WebUI v3.1.4')
     expect(wrapper.get('[data-testid="connection-trigger"]').classes()).toContain('left-pane__sse-dot--neutral')
   })
 
@@ -120,6 +121,7 @@ describe('LeftPane：recent__notice 提示条（failedDirs 分离）', () => {
           lastEventAt: null,
           lastHeartbeatAt: null,
           heartbeatCount: 0,
+        epoch: null,
           lastError: null,
           frames: [],
         },
@@ -155,6 +157,7 @@ describe('LeftPane：recent__notice 提示条（failedDirs 分离）', () => {
           lastEventAt: null,
           lastHeartbeatAt: null,
           heartbeatCount: 0,
+        epoch: null,
           lastError: null,
           frames: [],
         },

@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { SessionSkeleton } from '../../api/protocol'
 import type { ContextUsage } from './UsageRing.vue'
 import { narrowSessionModel } from '../../utils/model'
+import { getSessionSkeleton } from '../../api/endpoints'
+import { useModelCatalog } from '../../composables/useModelCatalog'
 
 const props = defineProps<{
   session: SessionSkeleton | null
   contextUsage?: ContextUsage | null
+  /** 会话列表页级降级（v4-adoption T1：MainShell→RightPane 透传；T3 ContextTab 权威化消费）。 */
+  sessionPageDegraded?: boolean
 }>()
 
 function stringField(source: Record<string, unknown> | null, key: string): string | null {
@@ -30,6 +34,156 @@ const sessionModel = computed(
 const contextUsage = computed(() => props.contextUsage ?? null)
 const numberFormatter = new Intl.NumberFormat('en-US')
 const formatNumber = (value: number) => numberFormatter.format(value)
+
+/* ------------------------------------------------------------------------- *
+ * T3（v4-adoption Task 3 / B3）：tokens 权威化。
+ * - 五列 = input/output/reasoning/cache_read/cache_write；null=显式归零（T1 协议语义）；
+ *   undefined/非有限/负数 = 列缺失（不完整）。
+ * - skeleton 五列完整且 !partial && !sessionPageDegraded → 五列和=权威总量；
+ *   否则单查 getSessionSkeleton（v4 single projection，经 modeGet 自动 ?v=4）
+ *   拿 canonical 五列（平铺 tokens_* 列）；单查失败或不完整 → 已知值并集求和
+ *   + 「数据不完整」标记。
+ * ------------------------------------------------------------------------- */
+const TOKEN_COLUMN_KEYS = ['input', 'output', 'reasoning', 'cache_read', 'cache_write'] as const
+type TokenColumnKey = (typeof TOKEN_COLUMN_KEYS)[number]
+interface TokenRead {
+  known: Partial<Record<TokenColumnKey, number>>
+  complete: boolean
+}
+
+function isKnownTokenValue(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0)
+}
+
+function emptyTokenRead(): TokenRead {
+  return { known: {}, complete: true }
+}
+
+/** 兼容两种形态：T1 列表投影的 tokenColumns 嵌套列 / v4 single projection 平铺 tokens_* 列。 */
+function readTokenColumns(source: SessionSkeleton | null): TokenRead {
+  const known: Partial<Record<TokenColumnKey, number>> = {}
+  let complete = true
+  const record = source as Record<string, unknown> | null
+  const nested = record?.['tokenColumns']
+  const nestedRecord =
+    typeof nested === 'object' && nested !== null && !Array.isArray(nested)
+      ? (nested as Record<string, unknown>)
+      : null
+  for (const key of TOKEN_COLUMN_KEYS) {
+    const raw =
+      nestedRecord !== null && key in nestedRecord ? nestedRecord[key] : record?.[`tokens_${key}`]
+    if (!isKnownTokenValue(raw)) {
+      complete = false
+      continue
+    }
+    known[key] = raw ?? 0 // null = 显式归零
+  }
+  return { known, complete }
+}
+
+function sumKnown(read: TokenRead): number {
+  let total = 0
+  for (const key of TOKEN_COLUMN_KEYS) {
+    const value = read.known[key]
+    if (value !== undefined) total += value
+  }
+  return total
+}
+
+/** 已知值并集（单查结果覆盖同列）；并集后仍缺列 → 不完整。 */
+function mergeTokenReads(a: TokenRead, b: TokenRead): TokenRead {
+  const known: Partial<Record<TokenColumnKey, number>> = { ...a.known }
+  let complete = true
+  for (const key of TOKEN_COLUMN_KEYS) {
+    if (b.known[key] !== undefined) known[key] = b.known[key]
+    if (known[key] === undefined) complete = false
+  }
+  return { known, complete }
+}
+
+const skeletonRead = computed(() => readTokenColumns(props.session))
+const skeletonAuthoritative = computed(
+  () =>
+    props.session !== null &&
+    skeletonRead.value.complete &&
+    props.session.partial !== true &&
+    props.sessionPageDegraded !== true,
+)
+
+/** 单查结果（按 session id 锚定；失败也锚定=已尝试，不重复单查同一 id）。 */
+const fetchedRead = ref<{ id: string; read: TokenRead } | null>(null)
+let fetchInFlightFor: string | null = null
+
+watch(
+  [() => props.session, skeletonAuthoritative],
+  () => {
+    const session = props.session
+    if (session === null) {
+      fetchedRead.value = null
+      fetchInFlightFor = null
+      return
+    }
+    if (skeletonAuthoritative.value) return
+    if (fetchedRead.value?.id === session.id || fetchInFlightFor === session.id) return
+    fetchInFlightFor = session.id
+    const sid = session.id
+    void getSessionSkeleton(sid, { directory: session.directory }).then(
+      (single) => {
+        if (fetchInFlightFor === sid) fetchInFlightFor = null
+        if (props.session?.id !== sid) return
+        fetchedRead.value = { id: sid, read: readTokenColumns(single) }
+      },
+      () => {
+        if (fetchInFlightFor === sid) fetchInFlightFor = null
+        if (props.session?.id !== sid) return
+        fetchedRead.value = { id: sid, read: emptyTokenRead() }
+      },
+    )
+  },
+  { immediate: true },
+)
+
+const mergedRead = computed(() => {
+  const fetched = fetchedRead.value
+  return mergeTokenReads(
+    skeletonRead.value,
+    fetched !== null && fetched.id === props.session?.id ? fetched.read : emptyTokenRead(),
+  )
+})
+const tokenTotal = computed(() => {
+  if (props.session === null) return null
+  return sumKnown(skeletonAuthoritative.value ? skeletonRead.value : mergedRead.value)
+})
+const tokenIncompleteMarker = computed(
+  () => props.session !== null && !skeletonAuthoritative.value && !mergedRead.value.complete,
+)
+
+/* 模型 limit 仍走 useModelCatalog（目录跟随会话资源目录；按需 ensure）算百分比。 */
+const catalogDirectory = computed(() => props.session?.directory ?? '')
+const catalog = useModelCatalog(catalogDirectory)
+watch(
+  catalogDirectory,
+  (directory) => {
+    if (directory !== '') catalog.ensure()
+  },
+  { immediate: true },
+)
+const modelLimit = computed(() => {
+  const target = sessionModel.value
+  if (target === '—') return null
+  for (const provider of catalog.providers.value) {
+    const hit = provider.models.find((entry) => entry.id === target)
+    if (hit) return hit.limit.context
+  }
+  return null
+})
+const tokenTotalText = computed(() => {
+  const total = tokenTotal.value
+  if (total === null) return '—'
+  const limit = modelLimit.value
+  if (limit === null || !Number.isFinite(limit) || limit <= 0) return formatNumber(total)
+  return `${formatNumber(total)} / ${formatNumber(limit)}（${Math.round((total / limit) * 100)}%）`
+})
 </script>
 
 <template>
@@ -50,6 +204,8 @@ const formatNumber = (value: number) => numberFormatter.format(value)
           {{ formatNumber(contextUsage.tokens.total) }} / {{ formatNumber(contextUsage.limit) }}
         </strong>
         <strong v-else data-testid="context-usage-missing">—</strong>
+        <span class="context-usage-label">tokens 总量</span>
+        <strong data-testid="context-token-total">{{ tokenTotalText }}<span v-if="tokenIncompleteMarker" data-testid="context-token-partial">（数据不完整）</span></strong>
       </div>
     </section>
   </div>

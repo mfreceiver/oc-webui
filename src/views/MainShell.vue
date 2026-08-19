@@ -47,6 +47,7 @@ import { useBreakpoint } from '../composables/useBreakpoint'
 import { toggleDrawer } from '../composables/useDrawerState'
 import { usePendingCards } from '../composables/usePendingCards'
 import { useProjectFavorites } from '../composables/useProjectFavorites'
+import { epochBump } from '../api/etagCache'
 import { useRecentSessions } from '../composables/useRecentSessions'
 import { useSessionList } from '../composables/useSessionList'
 import { useSessionSubtree } from '../composables/useSessionSubtree'
@@ -351,6 +352,57 @@ const ReadyShell = defineComponent({
     //     MessageView.onResync（断网重连恢复消息流；reason 无关一律全量回退）；
     //   message（缺省 event 名——q/p 六 IMMEDIATE 帧）→ question./permission.
     //     前缀过滤 → cards.onEvent；其余（server.heartbeat 等）不触发重拉。
+    /** T2（v4-adoption R1）：epoch 恢复决策——epoch 解析单一所有权在 replay 层，此处只消费 sse.epoch。 */
+    let lastSeenEpoch: string | undefined = undefined // undefined = 未见过 meta（未建基线）
+    let epochDecisionQueued = false
+    let epochBatchHadResync = false
+
+    /** 排队一次 epoch 恢复决策（微任务；重复排队合并为一）。 */
+    function queueEpochDecision(): void {
+      if (epochDecisionQueued) return
+      epochDecisionQueued = true
+      queueMicrotask(() => {
+        epochDecisionQueued = false
+        const hadResync = epochBatchHadResync
+        epochBatchHadResync = false
+        decideEpochRecovery(hadResync)
+      })
+    }
+
+    /** 全量恢复链（v3 现状 / v4 epoch 变化 / meta 缺陷 fallback 共用）。 */
+    function runFullSseRecovery(): void {
+      list.onResync()
+      recent.onResync()
+      resetTurnEdges()
+      if (selected.value !== null) msgView.value?.onResync()
+    }
+
+    /**
+     * v4 epoch 恢复策略（微任务内执行，同批帧已到齐）：
+     * - meta 缺失/畸形（epoch=null）→ 现状语义：全量恢复（fail-closed）；
+     * - 首个 meta → 建基线，不 resync（重放流已补齐）；
+     * - 同 epoch 重连 → 零全量（除非批内含 resync 帧——服务器显式要求）；
+     * - epoch 变化 → epochBump()（旧 epoch 在途条件请求作废）+ 恰一次全量恢复。
+     */
+    function decideEpochRecovery(hadResyncFrame: boolean): void {
+      const epoch = sse.value.epoch
+      if (epoch === null) {
+        runFullSseRecovery()
+        return
+      }
+      if (lastSeenEpoch === undefined) {
+        lastSeenEpoch = epoch
+        return
+      }
+      if (epoch !== lastSeenEpoch) {
+        lastSeenEpoch = epoch
+        epochBump()
+        runFullSseRecovery()
+        return
+      }
+      if (hadResyncFrame) runFullSseRecovery()
+    }
+
     function handleSseFrame(frame: SseFrame): void {
       if (frame.event === SSE_EVENTS.digest) {
         try {
@@ -370,10 +422,18 @@ const ReadyShell = defineComponent({
           // data 非法 JSON → 忽略该帧，等权威 status 刷新纠正。
         }
       } else if (frame.event === SSE_EVENTS.connected || frame.event === SSE_EVENTS.resync) {
-        list.onResync()
-        recent.onResync()
-        resetTurnEdges()
-        if (selected.value !== null) msgView.value?.onResync()
+        if (props.selectedWireVersion === 4) {
+          // T2（v4-adoption R1）：v4 走 epoch 决策——延迟到微任务，让同批 meta
+          // 帧先到齐再判断（connected+meta 同批不双恢复）；v3 维持现状全量。
+          if (frame.event === SSE_EVENTS.resync) epochBatchHadResync = true
+          queueEpochDecision()
+        } else {
+          runFullSseRecovery()
+        }
+      } else if (frame.event === SSE_EVENTS.meta && props.selectedWireVersion === 4) {
+        // meta 帧也排队决策：connected 的微任务可能先于同批 meta 执行（读循环
+        // await 边界），meta 到达后须有机会以新 epoch 重判——同一队列幂等合并。
+        queueEpochDecision()
       } else if (frame.event === 'message') {
         try {
           const qp = JSON.parse(frame.data) as QpControlFrame
@@ -752,6 +812,7 @@ const ReadyShell = defineComponent({
                   mode: props.mode,
                   wireVersion: props.selectedWireVersion,
                   session: selectedSkeleton.value,
+                  sessionPageDegraded: recent.pageDegraded.value,
                   messages: msgView.value?.sessionMessageSkeletons ?? [],
                   contextMessages: msgView.value?.sessionMessages ?? [],
                   providers: msgView.value?.modelProviders ?? [],

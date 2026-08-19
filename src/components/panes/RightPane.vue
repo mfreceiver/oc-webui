@@ -22,6 +22,8 @@ const props = defineProps<{
   wireVersion: number
   /** 会话骨架（DiffTab 统计条 / ContextTab 会话信息数据源）。 */
   session: SessionSkeleton | null
+  /** 会话列表页级降级（v4 global envelope degraded 透出；转发 ContextTab，T3 消费）。 */
+  sessionPageDegraded?: boolean
   /** DiffTab 仍消费原始消息；ContextTab 只消费显式窄类型投影。 */
   messages: MessageSkeleton[]
   contextMessages: MessageRow[]
@@ -64,6 +66,7 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
         v-if="tab === 'context'"
         :session="session"
         :context-usage="contextUsage"
+        :session-page-degraded="sessionPageDegraded"
       />
 
       <template v-else-if="tab === 'files'">

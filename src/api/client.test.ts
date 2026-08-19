@@ -51,7 +51,7 @@ afterEach(() => {
 
 describe('header injection', () => {
   it('uses the formal V3 application release version', () => {
-    expect(CLIENT_VERSION).toBe('3.1.3')
+    expect(CLIENT_VERSION).toBe('3.1.4')
   })
 
   it('sends the constant protocol + attribution headers', async () => {

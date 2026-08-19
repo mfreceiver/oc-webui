@@ -113,6 +113,8 @@ export interface UseRecentSessionsReturn {
   globalMode: Ref<boolean>
   /** v4：数据源降级（首屏 degraded / 503 降级页）→ 视图层「数据可能不完整」。 */
   degraded: Ref<boolean>
+  /** T1（v4-adoption）：页级降级旗标（envelope degraded 透出；ContextTab sessionPageDegraded 数据源）。 */
+  pageDegraded: Ref<boolean>
   /** v4：已到精确终点（最后一次续页 complete && !degraded；空组/精确计数判据）。 */
   precise: Ref<boolean>
   /** v4：触达页数硬上限（partial +「加载更多」入口；loadMore() 手动续拉）。 */
@@ -179,6 +181,9 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   const failedDirs = ref<string[]>([])
   const globalMode = ref(false)
   const degraded = ref(false)
+  /** T1（v4-adoption）：页级降级旗标——global 加载器解析 envelope degraded 透出，
+   *  与 degraded 同源；独立暴露供 ContextTab 的 sessionPageDegraded prop 消费。 */
+  const pageDegraded = ref(false)
   const precise = ref(false)
   const hasMore = ref(false)
   /** v4 收藏组（normalize 键 → desc 会话数组）。 */
@@ -382,6 +387,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     sessions.value = favSessions.slice(0, top)
     // v4 状态旗标（③④ 冻结判据暴露）。
     degraded.value = run.degraded
+    pageDegraded.value = run.degraded
     precise.value = run.complete && !run.degraded
     hasMore.value = run.capped
     // partial（B2：键统一 normalizeDirKey）：非精确态（!complete || degraded）下
@@ -692,7 +698,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   function handleDigest(payload: DigestPayload): void {
     const dir = payload.directory ?? lookupSidDirectory(payload.sessionID)
 
-    // deleted 帧：从 fullMerged 移除 + 清 statuses
+    // deleted 帧：从 fullMerged 移除 + 清 statuses（v3/v4 通用定点移除，零网络）
     if (payload.deleted === true) {
       fullMerged.value = fullMerged.value.filter((s) => s.id !== payload.sessionID)
       if (dir !== null) {
@@ -700,9 +706,40 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
         const next = { ...statuses.value }
         delete next[key]
         statuses.value = next
+        // T1 global-first：global 列表下 groupsByKey 亦为全量派生视图 → 同步定点移除
+        const norm = normalizeDirKey(dir)
+        const group = groupsByKey.value[norm]
+        if (group !== undefined) {
+          groupsByKey.value = {
+            ...groupsByKey.value,
+            [norm]: group.filter((s) => s.id !== payload.sessionID),
+          }
+        }
       }
       // 重派生 sessions top-N
       sessions.value = fullMerged.value.slice(0, top)
+      return
+    }
+
+    // T1 global-first（v4-adoption B1）：wire=4 下 digest 绝不进 legacy 定向刷新——
+    // 连续 digest 经 5s trailing 合并为一次 global refresh（复用既有 refresh 的
+    // ETag 条件请求）；deleted 已在上面提前返回（定点移除）。
+    if (globalMode.value) {
+      if (dir !== null && isAuthoritativeStatus(payload.status)) {
+        const key = `${dir}\u0000${payload.sessionID}`
+        const entry: SessionStatusEntry = {
+          type: payload.status as 'busy' | 'idle',
+          turnIncarnation: payload.turnIncarnation,
+          turn: payload.turn,
+        }
+        if (Object.hasOwn(payload, 'lastError')) {
+          if (!(payload.status === 'busy' && payload.lastError === null)) {
+            entry.lastError = payload.lastError
+          }
+        }
+        statuses.value = { ...statuses.value, [key]: entry }
+      }
+      scheduleThrottled()
       return
     }
 
@@ -767,6 +804,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     projectGroups,
     globalMode,
     degraded,
+    pageDegraded,
     precise,
     hasMore,
     groupsByKey,

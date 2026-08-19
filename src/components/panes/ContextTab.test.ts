@@ -1,7 +1,13 @@
-import { describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import ContextTab from './ContextTab.vue'
 import type { SessionSkeleton } from '../../api/protocol'
+import { getProviders, getSessionSkeleton } from '../../api/endpoints'
+
+vi.mock('../../api/endpoints', () => ({
+  getSessionSkeleton: vi.fn(),
+  getProviders: vi.fn(),
+}))
 
 const baseSession = {
   id: 'sess-abcdef123456',
@@ -10,6 +16,12 @@ const baseSession = {
   model: 'fallback-model',
   modelID: 'gpt-5',
 } satisfies SessionSkeleton
+
+beforeEach(() => {
+  // T3：tokens 权威化默认基线——单查缺省解析为无 tokens 的骨架；catalog 缺省无模型。
+  vi.mocked(getSessionSkeleton).mockReset().mockResolvedValue({ ...baseSession })
+  vi.mocked(getProviders).mockReset().mockResolvedValue([])
+})
 
 describe('ContextTab：会话信息与当前加载窗口用量', () => {
   it('显示共享的上下文用量，并保留完整会话 ID', () => {
@@ -86,5 +98,162 @@ describe('ContextTab：会话信息与当前加载窗口用量', () => {
       })
       expect(wrapper.get('[data-testid="context-session-model"]').text()).toBe('—')
     })
+  })
+})
+
+
+/* ------------------------------------------------------------------------- *
+ * T3（v4-adoption Task 3 / B3）：tokens 权威化——五列和=权威总量；
+ * 不完整/partial/page degraded → getSessionSkeleton 单查 canonical 五列；
+ * 单查失败或不完整 → 已知值求和 + 「数据不完整」标记。null=显式归零。
+ * ------------------------------------------------------------------------- */
+describe('ContextTab T3 tokens 权威化', () => {
+  function mountTokens(session: SessionSkeleton | null, sessionPageDegraded = false) {
+    return mount(ContextTab, { props: { session, sessionPageDegraded } })
+  }
+  const totalOf = (w: ReturnType<typeof mountTokens>) =>
+    w.get('[data-testid="context-token-total"]').text()
+
+  it('全零：五列全 0 → 权威总量 0，不单查，无不完整标记', async () => {
+    const w = mountTokens({
+      ...baseSession,
+      tokenColumns: { input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 },
+    })
+    await flushPromises()
+    expect(getSessionSkeleton).not.toHaveBeenCalled()
+    expect(totalOf(w)).toBe('0')
+    expect(w.find('[data-testid="context-token-partial"]').exists()).toBe(false)
+  })
+
+  it('含 null（平铺列形态）：null=显式归零，仍权威不单查', async () => {
+    const w = mountTokens({
+      ...baseSession,
+      tokens_input: 1000,
+      tokens_output: null,
+      tokens_reasoning: 500,
+      tokens_cache_read: 0,
+      tokens_cache_write: 250,
+    })
+    await flushPromises()
+    expect(getSessionSkeleton).not.toHaveBeenCalled()
+    expect(totalOf(w)).toBe('1,750')
+    expect(w.find('[data-testid="context-token-partial"]').exists()).toBe(false)
+  })
+
+  it('字段缺失 → 单查 v4 single projection（canonical 五列）补全，无标记', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValueOnce({
+      ...baseSession,
+      tokens_input: 10,
+      tokens_output: 20,
+      tokens_reasoning: 30,
+      tokens_cache_read: 40,
+      tokens_cache_write: 50,
+    })
+    const w = mountTokens({ ...baseSession, tokenColumns: { input: 1, output: 2 } })
+    await flushPromises()
+    await flushPromises()
+    expect(getSessionSkeleton).toHaveBeenCalledWith('sess-abcdef123456', { directory: '/work' })
+    expect(totalOf(w)).toBe('150')
+    expect(w.find('[data-testid="context-token-partial"]').exists()).toBe(false)
+  })
+
+  it('非有限列值视为缺失 → 单查 canonical 补全', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValueOnce({
+      ...baseSession,
+      tokens_input: 100,
+      tokens_output: 100,
+      tokens_reasoning: 100,
+      tokens_cache_read: 100,
+      tokens_cache_write: 100,
+    })
+    const w = mountTokens({
+      ...baseSession,
+      tokenColumns: {
+        input: Number.POSITIVE_INFINITY,
+        output: 2,
+        reasoning: 3,
+        cache_read: 4,
+        cache_write: 5,
+      },
+    })
+    await flushPromises()
+    await flushPromises()
+    expect(getSessionSkeleton).toHaveBeenCalled()
+    expect(totalOf(w)).toBe('500')
+    expect(w.find('[data-testid="context-token-partial"]').exists()).toBe(false)
+  })
+
+  it('partial skeleton 且单查也不完整：已知值求和 + 「数据不完整」标记', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValueOnce({
+      ...baseSession,
+      tokens_input: 1000,
+    })
+    const w = mountTokens({
+      ...baseSession,
+      partial: true,
+      tokenColumns: { input: 100, output: 200 },
+    })
+    await flushPromises()
+    await flushPromises()
+    // 并集：input 以单查为准（1000）+ output 200 → 1,200；三列缺 → 标记。
+    expect(totalOf(w)).toContain('1,200')
+    expect(totalOf(w)).toContain('数据不完整')
+  })
+
+  it('sessionPageDegraded：列表列完整也不信任 → 单查 canonical 覆盖', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValueOnce({
+      ...baseSession,
+      tokens_input: 10,
+      tokens_output: 20,
+      tokens_reasoning: 30,
+      tokens_cache_read: 40,
+      tokens_cache_write: 50,
+    })
+    const w = mountTokens(
+      {
+        ...baseSession,
+        tokenColumns: { input: 1, output: 1, reasoning: 1, cache_read: 1, cache_write: 1 },
+      },
+      true,
+    )
+    await flushPromises()
+    await flushPromises()
+    expect(getSessionSkeleton).toHaveBeenCalledTimes(1)
+    expect(totalOf(w)).toBe('150')
+    expect(w.find('[data-testid="context-token-partial"]').exists()).toBe(false)
+  })
+
+  it('单查失败：退回 skeleton 已知值求和 + 标记', async () => {
+    vi.mocked(getSessionSkeleton).mockRejectedValueOnce(new Error('network down'))
+    const w = mountTokens({ ...baseSession, tokenColumns: { input: 100, output: 200 } })
+    await flushPromises()
+    await flushPromises()
+    expect(totalOf(w)).toContain('300')
+    expect(totalOf(w)).toContain('数据不完整')
+  })
+
+  it('模型 limit 经 useModelCatalog 已知：显示 X / Y（Z%）；无 limit 只显 token 数', async () => {
+    vi.mocked(getProviders).mockResolvedValueOnce([
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        models: [{ id: 'gpt-5', name: 'GPT-5', limit: { context: 200_000 } }],
+      },
+    ])
+    const w = mountTokens({
+      ...baseSession,
+      tokenColumns: { input: 20_000, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 },
+    })
+    await flushPromises()
+    await flushPromises()
+    expect(totalOf(w)).toBe('20,000 / 200,000（10%）')
+  })
+
+  it('session=null：tokens 行显示破折号，不单查', async () => {
+    const w = mountTokens(null)
+    await flushPromises()
+    expect(getSessionSkeleton).not.toHaveBeenCalled()
+    expect(totalOf(w)).toBe('—')
+    expect(w.find('[data-testid="context-token-partial"]').exists()).toBe(false)
   })
 })

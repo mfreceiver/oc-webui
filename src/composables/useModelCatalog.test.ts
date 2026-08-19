@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
 import { getProviders } from '../api/endpoints'
+import { ApiError } from '../api/client'
 import type { ProviderEntry } from '../api/protocol'
 import { useModelCatalog } from './useModelCatalog'
 
@@ -69,5 +70,23 @@ describe('useModelCatalog', () => {
     ] }])
     await vi.waitFor(() => expect(catalog.loading.value).toBe(false))
     expect(catalog.providers.value[0]?.id).toBe('anthropic')
+  })
+})
+
+/* ------------------------------------------------------------------------- *
+ * T3（v4-adoption R3）：错误链经 errorCopy() 转文案（端到端：ApiError → UI 文案）。
+ * ------------------------------------------------------------------------- */
+describe('useModelCatalog T3 错误链', () => {
+  it.each([
+    { httpStatus: 405, code: 'method_not_applicable', copy: '该方法在 v4 视图不适用' },
+    { httpStatus: 502, code: 'provider_upstream_malformed', copy: '上游服务返回数据异常' },
+    { httpStatus: 413, code: 'provider_projection_limit', copy: '响应超出安全投影上限' },
+  ])('$code → $copy', async ({ httpStatus, code, copy }) => {
+    vi.mocked(getProviders)
+      .mockReset()
+      .mockRejectedValueOnce(new ApiError({ code, message: `${code} (HTTP ${httpStatus})`, httpStatus }))
+    const catalog = useModelCatalog(ref('/work'))
+    await catalog.refresh()
+    expect(catalog.error.value).toBe(copy)
   })
 })

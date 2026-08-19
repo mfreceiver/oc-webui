@@ -133,7 +133,7 @@ describe('useControlSse', () => {
     expect(calls[0].headers).toMatchObject({
       'X-Slimapi-Version': '2',
       'X-Client-Name': 'oc-webui',
-      'X-Client-Version': '3.1.3',
+      'X-Client-Version': '3.1.4',
       Accept: 'text/event-stream',
     })
     scope.stop()
@@ -307,7 +307,7 @@ describe('useControlSse', () => {
     expect(calls[0].url).toBe('/slimapi/events?v=3')
     expect(calls[0].headers).toMatchObject({
       'X-Client-Name': 'oc-webui',
-      'X-Client-Version': '3.1.3',
+      'X-Client-Version': '3.1.4',
       Accept: 'text/event-stream',
     })
     expect('X-Slimapi-Version' in calls[0].headers).toBe(false)
@@ -533,7 +533,7 @@ describe('useControlSse F1（rev-sgpt B5b 终审：跨连接恢复游标不被�
   })
 })
 
-describe('§5.3 回滚开关（B5b 终审 F5：global SSE 链路断言①③）', () => {
+describe('§5.3 回滚开关（v2 方案：回退=代码改动+重部署，开关无运行时效果）', () => {
   /** versions 响应体：sidecar 4.0.0 形态（available 含 3 → 开关可达）。 */
   const VERSIONS_V4 = {
     current: 4,
@@ -542,7 +542,7 @@ describe('§5.3 回滚开关（B5b 终审 F5：global SSE 链路断言①③）'
     sidecarVersion: '4.0.0',
   }
 
-  it('断言①③：VITE_LEGACY_FAVORITE_FANOUT=1 → 整体协商降 v3 → global SSE URL ?v=3；全程零 ?v=4 请求', async () => {
+  it('断言①③改写：VITE_LEGACY_FAVORITE_FANOUT=1 被忽略 → 协商门闩直选 4 → global SSE URL ?v=4；全程零 ?v=3 请求', async () => {
     vi.stubEnv('VITE_LEGACY_FAVORITE_FANOUT', '1')
     respond = () => {
       // 按 URL 路由：versions → 协商体；events → 常驻 SSE 流。
@@ -557,18 +557,18 @@ describe('§5.3 回滚开关（B5b 终审 F5：global SSE 链路断言①③）'
       }
       return sseResponse(['data: {}\n\n'], 200, true)
     }
-    // 真实 endpoints 模块（开关逻辑所在——探测降级在协商层完成，SSE 只消费结果）。
+    // 真实 endpoints 模块（协商门闩所在——T1 后回退只能靠代码改动+重部署）。
     const { detectApiMode } = await import('../api/endpoints')
     const mode = await detectApiMode()
     expect(mode.mode).toBe('v3')
-    expect(mode.selectedWireVersion).toBe(3) // 开关整体降回 v3（非 per-feature）
+    expect(mode.selectedWireVersion).toBe(4) // 开关不再整体降回 v3（v2 方案废除运行时降级）
 
     const { scope } = start(mode.mode, undefined, mode.selectedWireVersion)
     await vi.advanceTimersByTimeAsync(0)
     const sseCalls = calls.filter((c) => c.url.includes('/slimapi/events'))
     expect(sseCalls.length).toBeGreaterThan(0)
-    for (const c of sseCalls) expect(c.url).toBe('/slimapi/events?v=3') // ① global SSE 用 v3
-    expect(calls.some((c) => c.url.includes('v=4'))).toBe(false) // ③ 全程无任何 ?v=4
+    for (const c of sseCalls) expect(c.url).toBe('/slimapi/events?v=4') // ① global SSE 用 v4
+    expect(calls.some((c) => c.url.includes('v=3'))).toBe(false) // ③ 全程无任何 ?v=3
     scope.stop()
   })
 })
@@ -783,6 +783,39 @@ describe('useControlSse R3（rev-3 F1：存量连接 resync 双清——防 pars
     await vi.advanceTimersByTimeAsync(1_000)
     expect(calls.length).toBe(2)
     expect('Last-Event-ID' in calls[1]!.headers).toBe(false)
+    scope.stop()
+  })
+})
+
+describe('useControlSse T2（v4-adoption R1：SseState.epoch 镜像——meta 解析单一所有权在 replay 层）', () => {
+  const E1 = '0123456789abcdef'
+  const E2 = 'fedcba9876543210'
+  const meta = (epoch: string) =>
+    `event: slimapi.meta\ndata: ${JSON.stringify({ capabilities: { sseReplay: true }, epoch, seqBase: 0 })}\n\n`
+
+  it('wire=4：meta 帧到达 → state.epoch 镜像为该 epoch；epoch 变化随之更新', async () => {
+    let conn = 0
+    respond = () => {
+      conn += 1
+      return conn === 1
+        ? sseResponse([meta(E1)]) // EOF → 断线
+        : sseResponse([meta(E2)], 200, true)
+    }
+    const { scope, state } = start('v3', undefined, 4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.value.epoch).toBe(E1)
+    // 重连收到新 epoch meta → 镜像更新（消费侧据此做 epoch 恢复决策）。
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(state.value.epoch).toBe(E2)
+    scope.stop()
+  })
+
+  it('wire=3：无重放层 → state.epoch 恒 null（两代策略显式分开）', async () => {
+    respond = () => sseResponse([`event: server.connected\ndata: {}\n\n`], 200, true)
+    const { scope, state } = start('v3', undefined, 3)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.value.connected).toBe(true)
+    expect(state.value.epoch).toBeNull()
     scope.stop()
   })
 })

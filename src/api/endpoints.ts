@@ -53,6 +53,7 @@ import type {
   QuestionEntry,
   SessionSkeleton,
   SessionStatusEntry,
+  SessionTokenColumns,
   SessionsPage,
   TextPromptInput,
   VersionsResponse,
@@ -91,6 +92,7 @@ import {
   invalidate,
   lookup,
   peekGeneration,
+  peekGlobalGeneration,
   store,
   type EtagSnapshot,
 } from './etagCache'
@@ -162,10 +164,15 @@ export function getCachedMode(): ModeInfo | null {
   return cachedMode
 }
 
-/** V3 生产客户端不启用 V4 全局 sessions，项目列表始终使用 V3 目录扇出。 */
+/** v4-adoption T1：global sessions 是否激活——selectedWireVersion=4 且协商时
+ *  capabilities["4"].globalSessions===true（双保险：协商层已保证，此处兜底
+ *  cachedMode 竞态下的行为一致性）。 */
 export function isGlobalSessionsMode(): boolean {
-  // V4 global sessions are intentionally not part of the V3 production client.
-  return false
+  const mode = cachedMode
+  if (mode === null || mode.mode !== 'v3') {
+    return false
+  }
+  return v4FeatureEnabled(mode.selectedWireVersion, mode.versions?.[VERSIONS_FIELDS.capabilities], 'globalSessions')
 }
 
 async function probeApiMode(): Promise<ModeInfo> {
@@ -202,7 +209,16 @@ async function probeApiMode(): Promise<ModeInfo> {
     if (!available.includes(current)) {
       throw malformed('versions.current 不在 available 中（违反 current ∈ available 不变量）')
     }
-    const selectedWireVersion = selectWireVersion(CLIENT_SUPPORTED_WIRE, available)
+    // T1 协商门闩（v4-adoption-plan）：选 4 需 available 含 4 且
+    // capabilities["4"].globalSessions===true；门闩不满足时若可用 3 则降回 3
+    // （杜绝 UI 半激活），无 3 可降 → 沿用既有 fail-closed 路径。
+    const capabilities = isRecord(body[VERSIONS_FIELDS.capabilities])
+      ? (body[VERSIONS_FIELDS.capabilities] as Record<string, VersionCapabilities>)
+      : undefined
+    let selectedWireVersion = selectWireVersion(CLIENT_SUPPORTED_WIRE, available)
+    if (selectedWireVersion === 4 && !v4FeatureEnabled(4, capabilities, 'globalSessions')) {
+      selectedWireVersion = available.includes(V3_WIRE_VERSION) ? V3_WIRE_VERSION : null
+    }
     if (selectedWireVersion !== null) {
       return {
         mode: 'v3',
@@ -247,6 +263,8 @@ interface ModeGetResult {
   matched: EtagSnapshot<unknown> | null
   /** lookup 时捕获的代次：200 落盘 store 时用作 CAS 守卫，拒绝乱序迟到写。 */
   capturedGeneration: number
+  /** lookup 时捕获的全局代次（epoch）：store 双 CAS 第二锁——epoch 切换前的在途请求不能回填。 */
+  capturedGlobalGeneration: number
 }
 
 /** 按模式发 GET（可选 If-None-Match——标准头，v2 经 apiRequest 透传、v3 走 bareFetch）。 */
@@ -299,21 +317,28 @@ async function modeGet(
   const key = req.etagKey
   const matched = lookup<unknown>(key)
   const capturedGeneration = matched !== null ? matched.generation : peekGeneration(key)
+  const capturedGlobalGeneration = matched !== null ? matched.globalGeneration : peekGlobalGeneration()
   let response = await issueModeGet(mode, req, matched !== null ? matched.etag : undefined)
   if (response.status === 304) {
     if (matched !== null) {
-      return { response, matched, capturedGeneration }
+      return { response, matched, capturedGeneration, capturedGlobalGeneration }
     }
     response = await issueModeGet(mode, req)
     if (!response.ok) {
       throw await apiErrorFromResponse(response)
     }
-    return { response, matched: null, capturedGeneration: peekGeneration(key) }
+    // 防御重发成功：重新捕获双 CAS 基准（重发期间可能发生写入/epoch 切换）。
+    return {
+      response,
+      matched: null,
+      capturedGeneration: peekGeneration(key),
+      capturedGlobalGeneration: peekGlobalGeneration(),
+    }
   }
   if (!response.ok) {
     throw await apiErrorFromResponse(response)
   }
-  return { response, matched, capturedGeneration }
+  return { response, matched, capturedGeneration, capturedGlobalGeneration }
 }
 
 /* ---------------------------------------------------------------------------
@@ -346,10 +371,11 @@ function cacheEtagResult(
   response: Response,
   normalized: unknown,
   capturedGeneration: number,
+  capturedGlobalGeneration: number,
 ): void {
   const etag = response.headers.get('ETag')
   if (etag !== null && etag !== '') {
-    store(etagKey, etag, normalized, capturedGeneration)
+    store(etagKey, etag, normalized, capturedGeneration, capturedGlobalGeneration)
   } else {
     invalidate(etagKey)
   }
@@ -563,6 +589,8 @@ export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
     }
     const items = body[V3_ENVELOPE.items] as unknown[]
     assertSessionSkeletons(items, 'sessions（v4）')
+    const skeletons = items as SessionSkeleton[]
+    for (const item of skeletons) applyV4TokenColumns(item)
     const nextCursor = requireV3Cursor(body[V3_ENVELOPE.nextCursor], 'sessions（v4）nextCursor')
     const complete = body[V3_ENVELOPE.complete]
     if (typeof complete !== 'boolean') {
@@ -573,12 +601,12 @@ export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
       throw malformed('sessions（v4）degraded 出现须为 true')
     }
     const page: SessionsPage = {
-      items: items as SessionSkeleton[],
+      items: skeletons,
       nextCursor,
       complete,
     }
     if (degraded === true) page.degraded = true
-    cacheEtagResult(etagKey, got.response, page, got.capturedGeneration)
+    cacheEtagResult(etagKey, got.response, page, got.capturedGeneration, got.capturedGlobalGeneration)
     return page
   }
   const query: Array<[string, string]> = []
@@ -616,7 +644,7 @@ export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
       nextCursor: null,
       complete: response.headers.get(V2_HEADERS.complete) === 'true',
     }
-    cacheEtagResult(etagKey, response, page, got.capturedGeneration)
+    cacheEtagResult(etagKey, response, page, got.capturedGeneration, got.capturedGlobalGeneration)
     return page
   }
   // v3（rev4 §4.2）：{items, complete}——complete 须显式布尔（rev-gpt F2：缺失/非
@@ -642,7 +670,7 @@ export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
     nextCursor: null,
     complete,
   }
-  cacheEtagResult(etagKey, response, page, got.capturedGeneration)
+  cacheEtagResult(etagKey, response, page, got.capturedGeneration, got.capturedGlobalGeneration)
   return page
 }
 
@@ -689,7 +717,7 @@ export async function getSessionStatus(): Promise<Record<string, SessionStatusEn
   }
   const body = await readJsonBody(got.response, 'sessions/status')
   const normalized = normalizeStatusMap(body)
-  cacheEtagResult(etagKey, got.response, normalized, got.capturedGeneration)
+  cacheEtagResult(etagKey, got.response, normalized, got.capturedGeneration, got.capturedGlobalGeneration)
   return normalized
 }
 
@@ -737,7 +765,7 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
       nextCursor,
       complete: nextCursor === null,
     }
-    cacheEtagResult(etagKey, response, page, got.capturedGeneration)
+    cacheEtagResult(etagKey, response, page, got.capturedGeneration, got.capturedGlobalGeneration)
     return page
   }
   // v3（rev4 §4.1）：{items, nextCursor}——nextCursor 须显式 string|null（rev-gpt F2：
@@ -758,7 +786,7 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
     nextCursor,
     complete: nextCursor === null,
   }
-  cacheEtagResult(etagKey, response, page, got.capturedGeneration)
+  cacheEtagResult(etagKey, response, page, got.capturedGeneration, got.capturedGlobalGeneration)
   return page
 }
 
@@ -857,6 +885,43 @@ function assertSessionSkeletons(items: unknown[], what: string): void {
       throw malformed(`${what} items[] 元素缺非空 directory`)
     }
   }
+}
+
+/** T1 tokens 五平铺列 → tokenColumns 投影的列映射（wire 键 → 投影键）。 */
+const TOKEN_COLUMN_SOURCES: ReadonlyArray<readonly [keyof SessionTokenColumns, string]> = [
+  ['input', 'tokens_input'],
+  ['output', 'tokens_output'],
+  ['reasoning', 'tokens_reasoning'],
+  ['cache_read', 'tokens_cache_read'],
+  ['cache_write', 'tokens_cache_write'],
+]
+
+/**
+ * T1 tokens 列运行时解析（v4-adoption Task 1，就地修改 skeleton）：
+ * - 任一 tokens_* 平铺列出现 → 注入 tokenColumns；
+ * - null → 显式归零（协议语义：已统计未使用）；
+ * - undefined（该列缺失）/ 非有限 / 负数 → 该列不注入 + 条目标记 partial:true；
+ * - wire 条目自身 partial/degraded 经 SessionSkeleton 声明透传（无需改写）。
+ */
+function applyV4TokenColumns(item: SessionSkeleton): void {
+  const columns: SessionTokenColumns = {}
+  let anyColumnPresent = false
+  let invalid = false
+  for (const [column, wireKey] of TOKEN_COLUMN_SOURCES) {
+    if (!(wireKey in item)) continue
+    anyColumnPresent = true
+    const raw = item[wireKey]
+    if (raw === null) {
+      columns[column] = 0
+    } else if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+      columns[column] = raw
+    } else {
+      invalid = true
+    }
+  }
+  if (!anyColumnPresent) return
+  item.tokenColumns = columns
+  if (invalid) item.partial = true
 }
 
 /** directory entry：对象 + directory 非空字符串。 */

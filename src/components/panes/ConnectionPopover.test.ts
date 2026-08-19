@@ -22,6 +22,7 @@ function props() {
       lastEventAt: null,
       lastHeartbeatAt: null,
       heartbeatCount: 1,
+        epoch: null,
       lastError: null,
       frames: [],
     },
