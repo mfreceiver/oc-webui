@@ -51,7 +51,8 @@ import { ApiError } from '../api/client'
 import { getSessions, getSessionStatus, isGlobalSessionsMode } from '../api/endpoints'
 import type { DigestPayload, SessionSkeleton, SessionStatusEntry, SessionsPage } from '../api/protocol'
 import { normalizeDirKey } from './useProjectFavorites'
-import { lookupSidDirectory } from './sidDirectoryCache'
+import { lookupSidDirectory, recordSidDirectory } from './sidDirectoryCache'
+import { fetchSessionSkeletonCached } from './skeletonFetchCache'
 
 /** 权威判定：status 精确等于 'busy' 或 'idle'（与 useSessionList 同款）。 */
 function isAuthoritativeStatus(status: string | undefined): boolean {
@@ -71,6 +72,12 @@ const GLOBAL_PAGE_HARD_CAP = 5
 const CURSOR_RETRY_MAX = 3
 /** invalid_cursor 指数退避基数（ms）：base * 2^(attempt-1)。 */
 const CURSOR_RETRY_BASE_MS = 250
+/**
+ * 任务 2（changed-refinement）：global changed 定向精拉目标数上限。与
+ * useSessionList 的 CHANGED_DISCOVERY_LIMIT 保持一致——wire=4 契约下 changed
+ * 恒单元素，聚合形状（未来预留）超过该阈值即回退全量刷新，防打爆单查。
+ */
+const CHANGED_DISCOVERY_LIMIT = 20
 
 export interface UseRecentSessionsOptions {
   favorites: Ref<string[]>
@@ -684,6 +691,97 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   }
 
   /**
+   * 任务 2（changed-refinement）：global 模式单 skeleton 定向 upsert 落地。
+   *
+   * - 归档真值 / subagent（parentID，F2 防御纵深）→ 从 fullMerged 移除（同
+   *   deleted 的移除路径，不插入）；
+   * - directory 经 normalizeDirKey 不在收藏域 → 跳过不插入（settleGlobal
+   *   现行收藏域过滤语义，不得引入域外会话）；
+   * - 同 id 替换 / 不存在插入 → compareDesc 重排（settleGlobal 同一 comparator，
+   *   勿写第二套排序）；
+   * - 原子重派生 sessions top-N + groupsByKey 定点更新（参照 deleted 定点移除
+   *   的展开方式）；activityByKey / projectGroups 为 fullMerged 的 computed
+   *   派生视图 → 自动随动。
+   */
+  function applySessionUpsert(skeleton: SessionSkeleton): void {
+    const favKeys = new Set(opts.favorites.value.map(normalizeDirKey))
+    const norm = normalizeDirKey(skeleton.directory)
+    const eligible = !skeleton.time?.archived && !skeleton.parentID && favKeys.has(norm)
+    const prev = fullMerged.value.find((s) => s.id === skeleton.id)
+    if (!eligible && prev === undefined) return // 域外/归档新 sid → 零副作用
+    // fullMerged 定点替换（维持「未归档 primary」不变量；域外/归档 → 移除）
+    const merged = fullMerged.value.filter((s) => s.id !== skeleton.id)
+    if (eligible) merged.push(skeleton)
+    merged.sort(compareDesc)
+    fullMerged.value = merged
+    sessions.value = merged.slice(0, top)
+    // groupsByKey 定点更新（deleted 移除同款展开方式：旧键移除 + 新键插入）
+    const nextGroups = { ...groupsByKey.value }
+    if (prev !== undefined) {
+      const oldNorm = normalizeDirKey(prev.directory)
+      const oldGroup = nextGroups[oldNorm]
+      if (oldGroup !== undefined) {
+        nextGroups[oldNorm] = oldGroup.filter((s) => s.id !== skeleton.id)
+      }
+    }
+    if (eligible) {
+      const group = [...(nextGroups[norm] ?? [])]
+      group.push(skeleton)
+      group.sort(compareDesc)
+      nextGroups[norm] = group
+    }
+    groupsByKey.value = nextGroups
+  }
+
+  /**
+   * 任务 2（changed-refinement）：global 模式 changed 定向精拉调度。
+   *
+   * 全量 fallback 触发（任一命中 → scheduleThrottled，不精拉）：
+   * 1. targets > CHANGED_DISCOVERY_LIMIT（聚合形状打爆单查）；
+   * 2. refresh 在途（loading——全量落地自带新数据，精拉会被覆盖）；
+   * 3. 任一 target directory 解析失败（解析序：fullMerged 该 sid 条目 →
+   *    lookupSidDirectory(sid) → targets.length===1 且有帧 directory → null）；
+   * 4. 精拉任一 reject（一次性兜底，不重试风暴）。
+   *
+   * 精拉经任务 1 共享层（fetchSessionSkeletonCached——与 useSessionList 的
+   * discoverChanged 同帧合并）；apply 前 gen/收藏集签名双守卫，迟到结果整批丢弃。
+   */
+  async function discoverChangedGlobal(targets: string[], frameDirectory?: string): Promise<void> {
+    if (targets.length > CHANGED_DISCOVERY_LIMIT || loading.value) {
+      scheduleThrottled()
+      return
+    }
+    const resolved: Array<{ sid: string; directory: string }> = []
+    for (const sid of targets) {
+      const known = fullMerged.value.find((s) => s.id === sid)?.directory
+      const directory =
+        known ??
+        lookupSidDirectory(sid) ??
+        (targets.length === 1 && typeof frameDirectory === 'string' ? frameDirectory : null)
+      if (typeof directory !== 'string' || directory === '') {
+        scheduleThrottled() // 解析失败 → 全量兜底
+        return
+      }
+      resolved.push({ sid, directory })
+    }
+    const myGen = gen
+    const myKey = dirsSignature(opts.favorites.value)
+    try {
+      const skeletons = await Promise.all(
+        resolved.map(({ sid, directory }) => fetchSessionSkeletonCached(sid, directory)),
+      )
+      if (myGen !== gen || myKey !== dirsSignature(opts.favorites.value)) return // 迟到整批丢弃
+      for (const skeleton of skeletons) {
+        recordSidDirectory(skeleton.id, skeleton.directory)
+        applySessionUpsert(skeleton)
+      }
+    } catch {
+      if (myGen !== gen || myKey !== dirsSignature(opts.favorites.value)) return
+      scheduleThrottled() // 一次性兜底，不重试风暴
+    }
+  }
+
+  /**
    * T2/T3：digest 帧消费 status + deleted + 定向刷新。
    *
    * directory 解析链：payload.directory → sidDirectoryCache → 不可解析（跳过 status 写）。
@@ -721,9 +819,11 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       return
     }
 
-    // T1 global-first（v4-adoption B1）：wire=4 下 digest 绝不进 legacy 定向刷新——
-    // 连续 digest 经 5s trailing 合并为一次 global refresh（复用既有 refresh 的
-    // ETag 条件请求）；deleted 已在上面提前返回（定点移除）。
+    // T1 global-first（v4-adoption B1）+ 任务 2（changed-refinement）：wire=4 下
+    // digest 绝不进 legacy 定向刷新——changed 命中时 per-sid 定向精拉 upsert，
+    // 否则（缺省 changed / 各类 fallback）连续 digest 经 5s trailing 合并为一次
+    // global refresh（复用既有 refresh 的 ETag 条件请求）；deleted 已在上面提前
+    // 返回（定点移除）。
     if (globalMode.value) {
       if (dir !== null && isAuthoritativeStatus(payload.status)) {
         const key = `${dir}\u0000${payload.sessionID}`
@@ -738,6 +838,20 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
           }
         }
         statuses.value = { ...statuses.value, [key]: entry }
+      }
+      // 任务 2（changed-refinement）：wire=4 契约 §7.2——digest 帧出现即该 sid
+      // 变更，changed 恒单元素 [帧sid]（数组形状为聚合预留）。命中时走 per-sid
+      // 定向精拉 upsert（经任务 1 共享层，与 useSessionList 同帧合并）；超限/
+      // 在途/解析失败/精拉失败一律一次性回退全量节流。缺省 changed = 旧
+      // sidecar → 保留现行 scheduleThrottled() 全量 fallback。
+      if (Array.isArray(payload.changed)) {
+        const targets = [
+          ...new Set(payload.changed.filter((c): c is string => typeof c === 'string' && c !== '')),
+        ]
+        if (targets.length > 0) {
+          void discoverChangedGlobal(targets, payload.directory)
+          return
+        }
       }
       scheduleThrottled()
       return

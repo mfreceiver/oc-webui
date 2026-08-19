@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import { APP_VERSION } from '../../version'
 import { flushPromises, mount } from '@vue/test-utils'
 import LeftPane from './LeftPane.vue'
 
@@ -80,7 +81,7 @@ describe('LeftPane：分区折叠持久化', () => {
 
   it('显示统一的 V3 版本字标并将非错误连接状态灰度化', () => {
     const wrapper = mountPane()
-    expect(wrapper.get('.left-pane__wordmark').text()).toBe('OC-WebUI v3.1.4')
+    expect(wrapper.get('.left-pane__wordmark').text()).toBe(`OC-WebUI v${APP_VERSION}`)
     expect(wrapper.get('[data-testid="connection-trigger"]').classes()).toContain('left-pane__sse-dot--neutral')
   })
 

@@ -12,6 +12,7 @@
  * 组件测试覆盖 + useRecentSessions/useProjectFavorites 既有测试兜底）。
  */
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { APP_VERSION } from '../version'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
 import MainShell from './MainShell.vue'
@@ -398,7 +399,7 @@ describe('MainShell 启动状态机（fail-closed，迁移自 HomeView rev-sgpt 
     expect(w.text()).toContain('会话 sess-1')
     // 未选会话 → 中栏品牌空态（§6.P4 项 3）
     expect(w.text()).toContain('从左侧选择一个会话')
-    expect(w.text()).toContain('OC-WebUI v3.1.4')
+    expect(w.text()).toContain(`OC-WebUI v${APP_VERSION}`)
     // 右栏三 tab 骨架
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
     expect(w.text()).toContain('上下文')

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { APP_VERSION } from '../version'
 import {
   apiGet,
   ApiError,
@@ -51,7 +52,7 @@ afterEach(() => {
 
 describe('header injection', () => {
   it('uses the formal V3 application release version', () => {
-    expect(CLIENT_VERSION).toBe('3.1.4')
+    expect(CLIENT_VERSION).toBe(APP_VERSION)
   })
 
   it('sends the constant protocol + attribution headers', async () => {

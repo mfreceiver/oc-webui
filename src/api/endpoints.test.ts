@@ -5,6 +5,7 @@
  * fetch 用 vi.stubGlobal 全局替换（requests 记录 url+headers 供形状断言）。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { APP_VERSION } from '../version'
 
 type Endpoints = typeof import('./endpoints')
 
@@ -435,7 +436,7 @@ describe('v3 模式', () => {
     expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe('3.1.4')
+    expect(headerGet(h, 'x-client-version')).toBe(APP_VERSION)
   })
 
   it('getSessions：complete=false 透传；roots 显式 true 缺省不发', async () => {
@@ -652,7 +653,7 @@ describe('v2 模式', () => {
     expect(headerGet(h, 'x-slimapi-version')).toBe('2')
     expect(headerGet(h, 'x-opencode-directory')).toBe('/d')
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe('3.1.4')
+    expect(headerGet(h, 'x-client-version')).toBe(APP_VERSION)
   })
 
   it('getSessions：X-Complete=false → complete=false', async () => {
@@ -1133,7 +1134,7 @@ describe('写路径 v3 模式（§10.b 收编路由：/slimapi 前缀 + ?v=3&dir
     expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe('3.1.4')
+    expect(headerGet(h, 'x-client-version')).toBe(APP_VERSION)
     expect(headerGet(h, 'content-type')).toBe('application/json')
     expect(JSON.parse(calls[0].body ?? '')).toEqual({ parts: [{ type: 'text', text: 'hi' }] })
   })
@@ -1356,7 +1357,7 @@ describe('q/p 聚合读端点', () => {
     expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe('3.1.4')
+    expect(headerGet(h, 'x-client-version')).toBe(APP_VERSION)
   })
 
   it('getPermissions（v3）：?v=3 零版本头', async () => {

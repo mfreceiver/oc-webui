@@ -35,7 +35,6 @@ import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import { ApiError } from '../api/client'
 import {
   getDirectories,
-  getSessionSkeleton,
   getSessionStatus,
   getSessions,
   isGlobalSessionsMode,
@@ -50,6 +49,7 @@ import type {
 import { advanceWatermark, type Watermark } from '../sse/watermark'
 import { normalizeDirKey } from './useProjectFavorites'
 import { lookupSidDirectory, recordSidDirectory } from './sidDirectoryCache'
+import { fetchSessionSkeletonCached } from './skeletonFetchCache'
 
 const SEARCH_DEBOUNCE_MS = 300
 const STATUS_THROTTLE_MS = 5_000
@@ -362,7 +362,9 @@ export function useSessionList(): UseSessionListReturn {
     const seq = loadSeq
     void Promise.allSettled(
       targetsWithGeneration.map(({ sid, directory: targetDirectory, gen }) =>
-        getSessionSkeleton(sid, { directory: targetDirectory }).then((skeleton) => ({
+        // 任务 1（changed-refinement）：经共享去重层精拉——与 useRecentSessions
+        // 的 changed 定向 upsert 合并同帧重复单查；自身 seq/gen 守卫不变。
+        fetchSessionSkeletonCached(sid, targetDirectory).then((skeleton) => ({
           sid,
           targetDirectory,
           gen,

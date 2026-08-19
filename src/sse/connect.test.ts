@@ -9,6 +9,7 @@
  */
 
 import { effectScope, type EffectScope, type Ref } from 'vue'
+import { APP_VERSION } from '../version'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useControlSse, type SseState } from './connect'
 import type { SseFrame } from './parse'
@@ -133,7 +134,7 @@ describe('useControlSse', () => {
     expect(calls[0].headers).toMatchObject({
       'X-Slimapi-Version': '2',
       'X-Client-Name': 'oc-webui',
-      'X-Client-Version': '3.1.4',
+      'X-Client-Version': APP_VERSION,
       Accept: 'text/event-stream',
     })
     scope.stop()
@@ -307,7 +308,7 @@ describe('useControlSse', () => {
     expect(calls[0].url).toBe('/slimapi/events?v=3')
     expect(calls[0].headers).toMatchObject({
       'X-Client-Name': 'oc-webui',
-      'X-Client-Version': '3.1.4',
+      'X-Client-Version': APP_VERSION,
       Accept: 'text/event-stream',
     })
     expect('X-Slimapi-Version' in calls[0].headers).toBe(false)
