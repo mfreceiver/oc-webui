@@ -7,20 +7,21 @@
 - V4 能力只进 dev 分支，SlimAPI V4 正式发版前生产仍走 wire=3。
 - 版本号 = app major 跟随 SlimAPI wire major（当前 3.x.x）；V4 发版后成套切 4.x.x + `v4.0.0` tag。
 - 不新增自定义请求头（X-Client-Version 已禁用）；版本协商走 `?v=` query 与 versions 端点。
+- **2026-08-20 live 探测**：V4 4.0.0 已发布（`current:4, available:[3,4]`，sidecar **3.3.1**），但修订面 5 项（providers.redacted / session.single.projection / messages.expand / **representation.vary** / method.boundary）**全部未实施**——`capabilities["4"]` 仅 `{globalSessions, auxiliaryFilters, sseReplay, qpImmediateFull}`，无 readiness 门控。实测：v4 providers 仍 raw 透传（key/env 明文）、**v4 sessions 200 无 ETag/Vary**（v3 有；v4 messages 有）。→ **缓切决策**：representation.vary.v4（sessions ETag）satisfied 前不整体切 wire=4，否则 T1 流量收敛在 sessions 大头（11,930 次/天）直接回退。版本线维持 3.x.x。
 
 ## 二、判定总表（2026-08-19 sidecar 权威判定）
 
 | # | 需求 | 判定 | 说明 |
 |---|------|------|------|
-| P1 | turn 结束时间/耗时 | **两线均无**（V4 §17 non-goal） | 无 turn.* 事件、info 无 turnID/time.finished（sidecar 对 info 整对象透传不会发明）。**近似方案 V3 可用**：digest `busy↔idle` 翻转（≈turn 边沿）+ `turnIncarnation/turn` + `updatedAt` 水位 |
+| P1 | turn 结束时间/耗时 | **两线均无**（V4 §17 non-goal） | 无 turn.* 事件、info 无 turnID/time.finished（sidecar 对 info 整对象透传不会发明）。**近似方案已实施**（useTurnEdges，80e0cee T4）：digest busy↔idle 边沿 + turnIncarnation/turn watermark + messageID 绑定 |
 | P2 | 目录未归档 primary 根会话清单 | **V3 组合已达成，关闭** | `GET /slimapi/sessions?v=3&roots=true&directory=X` + 前端过滤 `time.archived` + digest `archived` 帧增量失效——即现役 `projectGroups` 实现。V4 反而 directory 退役（400），按目录过滤是 V3 专属 |
-| P3 | providers 服务端脱敏 | **必须 V4** | V3 是 raw 受控代理（契约 §10.a 冻结 2xx body 逐字透传，key/env/options 原样到达）；V4 契约 §12 已定义白名单投影（feature ID `providers.redacted.v4`，readiness 门控），未实施。V3 缓解仅部署面；前端把 key 视为「存在但永不消费」（闭合投影已做） |
-| P4 | 切 4.x.x 版本线 + v4.0.0 tag | **等 SlimAPI V4 正式发版** | 见 §一 |
-| P5 | SSE 协议正式化 | **必须 V4**（契约 §7：id: g:<epoch>:<seq> 协议级行、meta epoch+seqBase、Last-Event-ID 四类 resync、有界重放、断连 barrier） | V3 §7 冻结帧形零变化；serverTime 任何版本都未纳入（epoch 是 boot nonce 非墙钟） |
-| P6a | ETag/304 条件请求 | **V3 已有，前端接入即得** | sessions/messages 均输出 ETag+Vary，支持 If-None-Match（含 *）。注意：响应带 `Cache-Control:no-store` 浏览器不自动缓存——**前端需自存 ETag 下轮注入**；勿自造 Accept-Encoding 变体（304 判定是 coding-specific 单候选）。此前"sidecar 不支持"为误判（假 ETag 值不匹配当然 200） |
-| P6b | 消息 after 前向游标 | **两线均无** | 上游 v1.18.18 MessageV2.page() 仅支持 before 向后 keyset，sidecar 无法独立合成。**V3 等效增量路径**：digest `messageID/updatedAt` 水位判断哪条变了 → 定向重拉带 If-None-Match（未变 304≈0 body）；翻旧页继续 before |
-| P6c | digest 内嵌 status | **V3 已有，前端未消费** | session.digest 已携带 `status`（恒字符串 busy/idle）、`turnIncarnation+turn`、`lastError`（sticky，busy 时显式 null 清除）、`archived/deleted`、`messageID/updatedAt`。边界：digest 无 retry（上游 SSE 只发 busy/idle，retry 仅 status API）；初始快照仍需一次 status 调用；`changed` 字段需 sidecar ≥3.3.0（当前挂 3.1.0） |
-| — | 版本承载 | 零 V3 新发版需求 | "V3 可用"项均为已交付能力；唯一版本敏感 digest `changed` 需 ≥3.3.0（已有 minor）；无 v3→v4 自动回退，升级显式 `?v=4` |
+| P3 | providers 服务端脱敏 | **必须 V4 修订面** | V3 契约 §10.a 冻结 raw 透传。V4 基础 4.0.0 **也未投影**（2026-08-20 实测 `?v=4` 仍 key/env 明文）——需修订面 `providers.redacted.v4` readiness satisfied。前端闭合投影已做（key 存在但永不消费） |
+| P4 | 切 4.x.x 版本线 + v4.0.0 tag | **缓切**（见 §一 2026-08-20 探测） | V4 已发布但 `representation.vary.v4`（v4 sessions ETag）未 satisfied → 切换即丢 sessions 304 收益（11,930 次/天大头）。等修订面就绪再成套切 |
+| P5 | SSE 协议正式化 | **V4 已交付**（`capabilities["4"].sseReplay:true`，live 实测） | v4 SSE：业务帧 id: seq 单调 + Last-Event-ID 重放 + slimapi.meta(epoch/seqBase) + resync 四类。切 wire=4 即得；v3 帧形冻结不变 |
+| P6a | ETag/304 条件请求 | **V3 已有，已接入**（80e0cee T1） | etagCache（generation CAS）+ modeGet 条件通道；getSessions/getSessionStatus/getMessages 三端点。**v4 sessions 暂无 ETag**（representation.vary.v4 修订中）——缓切主因 |
+| P6b | 消息 after 前向游标 | **两线均无** | 上游 MessageV2.page() 仅 before keyset。**双轨 catch-up 已实施**（80e0cee T5）：digest 快路径 304 + 60s 对账兜底 + resync 失效重拉 |
+| P6c | digest 内嵌 status | **V3 已有，已消费**（80e0cee T2） | 权威帧双写 list+recent status store，免 status 补偿拉取。**sidecar 3.3.1 ≥3.3.0 → digest `changed` 字段现已可用**（此前 3.1.0 不可），可作为后续精细化失效触发器 |
+| — | 版本承载 | 零 V3 新发版需求 | sidecar 已 3.3.1（was 3.1.0）；无 v3→v4 自动回退，升级显式 `?v=4` |
 
 ## 三、V3 立即可接入的前端工作项（不依赖任何 sidecar 发版）
 
@@ -38,9 +39,10 @@
 
 ## 五、触发条件摘要
 
-- **SlimAPI V4 发版** → 启动 P4 成套切换（dev 分支回归 P3/P5 接入再正式发布）。
-- **sidecar 升 3.3.0** → 可消费 digest `changed` 字段（§三.2 增量失效更精细）。
-- **§三 前端接入完成** → 复测日志验证流量下降（sessions upIn / status downOut）。
+- ~~SlimAPI V4 发版~~ → **已发版**（2026-08-20 探测 current:4）。P4 切换改挂新条件：**修订面 readiness 出现且 `representation.vary.v4` satisfied**（`capabilities["4"].readiness.satisfied` 按 feature ID 查，`ready` 只是聚合指示器）→ 届时成套切 wire=4 + 4.x.x 版本线 + `v4.0.0` tag，同步接入 providers.redacted/session.single.projection/messages.expand/method.boundary。
+- **sidecar 已升 3.3.1**（was 3.1.0）→ digest `changed` 字段现已可用（v4-pending §二 P6c）：可作为 digest 触发刷新的精细化门（`changed:['messages']` 才重拉消息），是 §六.3 refresh 减载的天然信号。待办。
+- ~~§三 前端接入完成~~ → **已完成**（80e0cee T1/T2 + 双轨 catch-up T5）→ 复测日志验证流量下降（判据：sessions 降 ≥70%/status<300 次/304>60%，未达回退）。
+- **readiness 载荷矛盾**（unknown ID/子集判定不一致/expand 与 satisfied 不一致）→ 放弃修订面、维持 4.0.0 行为、按运维渠道上报（契约指南规定）。
 
 ## 六、流量收敛（前端可先行，不依赖 V4）
 
