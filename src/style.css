@@ -27,6 +27,14 @@
   --surface-c: #f2f2f2;
   --surface-c-high: #eeeeee;
   --surface-c-highest: #dbdbdb;
+  /* 别名 token（Wave2 新组件引用；缺定义曾致菜单/弹窗透明——见 SessionActionMenu/SessionConfirmDialog） */
+  --surface-raised: #ffffff;
+  --surface-hover: #f2f2f2;
+  --surface-container-high: #eeeeee;
+  --border-color: rgba(20, 0, 0, 0.12);
+  --text-primary: #161616;
+  --text-secondary: #5c5c5c;
+  --warning: #8a5a00;
   /* lines */
   --outline: #808080;
   --outline-variant: rgba(20, 0, 0, 0.08); /* #14000000 */
@@ -68,6 +76,14 @@
   --surface-c: #2e2e2e;
   --surface-c-high: #3a3a3a;
   --surface-c-highest: #5c5c5c;
+  /* 别名 token（同 light 块注释；深色取值对齐 surface 层级） */
+  --surface-raised: #1e1e1e;
+  --surface-hover: #2e2e2e;
+  --surface-container-high: #3a3a3a;
+  --border-color: rgba(255, 255, 255, 0.12);
+  --text-primary: #fafafa;
+  --text-secondary: #aeaeae;
+  --warning: #ffb74d;
   --outline: #808080;
   --outline-variant: rgba(255, 255, 255, 0.08); /* #14ffffff */
   --error: #f17471;
@@ -103,6 +119,14 @@
     --surface-c: #2e2e2e;
     --surface-c-high: #3a3a3a;
     --surface-c-highest: #5c5c5c;
+    /* 别名 token（同上） */
+    --surface-raised: #1e1e1e;
+    --surface-hover: #2e2e2e;
+    --surface-container-high: #3a3a3a;
+    --border-color: rgba(255, 255, 255, 0.12);
+    --text-primary: #fafafa;
+    --text-secondary: #aeaeae;
+    --warning: #ffb74d;
     --outline: #808080;
     --outline-variant: rgba(255, 255, 255, 0.08); /* #14ffffff */
     --error: #f17471;
@@ -146,6 +170,7 @@
   --fs-caption: 11px;
   --fs-small: 12px;
   --fs-body: 14px;
+  --fs-section: 14px;
   --fs-title: 15px;
   --fs-large: 18px;
   /* 图标 */
