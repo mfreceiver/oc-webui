@@ -51,6 +51,7 @@ import { useRecentSessions } from '../composables/useRecentSessions'
 import { useSessionList } from '../composables/useSessionList'
 import { useSessionSubtree } from '../composables/useSessionSubtree'
 import { recordSidDirectory } from '../composables/sidDirectoryCache'
+import { narrowSessionModel } from '../utils/model'
 import { useControlSse } from '../sse/connect'
 import type { SseFrame } from '../sse/parse'
 import ChatView from '../components/chat/ChatView.vue'
@@ -567,6 +568,7 @@ const ReadyShell = defineComponent({
               activityByKey: recent.activityByKey.value,
               degraded: recent.degraded.value,
               partial: recent.partial.value,
+              failedDirs: recent.failedDirs.value,
               hasMore: recent.hasMore.value,
               recentLoading: recent.loading.value,
               recentError: recent.error.value,
@@ -652,8 +654,7 @@ const ReadyShell = defineComponent({
                 serverMerge: props.serverMerge,
                 sessionTitle: selectedTitle.value,
                 sessionAgent: selectedSkeleton.value?.agent ?? null,
-                sessionModel:
-                  typeof selectedSkeleton.value?.model === 'string' ? selectedSkeleton.value.model : null,
+                sessionModel: narrowSessionModel(selectedSkeleton.value?.model),
                 sessionStatus: selectedStatus.value,
                 sseConnected: sse.value.connected,
                 questions: cards.questions.value,

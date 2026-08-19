@@ -10,6 +10,7 @@ import LinkProjectDialog from './LinkProjectDialog.vue'
 import LinkedProjectsSection from './LinkedProjectsSection.vue'
 import RecentSessionsSection from './RecentSessionsSection.vue'
 import { APP_DISPLAY_NAME } from '../../version'
+import logoUrl from '../../assets/logo.svg'
 
 /**
  * 左栏（redesign §2.1）：48px 头部（字标 oc-webui + SSE 状态点）+
@@ -28,6 +29,7 @@ const props = defineProps<{
   activityByKey: Record<string, number>
   degraded?: boolean
   partial: string[]
+  failedDirs: string[]
   hasMore: boolean
   recentLoading: boolean
   recentError: string | null
@@ -109,6 +111,7 @@ watch(() => props.drawerOpen, (open) => {
 <template>
   <aside class="left-pane" aria-label="左栏">
     <header class="left-pane__header">
+      <img :src="logoUrl" alt="" class="left-pane__logo" width="22" height="22" aria-hidden="true" />
       <span class="left-pane__wordmark">{{ APP_DISPLAY_NAME }}</span>
       <button
         ref="connectionAnchor"
@@ -132,6 +135,7 @@ watch(() => props.drawerOpen, (open) => {
       :activity-by-key="activityByKey"
       :degraded="degraded"
       :partial="partial"
+      :failed-dirs="failedDirs"
       :has-more="hasMore"
       :loading="recentLoading"
       :error="recentError"
@@ -212,6 +216,13 @@ watch(() => props.drawerOpen, (open) => {
   font-weight: 600;
   color: var(--on-surface);
   letter-spacing: 0.01em;
+}
+
+.left-pane__logo {
+  display: block;
+  flex-shrink: 0;
+  margin-right: 8px;
+  border-radius: 4px;
 }
 
 .left-pane__sse-dot {

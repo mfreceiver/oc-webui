@@ -61,7 +61,7 @@ describe('useRecentSessions', () => {
     expect(api.error.value).toBeNull()
   })
 
-  it('并行拉取各收藏目录（roots=true, limit=20）→ 合并 desc 取前 10', async () => {
+  it('并行拉取各收藏目录（roots=true，无 limit）→ 合并 desc 取前 10', async () => {
     vi.mocked(getSessions).mockImplementation(async (q) =>
       page(
         q.directory === '/p/a'
@@ -75,8 +75,8 @@ describe('useRecentSessions', () => {
     expect(vi.mocked(getSessions).mock.calls[0][0]).toMatchObject({
       directory: '/p/a',
       roots: true,
-      limit: 20,
     })
+    expect(vi.mocked(getSessions).mock.calls[0][0]).not.toHaveProperty('limit')
     expect(api.sessions.value.map((s) => s.id)).toEqual(['a2', 'b1', 'a1'])
   })
 
@@ -396,7 +396,7 @@ describe('useRecentSessions', () => {
     await vi.waitFor(() => expect(api.sessions.value).toHaveLength(10)) // RECENT top-N 截断
     expect(api.projectGroups.value['p/a']).toHaveLength(15) // 展开数据源完整
     expect(api.projectGroups.value['p/a'].map((s) => s.id)[0]).toBe('s14') // 组内 desc
-    expect(api.partial.value).toEqual([]) // 15 < perDirectoryLimit 20 → 无截断披露
+    expect(api.partial.value).toEqual([]) // 无请求失败 → partial 为空（截断启发式已删除，2026-08-19）
   })
 
   it('B2：多收藏项目会话总数超全局 top → 各项目分组完整（不受全局名额分配影响）', async () => {
@@ -410,7 +410,7 @@ describe('useRecentSessions', () => {
     expect(api.projectGroups.value['p/b']).toHaveLength(7)
   })
 
-  it('B2 partial：目录成功但整页返回（== perDirectoryLimit）→ 标可能不完整（normalize 键）；未满页不标', async () => {
+  it('B2 partial：20 条目录（未发 limit）→ 不进 partial 也不进 failedDirs；验证调用不含 limit', async () => {
     const fullPage = Array.from({ length: 20 }, (_, i) =>
       sess(`f${i}`, '/p/full', `2026-08-01T00:${String(i).padStart(2, '0')}:00Z`),
     )
@@ -420,7 +420,13 @@ describe('useRecentSessions', () => {
     const { api } = setup(['/p/full', '/p/short'])
     await vi.waitFor(() => expect(api.loading.value).toBe(false))
     expect(api.projectGroups.value['p/full']).toHaveLength(20)
-    expect(api.partial.value).toEqual(['p/full']) // 单目录分页可能截断；/p/short 未满页不标
+    // 服务端无单目录上限，客户端不自设 limit → 页长不携带截断信息，不进 partial
+    expect(api.partial.value).toEqual([])
+    expect(api.failedDirs.value).toEqual([])
+    // 验证 getSessions 调用不含 limit 参数
+    for (const call of vi.mocked(getSessions).mock.calls) {
+      expect(call[0]).not.toHaveProperty('limit')
+    }
   })
 
   it('B2：目录不同书写形式（尾斜杠/首斜杠变体）在 projectGroups 归并为同一键', async () => {
@@ -431,6 +437,37 @@ describe('useRecentSessions', () => {
     await vi.waitFor(() => expect(api.loading.value).toBe(false))
     expect(Object.keys(api.projectGroups.value)).toEqual(['p/a']) // 三种形式归并一键
     expect(api.projectGroups.value['p/a']).toHaveLength(3)
+  })
+
+  /* ---------------- failedDirs（全局提示判据分离） ---------------- */
+
+  it('failedDirs：20 条目录（未发 limit）不进 partial 也不进 failedDirs；验证调用不含 limit', async () => {
+    const fullPage = Array.from({ length: 20 }, (_, i) =>
+      sess(`f${i}`, '/p/full', `2026-08-01T00:${String(i).padStart(2, '0')}:00Z`),
+    )
+    vi.mocked(getSessions).mockImplementation(async (q) =>
+      q.directory === '/p/full' ? page(fullPage) : page([sess('ok', '/p/short', '2026-08-17T10:00:00Z')]),
+    )
+    const { api } = setup(['/p/full', '/p/short'])
+    await vi.waitFor(() => expect(api.loading.value).toBe(false))
+    // 无 limit → 页长不携带截断信息，不进 partial
+    expect(api.partial.value).toEqual([])
+    expect(api.failedDirs.value).toEqual([])
+    // 验证 getSessions 调用不含 limit
+    expect(vi.mocked(getSessions).mock.calls[0][0]).not.toHaveProperty('limit')
+  })
+
+  it('failedDirs：失败目录进 failedDirs 且进 partial', async () => {
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if (q.directory === '/p/bad') throw new Error('目录不可达')
+      return page([sess('ok1', '/p/good', '2026-08-17T10:00:00Z')])
+    })
+    const { api } = setup(['/p/bad', '/p/good'])
+    await vi.waitFor(() => expect(api.sessions.value).toHaveLength(1))
+    // 失败目录同时进入 failedDirs 和 partial
+    expect(api.failedDirs.value).toEqual(['p/bad'])
+    expect(api.partial.value).toEqual(['p/bad'])
+    expect(api.error.value).toBeNull()
   })
 })
 
@@ -723,8 +760,8 @@ describe('useRecentSessions v4 全局模式（B5b-1）', () => {
     expect(vi.mocked(getSessions).mock.calls[0][0]).toMatchObject({
       directory: '/p/a',
       roots: true,
-      limit: 20,
     })
+    expect(vi.mocked(getSessions).mock.calls[0][0]).not.toHaveProperty('limit')
     // 全局路径旗标复位
     expect(api.degraded.value).toBe(false)
     expect(api.groupsByKey.value).toEqual({})

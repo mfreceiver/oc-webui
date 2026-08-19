@@ -8,7 +8,8 @@
  *   （desc(time.updated),desc(id) 平局规则不变）；getSessionStatus() 全局一次
  *   （B5a-4）。**绝不携带 directory 参数**（v4 → 400 directory_retired_in_v4）。
  * - **legacy 扇出模式**（v2 / v3——含 §5.3 回滚开关降回 v3）：并收藏目录
- *   getSessions(directory=, limit=20)，行为与 B5a 现状逐字节一致。
+ *   getSessions(directory=)（服务端 v3 无单目录上限，2026-08-19 实测；客户端
+ *   不自设 limit），行为与 B5a 现状逐字节一致。
  *
  * ## v4 consumer 状态机（工单 §2.2 B5b-1 ③ 冻结判据，逐条实现）
  * ① **精确判据**：精确 count/空组判定仅 `complete===true && degraded!==true`
@@ -52,7 +53,6 @@ import type { SessionSkeleton, SessionStatusEntry, SessionsPage } from '../api/p
 import { normalizeDirKey } from './useProjectFavorites'
 
 const THROTTLE_MS = 5_000
-const PER_DIRECTORY_LIMIT = 20
 const RECENT_TOP = 10
 
 /* ---------------- v4 全局模式常量（工单 §2.2 B5b-1 ①②③） ---------------- */
@@ -68,8 +68,6 @@ const CURSOR_RETRY_BASE_MS = 250
 
 export interface UseRecentSessionsOptions {
   favorites: Ref<string[]>
-  /** 每收藏目录拉取上限（缺省 20；仅 legacy 扇出模式消费）。 */
-  perDirectoryLimit?: number
   /** 合并后保留条数（缺省 10；两模式共用——v4 各收藏组 top-N 同值）。 */
   top?: number
 }
@@ -82,11 +80,18 @@ export interface UseRecentSessionsReturn {
   error: Ref<string | null>
   /**
    * 未完整覆盖目录（B2 后统一 **normalizeDirKey 键**）：
-   * - legacy = 请求失败目录 + 成功但整页返回（== perDirectoryLimit，单目录分页可能截断）的目录；
+   * - legacy = 请求失败目录（服务端 v3 无单目录上限，2026-08-19 实测；客户端不自设
+   *   limit，页长不携带截断信息。若未来服务端引入上限，需恢复 limit 参数 + 截断披露）；
    * - v4 = 非精确态（!complete || degraded）下未满 top-N 的收藏组 + 触达全局翻页
    *   硬上限（capped，全局合并限制）时全部收藏组。
    */
   partial: Ref<string[]>
+  /**
+   * 请求失败目录的 normalizeDirKey 集合（仅 legacy 路径使用）。
+   * v4 全局模式下恒为空——v4 全局模式生产禁用，列表完整性由 degraded/capped 表达。
+   * 用于全局提示「列表可能不完整」的判据：degraded || failedDirs.length > 0。
+   */
+  failedDirs: Ref<string[]>
   /**
    * B2：项目展开数据源——按 normalizeDirKey 索引的**完整已加载**分组（不随全局
    * RECENT top-N 截断；v4 = 全局快照全量目录分组，legacy = 收藏扇出合并全量分组）。
@@ -154,7 +159,6 @@ interface GlobalRunResult {
 }
 
 export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSessionsReturn {
-  const perDirectoryLimit = opts.perDirectoryLimit ?? PER_DIRECTORY_LIMIT
   const top = opts.top ?? RECENT_TOP
 
   const sessions = ref<SessionSkeleton[]>([])
@@ -164,6 +168,8 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   const loading = ref(false)
   const error = ref<string | null>(null)
   const partial = ref<string[]>([])
+  /** 请求失败目录的 normalizeDirKey 集合（仅 legacy 路径使用；v4 恒空）。 */
+  const failedDirs = ref<string[]>([])
   const globalMode = ref(false)
   const degraded = ref(false)
   const precise = ref(false)
@@ -197,6 +203,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     fullMerged.value = []
     statuses.value = {}
     partial.value = []
+    failedDirs.value = []
     groupsByKey.value = {}
     degraded.value = false
     precise.value = false
@@ -370,6 +377,8 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       }
     }
     partial.value = partialDirs
+    // v4 全局模式：failedDirs 恒空（列表完整性由 degraded/capped 表达）。
+    failedDirs.value = []
     // statuses：全局单次 status（B5a-4）映射收藏组条目；失败静默降级（{}）。
     const statusOut: Record<string, SessionStatusEntry> = {}
     if (statusMap !== null) {
@@ -428,7 +437,8 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
           const page = await getSessions({
             directory: d,
             roots: true, // 排除 subagent/task（v2 契约 §2）
-            limit: perDirectoryLimit,
+            // 服务端 v3 无单目录上限（2026-08-19 实测），客户端不自设 limit；
+            // 若未来服务端引入上限，需恢复 limit 参数 + 截断披露。
           })
           return { dir: d, page: { ok: true as const, items: page.items } }
         } catch (err) {
@@ -441,8 +451,8 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     )
     const [results, status] = await Promise.all([pagesP, statusP])
     if (myGen !== gen) return // 收藏集已变（或新 refresh 已发）→ 在途作废
-    const failedDirs = results.filter((r) => !r.page.ok).map((r) => r.dir)
-    const anyOk = failedDirs.length < results.length
+    const rawFailedDirs = results.filter((r) => !r.page.ok).map((r) => r.dir)
+    const anyOk = rawFailedDirs.length < results.length
     if (!anyOk) {
       // 全部失败（M4A-001/M4A-004）：新收藏集 → 诚实空；同集刷新 → 保留旧列表。
       if (myKey !== lastSuccessKey) {
@@ -451,17 +461,18 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
         statuses.value = {}
       }
       partial.value = []
+      failedDirs.value = []
       const first = results.find((r) => !r.page.ok)
       error.value = first && !first.page.ok ? first.page.message : '近期任务拉取失败'
     } else {
       // 部分失败（M4A-004）：成功目录照常落地，失败目录进 partial 细提示。
-      // B2 partial 语义修正：成功目录整页返回（== perDirectoryLimit）→ 单目录分页
-      // 可能截断，同样披露为可能不完整；键统一 normalizeDirKey。
-      const failedKeys = failedDirs.map(normalizeDirKey)
-      const truncatedKeys = results
-        .filter((r) => r.page.ok && r.page.items.length >= perDirectoryLimit)
-        .map((r) => normalizeDirKey(r.dir))
-      partial.value = [...new Set([...failedKeys, ...truncatedKeys])]
+      // B2 partial 语义（legacy）：仅含请求失败目录（服务端 v3 无单目录上限，
+      // 2026-08-19 实测；客户端不自设 limit，页长不携带截断信息）。若未来服务端
+      // 引入单目录上限，需恢复 limit 参数 + 截断启发式（items.length >= limit）。
+      // failedDirs：仅记录请求失败目录（normalize 键），供全局提示「列表可能不完整」。
+      const failedKeys = rawFailedDirs.map(normalizeDirKey)
+      failedDirs.value = [...new Set(failedKeys)]
+      partial.value = [...new Set(failedKeys)]
       error.value = null
       // 客户端收藏过滤（与 v4 路径同款不变量）：legacy 扇出按目录逐收藏拉取，
       // 服务端 directory 过滤仅是约定——非收藏/缺 directory 的会话在渲染前
@@ -526,6 +537,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
         clearData()
       }
       partial.value = []
+      failedDirs.value = []
       error.value = err instanceof Error ? err.message : String(err)
     } finally {
       if (myGen === gen) loading.value = false
@@ -612,6 +624,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     loading,
     error,
     partial,
+    failedDirs,
     activityByKey,
     projectGroups,
     globalMode,

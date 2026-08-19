@@ -18,6 +18,8 @@ defineProps<{
   degraded?: boolean
   /** per-directory 拉取失败的目录列表。 */
   partial: string[]
+  /** 请求失败目录的 normalizeDirKey 集合（仅 legacy 路径；全局「列表可能不完整」判据）。 */
+  failedDirs: string[]
   hasMore: boolean
   loading: boolean
   error: string | null
@@ -77,7 +79,7 @@ const emit = defineEmits<{
       </div>
     </header>
 
-    <p v-if="!collapsed && (degraded || partial.length > 0)" class="recent__notice">列表可能不完整</p>
+    <p v-if="!collapsed && (degraded || failedDirs.length > 0)" class="recent__notice">列表可能不完整</p>
     <p v-else-if="!collapsed && error" class="recent__notice recent__notice--error">{{ error }}</p>
 
     <div v-if="!collapsed" class="recent__scroll">

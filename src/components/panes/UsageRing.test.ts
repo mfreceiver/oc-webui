@@ -23,15 +23,28 @@ describe('UsageRing：上下文用量色阶与明细', () => {
     expect(wrapper.get('[data-testid="usage-ring"]').attributes('data-level')).toBe(level)
   })
 
-  it('渲染 SVG 双环、百分比与存在的 token 明细', () => {
+  it('渲染 SVG 双环、title/aria-label 与存在的 token 明细', () => {
     const wrapper = mount(UsageRing, { props: { usage, limit: 128_000 } })
     expect(wrapper.findAll('[data-testid="usage-ring-circle"]')).toHaveLength(2)
-    expect(wrapper.get('[data-testid="usage-percent"]').text()).toBe('25%')
+    const ring = wrapper.get('[data-testid="usage-ring"]')
+    expect(ring.attributes('title')).toBe('上下文 32,000 / 128,000 (25%)')
+    expect(ring.attributes('aria-label')).toBe('上下文用量 25%')
+    expect(wrapper.find('[data-testid="usage-percent"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="usage-empty"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="usage-total"]').text()).toContain('32,000 / 128,000')
     expect(wrapper.get('[data-testid="usage-input"]').text()).toContain('20,000')
     expect(wrapper.get('[data-testid="usage-output"]').text()).toContain('8,000')
     expect(wrapper.get('[data-testid="usage-reasoning"]').text()).toContain('2,000')
     expect(wrapper.get('[data-testid="usage-cache-read"]').text()).toContain('1,500')
     expect(wrapper.get('[data-testid="usage-cache-write"]').text()).toContain('500')
+  })
+
+  it('无 usage 时 title/aria-label 表示不可用', () => {
+    const wrapper = mount(UsageRing, { props: {} })
+    const ring = wrapper.get('[data-testid="usage-ring"]')
+    expect(ring.attributes('title')).toBe('上下文用量不可用')
+    expect(ring.attributes('aria-label')).toBe('上下文用量不可用')
+    expect(wrapper.find('[data-testid="usage-percent"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="usage-empty"]').exists()).toBe(false)
   })
 })

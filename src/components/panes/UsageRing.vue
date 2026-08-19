@@ -79,7 +79,16 @@ function formatDetail(label: string, value: number): string {
     :class="{ 'usage-ring--compact': compact, 'usage-ring--empty': !hasValidUsage }"
     :data-level="level"
     :role="hasValidUsage ? 'meter' : undefined"
-    aria-label="上下文用量"
+    :title="
+      hasValidUsage
+        ? `上下文 ${formatter.format(usage!.total)} / ${formatter.format(limit!)} (${percentage}%)`
+        : '上下文用量不可用'
+    "
+    :aria-label="
+      hasValidUsage
+        ? `上下文用量 ${percentage}%`
+        : '上下文用量不可用'
+    "
     aria-valuemin="0"
     :aria-valuemax="hasValidUsage ? (limit ?? undefined) : undefined"
     :aria-valuenow="hasValidUsage ? usage?.total : undefined"
@@ -97,8 +106,6 @@ function formatDetail(label: string, value: number): string {
           :stroke-dashoffset="dashOffset"
         />
       </svg>
-      <strong v-if="hasValidUsage" data-testid="usage-percent">{{ percentage }}%</strong>
-      <strong v-else data-testid="usage-empty">—</strong>
     </div>
 
     <dl v-if="!compact" class="usage-ring__details">
@@ -176,11 +183,6 @@ function formatDetail(label: string, value: number): string {
   stroke: var(--usage-color);
   stroke-linecap: round;
   transition: stroke-dashoffset 160ms ease;
-}
-
-.usage-ring__visual strong {
-  color: var(--on-surface);
-  font-size: var(--fs-small);
 }
 
 .usage-ring__details {

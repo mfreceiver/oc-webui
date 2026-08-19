@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { SessionSkeleton } from '../../api/protocol'
 import type { ContextUsage } from './UsageRing.vue'
+import { narrowSessionModel } from '../../utils/model'
 
 const props = defineProps<{
   session: SessionSkeleton | null
@@ -21,8 +22,8 @@ const sessionName = computed(() => {
 const sessionAgent = computed(() => stringField(sessionRecord.value, 'agent') ?? '—')
 const sessionModel = computed(
   () =>
-    stringField(sessionRecord.value, 'modelID') ??
-    stringField(sessionRecord.value, 'model') ??
+    narrowSessionModel(sessionRecord.value?.modelID) ??
+    narrowSessionModel(sessionRecord.value?.model) ??
     '—',
 )
 
