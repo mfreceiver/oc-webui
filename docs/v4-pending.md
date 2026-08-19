@@ -43,6 +43,12 @@
 - **sidecar 已升 3.3.1**（was 3.1.0）→ digest `changed` 字段现已可用（v4-pending §二 P6c）：可作为 digest 触发刷新的精细化门（`changed:['messages']` 才重拉消息），是 §六.3 refresh 减载的天然信号。待办。
 - ~~§三 前端接入完成~~ → **已完成**（80e0cee T1/T2 + 双轨 catch-up T5）→ 复测日志验证流量下降（判据：sessions 降 ≥70%/status<300 次/304>60%，未达回退）。
 - **readiness 载荷矛盾**（unknown ID/子集判定不一致/expand 与 satisfied 不一致）→ 放弃修订面、维持 4.0.0 行为、按运维渠道上报（契约指南规定）。
+- **用户将在 V4 正式上线时主动通知**（2026-08-20 约定）。届时执行协议适配+新能力消费，清单：
+  1. 重探测 `/slimapi/versions`：确认 `capabilities["4"].readiness` 存在且按 feature ID 查 `representation.vary.v4 ∈ satisfied`（v4 sessions ETag 实测 304 往返为准，非仅声明）；载荷矛盾则上报并维持缓切。
+  2. 成套切换：`CLIENT_SUPPORTED_WIRE` 加 4 → 协商选 4 → 全量回归（build+vitest+双入口冒烟）。
+  3. 版本线：`pnpm version` 切 4.0.0 + tag，`X-Client-Version` 随 src/version.ts 自动跟随。
+  4. 新能力消费（各自独立，按 satisfied 逐项开）：SSE 重放（Last-Event-ID 断线续传替代 60s 对账盲区兜底的减载）、`providers.redacted.v4`（getProviders 可撤前端闭合投影降级为服务端权威）、`session.single.projection.v4`（tokens_* 五平铺列 → ContextTab 上下文长度改服务端权威，撤客户端估算）、`messages.expand.v4`（expand href 视图一致）、`method.boundary.v4`（405 method_not_applicable 错误文案）。
+  5. 流量复测：对账 v4 下 304 占比不劣于 v3 基线。
 
 ## 六、流量收敛（前端可先行，不依赖 V4）
 
