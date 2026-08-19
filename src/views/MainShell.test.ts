@@ -932,33 +932,61 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     expect(drawerStates(w)).toEqual({ left: false, right: false })
   })
 
-  it('断档迁移 three→two→one：保留当前操作侧、关闭另一侧', async () => {
+  it('断档迁移 three→two→one：右栏可见性/抽屉态随档位重置（three 可见，two/one 收起）', async () => {
     breakpointRef.value = 'three'
     const w = await mountShell()
     await selectFirstSession(w)
-    // three 档：双栏常驻，无抽屉。
+    // three 档：双栏常驻（无抽屉类），右栏默认可见。
     expect(w.find('.shell__left--drawer').exists()).toBe(false)
     expect(w.find('.shell__right--drawer').exists()).toBe(false)
+    expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
 
-    breakpointRef.value = 'two' // three→two：右侧转抽屉，默认收起
+    breakpointRef.value = 'two' // three→two：右栏转抽屉并收起
     await nextTick()
     await flushPromises()
     expect(drawerStates(w)).toEqual({ left: false, right: false })
     await openRightViaTopBar(w)
     expect(drawerStates(w)).toEqual({ left: false, right: true })
 
-    breakpointRef.value = 'one' // two→one：右侧仍在操作 → 保留右开，左侧默认收起
-    await nextTick()
-    await flushPromises()
-    expect(drawerStates(w)).toEqual({ left: false, right: true })
-
-    // one 档改为操作左（开左互斥关右）后再回 two：左抽屉随档位移除，右保持关。
-    await openLeftViaTopBar(w)
-    expect(drawerStates(w)).toEqual({ left: true, right: false })
-    breakpointRef.value = 'two'
+    breakpointRef.value = 'one' // two→one：抽屉态重置（双收）
     await nextTick()
     await flushPromises()
     expect(drawerStates(w)).toEqual({ left: false, right: false })
+
+    // one 档互斥（toggleDrawer 层）：开左关右、开右关左。
+    await openLeftViaTopBar(w)
+    expect(drawerStates(w)).toEqual({ left: true, right: false })
+    await openRightViaTopBar(w)
+    expect(drawerStates(w)).toEqual({ left: false, right: true })
+  })
+
+  it('three 档点击圆环 → shell--three-no-right + 右栏消失；再点恢复', async () => {
+    breakpointRef.value = 'three'
+    const w = await mountShell()
+    await selectFirstSession(w)
+    expect(w.find('[data-testid="shell"]').classes()).not.toContain('shell--three-no-right')
+    expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
+
+    await openRightViaTopBar(w) // 圆环 → 收起右栏
+    await nextTick()
+    await flushPromises()
+    expect(w.find('[data-testid="shell"]').classes()).toContain('shell--three-no-right')
+    expect(w.find('[data-testid="right-pane"]').exists()).toBe(false)
+
+    await openRightViaTopBar(w) // 再点 → 恢复
+    await nextTick()
+    await flushPromises()
+    expect(w.find('[data-testid="shell"]').classes()).not.toContain('shell--three-no-right')
+    expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
+  })
+
+  it('three 档选择会话：右栏保持可见（不因选择收起）', async () => {
+    breakpointRef.value = 'three'
+    const w = await mountShell()
+    expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
+    await selectFirstSession(w)
+    expect(w.find('[data-testid="shell"]').classes()).not.toContain('shell--three-no-right')
+    expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
   })
 })
 

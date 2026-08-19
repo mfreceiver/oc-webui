@@ -27,6 +27,10 @@ export interface MessageRow {
   expanding: boolean
   error: string | null
   expandRefs: ExpandRef[]
+  /** T4 turn 边沿：assistant 消息的关闭时间（hh:mm）。仅 getClosedTurn 精确匹配时有值。 */
+  turnEndedAt?: string
+  /** T4 turn 边沿：assistant 消息的耗时毫秒。 */
+  turnDurationMs?: number
 }
 
 export interface MessageTokenUsage {

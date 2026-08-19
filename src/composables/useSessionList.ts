@@ -251,8 +251,8 @@ export function useSessionList(): UseSessionListReturn {
       const wasResync = pendingResync
       pendingDigests = []
       pendingResync = false
-      for (const p of digests) consumeDigest(p, true)
-      if (digests.length > 0) void refreshStatuses() // 立刻补偿一次
+      const authResults = digests.map((p) => consumeDigest(p, true))
+      if (authResults.some((r) => !r)) void refreshStatuses() // 存在非权威帧 → 补偿一次
       if (wasResync) scheduleRecovery('full')
     } catch (err) {
       if (seq !== loadSeq) return
@@ -408,14 +408,23 @@ export function useSessionList(): UseSessionListReturn {
   }
 
   /**
+   * 权威判定：status 精确等于 'busy' 或 'idle' 才算权威帧；
+   * 未知字符串 / 缺失 → 旧 sidecar 路径（走补偿），杜绝把噪音当权威。
+   */
+  function isAuthoritativeStatus(status: string | undefined): boolean {
+    return status === 'busy' || status === 'idle'
+  }
+
+  /**
    * 消费一条 digest（已过 ready 门 / 落地重放共用）：
    * F6 目录过滤 → 帧 sid 的 F4 watermark/乐观 busy/节流调度；changed 集合
    * 另行做 per-sid skeleton 精拉（不受成员守卫影响）。
-   * deferSchedule：落地重放时为 true（紧跟的立即补偿刷新已覆盖调度需求）。
+   * deferSchedule：落地重放时为 true（紧跟的立刻补偿刷新已覆盖调度需求）。
+   * 返回 true 表示本帧携带权威 status 且已被消费覆盖（补偿门判据）。
    */
-  function consumeDigest(payload: DigestPayload, deferSchedule = false): void {
+  function consumeDigest(payload: DigestPayload, deferSchedule = false): boolean {
     const sid = payload.sessionID
-    if (!sid) return
+    if (!sid) return false
 
     // digest 帧是确定性 sid→directory 事实来源；即使当前显式目录过滤掉了
     // 该帧，也可以安全回填缓存，供后续缺 directory 帧使用。
@@ -429,7 +438,7 @@ export function useSessionList(): UseSessionListReturn {
       typeof directory.value === 'string' &&
       payload.directory !== directory.value
     ) {
-      return
+      return false
     }
 
     const changed = Array.isArray(payload.changed)
@@ -440,8 +449,49 @@ export function useSessionList(): UseSessionListReturn {
 
     // 旧 digest 的成员守卫保持不变；changed 路径本身不受该守卫阻断，因而能
     // 发现尚未进入当前列表的新 sid。
-    if (!isMember && !hasChanged) return
+    if (!isMember && !hasChanged) return false
 
+    // deleted 帧 → 从列表移除 + 清 status
+    if (payload.deleted === true) {
+      if (isMember) {
+        sessions.value = sessions.value.filter((s) => s.id !== sid)
+        optimisticBusy.delete(sid)
+        const next = { ...statuses.value }
+        delete next[sid]
+        statuses.value = next
+      }
+      if (hasChanged) discoverChanged(changed, payload.directory)
+      // deleted 帧视为权威（无需补偿刷新）
+      return true
+    }
+
+    // 权威 status 帧：写 statuses.value[sid] 直接覆盖（不走乐观 busy）
+    if (isAuthoritativeStatus(payload.status)) {
+      if (isMember) {
+        const wm = advanceWatermark(watermarks.get(sid) ?? null, payload)
+        if (wm !== null) {
+          watermarks.set(sid, wm)
+          const entry: SessionStatusEntry = {
+            type: payload.status as 'busy' | 'idle',
+            turnIncarnation: payload.turnIncarnation,
+            turn: payload.turn,
+          }
+          // lastError 三态：Object.hasOwn 区分缺失与显式值
+          if (Object.hasOwn(payload, 'lastError')) {
+            // busy + 显式 null → 清除 sticky（不设 lastError 字段）
+            if (!(payload.status === 'busy' && payload.lastError === null)) {
+              entry.lastError = payload.lastError
+            }
+          }
+          optimisticBusy.delete(sid)
+          statuses.value = { ...statuses.value, [sid]: entry }
+        }
+      }
+      if (hasChanged) discoverChanged(changed, payload.directory)
+      return true
+    }
+
+    // 非权威帧：现有乐观 busy 逻辑（走补偿刷新）
     if (isMember) {
       // F4（R5）：watermark 幂等——重复/回退/相等 payload 一律抑制旧副作用。
       const wm = advanceWatermark(watermarks.get(sid) ?? null, payload)
@@ -464,6 +514,7 @@ export function useSessionList(): UseSessionListReturn {
     }
 
     if (hasChanged) discoverChanged(changed, payload.directory)
+    return false
   }
 
   function onDigest(payload: DigestPayload): void {

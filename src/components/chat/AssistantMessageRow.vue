@@ -25,6 +25,7 @@ import {
   summarize,
   type MessageRow,
 } from './ChatMessageList.vue'
+import { formatDuration } from '../../composables/useTurnEdges'
 
 const props = defineProps<{
   row: MessageRow
@@ -55,9 +56,14 @@ function requiredOmittedRef(part: { [key: string]: unknown }, refs: ExpandRef[])
   return result
 }
 
-/** footer：左对齐 hh:mm（缺失回退相对时间）。 */
+/** footer：左对齐 hh:mm（缺失回退相对时间）。T4 turn 耗时。 */
 function footerLabel(): string {
-  return props.row.clock ?? props.row.time
+  const base = props.row.clock ?? props.row.time
+  if (props.row.turnEndedAt !== undefined && props.row.turnDurationMs !== undefined) {
+    const dur = formatDuration(props.row.turnDurationMs)
+    return `${props.row.turnEndedAt} · 耗时 ${dur}`
+  }
+  return base
 }
 </script>
 

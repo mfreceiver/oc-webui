@@ -49,8 +49,14 @@
 import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { ApiError } from '../api/client'
 import { getSessions, getSessionStatus, isGlobalSessionsMode } from '../api/endpoints'
-import type { SessionSkeleton, SessionStatusEntry, SessionsPage } from '../api/protocol'
+import type { DigestPayload, SessionSkeleton, SessionStatusEntry, SessionsPage } from '../api/protocol'
 import { normalizeDirKey } from './useProjectFavorites'
+import { lookupSidDirectory } from './sidDirectoryCache'
+
+/** 权威判定：status 精确等于 'busy' 或 'idle'（与 useSessionList 同款）。 */
+function isAuthoritativeStatus(status: string | undefined): boolean {
+  return status === 'busy' || status === 'idle'
+}
 
 const THROTTLE_MS = 5_000
 const RECENT_TOP = 10
@@ -117,8 +123,9 @@ export interface UseRecentSessionsReturn {
   refresh(): Promise<void>
   /** v4：手动续拉（「加载更多」；从已存 cursor 继续，累积去重；不复用自动循环）。 */
   loadMore(): Promise<void>
-  /** digest 帧入口：5s trailing 节流合并。 */
-  onDigest(): void
+  /** digest 帧入口：消费 payload 内嵌 status + deleted 帧；directory 不可解析
+   *  时跳过 status 写（不触发全量兜底）。三分支定向刷新见 T3。 */
+  onDigest(payload: DigestPayload): void
   /** server.connected / resync 帧入口：与 digest 共用同一节流窗口。 */
   onResync(): void
 }
@@ -187,6 +194,9 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   /** v4 续拉状态（跨 loadMore 保留；refresh 重置）。 */
   let globalCursor: string | null = null
   let globalItems: SessionSkeleton[] = []
+  /** T3：per-dir trailing 节流状态（收藏目录定向刷新）。 */
+  const dirTimers: Record<string, ReturnType<typeof setTimeout>> = {}
+  const dirLastFetch: Record<string, number> = {}
 
   /** 取消在途 trailing timer（强制 refresh 前置，M4A-002）。 */
   function cancelScheduled(): void {
@@ -195,6 +205,14 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       timer = null
     }
     pendingRefresh = false
+  }
+
+  /** T3：取消全部定向刷新 timer（full refresh / dispose 前置）。 */
+  function cancelAllDirTimers(): void {
+    for (const k of Object.keys(dirTimers)) {
+      clearTimeout(dirTimers[k])
+      delete dirTimers[k]
+    }
   }
 
   /** 清空全部落地状态（收藏集空 / 新代解绑，M4A-001；含 v4 旗标）。 */
@@ -502,9 +520,65 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     }
   }
 
+  /**
+   * T3：定向刷新单个收藏目录（legacy 模式用）。per-dir 5s trailing 节流由
+   * scheduleDirectionalRefresh 控制。代次守卫：捕获 gen + 收藏集签名，任一变则丢弃。
+   * failedDirs 仅增删目标目录。
+   */
+  async function directionalRefreshLegacy(dir: string): Promise<void> {
+    const myGen = gen
+    const myDirs = opts.favorites.value
+    const myKey = dirsSignature(myDirs)
+    const norm = normalizeDirKey(dir)
+    dirLastFetch[norm] = Date.now()
+    try {
+      const page = await getSessions({ directory: dir, roots: true })
+      if (myGen !== gen || myKey !== dirsSignature(opts.favorites.value)) return
+      // 收藏过滤：仅保留属于当前收藏集的条目
+      const favKeys = new Set(myDirs.map(normalizeDirKey))
+      const newItems = page.items
+        .filter((s) => !s.time?.archived && !s.parentID)
+        .filter((s) => favKeys.has(normalizeDirKey(s.directory)))
+      // 替换该目录在 fullMerged 中的条目 + 重派生 sessions top-N
+      const merged = fullMerged.value.filter((s) => normalizeDirKey(s.directory) !== norm)
+      merged.push(...newItems)
+      merged.sort(compareDesc)
+      fullMerged.value = merged
+      sessions.value = merged.slice(0, top)
+      // 从 failedDirs 清除该目录
+      const fd = new Set(failedDirs.value)
+      fd.delete(norm)
+      failedDirs.value = [...fd]
+      // 从 partial 清除该目录
+      const pd = new Set(partial.value)
+      pd.delete(norm)
+      partial.value = [...pd]
+    } catch {
+      if (myGen !== gen || myKey !== dirsSignature(opts.favorites.value)) return
+      // 加入 failedDirs + partial
+      failedDirs.value = [...new Set([...failedDirs.value, norm])]
+      partial.value = [...new Set([...partial.value, norm])]
+    }
+  }
+
+  /** T3：安排定向刷新（per-dir 5s trailing 节流）。 */
+  function scheduleDirectionalRefresh(dir: string): void {
+    const norm = normalizeDirKey(dir)
+    // 取消旧 timer → 扩展窗口
+    const prev = dirTimers[norm]
+    if (prev !== undefined) clearTimeout(prev)
+    const last = dirLastFetch[norm] ?? 0
+    const wait = Math.max(0, THROTTLE_MS - (Date.now() - last))
+    dirTimers[norm] = setTimeout(() => {
+      delete dirTimers[norm]
+      void directionalRefreshLegacy(dir)
+    }, wait)
+  }
+
   async function refresh(): Promise<void> {
     const myGen = ++gen
     cancelScheduled() // M4A-002：强制刷新作废已排定的节流触发
+    cancelAllDirTimers() // T3：全量刷新作废全部定向 timer
     const dirs = opts.favorites.value
     const myKey = dirsSignature(dirs)
     if (dirs.length === 0) {
@@ -603,6 +677,69 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     }, wait)
   }
 
+  /**
+   * T2/T3：digest 帧消费 status + deleted + 定向刷新。
+   *
+   * directory 解析链：payload.directory → sidDirectoryCache → 不可解析（跳过 status 写）。
+   * deleted 帧 → 双 store 清 key + 列表移除。
+   *
+   * T3 三分支（legacy 模式定向刷新）：
+   * 1. 收藏目录 → per-dir 5s trailing 定向 getSessions({directory,roots:true})
+   *    + 替换 fullMerged 该键 + 原子重派生 sessions/projectGroups/activityByKey。
+   * 2. 已知非收藏目录 → 零请求忽略。
+   * 3. directory 缺失且不可解析 → 节流全量刷新（现状兜底）。
+   */
+  function handleDigest(payload: DigestPayload): void {
+    const dir = payload.directory ?? lookupSidDirectory(payload.sessionID)
+
+    // deleted 帧：从 fullMerged 移除 + 清 statuses
+    if (payload.deleted === true) {
+      fullMerged.value = fullMerged.value.filter((s) => s.id !== payload.sessionID)
+      if (dir !== null) {
+        const key = `${dir}\u0000${payload.sessionID}`
+        const next = { ...statuses.value }
+        delete next[key]
+        statuses.value = next
+      }
+      // 重派生 sessions top-N
+      sessions.value = fullMerged.value.slice(0, top)
+      return
+    }
+
+    // 权威 status → 写 recent.statuses（directory 不可解析 → 跳过，不触发全量兜底）
+    if (dir !== null && isAuthoritativeStatus(payload.status)) {
+      const key = `${dir}\u0000${payload.sessionID}`
+      const entry: SessionStatusEntry = {
+        type: payload.status as 'busy' | 'idle',
+        turnIncarnation: payload.turnIncarnation,
+        turn: payload.turn,
+      }
+      if (Object.hasOwn(payload, 'lastError')) {
+        if (!(payload.status === 'busy' && payload.lastError === null)) {
+          entry.lastError = payload.lastError
+        }
+      }
+      statuses.value = { ...statuses.value, [key]: entry }
+      // fall through to T3 directional refresh (不 return)
+    }
+
+    // T3 三分支：directory 不可解析 → 全量兜底
+    if (dir === null) {
+      scheduleThrottled()
+      return
+    }
+
+    // T3 分支 1/2：directory 可解析 → 收藏定向 / 非收藏忽略
+    const norm = normalizeDirKey(dir)
+    const dirs = opts.favorites.value
+    const favKeys = new Set(dirs.map(normalizeDirKey))
+    if (favKeys.has(norm)) {
+      // 分支 1：收藏目录 → per-dir 5s trailing 定向刷新（重取该目录完整列表 + 替换 fullMerged 键）
+      scheduleDirectionalRefresh(dir)
+    }
+    // 分支 2：已知非收藏目录 → 零请求忽略（不做任何事）
+  }
+
   // 收藏集变化（数组整体替换，useProjectFavorites toggle 语义）→ 立刻重拉。
   watch(opts.favorites, () => {
     void refresh()
@@ -616,6 +753,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       clearTimeout(timer)
       timer = null
     }
+    cancelAllDirTimers()
   })
 
   return {
@@ -634,7 +772,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     groupsByKey,
     refresh,
     loadMore,
-    onDigest: scheduleThrottled,
+    onDigest: handleDigest,
     onResync: scheduleThrottled,
   }
 }

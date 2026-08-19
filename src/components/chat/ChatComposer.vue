@@ -56,9 +56,9 @@ const text = computed({
   set: (v: string) => emit('update:modelValue', v),
 })
 
-/** 空白输入不可发送。 */
+/** 空白输入不可发送（streaming 期允许排队发送，不在此门控）。 */
 function canSend(): boolean {
-  return !props.disabled && !props.streaming && text.value.trim() !== ''
+  return !props.disabled && text.value.trim() !== ''
 }
 
 /** F6：受控——发送不清空（清空/恢复由父级所有权决定）。 */
@@ -264,9 +264,13 @@ onScopeDispose(() => {
   // 无外部资源；显式占位（确认态/弹出层皆为本地 ref，随组件销毁）。
 })
 
-/** Ctrl/Cmd+Enter 发送；裸 Enter 和 Shift+Enter 保留 textarea 默认换行。 */
+/**
+ * 键盘协议：streaming 期裸 Enter 即发送（排队）；空闲期 Ctrl/Cmd+Enter 发送，
+ * 裸 Enter 换行；Shift+Enter 始终换行、IME 组字中不发送。
+ */
 function onKeydown(e: KeyboardEvent): void {
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+  if (e.key !== 'Enter' || e.isComposing || e.shiftKey) return
+  if (props.streaming || e.ctrlKey || e.metaKey) {
     e.preventDefault()
     send()
   }
@@ -275,7 +279,7 @@ function onKeydown(e: KeyboardEvent): void {
 /** 占位文本随状态变化（§3.7）。 */
 const placeholder = computed(() => {
   if (props.disabled) return '会话数据加载中…'
-  if (props.streaming) return '生成中…可继续输入，发送将排队'
+  if (props.streaming) return '生成中…Enter 发送将排队'
   return '输入消息，Ctrl+Enter 发送'
 })
 </script>
@@ -438,6 +442,7 @@ const placeholder = computed(() => {
         :disabled="disabled"
         @keydown="onKeydown"
       ></textarea>
+      <!-- streaming：Stop 与 Send 并存（Send 排队发送，恒居最右）。 -->
       <button
         v-if="streaming"
         type="button"
@@ -450,7 +455,6 @@ const placeholder = computed(() => {
         <IconStop :size="16" />
       </button>
       <button
-        v-else
         type="button"
         class="composer__btn composer__btn--send"
         data-testid="message-input-send"

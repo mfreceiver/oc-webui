@@ -499,8 +499,8 @@ describe('useMessages resync（F1：权威冷启动恢复）', () => {
     list.onResync()
     await vi.advanceTimersByTimeAsync(5_000)
     expect(getMessages).toHaveBeenCalledTimes(6) // 初始+2 翻页 + 权威首页+2 drain（=页数上限）即停
-    await vi.advanceTimersByTimeAsync(60_000) // 再等一分钟：无悬挂、无第 7 次请求
-    expect(getMessages).toHaveBeenCalledTimes(6)
+    await vi.advanceTimersByTimeAsync(60_000) // 再等一分钟：T5 兜底对账触发第 7 次（安全静默）
+    expect(getMessages).toHaveBeenCalledTimes(7) // 6 drain + 1 T5 catchUpPoll
     expect(ids(list)).toEqual(['ma', 'mb', 'm6']) // drain 前插的权威深页
     expect(list.hasMore.value).toBe(true) // 游标未尽（c7）：用户仍可手动翻页
     expect(list.recovering.value).toBe(false)
@@ -1529,5 +1529,92 @@ describe('useMessages digest/resync 因果分立（第十轮 F1：gen 因果只�
     expect(firstText(list, 'm1')).toBe('权威含 D')
     expect(list.recovering.value).toBe(false)
     expect(list.refreshing.value).toBe(false)
+  })
+})
+
+describe('useMessages T5 兜底对账 catch-up', () => {
+  it('T5-C1：60s 对账恰 1 次；304 等价→视图零变更零重排；200→走 refresh 闸门', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '你好'), textMsg('m2', '再见')])) // #1 loadInitial
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(1)
+    expect(ids(list)).toEqual(['m1', 'm2'])
+    expect(list.loading.value).toBe(false)
+
+    // 60s 兜底对账：返回相同 ID 集（304 等价）→ 零变更
+    vi.mocked(getMessages).mockResolvedValueOnce(pageOf([textMsg('m1', '你好'), textMsg('m2', '再见')]))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(ids(list)).toEqual(['m1', 'm2']) // 视图不变
+    expect(list.refreshing.value).toBe(false) // 闸门未占用
+
+    // 再 60s 兜底对账：返回不同 ID 集（200 等价）→ 经 refresh 闸门落地
+    vi.mocked(getMessages)
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '新'), textMsg('m3', '新消息')]))  // #3 catchUpPoll
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '新'), textMsg('m3', '新消息')]))  // #4 refresh()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    expect(ids(list)).toEqual(['m1', 'm3'])
+    expect(list.refreshing.value).toBe(false)
+    expect(list.loading.value).toBe(false)
+    expect(list.recovering.value).toBe(false)
+  })
+
+  it('T5-C2a：会话切换→清 timer', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '会话A')])) // #1 loadInitial
+    const { sidRef, list } = setup('sess-a')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(1)
+
+    // 切会话：timer 已清除，新会话 loadInitial 重新计时
+    vi.mocked(getMessages).mockReset()
+    vi.mocked(getMessages).mockResolvedValueOnce(pageOf([textMsg('m2', '会话B')])) // #2 loadInitial (新会话)
+    sidRef.value = 'sess-b'
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(1) // 仅新会话 loadInitial
+    expect(ids(list)).toEqual(['m2'])
+
+    // 60s → 对账应针对新会话（m2）触发
+    vi.mocked(getMessages).mockResolvedValueOnce(pageOf([textMsg('m2', '会话B')])) // #3 catchUpPoll (304)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+  })
+
+  it('T5-C2b：组件卸载→清 timer', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '你好')])) // #1 loadInitial
+    setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(1)
+
+    // 卸载（模拟 onScopeDispose）
+    scope?.stop()
+    scope = null
+
+    vi.mocked(getMessages).mockReset()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(getMessages).not.toHaveBeenCalled() // timer 已清，无对账
+  })
+
+  it('T5-C2c：onResync→全量重拉一次', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '初始')])) // #1 loadInitial
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(1)
+    expect(ids(list)).toEqual(['m1'])
+
+    vi.mocked(getMessages).mockResolvedValueOnce(pageOf([textMsg('m2', '权威重拉')])) // #2 resyncRecovery
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000) // 节流窗口后恢复启动
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(ids(list)).toEqual(['m2'])
+    expect(list.recovering.value).toBe(false)
   })
 })

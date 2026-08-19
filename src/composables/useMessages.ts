@@ -65,6 +65,8 @@ const PAGE_LIMIT = 50
  *  refresh/resyncRecovery 首页仍用 PAGE_LIMIT（drain 预算与首页刷新深度不变）。 */
 const INITIAL_LIMIT = 20
 const REFRESH_THROTTLE_MS = 5_000
+/** T5 兜底对账间隔：覆盖 message.removed 不进 digest 与 SSE 断连两盲区。 */
+const CATCH_UP_INTERVAL_MS = 60_000
 const DIR_MISSING_LIST_MSG = '缺少会话目录，无法加载消息'
 const DIR_MISSING_FULL_MSG = '缺少会话目录，无法加载全文'
 
@@ -186,6 +188,8 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   /** 权威加载在途时到达的帧 → 完成后补偿调度。 */
   let pendingDigest = false
   let digestTimer: ReturnType<typeof setTimeout> | null = null
+  /** T5 兜底对账 interval（60s）。 */
+  let catchUpTimer: ReturnType<typeof setInterval> | null = null
   let lastFetchAt = 0
 
   /**
@@ -238,6 +242,59 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     if (digestTimer !== null) {
       clearTimeout(digestTimer)
       digestTimer = null
+    }
+  }
+
+  /** T5：启动兜底对账 interval（会话稳定后每 60s 一次背景条件对账）。 */
+  function startCatchUp(): void {
+    stopCatchUp()
+    catchUpTimer = setInterval(() => {
+      void catchUpPoll()
+    }, CATCH_UP_INTERVAL_MS)
+  }
+
+  /** T5：停止兜底对账 interval。 */
+  function stopCatchUp(): void {
+    if (catchUpTimer !== null) {
+      clearInterval(catchUpTimer)
+      catchUpTimer = null
+    }
+  }
+
+  /**
+   * T5：兜底对账（60s interval tick）。跳过繁忙期（已有刷新/恢复在途），
+   * 复用 refresh 路径走既有代次闸门落地。覆盖 message.removed 不进 digest
+   * 与 SSE 断连两盲区。
+   */
+  async function catchUpPoll(): Promise<void> {
+    if (loading.value || refreshing.value || recovering.value) return
+    // 目录缺失：对账无意义，跳过（F3 fail-closed 不报错）
+    const dir = dirOrFail('catchUpPoll')
+    if (dir === null) return
+    const gen = epoch
+    const seq = refreshSeq
+    try {
+      const page = await getMessages(sessionId.value, { limit: PAGE_LIMIT, directory: dir })
+      if (gen !== epoch || seq !== refreshSeq) return
+      // 与当前首页末 PAGE_LIMIT 条比对 id 集：全同 → 无变更，跳过落地
+      const tailStart = Math.max(0, messages.value.length - PAGE_LIMIT)
+      const current = new Set<string>()
+      for (let i = tailStart; i < messages.value.length; i++) {
+        const id = midOf(messages.value[i])
+        if (id !== undefined) current.add(id)
+      }
+      const fresh = new Set<string>()
+      for (const m of page.items) {
+        const id = midOf(m)
+        if (id !== undefined) fresh.add(id)
+      }
+      if (current.size === fresh.size && [...current].every((id) => fresh.has(id))) {
+        return // 304 等价：视图零变更
+      }
+      // 200 等价：有变更 → 走 refresh 闸门落地（bumpSeq + mergeFirstPage）
+      await refresh()
+    } catch {
+      // 对账失败静默（网络瞬断不污染 error）
     }
   }
 
@@ -345,6 +402,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       pagedDeep = false
       loaded = true
       pendingRecoveryCtx = null // 列表已整页替换：旧恢复上下文作废
+      startCatchUp() // T5：首次成功加载后启动兜底对账 interval
       // 在途期间到达的帧：刚完成的快照可能早于服务端变更 → 补偿再刷一次。
       consumePending()
     } catch (err) {
@@ -767,6 +825,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   function resetForNewSession(): void {
     epoch += 1
     cancelDigestTimer()
+    stopCatchUp() // T5：会话切换 → 清兜底对账 interval
     pendingDigest = false
     pendingAction = null
     pendingResyncGen = 0
@@ -795,7 +854,10 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     void loadInitial()
   })
 
-  onScopeDispose(cancelDigestTimer)
+  onScopeDispose(() => {
+    cancelDigestTimer()
+    stopCatchUp() // T5：组件卸载 → 清兜底对账 interval
+  })
 
   // 创建即冷启动拉取（与 useSessionList 同款；ready 门控由集成层负责）。
   void loadInitial()

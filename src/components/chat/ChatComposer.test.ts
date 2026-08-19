@@ -71,7 +71,7 @@ describe('ChatComposer：受控输入与发送（MessageInput 迁移）', () => 
     wrapper.unmount()
   })
 
-  it('空白输入禁用发送；disabled / streaming 门住发送与按钮', async () => {
+  it('空白输入禁用发送；disabled 门住发送与按钮；streaming 期 Send 可排队', async () => {
     const blank = mountComposer({ modelValue: '   ' })
     await flushPromises()
     expect(blank.get('[data-testid="message-input-send"]').attributes('disabled')).toBeDefined()
@@ -90,13 +90,25 @@ describe('ChatComposer：受控输入与发送（MessageInput 迁移）', () => 
 
     const streaming = mountComposer({ modelValue: '文本', streaming: true })
     await flushPromises()
-    // streaming：隐藏发送、显示 Stop。
-    expect(streaming.find('[data-testid="message-input-send"]').exists()).toBe(false)
+    // streaming：Stop 与 Send 并存，Send 非 disabled（排队发送语义）。
+    expect(streaming.find('[data-testid="message-input-send"]').exists()).toBe(true)
     expect(streaming.find('[data-testid="message-input-abort"]').exists()).toBe(true)
+    expect(streaming.get('[data-testid="message-input-send"]').attributes('disabled')).toBeUndefined()
     expect(streaming.get('[data-testid="message-input-text"]').attributes('placeholder')).toBe(
-      '生成中…可继续输入，发送将排队',
+      '生成中…Enter 发送将排队',
     )
     streaming.unmount()
+  })
+
+  it('streaming 期裸 Enter 触发 send（排队）；Shift+Enter 不触发', async () => {
+    const wrapper = mountComposer({ modelValue: '排队消息', streaming: true })
+    await flushPromises()
+    const ta = wrapper.get('[data-testid="message-input-text"]')
+    await ta.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('send')).toEqual([['排队消息']])
+    await ta.trigger('keydown', { key: 'Enter', shiftKey: true })
+    expect(wrapper.emitted('send')).toHaveLength(1)
+    wrapper.unmount()
   })
 
   it('Stop 需确认：打开 StopConfirmDialog，确认后 emit abort', async () => {

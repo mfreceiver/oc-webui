@@ -8,10 +8,13 @@ export interface DrawerState {
 
 /**
  * 计算响应式抽屉切换后的状态。
- * one 档两侧互斥；two 档左栏常驻，只允许切换右栏；three 档不响应切换。
+ * one 档两侧互斥；two 档左栏常驻，只允许切换右栏；
+ * three 档右栏是可见性开关（圆环承担切换，rightOpen=true 可见）；左侧 grid 常驻列无收起概念。
  */
 export function toggleDrawer(layout: DrawerLayout, side: DrawerSide, state: DrawerState): DrawerState {
-  if (layout === 'three') return state
+  if (layout === 'three') {
+    return side === 'right' ? { ...state, rightOpen: !state.rightOpen } : state
+  }
   if (layout === 'two') {
     return side === 'right' ? { ...state, rightOpen: !state.rightOpen } : state
   }

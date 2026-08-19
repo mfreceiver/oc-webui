@@ -2281,3 +2281,157 @@ describe('Wave 2 只读端点双模与闭合投影', () => {
     expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe(usesQuery ? undefined : '/work')
   })
 })
+
+/* ---------------------------------------------------------------------------
+ * Task 1（v3-traffic-plan）：ETag 条件请求——modeGet 条件通道 + 端点集成
+ * ------------------------------------------------------------------------- */
+
+describe('T1-C2 modeGet 条件通道（经端点驱动，fetch mock 断言）', () => {
+  it('缓存命中 → 请求注入 If-None-Match；首次（miss）不带', async () => {
+    installFetch(
+      route(
+        versionsV3,
+        () => jsonResponse({ items: [{ id: 's1', directory: '/w' }], complete: true }, { headers: { ETag: 'e1' } }),
+      ),
+    )
+    const { getSessions } = await loadEndpoints()
+    await getSessions({})
+    expect(headerGet(calls[1].headers, 'if-none-match')).toBeUndefined()
+    await getSessions({})
+    expect(headerGet(calls[2].headers, 'if-none-match')).toBe('e1')
+    expect(calls).toHaveLength(3)
+  })
+
+  it('304 → 不抛错，上层拿该次 lookup 捕获的 matched 快照（无重发）', async () => {
+    let n = 0
+    installFetch(
+      route(versionsV3, () => {
+        n += 1
+        return n === 1
+          ? jsonResponse({ items: [{ id: 's1', directory: '/w' }], complete: true }, { headers: { ETag: 'e1' } })
+          : new Response(null, { status: 304, headers: { ETag: 'e1' } })
+      }),
+    )
+    const { getSessions } = await loadEndpoints()
+    const first = await getSessions({})
+    const second = await getSessions({})
+    expect(second).toEqual(first)
+    expect(second).toEqual({ items: [{ id: 's1', directory: '/w' }], nextCursor: null, complete: true })
+    expect(n).toBe(2) // 304 命中即返回，无防御重发
+  })
+
+  it('304 且缓存已失效（无 matched）→ 无 INM 防御重发一次；重发 200 → 正常返回', async () => {
+    let n = 0
+    installFetch(
+      route(versionsV3, () => {
+        n += 1
+        if (n === 1) {
+          return jsonResponse({ items: [{ id: 's1', directory: '/w' }], complete: true }, { headers: { ETag: 'e1' } })
+        }
+        if (n === 2) {
+          return new Response(null, { status: 304 }) // 缓存被清后仍 304（防御通道）
+        }
+        return jsonResponse({ items: [{ id: 's2', directory: '/w' }], complete: true }) // 重发 200（无 ETag）
+      }),
+    )
+    const { getSessions } = await loadEndpoints()
+    await getSessions({}) // 存入 e1
+    const etagCache = await import('./etagCache')
+    etagCache.clear() // 模拟缓存淘汰竞态：第二次请求 lookup miss
+    const page = await getSessions({})
+    expect(page).toEqual({ items: [{ id: 's2', directory: '/w' }], nextCursor: null, complete: true })
+    expect(n).toBe(3) // 原请求(304) + 防御重发(200)
+    expect(headerGet(calls[2].headers, 'if-none-match')).toBeUndefined()
+    expect(headerGet(calls[3].headers, 'if-none-match')).toBeUndefined()
+  })
+
+  it('防御重发仍 304 → 抛 ApiError（http_304），不再重试', async () => {
+    let n = 0
+    installFetch(
+      route(versionsV3, () => {
+        n += 1
+        return new Response(null, { status: 304 })
+      }),
+    )
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'http_304' })
+    expect(n).toBe(2) // 原请求 + 一次防御重发，然后 fail-closed
+  })
+
+  it('200 无 ETag → invalidate：后续请求不再携带 INM', async () => {
+    let n = 0
+    installFetch(
+      route(versionsV3, () => {
+        n += 1
+        return n === 1
+          ? jsonResponse({ items: [], complete: true }, { headers: { ETag: 'e1' } })
+          : jsonResponse({ items: [], complete: true }) // 无 ETag
+      }),
+    )
+    const { getSessions } = await loadEndpoints()
+    await getSessions({}) // 存入 e1
+    await getSessions({}) // 200 无 ETag → invalidate（本次仍带 INM 发出）
+    expect(headerGet(calls[2].headers, 'if-none-match')).toBe('e1')
+    await getSessions({}) // 缓存已清 → 不带 INM
+    expect(headerGet(calls[3].headers, 'if-none-match')).toBeUndefined()
+  })
+})
+
+describe('T1-C3 端点集成（缓存时机=版本归一+envelope 校验之后）', () => {
+  it('getSessions（v2）：二次带 INM（与目录头共存）；304 上层拿同形 SessionsPage（X-Complete 投影保持）', async () => {
+    let n = 0
+    installFetch(
+      route(versions404Thin, () => {
+        n += 1
+        return n === 1
+          ? jsonResponse([{ id: 's1', directory: '/d' }], {
+              headers: { 'X-Complete': 'true', ETag: 'e1' },
+            })
+          : new Response(null, { status: 304, headers: { ETag: 'e1' } })
+      }),
+    )
+    const { getSessions } = await loadEndpoints()
+    const first = await getSessions({ directory: '/d', roots: true })
+    const second = await getSessions({ directory: '/d', roots: true })
+    expect(headerGet(calls[2].headers, 'if-none-match')).toBe('e1')
+    expect(headerGet(calls[2].headers, 'x-opencode-directory')).toBe('/d')
+    expect(second).toEqual(first)
+    expect(second).toEqual({ items: [{ id: 's1', directory: '/d' }], nextCursor: null, complete: true })
+  })
+
+  it('getSessionStatus：二次带 INM；304 返回归一化 status Record', async () => {
+    const record = { ses_1: { type: 'busy', turn: 2 } }
+    let n = 0
+    installFetch(
+      route(versionsV3, (url) => {
+        if (pathOf(url) !== '/slimapi/sessions/status') return jsonResponse({})
+        n += 1
+        return n === 1 ? jsonResponse(record, { headers: { ETag: 'e1' } }) : new Response(null, { status: 304 })
+      }),
+    )
+    const { getSessionStatus } = await loadEndpoints()
+    await expect(getSessionStatus()).resolves.toEqual(record)
+    await expect(getSessionStatus()).resolves.toEqual(record)
+    expect(headerGet(calls[2].headers, 'if-none-match')).toBe('e1')
+    expect(n).toBe(2)
+  })
+
+  it('getMessages：二次带 INM；304 返回同形 Page（v3 envelope 归一结果）', async () => {
+    let n = 0
+    installFetch(
+      route(versionsV3, (url) => {
+        if (!pathOf(url).startsWith('/slimapi/messages/')) return jsonResponse({})
+        n += 1
+        return n === 1
+          ? jsonResponse({ items: [{ info: {}, parts: [] }], nextCursor: 'cur_1' }, { headers: { ETag: 'e1' } })
+          : new Response(null, { status: 304 })
+      }),
+    )
+    const { getMessages } = await loadEndpoints()
+    await getMessages('ses_1', { directory: '/w' })
+    const page = await getMessages('ses_1', { directory: '/w' })
+    expect(page).toEqual({ items: [{ info: {}, parts: [] }], nextCursor: 'cur_1', complete: false })
+    expect(headerGet(calls[2].headers, 'if-none-match')).toBe('e1')
+    expect(n).toBe(2)
+  })
+})

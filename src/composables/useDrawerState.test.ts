@@ -11,4 +11,19 @@ describe('toggleDrawer', () => {
     const state: DrawerState = { leftOpen: true, rightOpen: false }
     expect(toggleDrawer('one', 'right', state)).toEqual({ leftOpen: false, rightOpen: true })
   })
+
+  it('three 档右栏可切换（可见性开关）；左侧常驻列不响应', () => {
+    expect(toggleDrawer('three', 'right', { leftOpen: false, rightOpen: true })).toEqual({
+      leftOpen: false,
+      rightOpen: false,
+    })
+    expect(toggleDrawer('three', 'right', { leftOpen: false, rightOpen: false })).toEqual({
+      leftOpen: false,
+      rightOpen: true,
+    })
+    expect(toggleDrawer('three', 'left', { leftOpen: false, rightOpen: true })).toEqual({
+      leftOpen: false,
+      rightOpen: true,
+    })
+  })
 })

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, type Ref } from 'vue'
 import { getSessions, getSessionStatus } from '../api/endpoints'
-import type { SessionSkeleton } from '../api/protocol'
+import type { SessionSkeleton, SessionsPage } from '../api/protocol'
 import { useRecentSessions } from './useRecentSessions'
 import { normalizeDirKey } from './useProjectFavorites'
 
@@ -180,9 +180,9 @@ describe('useRecentSessions', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(getSessions).toHaveBeenCalledTimes(1)
 
-    api.onDigest()
-    api.onDigest()
-    api.onDigest()
+    api.onDigest({ sessionID: 's1' })
+    api.onDigest({ sessionID: 's1' })
+    api.onDigest({ sessionID: 's1' })
     await vi.advanceTimersByTimeAsync(4_999)
     expect(getSessions).toHaveBeenCalledTimes(1) // 窗口内合并
     await vi.advanceTimersByTimeAsync(1)
@@ -195,7 +195,7 @@ describe('useRecentSessions', () => {
     const { api } = setup(['/p/a'])
     await vi.advanceTimersByTimeAsync(0)
 
-    api.onDigest()
+    api.onDigest({ sessionID: 's1' })
     await vi.advanceTimersByTimeAsync(2_000)
     api.onResync()
     await vi.advanceTimersByTimeAsync(2_999) // t=4999：未出窗 → 合并不重拉
@@ -211,10 +211,139 @@ describe('useRecentSessions', () => {
     vi.mocked(getSessions).mockResolvedValue(page([]))
     const { scope, api } = setup(['/p/a'])
     await vi.advanceTimersByTimeAsync(0)
-    api.onDigest()
+    api.onDigest({ sessionID: 's1' })
     scope.stop()
     await vi.advanceTimersByTimeAsync(10_000)
     expect(getSessions).toHaveBeenCalledTimes(1) // 销毁后零新请求
+  })
+
+  /* ---------------- T3：legacy 定向刷新三分支 ---------------- */
+
+  it('T3：收藏目录 digest → 定向 getSessions({directory,roots:true})，不触发全量刷新', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear() // 清首屏调用
+
+    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(getSessions).mock.calls[0][0]).toMatchObject({
+      directory: '/p/a',
+      roots: true,
+    })
+    expect(vi.mocked(getSessions).mock.calls[0][0]).not.toHaveProperty('cursor')
+  })
+
+  it('T3：已知非收藏目录 digest → 零 getSessions 请求', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    api.onDigest({ sessionID: 's1', directory: '/p/unknown', status: 'busy' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getSessions).not.toHaveBeenCalled() // 零请求
+  })
+
+  it('T3：directory 缺失（null）→ 全量兜底（scheduleThrottled）', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    api.onDigest({ sessionID: 's1' }) // 无 directory → null
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(getSessions).mock.calls[0][0]).toMatchObject({
+      directory: '/p/a',
+      roots: true,
+    })
+  })
+
+  it('T3：per-dir 5s trailing 节流——同目录多次 digest 只一次定向请求', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
+    api.onDigest({ sessionID: 's2', directory: '/p/a', status: 'busy' })
+    api.onDigest({ sessionID: 's3', directory: '/p/a', status: 'busy' })
+    // 窗口内（5s 未到）→ 零请求
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessions).toHaveBeenCalledTimes(1) // trailing 一次，但窗口内不检查
+  })
+
+  it('T3：不同目录独立节流——5s 窗口内各目录独立触发', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { api } = setup(['/p/a', '/p/b'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
+    api.onDigest({ sessionID: 's2', directory: '/p/b', status: 'busy' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessions).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(getSessions).mock.calls[0][0]).toMatchObject({ directory: '/p/a' })
+    expect(vi.mocked(getSessions).mock.calls[1][0]).toMatchObject({ directory: '/p/b' })
+  })
+
+  it('T3：全量 refresh 取消在途定向 timer——到点零定向请求', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
+    // 立即全量 refresh（应取消定向 timer）
+    await api.refresh()
+    vi.mocked(getSessions).mockClear()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getSessions).not.toHaveBeenCalled() // timer 被 refresh 取消
+  })
+
+  it('T3：定向刷新代次守卫——getSessions 返回时 gen 已变则丢弃', async () => {
+    vi.useFakeTimers()
+    let resolvePage!: (v: SessionsPage) => void
+    vi.mocked(getSessions).mockImplementation(
+      () => new Promise<SessionsPage>((resolve) => { resolvePage = resolve }),
+    )
+    const { api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
+    await vi.advanceTimersByTimeAsync(5_000) // 定向请求发出
+    expect(getSessions).toHaveBeenCalledTimes(1)
+
+    // gen 变化（refresh）
+    vi.mocked(getSessions).mockResolvedValue(page([sess('a1', '/p/a', '2026-08-17T10:00:00Z')]))
+    await api.refresh()
+    await vi.waitFor(() => expect(api.sessions.value.map((s) => s.id)).toEqual(['a1']))
+
+    // 原定向请求响应到达 → 应丢弃
+    resolvePage!(page([sess('stale', '/p/a', '2026-08-16T10:00:00Z')]))
+    await vi.waitFor(() => expect(api.sessions.value.map((s) => s.id)).toEqual(['a1'])) // 未被覆盖
+  })
+
+  it('T3：定向失败 → failedDirs + partial 含该目录', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockRejectedValue(new Error('dir unavailable'))
+    const { api } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.waitFor(() => expect(api.failedDirs.value).toContain('p/a'))
+    expect(api.partial.value).toContain('p/a')
   })
 
   /* ---------------- rev-1 修复回归 ---------------- */
@@ -254,13 +383,13 @@ describe('useRecentSessions', () => {
     favorites.value = ['/p/b'] // 立即 refresh（应取消 timer；此处尚无 timer）
     await vi.advanceTimersByTimeAsync(0)
     expect(getSessions).toHaveBeenCalledTimes(2)
-    api.onDigest() // refresh 之后到达的 digest → 重排完整 5s 窗口
+    api.onDigest({ sessionID: 's1' }) // refresh 之后到达的 digest → 重排完整 5s 窗口
     await vi.advanceTimersByTimeAsync(5_000)
     // 未修复时：refresh 不清 pendingRefresh，timer 到点再拉一次（3 次）
     expect(getSessions).toHaveBeenCalledTimes(3) // 窗口到点 trailing 一次
 
     // 再验取消路径：digest 排定 → 收藏变化 refresh 吞掉 pending → 到点零拉取
-    api.onDigest()
+    api.onDigest({ sessionID: 's1' })
     favorites.value = ['/p/c']
     await vi.advanceTimersByTimeAsync(0)
     expect(getSessions).toHaveBeenCalledTimes(4) // 仅收藏变化的立即拉取

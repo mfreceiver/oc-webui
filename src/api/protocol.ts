@@ -421,6 +421,8 @@ export interface SessionStatusEntry {
   type: 'busy' | 'idle' | 'retry'
   turnIncarnation?: number
   turn?: number
+  /** digest 内嵌的 lastError（仅 busy 帧有意义；显式 null = 清除 sticky）。 */
+  lastError?: unknown
 }
 
 /** session.digest 帧 payload（v2 契约 §3；v3 帧形不变）。 */
@@ -434,6 +436,16 @@ export interface DigestPayload {
   /** sidecar 3.3.0（B1a）加性字段：本帧涉及的 sid 集合，最小语义 = [本帧 sid]
    *  （帧本 sid）。缺省 = 旧 sidecar，消费端走现状兜底（字段可忽略性保障兼容）。 */
   changed?: string[]
+  /** v3 权威状态（sidecar 冻结裁决，2026-08-19）：精确 'busy'/'idle' 字符串；
+   *  未知字符串 / 缺失 → 旧 sidecar 路径（非权威，走补偿）。 */
+  status?: string
+  /** 仅当 status 为 'busy' 且 Object.hasOwn(payload,'lastError') 为 true 时
+   *  有意义；显式 null → 清除 sticky 错误。缺省 / status!=='busy' → 无语义。 */
+  lastError?: unknown
+  /** 本会话是否已被归档。 */
+  archived?: boolean
+  /** 本会话是否已被删除。 */
+  deleted?: boolean
 }
 
 /* ---------------------------------------------------------------------------

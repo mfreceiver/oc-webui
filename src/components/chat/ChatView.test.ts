@@ -182,6 +182,62 @@ describe('ChatView', () => {
     expect(wrapper.find('[data-testid="message-expand-error"]').exists()).toBe(false)
   })
 
+  it('live v3 形状：user model 对象 + epoch created → footer 含 agent/model 与 hh:mm；assistant completed → 结束时间时钟', async () => {
+    // 192.168.3.197:14095 实测形状：user = model 对象 + time.created epoch 毫秒；
+    // assistant = modelID 字符串 + time.completed epoch 毫秒（无 updated ISO）。
+    const created = Date.now() - 60_000
+    const completed = Date.now() - 30_000
+    const hhmm = (t: number) => {
+      const d = new Date(t)
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+    }
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue(
+        pageOf([
+          {
+            info: {
+              id: 'u1',
+              role: 'user',
+              agent: 'orchestrator',
+              modelID: null,
+              model: { providerID: 'zhipuai-coding-plan', modelID: 'glm-5.3' },
+              time: { created },
+            },
+            parts: [{ id: 'u1-p0', type: 'text', text: 'live 用户消息' }],
+          } satisfies MessageSkeleton,
+          {
+            info: {
+              id: 'a1',
+              role: 'assistant',
+              agent: 'orchestrator',
+              modelID: 'glm-5.3',
+              time: { created, completed },
+            },
+            parts: [{ id: 'a1-p0', type: 'text', text: 'live 回复' }],
+          } satisfies MessageSkeleton,
+          {
+            // created 为纯数字字符串（epoch 毫秒）同样可取。
+            info: { id: 'u2', role: 'user', time: { created: String(created) } },
+            parts: [{ id: 'u2-p0', type: 'text', text: '数字字符串时间' }],
+          } satisfies MessageSkeleton,
+        ]),
+      )
+    const wrapper = mountView()
+    await flushPromises()
+    const items = wrapper.findAll('[data-testid="message-item"]')
+    // user footer：agent·model hh:mm（此前丢失为 'orchestrator —'，修复后完整）。
+    const userFooter = items[0]!.get('[data-testid="message-time"]').text()
+    expect(userFooter).toContain('orchestrator')
+    expect(userFooter).toContain('glm-5.3')
+    expect(userFooter).toContain(hhmm(created))
+    expect(userFooter).not.toContain('—')
+    // assistant footer：只显示 completed 的 hh:mm（结束时间优先于 created）。
+    expect(items[1]!.get('[data-testid="message-time"]').text()).toBe(hhmm(completed))
+    // 纯数字字符串 created：同一归一路径。
+    expect(items[2]!.get('[data-testid="message-time"]').text()).toBe(hhmm(created))
+  })
+
   it('truncates skeleton text summaries to ~200 chars', async () => {
     const long = 'A'.repeat(250) + 'TAIL'
     vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', long)]))

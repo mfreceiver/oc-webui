@@ -30,7 +30,10 @@
  *   type ∈ {busy,idle,retry} 强校验（F3）
  * - directories：两模式同形 {items, discoveryComplete}（v2 冻结契约，非 v3 草案端点）
  *
- * 不做 ETag/If-None-Match/304（M1 范围外）。
+ * ETag 条件请求（v3-traffic-plan Task 1）：getSessions / getSessionStatus /
+ * getMessages 经 modeGet 条件通道带 If-None-Match；缓存的是「版本归一 +
+ * envelope 校验之后」的规范化结果（见 etagCache.ts）。不手工设置
+ * Accept-Encoding（浏览器/运行时自管）。
  */
 import type {
   ApiMode,
@@ -83,6 +86,14 @@ import {
   apiRequest,
   isRecord,
 } from './client'
+import {
+  cacheKey,
+  invalidate,
+  lookup,
+  peekGeneration,
+  store,
+  type EtagSnapshot,
+} from './etagCache'
 
 /** 客户端侧 fail-closed 错误码：2xx 但响应体不符合契约形状。 */
 const MALFORMED_RESPONSE_CODE = 'malformed_response'
@@ -230,29 +241,118 @@ interface ModeGetRequest {
   directory?: string
 }
 
-async function modeGet(mode: ModeInfo, req: ModeGetRequest): Promise<Response> {
+/** 条件 GET 结果（Task 1）：response + 该次 lookup 捕获的 matched 快照 + CAS 基准代次。 */
+interface ModeGetResult {
+  response: Response
+  matched: EtagSnapshot<unknown> | null
+  /** lookup 时捕获的代次：200 落盘 store 时用作 CAS 守卫，拒绝乱序迟到写。 */
+  capturedGeneration: number
+}
+
+/** 按模式发 GET（可选 If-None-Match——标准头，v2 经 apiRequest 透传、v3 走 bareFetch）。 */
+async function issueModeGet(mode: ModeInfo, req: ModeGetRequest, inm?: string): Promise<Response> {
   const business = req.query ?? []
-  let response: Response
   if (mode.mode === 'v2') {
-    response = await apiRequest(req.path + toQueryString(business), { directory: req.directory })
-  } else {
-    // micro-PR URL 收敛：?v= 统一经 wireVersionParam（B5a-1 起传 selectedWireVersion）。
-    const params: Array<[string, string]> = [
-      ...business,
-      wireVersionParam(mode.selectedWireVersion),
-    ]
-    if (req.directory) {
-      params.push([V3_QUERY.directory, req.directory])
-    }
-    response = await bareFetch(req.path + toQueryString(params), {
-      'X-Client-Name': CLIENT_NAME,
-      'X-Client-Version': CLIENT_VERSION,
+    return await apiRequest(req.path + toQueryString(business), {
+      directory: req.directory,
+      ...(inm === undefined ? {} : { headers: { 'If-None-Match': inm } }),
     })
+  }
+  // micro-PR URL 收敛：?v= 统一经 wireVersionParam（B5a-1 起传 selectedWireVersion）。
+  const params: Array<[string, string]> = [
+    ...business,
+    wireVersionParam(mode.selectedWireVersion),
+  ]
+  if (req.directory) {
+    params.push([V3_QUERY.directory, req.directory])
+  }
+  const headers: Record<string, string> = {
+    'X-Client-Name': CLIENT_NAME,
+    'X-Client-Version': CLIENT_VERSION,
+  }
+  if (inm !== undefined) {
+    headers['If-None-Match'] = inm
+  }
+  return await bareFetch(req.path + toQueryString(params), headers)
+}
+
+/**
+ * 按模式发 GET。不带 etagKey → 原有语义（非 2xx 一律 ApiError），返回裸 Response。
+ * 带 etagKey → 条件通道（Task 1）：lookup 命中注入 If-None-Match；304 不抛错，
+ * 返回该次 lookup 捕获的 matched 快照（不得二次按 key 查——防淘汰竞态配错 body）；
+ * 304 且无 matched（缓存被淘汰/失效的竞态）→ 无 INM 防御重发一次，仍 304 走
+ * 通用 !ok 语义抛 ApiError。
+ */
+async function modeGet(mode: ModeInfo, req: ModeGetRequest): Promise<Response>
+async function modeGet(mode: ModeInfo, req: ModeGetRequest & { etagKey: string }): Promise<ModeGetResult>
+async function modeGet(
+  mode: ModeInfo,
+  req: ModeGetRequest & { etagKey?: string },
+): Promise<Response | ModeGetResult> {
+  if (req.etagKey === undefined) {
+    const response = await issueModeGet(mode, req)
+    if (!response.ok) {
+      throw await apiErrorFromResponse(response)
+    }
+    return response
+  }
+  const key = req.etagKey
+  const matched = lookup<unknown>(key)
+  const capturedGeneration = matched !== null ? matched.generation : peekGeneration(key)
+  let response = await issueModeGet(mode, req, matched !== null ? matched.etag : undefined)
+  if (response.status === 304) {
+    if (matched !== null) {
+      return { response, matched, capturedGeneration }
+    }
+    response = await issueModeGet(mode, req)
+    if (!response.ok) {
+      throw await apiErrorFromResponse(response)
+    }
+    return { response, matched: null, capturedGeneration: peekGeneration(key) }
   }
   if (!response.ok) {
     throw await apiErrorFromResponse(response)
   }
-  return response
+  return { response, matched, capturedGeneration }
+}
+
+/* ---------------------------------------------------------------------------
+ * Task 1：ETag 条件请求辅助（缓存语义见 etagCache.ts）
+ * ------------------------------------------------------------------------- */
+
+/** 计算缓存 key 时的 wire 隔离维度：v3 追加 ?v=N（v2 无 wire query，directory 走独立维度）。 */
+function withWireParam(
+  mode: ModeInfo,
+  query: ReadonlyArray<[string, string]>,
+): Array<[string, string]> {
+  return mode.mode === 'v3' ? [...query, wireVersionParam(mode.selectedWireVersion)] : [...query]
+}
+
+/** 304 分支读取快照 body；matched 缺失（modeGet 契约外的不可达态）→ fail-closed。 */
+function etagSnapshotBody<T>(matched: EtagSnapshot<unknown> | null, what: string): T {
+  if (matched === null) {
+    throw malformed(`${what} 304 无缓存快照（modeGet 契约破坏，不可达防御）`)
+  }
+  return matched.body as T
+}
+
+/**
+ * 归一化结果的落盘时机（版本归一 + envelope 校验之后）：
+ * 200 且 ETag 头非空 → store（CAS 守卫，乱序旧写被 etagCache 丢弃）；
+ * 200 无 ETag → invalidate（必须清旧 entry，防旧 etag 继续 304）。
+ */
+function cacheEtagResult(
+  etagKey: string,
+  response: Response,
+  normalized: unknown,
+  capturedGeneration: number,
+): void {
+  const etag = response.headers.get('ETag')
+  if (etag !== null && etag !== '') {
+    store(etagKey, etag, normalized, capturedGeneration)
+  } else {
+    invalidate(etagKey)
+  }
 }
 
 /** 裸 fetch：可选头，网络错误映射为 ApiError network_error（与 client.ts 同款语义）。 */
@@ -448,8 +548,12 @@ export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
       typeof q.limit === 'number' && Number.isFinite(q.limit) ? Math.trunc(q.limit) : V4_SESSIONS_LIMIT_MAX
     const limit = Math.min(Math.max(rawLimit, 1), V4_SESSIONS_LIMIT_MAX)
     query.push(['limit', String(limit)])
-    const response = await modeGet(mode, { path: API_PATHS.sessions, query })
-    const body = await readJsonBody(response, 'sessions（v4）')
+    const etagKey = cacheKey(API_PATHS.sessions, withWireParam(mode, query))
+    const got = await modeGet(mode, { path: API_PATHS.sessions, query, etagKey })
+    if (got.response.status === 304) {
+      return etagSnapshotBody<SessionsPage>(got.matched, 'sessions（v4）')
+    }
+    const body = await readJsonBody(got.response, 'sessions（v4）')
     // fail-closed 校验（§4.1，仓库同款风格）：items 数组（assertSessionSkeletons
     // 同规）+ nextCursor 显式 string|null（真实 keyset 游标）+ complete 显式
     // boolean + degraded 出现须为 true。400 invalid_cursor / 503
@@ -474,6 +578,7 @@ export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
       complete,
     }
     if (degraded === true) page.degraded = true
+    cacheEtagResult(etagKey, got.response, page, got.capturedGeneration)
     return page
   }
   const query: Array<[string, string]> = []
@@ -489,22 +594,30 @@ export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
   if (typeof q.start === 'number' && Number.isFinite(q.start)) {
     query.push(['start', String(q.start)])
   }
-  const response = await modeGet(mode, {
+  const etagKey = cacheKey(API_PATHS.sessions, withWireParam(mode, query), q.directory)
+  const got = await modeGet(mode, {
     path: API_PATHS.sessions,
     query,
     directory: q.directory,
+    etagKey,
   })
+  if (got.response.status === 304) {
+    return etagSnapshotBody<SessionsPage>(got.matched, 'sessions')
+  }
+  const response = got.response
   const body = await readJsonBody(response, 'sessions')
   if (mode.mode === 'v2') {
     if (!Array.isArray(body)) {
       throw malformed('sessions（v2）响应非裸数组')
     }
     assertSessionSkeletons(body, 'sessions（v2）')
-    return {
+    const page: SessionsPage = {
       items: body as SessionSkeleton[],
       nextCursor: null,
       complete: response.headers.get(V2_HEADERS.complete) === 'true',
     }
+    cacheEtagResult(etagKey, response, page, got.capturedGeneration)
+    return page
   }
   // v3（rev4 §4.2）：{items, complete}——complete 须显式布尔（rev-gpt F2：缺失/非
   // 布尔 → reject，不再静默 false）；旧草案 nextCursor 字段宽容（仅类型检查，值不采用）。
@@ -524,11 +637,13 @@ export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
   ) {
     throw malformed('sessions（v3）nextCursor 类型非法')
   }
-  return {
+  const page: SessionsPage = {
     items: items as SessionSkeleton[],
     nextCursor: null,
     complete,
   }
+  cacheEtagResult(etagKey, response, page, got.capturedGeneration)
+  return page
 }
 
 /**
@@ -567,9 +682,15 @@ export async function getSessionSkeleton(
  */
 export async function getSessionStatus(): Promise<Record<string, SessionStatusEntry>> {
   const mode = await detectApiMode()
-  const response = await modeGet(mode, { path: API_PATHS.sessionsStatus })
-  const body = await readJsonBody(response, 'sessions/status')
-  return normalizeStatusMap(body)
+  const etagKey = cacheKey(API_PATHS.sessionsStatus, withWireParam(mode, []))
+  const got = await modeGet(mode, { path: API_PATHS.sessionsStatus, etagKey })
+  if (got.response.status === 304) {
+    return etagSnapshotBody<Record<string, SessionStatusEntry>>(got.matched, 'sessions/status')
+  }
+  const body = await readJsonBody(got.response, 'sessions/status')
+  const normalized = normalizeStatusMap(body)
+  cacheEtagResult(etagKey, got.response, normalized, got.capturedGeneration)
+  return normalized
 }
 
 /** 骨架消息页（升序）。v2: bare array + X-Next-Cursor；v3: envelope。 */
@@ -593,11 +714,17 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
     query.push(['mode', 'merged'])
   }
   const mode = await detectApiMode()
-  const response = await modeGet(mode, {
+  const etagKey = cacheKey(messagesPath(sid), withWireParam(mode, query), q?.directory)
+  const got = await modeGet(mode, {
     path: messagesPath(sid),
     query,
     directory: q?.directory,
+    etagKey,
   })
+  if (got.response.status === 304) {
+    return etagSnapshotBody<Page<MessageSkeleton>>(got.matched, 'messages')
+  }
+  const response = got.response
   const body = await readJsonBody(response, 'messages')
   if (mode.mode === 'v2') {
     if (!Array.isArray(body)) {
@@ -605,7 +732,13 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
     }
     assertMessageSkeletons(body, 'messages（v2）')
     const nextCursor = readCursor(response.headers.get(V2_HEADERS.nextCursor))
-    return { items: body as MessageSkeleton[], nextCursor, complete: nextCursor === null }
+    const page: Page<MessageSkeleton> = {
+      items: body as MessageSkeleton[],
+      nextCursor,
+      complete: nextCursor === null,
+    }
+    cacheEtagResult(etagKey, response, page, got.capturedGeneration)
+    return page
   }
   // v3（rev4 §4.1）：{items, nextCursor}——nextCursor 须显式 string|null（rev-gpt F2：
   // 缺失/空串/其它类型 → reject）；complete 仅类型检查（出现须为布尔），值不采用，
@@ -620,11 +753,13 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
   if (rawComplete !== undefined && typeof rawComplete !== 'boolean') {
     throw malformed('messages（v3）complete 非布尔')
   }
-  return {
+  const page: Page<MessageSkeleton> = {
     items: items as MessageSkeleton[],
     nextCursor,
     complete: nextCursor === null,
   }
+  cacheEtagResult(etagKey, response, page, got.capturedGeneration)
+  return page
 }
 
 /**

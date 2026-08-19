@@ -40,12 +40,14 @@ import {
 } from '../../composables/useModelCatalog'
 import { useStreamPacer } from '../../composables/useStreamPacer'
 import { dirBasename } from '../../utils/path'
+import { narrowSessionModel } from '../../utils/model'
 import { buildRenderBlocks, omittedRefForPart, isFoldExpanded } from '../../chat/blocks'
 import ChatTopBar from './ChatTopBar.vue'
 import ChatMessageList, { BODY_CLICK_KEY, formatClock, type MessageRow } from './ChatMessageList.vue'
 import ChatComposer from './ChatComposer.vue'
 import StatusSlot from './StatusSlot.vue'
 import { useRightPane, type TokenStreamDiagnostics } from '../../composables/useRightPane'
+import { getClosedTurn } from '../../composables/useTurnEdges'
 import type { ContextUsage } from '../panes/UsageRing.vue'
 
 const props = withDefaults(defineProps<{
@@ -384,14 +386,32 @@ function roleOf(m: MessageSkeleton): string {
   return typeof role === 'string' && role !== '' ? role : '?'
 }
 
-/** info.time.updated（ISO）安全读取。 */
-function updatedOf(m: MessageSkeleton): string | undefined {
-  const time = m.info?.['time']
-  if (typeof time === 'object' && time !== null && 'updated' in time) {
-    const updated = (time as { updated?: unknown }).updated
-    if (typeof updated === 'string') return updated
+/** 单一时间字段归一：ISO 字符串 / epoch 毫秒数字 / 纯数字字符串 → ISO（下游 parse）。 */
+function isoOfValue(v: unknown): string | undefined {
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    const d = new Date(v)
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString()
+  }
+  if (typeof v === 'string' && v !== '') {
+    return /^\d+$/.test(v) ? isoOfValue(Number(v)) : v
   }
   return undefined
+}
+
+/**
+ * footer 时间提取（live v3 实证形状）：updated 兼容 ISO 字符串与数字；
+ * created/completed 为 epoch 毫秒（数字或纯数字字符串）。
+ * assistant 取结束时间 completed ?? updated ?? created；user 取 updated ?? created。
+ * 缺失/不可解析 → undefined（clock null → relTime '—' 回退链不变）。
+ */
+function messageTimeIso(m: MessageSkeleton): string | undefined {
+  const time = m.info?.['time']
+  if (typeof time !== 'object' || time === null) return undefined
+  const record = time as Record<string, unknown>
+  if (roleOf(m) === 'assistant') {
+    return isoOfValue(record.completed) ?? isoOfValue(record.updated) ?? isoOfValue(record.created)
+  }
+  return isoOfValue(record.updated) ?? isoOfValue(record.created)
 }
 
 /** 简单相对时间（与左栏相同规则；按 lane 约定复制而非 import）。 */
@@ -408,7 +428,7 @@ function relTime(iso?: string): string {
 
 /** §3.3 footer 时钟（hh:mm；本地时区）。 */
 function clockOf(m: MessageSkeleton): string | null {
-  return formatClock(updatedOf(m))
+  return formatClock(messageTimeIso(m))
 }
 
 /** §3.3 用户气泡 footer 的 agent/model（info 开放字段，防御性窄化）。 */
@@ -496,21 +516,27 @@ const rows = computed<MessageRow[]>(() => {
       }
       return block
     })
+    const turnInfo = role === 'assistant' && id !== null
+      ? getClosedTurn(props.sessionId, id)
+      : null
     return {
       key: id ?? `idx${i}`,
       id,
       role,
-      time: relTime(updatedOf(m)),
+      time: relTime(messageTimeIso(m)),
       clock: clockOf(m),
       agent: stringFieldOf(m, 'agent'),
       providerID: stringFieldOf(m, 'providerID'),
-      model: stringFieldOf(m, 'modelID') ?? stringFieldOf(m, 'model'),
+      // live v3：user 消息 model 是对象（{providerID, modelID}）→ narrowSessionModel 窄化。
+      model: stringFieldOf(m, 'modelID') ?? narrowSessionModel(m.info?.model),
       tokens: tokensOf(m),
       blocks,
       isExpanded,
       expanding: id !== null && expanding.value.has(id),
       error: id !== null ? (expandErrors.value[id] ?? null) : null,
       expandRefs: messageRefs,
+      turnEndedAt: turnInfo ? formatClock(new Date(turnInfo.endedAt).toISOString()) ?? undefined : undefined,
+      turnDurationMs: turnInfo ? turnInfo.durationMs : undefined,
     }
   })
 })

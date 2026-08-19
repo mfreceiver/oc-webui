@@ -51,6 +51,7 @@ import { useRecentSessions } from '../composables/useRecentSessions'
 import { useSessionList } from '../composables/useSessionList'
 import { useSessionSubtree } from '../composables/useSessionSubtree'
 import { recordSidDirectory } from '../composables/sidDirectoryCache'
+import { onDigestTurnEdge, resetTurnEdges } from '../composables/useTurnEdges'
 import { narrowSessionModel } from '../utils/model'
 import { useControlSse } from '../sse/connect'
 import type { SseFrame } from '../sse/parse'
@@ -98,21 +99,22 @@ const ReadyShell = defineComponent({
     const cards = usePendingCards(toRef(props, 'mode'))
     const subtree = useSessionSubtree()
 
-    /** 断点（§1.3）与抽屉态：two 档右栏抽屉、one 档双侧抽屉；断点切换一律收起。 */
+    /**
+     * 断点（§1.3）与抽屉态：two 档右栏抽屉、one 档双侧抽屉；three 档 rightOpen
+     * 语义升级为「右栏可见性」（初始进入 three 默认可见）。断点切换一律重置：
+     * 进入 three → 右栏可见；进入 two/one → 双侧收起。
+     */
     const layout = useBreakpoint()
     const leftOpen = ref(false)
     const rightOpen = ref(false)
-    watch(layout, (next) => {
-      if (next === 'three') {
+    watch(
+      layout,
+      (next) => {
         leftOpen.value = false
-        rightOpen.value = false
-      } else if (next === 'two') {
-        leftOpen.value = false
-      } else if (leftOpen.value && rightOpen.value) {
-        // one 档互斥；若两侧同时打开，优先保持当前左侧。
-        rightOpen.value = false
-      }
-    })
+        rightOpen.value = next === 'three'
+      },
+      { immediate: true },
+    )
     const showOverlay = computed(() =>
       layout.value === 'one'
         ? leftOpen.value || rightOpen.value
@@ -361,7 +363,8 @@ const ReadyShell = defineComponent({
             recordSidDirectory(payload.sessionID, payload.directory)
           }
           list.onDigest(payload)
-          recent.onDigest()
+          recent.onDigest(payload)
+          onDigestTurnEdge(payload)
           if (selected.value !== null) msgView.value?.onDigest(payload)
         } catch {
           // data 非法 JSON → 忽略该帧，等权威 status 刷新纠正。
@@ -369,6 +372,7 @@ const ReadyShell = defineComponent({
       } else if (frame.event === SSE_EVENTS.connected || frame.event === SSE_EVENTS.resync) {
         list.onResync()
         recent.onResync()
+        resetTurnEdges()
         if (selected.value !== null) msgView.value?.onResync()
       } else if (frame.event === 'message') {
         try {
@@ -401,9 +405,10 @@ const ReadyShell = defineComponent({
       }
       selected.value = { id: s.id, directory: s.directory }
       if (!preserveProject) selectedProjectDirectory.value = null
-      // 抽屉态选择后收起（two/one 档左栏/右栏抽屉不遮挡中栏）。
+      // 抽屉态选择后收起（two/one 档左栏/右栏抽屉不遮挡中栏）；three 档右栏是
+      // 常驻可见列（rightOpen=可见性），选择会话不收。
       leftOpen.value = false
-      rightOpen.value = false
+      if (layout.value !== 'three') rightOpen.value = false
     }
 
     /** 项目本体只负责展开/收起；已有子会话由共享 recent 列表选择。 */
@@ -533,7 +538,15 @@ const ReadyShell = defineComponent({
     }
 
     return () =>
-      h('div', { class: ['shell', `shell--${layout.value}`], 'data-testid': 'shell' }, [
+      h('div', {
+        class: [
+          'shell',
+          `shell--${layout.value}`,
+          // three 档右栏隐藏：grid 收为两列（左+中）。
+          layout.value === 'three' && !rightOpen.value ? 'shell--three-no-right' : null,
+        ],
+        'data-testid': 'shell',
+      }, [
         showOverlay.value
           ? h('div', {
               class: 'shell__overlay',
@@ -663,7 +676,7 @@ const ReadyShell = defineComponent({
                 actionErrors: cardErrors.value,
                 staleNotice: staleNotice.value ? '该卡片已被处理，列表已刷新' : null,
                 showLeftToggle: layout.value === 'one',
-                showRightToggle: layout.value !== 'three',
+                showRightToggle: true,
                 onToggleLeft: toggleLeft,
                 onToggleRight: toggleRight,
                 onQuestionReply: (card: QuestionEntry, answers: string[][]) => {
@@ -719,30 +732,33 @@ const ReadyShell = defineComponent({
                 ]),
               ],
         ]),
-        // 右栏（P3）：three 档为 grid 列；two/one 档为 fixed 右抽屉。
-        h(
-          'div',
-          {
-            class: [
-              'shell__right',
-              layout.value !== 'three' ? 'shell__right--drawer' : null,
-              layout.value !== 'three' && rightOpen.value ? 'is-open' : null,
-            ],
-          },
-          [
-            h(RightPane, {
-              sessionId: selected.value?.id ?? null,
-              directory: selected.value?.directory ?? null,
-              mode: props.mode,
-              wireVersion: props.selectedWireVersion,
-              session: selectedSkeleton.value,
-              messages: msgView.value?.sessionMessageSkeletons ?? [],
-              contextMessages: msgView.value?.sessionMessages ?? [],
-              providers: msgView.value?.modelProviders ?? [],
-              contextUsage: msgView.value?.contextUsage ?? null,
-            }),
-          ],
-        ),
+        // 右栏（P3）：three 档为 grid 列（rightOpen=可见性，隐藏时不渲染收为两列）；
+        // two/one 档为 fixed 右抽屉（始终渲染，is-open 控制）。
+        layout.value === 'three' && !rightOpen.value
+          ? null
+          : h(
+              'div',
+              {
+                class: [
+                  'shell__right',
+                  layout.value !== 'three' ? 'shell__right--drawer' : null,
+                  layout.value !== 'three' && rightOpen.value ? 'is-open' : null,
+                ],
+              },
+              [
+                h(RightPane, {
+                  sessionId: selected.value?.id ?? null,
+                  directory: selected.value?.directory ?? null,
+                  mode: props.mode,
+                  wireVersion: props.selectedWireVersion,
+                  session: selectedSkeleton.value,
+                  messages: msgView.value?.sessionMessageSkeletons ?? [],
+                  contextMessages: msgView.value?.sessionMessages ?? [],
+                  providers: msgView.value?.modelProviders ?? [],
+                  contextUsage: msgView.value?.contextUsage ?? null,
+                }),
+              ],
+            ),
         toast.value !== null
           ? h('div', { class: 'shell__toast', role: 'status' }, toast.value)
           : null,
@@ -1066,6 +1082,11 @@ onMounted(() => {
 
 :deep(.shell--three) {
   grid-template-columns: clamp(280px, 22vw, 320px) minmax(0, 1fr) clamp(340px, 26vw, 400px);
+}
+
+/* three 档右栏隐藏（圆环切换）：收为左+中两列。 */
+:deep(.shell--three.shell--three-no-right) {
+  grid-template-columns: clamp(280px, 22vw, 320px) minmax(0, 1fr);
 }
 
 :deep(.shell--two) {
