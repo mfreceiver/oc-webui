@@ -4,6 +4,7 @@ import { ApiError } from '../../api/client'
 import { listDir } from '../../api/endpoints'
 import type { LegacyEntry } from '../../api/protocol'
 import { useProjectFavorites } from '../../composables/useProjectFavorites'
+import DialogShell from '../DialogShell.vue'
 import { IconArrowBack, IconChevronRight, IconClose, IconFolder, IconFolderOpen } from '../chat/icons'
 
 const props = defineProps<{ open: boolean; linkedDirectories: string[] }>()
@@ -103,10 +104,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="open" class="folder-picker" @mousedown.self="emit('close')">
-      <section class="folder-picker__panel" role="dialog" aria-modal="true" aria-labelledby="folder-picker-title">
-        <header>
+  <!-- F-027：遮罩/面板/圆角/焦点圈闭/z-index 迁入 DialogShell 共享壳；
+       列表型面板（flex 列布局 + max-height 滚动）经 panelClass 覆盖。 -->
+  <DialogShell
+    :open="open"
+    labelled-by="folder-picker-title"
+    :max-width="560"
+    panel-class="folder-picker__panel"
+    @request-close="emit('close')"
+  >
+    <div class="folder-picker__body">
+    <header>
           <!-- Wave 3 F4：Material `folder_open` 标题图标。 -->
           <h2 id="folder-picker-title"><IconFolderOpen :size="18" />浏览文件夹</h2>
           <button type="button" aria-label="关闭" @click="emit('close')"><IconClose :size="16" /></button>
@@ -152,17 +160,15 @@ onBeforeUnmount(() => {
           <button type="button" @click="emit('close')">取消</button>
           <button type="button" data-testid="folder-picker-confirm" @click="confirm">连接此目录</button>
         </footer>
-      </section>
     </div>
-  </Teleport>
+  </DialogShell>
 </template>
 
 <style scoped>
-.folder-picker { position: fixed; inset: 0; z-index: var(--z-modal); display: grid; place-items: center; padding: 20px; background: var(--scrim); }
-.folder-picker__panel { width: min(560px, 100%); max-height: min(620px, calc(100vh - 40px)); display: flex; flex-direction: column; gap: 12px; padding: 18px; border: 1px solid var(--outline-variant); border-radius: 12px; background: var(--surface); color: var(--on-surface); box-shadow: var(--shadow-modal); }
-.folder-picker__panel header, .folder-picker__panel footer, .folder-picker__location, .folder-picker__manual { display: flex; align-items: center; gap: 8px; }
-.folder-picker__panel header { justify-content: space-between; }
-.folder-picker__panel h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-16); }
+.folder-picker__body { display: flex; flex-direction: column; gap: 12px; }
+.folder-picker__body header, .folder-picker__body footer, .folder-picker__location, .folder-picker__manual { display: flex; align-items: center; gap: 8px; }
+.folder-picker__body header { justify-content: space-between; }
+.folder-picker__body h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-16); }
 .folder-picker__manual input { min-width: 0; flex: 1; border: 1px solid var(--outline-variant); border-radius: 8px; padding: 8px 12px; background: transparent; color: var(--on-surface); font-size: var(--fs-body); }
 .folder-picker__manual input::placeholder { color: var(--on-surface-variant); }
 .folder-picker__manual input:focus { border-color: var(--primary); }
@@ -172,16 +178,30 @@ onBeforeUnmount(() => {
 .folder-picker__list button { display: flex; align-items: center; gap: 8px; padding: 9px; border-radius: 8px; text-align: left; }
 .folder-picker__list button:hover { background: var(--surface-c); }
 .folder-picker__entry-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.folder-picker__panel footer { justify-content: flex-end; }
+.folder-picker__body footer { justify-content: flex-end; }
 
 /* Button hierarchy: "连接此目录" primary, others secondary/text */
-.folder-picker__panel footer button:last-child { background: var(--primary); color: var(--on-primary); border: none; border-radius: 8px; height: 36px; padding: 0 16px; font-size: var(--fs-body); font-weight: var(--fw-medium); cursor: pointer; }
-.folder-picker__panel footer button:last-child:disabled { opacity: 0.45; cursor: not-allowed; }
-.folder-picker__panel footer button:first-child { background: transparent; color: var(--on-surface); border: none; border-radius: 8px; height: 36px; padding: 0 12px; font-size: var(--fs-body); cursor: pointer; }
-.folder-picker__panel footer button:first-child:hover { background: var(--surface-c); }
+.folder-picker__body footer button:last-child { background: var(--primary); color: var(--on-primary); border: none; border-radius: 8px; height: 36px; padding: 0 16px; font-size: var(--fs-body); font-weight: var(--fw-medium); cursor: pointer; }
+.folder-picker__body footer button:last-child:disabled { opacity: 0.45; cursor: not-allowed; }
+.folder-picker__body footer button:first-child { background: transparent; color: var(--on-surface); border: none; border-radius: 8px; height: 36px; padding: 0 12px; font-size: var(--fs-body); cursor: pointer; }
+.folder-picker__body footer button:first-child:hover { background: var(--surface-c); }
 .folder-picker__manual button { background: transparent; color: var(--on-surface-variant); border: 1px solid var(--outline-variant); border-radius: 8px; height: 36px; padding: 0 12px; font-size: var(--fs-body); cursor: pointer; }
 .folder-picker__manual button:hover { background: var(--surface-c); }
 .folder-picker__location button { background: transparent; color: var(--on-surface-variant); border: 1px solid var(--outline-variant); border-radius: 8px; height: 36px; padding: 0 12px; font-size: var(--fs-body); cursor: pointer; }
 .folder-picker__location button:hover { background: var(--surface-c); }
 .folder-picker__location button:disabled { opacity: 0.45; cursor: not-allowed; }
+</style>
+
+<style>
+/* F-027：面板壳属 DialogShell（子组件作用域），列表型面板的滚动/布局覆盖
+   经 panelClass 挂载——非 scoped 块（类名唯一，无全局碰撞面）。 */
+.folder-picker__panel {
+  max-height: min(620px, calc(100vh - 40px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  background: var(--surface);
+  color: var(--on-surface);
+}
 </style>

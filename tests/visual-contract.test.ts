@@ -118,4 +118,24 @@ describe('visual token contracts', () => {
       /\.composer__row\s+\.composer__textarea:focus-visible,[\s\S]*?\.composer__row\s+\.composer__btn:focus-visible\s*\{[\s\S]*?box-shadow:\s*none;/,
     )
   })
+
+  it('F-027 DialogShell 统一模态视觉常量：遮罩 z-index/scrim、面板圆角 --r-xl 与 focus-ring', async () => {
+    // 四模态（Rename/StopConfirm/SessionConfirm/FolderPicker）迁移后，模态壳的
+    // 视觉契约收敛到 DialogShell 单一来源（原各对话框内联的同构断言随之退役）。
+    const shell = await source('../src/components/DialogShell.vue')
+    expect(shell).toMatch(/\.dialog-shell\s*\{[\s\S]*?z-index:\s*var\(--z-modal\)/)
+    expect(shell).toMatch(/\.dialog-shell\s*\{[\s\S]*?background:\s*var\(--scrim\)/)
+    expect(shell).toMatch(/\.dialog-shell__panel\s*\{[\s\S]*?border-radius:\s*var\(--r-xl\)/)
+    expect(shell).toMatch(/\.dialog-shell__panel:focus-visible\s*\{[\s\S]*?var\(--focus-ring-color\)/)
+    // 迁移完成的四模态自身不再内联遮罩/z-index（避免壳外私设层级）
+    const migrated = await Promise.all([
+      source('../src/components/panes/RenameDialog.vue'),
+      source('../src/components/chat/StopConfirmDialog.vue'),
+      source('../src/components/panes/SessionConfirmDialog.vue'),
+      source('../src/components/panes/FolderPickerDialog.vue'),
+    ])
+    for (const [name, src] of [['RenameDialog', migrated[0]], ['StopConfirmDialog', migrated[1]], ['SessionConfirmDialog', migrated[2]], ['FolderPickerDialog', migrated[3]]] as const) {
+      expect(src, name).not.toMatch(/z-index:\s*var\(--z-modal\)/)
+    }
+  })
 })

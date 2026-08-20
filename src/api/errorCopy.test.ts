@@ -32,11 +32,48 @@ describe('errorCopy', () => {
   it.each([
     ['network_error', '网络不可达，请检查 tailnet 连接'],
     ['upstream_unavailable', '上游服务暂不可用'],
-    ['thin_route_not_found', '服务响应异常'],
     ['malformed_response', '服务响应异常'],
     ['invalid_response', '服务响应异常'],
   ])('%s 使用固定用户文案', (code, copy) => {
     expect(errorCopy(new ApiError({ code, message: 'raw', httpStatus: 500 }))).toBe(copy)
+  })
+
+  // F-009：thin_route_not_found 语义=「sidecar 版本过旧未挂该路由 / 路由不存在」，
+  // 不再归 malformed_response 族（与 health.ts probeEndpoints 译文语义一致）。
+  it('F-009 thin_route_not_found 单列「sidecar 版本过旧或路由不存在」', () => {
+    expect(errorCopy(new ApiError({ code: 'thin_route_not_found', message: 'raw', httpStatus: 404 }))).toBe(
+      'sidecar 版本过旧或路由不存在',
+    )
+  })
+
+  // F-023（B5）：24-§1 三列对照表 14 个无映射契约码 → 每码至少一条映射断言。
+  describe('F-023：契约错误码文案补全', () => {
+    it.each([
+      { httpStatus: 404, code: 'session_not_found', copy: '会话不存在（可能已被删除或归属其它目录）' },
+      { httpStatus: 503, code: 'auxiliary_unavailable', copy: '辅助索引暂不可用（服务端降级中），请稍后重试' },
+      { httpStatus: 400, code: 'invalid_cursor', copy: '列表游标已失效，请刷新后重试' },
+      { httpStatus: 413, code: 'response_too_large', copy: '服务响应超出大小上限' },
+      { httpStatus: 413, code: 'request_too_large', copy: '请求超出大小上限' },
+      { httpStatus: 400, code: 'invalid_expand_category', copy: '不支持的展开类目' },
+      { httpStatus: 400, code: 'expand_category_mismatch', copy: '展开类目与目标层级不匹配，请刷新后重试' },
+      { httpStatus: 404, code: 'expand_target_not_found', copy: '展开目标不存在（内容可能已更新），请刷新后重试' },
+      { httpStatus: 413, code: 'expand_source_too_large', copy: '源消息超出可展开大小上限' },
+      { httpStatus: 413, code: 'expand_fragment_too_large', copy: '内容超出可展开大小限制' },
+      { httpStatus: 400, code: 'directory_not_allowed', copy: '该请求不接受 directory 参数' },
+      { httpStatus: 400, code: 'invalid_file_path', copy: '文件路径无效' },
+    ])('$httpStatus $code → $copy', ({ httpStatus, code, copy }) => {
+      expect(errorCopy(new ApiError({ code, message: `${code} (HTTP ${httpStatus})`, httpStatus }))).toBe(copy)
+    })
+
+    it.each([
+      { status: '502', expected: '上游服务返回错误（HTTP 502）' },
+      { status: '404', expected: '上游服务返回错误（HTTP 404）' },
+      { status: '429', expected: '上游服务返回错误（HTTP 429）' },
+    ])('F-023 upstream_http_$status 模板译码', ({ status, expected }) => {
+      expect(
+        errorCopy(new ApiError({ code: `upstream_http_${status}`, message: 'raw', httpStatus: 502 })),
+      ).toBe(expected)
+    })
   })
 
   it('非 ApiError 的 Error 返回原始 message', () => {

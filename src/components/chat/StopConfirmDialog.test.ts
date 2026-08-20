@@ -53,7 +53,7 @@ describe('StopConfirmDialog 缺陷1', () => {
     wrapper.unmount()
   })
 
-  it('Tab/Shift+Tab 动态圈闭：2控件时循环；aborting时仅一个控件且 preventDefault', async () => {
+  it('Tab/Shift+Tab 圈闭（F-027 统一为 DialogShell 主动步进语义）：每次接管并显式移焦（首→末→首），aborting时仅一控件恒 preventDefault', async () => {
     // 2 controls
     const wrapper = mountDialog({ open: true, aborting: false })
     await nextTick()
@@ -61,31 +61,33 @@ describe('StopConfirmDialog 缺陷1', () => {
     const confirm = document.body.querySelector('[data-testid="stop-confirm-ok"]') as HTMLButtonElement
     expect(cancel).toBeTruthy()
     expect(confirm).toBeTruthy()
-    // focus cancel then Tab => should go to confirm (simulate by setting activeElement)
     cancel.focus()
     expect(document.activeElement).toBe(cancel)
-    const tabEvent = new KeyboardEvent('keydown', { key: 'Tab' })
-    const preventSpy = vi.spyOn(tabEvent, 'preventDefault')
-    window.dispatchEvent(tabEvent)
-    expect(preventSpy).toHaveBeenCalled()
-    // After trapTab, focus should be confirm (or cancel->confirm logic)
-    // In our impl, if activeElement !== last, focus first? Let's check logic: if activeElement===last then first else last? Wait trapTab:
-    // if shift => if active===first then last else first
-    // else => if active===last then first else last (so else branch: active===last ? first : last? Actually code: if active===last first else last)
-    // So from first Tab -> last (confirm)
+
+    // 前向 Tab 处于首位：preventDefault 并步进到末位（主动步进，不依赖浏览器默认移焦）
+    const tabFromFirst = new KeyboardEvent('keydown', { key: 'Tab' })
+    const preventFromFirst = vi.spyOn(tabFromFirst, 'preventDefault')
+    window.dispatchEvent(tabFromFirst)
+    expect(preventFromFirst).toHaveBeenCalled()
     expect(document.activeElement).toBe(confirm)
 
-    // Shift+Tab from first should go last
-    cancel.focus()
-    const shiftTab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true })
-    const preventSpy2 = vi.spyOn(shiftTab, 'preventDefault')
-    window.dispatchEvent(shiftTab)
-    expect(preventSpy2).toHaveBeenCalled()
+    // 前向 Tab 处于末位：preventDefault 并回绕到首位
+    const tabFromLast = new KeyboardEvent('keydown', { key: 'Tab' })
+    const preventFromLast = vi.spyOn(tabFromLast, 'preventDefault')
+    window.dispatchEvent(tabFromLast)
+    expect(preventFromLast).toHaveBeenCalled()
+    expect(document.activeElement).toBe(cancel)
+
+    // Shift+Tab 处于首位：preventDefault 并回绕到末位
+    const shiftTabFromFirst = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true })
+    const preventShiftFromFirst = vi.spyOn(shiftTabFromFirst, 'preventDefault')
+    window.dispatchEvent(shiftTabFromFirst)
+    expect(preventShiftFromFirst).toHaveBeenCalled()
     expect(document.activeElement).toBe(confirm)
 
     wrapper.unmount()
 
-    // aborting true -> only cancel focusable
+    // aborting true -> only cancel focusable（首=末）：恒 preventDefault 且焦点保持
     const wrapper2 = mountDialog({ open: true, aborting: true })
     await nextTick()
     const cancel2 = document.body.querySelector('[data-testid="stop-confirm-cancel"]') as HTMLButtonElement

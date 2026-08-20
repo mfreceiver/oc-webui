@@ -2,9 +2,12 @@
 /**
  * 停止确认对话框（redesign §3.7 StopConfirmDialog）：Stop 点击后的模态确认——
  * 「确认停止当前生成？」，确认 → emit confirm（父级 abortSession），取消/遮罩/
- * Esc → emit cancel。surfaceContainerHigh 容器、12px 圆角、遮罩 rgba(0,0,0,.32)。
+ * Esc → emit cancel。surfaceContainerHigh 容器、12px 圆角、遮罩 var(--scrim)。
+ * F-027（B5）：遮罩/面板/圆角/Tab 焦点圈闭/z-index 迁入 DialogShell 共享壳；
+ * 本组件保留 Esc 语义、开闭焦点管理与危险按钮样式。
  */
 import { nextTick, onUnmounted, ref, watch } from 'vue'
+import DialogShell from '../DialogShell.vue'
 import { IconWarning } from './icons'
 
 const props = defineProps<{
@@ -18,9 +21,8 @@ const emit = defineEmits<{
   cancel: []
 }>()
 
-/* ---- 焦点管理（§四.1b：完整模态行为） ---- */
+/* ---- 焦点管理（§四.1b：完整模态行为；Tab 圈闭由 DialogShell 提供） ---- */
 const cancelBtn = ref<HTMLButtonElement | null>(null)
-const confirmBtn = ref<HTMLButtonElement | null>(null)
 /** 打开对话框时记录的触发元素，关闭后还焦。 */
 let previousFocus: Element | null = null
 let listening = false
@@ -47,53 +49,15 @@ function removeKeydownListener(): void {
   }
 }
 
-/** 返回当前可用（非 disabled）的焦点控制列表。 */
-function getFocusableControls(): HTMLButtonElement[] {
-  const controls: HTMLButtonElement[] = []
-  if (cancelBtn.value) controls.push(cancelBtn.value)
-  if (confirmBtn.value && !confirmBtn.value.disabled) controls.push(confirmBtn.value)
-  return controls
-}
-
 /** 聚焦首个安全操作（取消按钮）。 */
 function focusFirstSafe(): void {
-  getFocusableControls()[0]?.focus()
-}
-
-/** Tab/Shift+Tab 动态圈闭：仅圈闭当前可用控件。
- *  - 仅 1 个控件：Tab/Shift+Tab 保持焦点在其上。
- *  - 2 个控件：前向/后向循环。 */
-function trapTab(e: KeyboardEvent): void {
-  const controls = getFocusableControls()
-  if (controls.length === 0) {
-    e.preventDefault()
-    return
-  }
-  if (controls.length === 1) {
-    e.preventDefault()
-    controls[0].focus()
-    return
-  }
-
-  e.preventDefault()
-  const first = controls[0]
-  const last = controls[controls.length - 1]
-
-  if (e.shiftKey) {
-    if (document.activeElement === first) last.focus()
-    else first.focus()
-  } else {
-    if (document.activeElement === last) first.focus()
-    else last.focus()
-  }
+  cancelBtn.value?.focus()
 }
 
 function onKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape' && props.open) {
     emit('cancel')
-    return
   }
-  if (e.key === 'Tab') trapTab(e)
 }
 
 watch(
@@ -118,78 +82,43 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <Teleport to="body">
-    <div
-      v-if="open"
-      class="stop-confirm__overlay"
-      data-testid="stop-confirm-overlay"
-      @click.self="emit('cancel')"
-    >
-      <div
-        class="stop-confirm"
-        data-testid="stop-confirm"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="stop-confirm-title"
+  <DialogShell
+    :open="open"
+    role="alertdialog"
+    labelled-by="stop-confirm-title"
+    testid="stop-confirm"
+    :max-width="480"
+    @request-close="emit('cancel')"
+  >
+    <!-- Wave 3 F4：Material `warning` 前缀（警示色）。 -->
+    <h3 id="stop-confirm-title" class="stop-confirm__title">
+      <IconWarning :size="18" />停止生成
+    </h3>
+    <p class="stop-confirm__body">确认停止当前生成？已输出的内容会保留，未完成的回复将被中止。</p>
+    <div class="stop-confirm__actions">
+      <button
+        ref="cancelBtn"
+        type="button"
+        class="stop-confirm__btn"
+        data-testid="stop-confirm-cancel"
+        @click="emit('cancel')"
       >
-        <!-- Wave 3 F4：Material `warning` 前缀（警示色）。 -->
-        <h3 id="stop-confirm-title" class="stop-confirm__title">
-          <IconWarning :size="18" />停止生成
-        </h3>
-        <p class="stop-confirm__body">确认停止当前生成？已输出的内容会保留，未完成的回复将被中止。</p>
-        <div class="stop-confirm__actions">
-          <button
-            ref="cancelBtn"
-            type="button"
-            class="stop-confirm__btn"
-            data-testid="stop-confirm-cancel"
-            @click="emit('cancel')"
-          >
-            取消
-          </button>
-          <button
-            ref="confirmBtn"
-            type="button"
-            class="stop-confirm__btn stop-confirm__btn--danger"
-            data-testid="stop-confirm-ok"
-            :disabled="aborting"
-            @click="emit('confirm')"
-          >
-            {{ aborting ? '停止中…' : '确认停止' }}
-          </button>
-        </div>
-      </div>
+        取消
+      </button>
+      <button
+        type="button"
+        class="stop-confirm__btn stop-confirm__btn--danger"
+        data-testid="stop-confirm-ok"
+        :disabled="aborting"
+        @click="emit('confirm')"
+      >
+        {{ aborting ? '停止中…' : '确认停止' }}
+      </button>
     </div>
-  </Teleport>
+  </DialogShell>
 </template>
 
 <style scoped>
-.stop-confirm__overlay {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-modal);
-  background: var(--scrim);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--sp-4);
-}
-
-.stop-confirm {
-  width: 100%;
-  max-width: 480px;
-  background: var(--surface-raised);
-  border: 1px solid var(--outline-variant);
-  border-radius: var(--r-xl);
-  box-shadow: var(--shadow-modal);
-  padding: var(--sp-6);
-}
-
-/* 焦点环：组合 modal 阴影 + focus-ring（批次 A3） */
-.stop-confirm:focus-visible {
-  box-shadow: var(--shadow-modal), 0 0 0 2px var(--focus-ring-color);
-}
-
 .stop-confirm__title {
   display: flex;
   align-items: center;

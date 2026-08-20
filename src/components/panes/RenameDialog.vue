@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import DialogShell from '../DialogShell.vue'
 
 const props = defineProps<{
   open: boolean
@@ -58,61 +59,39 @@ function cancel(): void {
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="open" class="rename-dialog" data-testid="rename-dialog" @mousedown.self="cancel">
-      <section class="rename-dialog__panel" role="dialog" aria-modal="true" aria-labelledby="rename-dialog-title">
-        <h2 id="rename-dialog-title">重命名会话</h2>
-        <input
-          ref="inputEl"
-          v-model="title"
-          type="text"
-          class="rename-dialog__input"
-          data-testid="rename-dialog-input"
-          maxlength="200"
-          :disabled="pending"
-          @keydown.stop
-        />
-        <div class="rename-dialog__actions">
-          <button
-            type="button"
-            data-testid="rename-dialog-cancel"
-            :disabled="pending"
-            @click="cancel"
-          >取消</button>
-          <button
-            type="button"
-            data-testid="rename-dialog-confirm"
-            :disabled="title.trim() === '' || pending"
-            @click="confirm"
-          >{{ pending ? '处理中…' : '确认' }}</button>
-        </div>
-      </section>
+  <!-- F-027：遮罩/面板/圆角/焦点圈闭/z-index 迁入 DialogShell 共享壳；
+       Esc/Enter 语义与 pending 门控保留在本组件。 -->
+  <DialogShell :open="open" labelled-by="rename-dialog-title" testid="rename-dialog" @request-close="cancel">
+    <h2 id="rename-dialog-title" class="rename-dialog__title">重命名会话</h2>
+    <input
+      ref="inputEl"
+      v-model="title"
+      type="text"
+      class="rename-dialog__input"
+      data-testid="rename-dialog-input"
+      maxlength="200"
+      :disabled="pending"
+      @keydown.stop
+    />
+    <div class="rename-dialog__actions">
+      <button
+        type="button"
+        data-testid="rename-dialog-cancel"
+        :disabled="pending"
+        @click="cancel"
+      >取消</button>
+      <button
+        type="button"
+        data-testid="rename-dialog-confirm"
+        :disabled="title.trim() === '' || pending"
+        @click="confirm"
+      >{{ pending ? '处理中…' : '确认' }}</button>
     </div>
-  </Teleport>
+  </DialogShell>
 </template>
 
 <style scoped>
-.rename-dialog {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-modal);
-  display: grid;
-  place-items: center;
-  padding: 20px;
-  background: var(--scrim);
-}
-
-.rename-dialog__panel {
-  width: min(420px, 100%);
-  border: 1px solid var(--outline-variant);
-  border-radius: 12px;
-  padding: 20px;
-  background: var(--surface-raised);
-  color: var(--text-primary);
-  box-shadow: var(--shadow-modal);
-}
-
-.rename-dialog__panel h2 {
+.rename-dialog__title {
   margin: 0 0 12px;
   font-size: 17px;
 }
