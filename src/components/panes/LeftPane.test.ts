@@ -259,3 +259,29 @@ describe('LeftPane：已关联项目列表按组内最新会话活动降序', ()
     expect(projectNames(wrapper)).toEqual(['act', 'none-a', 'none-b'])
   })
 })
+
+describe('LeftPane 事件出口：rename + createInProject', () => {
+  it('RecentSessionsSection 的 rename 向上转发', async () => {
+    const wrapper = mountPane()
+    await flushPromises()
+    // RecentSessionsSection 内部有一个 SessionRow → 触发其 rename
+    // 通过 SessionRow 触发 rename → RecentSessionsSection 转发 → LeftPane 转发
+    const sessionRow = wrapper.findComponent({ name: 'SessionRow' })
+    const payload = {
+      session: { id: 'sess-1', directory: '/work', title: '会话一' } as any,
+      returnFocusEl: null,
+    }
+    sessionRow.vm.$emit('rename', payload)
+    expect(wrapper.emitted('rename')).toHaveLength(1)
+    expect(wrapper.emitted('rename')![0]).toEqual([payload])
+  })
+
+  it('LinkedProjectsSection 的 createInProject 向上转发', async () => {
+    const wrapper = mountPane()
+    await flushPromises()
+    const projectsSection = wrapper.findComponent({ name: 'LinkedProjectsSection' })
+    projectsSection.vm.$emit('createInProject', '/work/sub')
+    expect(wrapper.emitted('createInProject')).toHaveLength(1)
+    expect(wrapper.emitted('createInProject')![0]).toEqual(['/work/sub'])
+  })
+})

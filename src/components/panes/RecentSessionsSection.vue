@@ -2,7 +2,6 @@
 import { ref } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import { getChildren } from '../../api/endpoints'
-import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import { formatRelativeTime } from '../../utils/time'
 import SessionRow from './SessionRow.vue'
 import { IconAdd, IconChevronRight, IconExpandMore, IconHelpOutline, IconSearchOff } from '../chat/icons'
@@ -33,6 +32,10 @@ const props = defineProps<{
   /** 有待处理 question/permission 卡片的 sid 集合。 */
   pendingSids: ReadonlySet<string>
   selectedId: string | null
+  /** Lane J2：选中会话的父会话 id（子会话时非 null）——从未展开/未加载 children 时父行三角高亮用。 */
+  selectedParentId?: string | null
+  /** Lane J2：子活动时间戳查询函数——每根行副标题计算用。 */
+  childActivityOf?: ((directory: string, rootSid: string) => number | null)
   collapsed?: boolean
   busySessionIds?: ReadonlySet<string>
   createLoading?: boolean
@@ -47,6 +50,7 @@ const emit = defineEmits<{
   archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   toast: [message: string]
+  rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
 }>()
 
 /* ---------------- 需求 2：子会话展开态（组件内缓存，不持久化） ---------------- */
@@ -111,6 +115,25 @@ function childTitle(c: SessionSkeleton): string {
   const t = c.title?.trim()
   return t && t.length > 0 ? t : c.id.slice(0, 8)
 }
+
+/** 需求⑦：selectedId 是否命中某根会话的子会话（且不是该根自身）。
+ *  Lane J2：优先查 selectedParentId（从 MainShell skeleton 派生，覆盖从未展开
+ *  也未加载 children 的父行），本地 children 缓存兜底保留。 */
+function isDescendantSelected(s: SessionSkeleton): boolean {
+  if (!props.selectedId || props.selectedId === s.id) return false
+  if (props.selectedParentId === s.id) return true
+  const children = childrenBySid.value.get(s.id)
+  if (!children) return false
+  return children.some((c) => c.id === props.selectedId)
+}
+
+/** Lane J2：每根行副标题用 effective 活动时间 = max(根自身 updated, 子活动时间)。 */
+function rootActivity(s: SessionSkeleton): number | null {
+  const selfTs = childTimeMs(s.time?.updated)
+  const childTs = props.childActivityOf ? props.childActivityOf(s.directory, s.id) : null
+  const effective = Math.max(selfTs, childTs ?? 0)
+  return effective || null
+}
 </script>
 
 <template>
@@ -160,7 +183,7 @@ function childTitle(c: SessionSkeleton): string {
       <template v-for="s in sessions" :key="s.id">
         <SessionRow
           :session="s"
-          :activity="activityByKey[normalizeDirKey(s.directory)] ?? null"
+          :activity="rootActivity(s)"
           :status="statuses[`${s.directory}\0${s.id}`] ?? null"
           :has-pending="pendingSids.has(s.id)"
           :selected="selectedId === s.id"
@@ -168,11 +191,13 @@ function childTitle(c: SessionSkeleton): string {
           :drawer-open="drawerOpen"
           :expandable="!s.parentID"
           :expanded="expandedSids.has(s.id)"
+          :descendant-selected="isDescendantSelected(s)"
           @select="emit('select', $event)"
           @toggle-expand="toggleExpand(s)"
           @archive="emit('archive', $event)"
           @delete="emit('delete', $event)"
           @toast="emit('toast', $event)"
+          @rename="emit('rename', $event)"
         />
         <!-- 需求 2：展开态子会话清单（懒加载，三态：加载中/失败/空）。 -->
         <div
@@ -203,6 +228,7 @@ function childTitle(c: SessionSkeleton): string {
               :key="c.id"
               type="button"
               class="recent__child-row"
+              :class="{ 'recent__child-row--selected': selectedId === c.id }"
               data-testid="session-child-row"
               :aria-label="`进入子会话 ${childTitle(c)}`"
               @click="emit('select', { id: c.id, directory: c.directory })"
@@ -405,6 +431,12 @@ function childTitle(c: SessionSkeleton): string {
 
 .recent__child-row:hover {
   background: var(--surface-c);
+}
+
+.recent__child-row--selected,
+.recent__child-row--selected:hover {
+  background: var(--secondary-container);
+  border-radius: var(--r-md);
 }
 
 .recent__child-title {

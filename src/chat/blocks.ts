@@ -1,11 +1,11 @@
 /**
- * src/chat/blocks.ts —— M4B（m4-plan §3）卡片折叠分组器。
+ * src/chat/blocks.ts —— M4B（m4-plan §3）卡片分组器。
  *
  * 纯函数 buildRenderBlocks(parts, opts)：把一条消息的 parts 拍平为渲染块序列：
  *   - Conversation：text part（占位/直渲 markdown/纯文本，行为与既有渲染段一致）
- *   - Reasoning：reasoning part（THINKING 卡片）——硬缝：总是独立块，打断折叠段
+ *   - Reasoning：reasoning part（THINKING 卡片）——硬缝：总是独立块，不参与分组
  *   - ToolRun：单个 tool part（task 等不折叠工具；或长度 1 的折叠段）
- *   - Fold：连续可折叠 tool part ≥2 的分组（条 = 类别 icon + 计数，无文字标题）
+ *   （每个 tool part 独立成 ToolRun 块）
  *   - Tag：其余 part（step-start/step-finish/file 等）渲染 `[type]` 弱标签
  * question part（type=question 或 tool 名 question）隐藏——卡片通道
  * （PendingCards）已有呈现，消息流内不重复。
@@ -27,11 +27,11 @@
  * user 轮硬缝天然成立：不同消息是不同 parts 流，grouper 只在单消息内分组；
  * 消息内硬缝 = text part 与 reasoning part（flush 折叠段）。
  *
- * 折叠展开记忆：模块级三态 Map（key = foldKey = `${messageId}|${首 part id}`）——
+ * 卡片级展开态键 = cardKey = `${messageId}|${part id}`（无 part id 回退消息内索引）——
  * 组件重建不重置（ocdroid 模式 §1）。live 流不经过本模块（useTokenStream
- * liveParts 走既有直渲路径），折叠只作用于已完成消息的 parts 渲染管线。
+ * liveParts 走既有直渲路径）。
  */
-import { ref, type Component } from 'vue'
+import type { Component } from 'vue'
 import {
   PLACEHOLDER_PART_PREFIX,
   type ExpandCategory,
@@ -50,10 +50,10 @@ import {
 /** thin skeleton 投影的 part（宽松透传：{ id?, [key: string]: unknown }）。 */
 export type RawPart = MessageSkeleton['parts'][number]
 
-export type FoldCategory = 'READS' | 'EDITS' | 'SHELL' | 'THINKING' | 'CONTROL' | 'OTHER'
+export type ToolCategory = 'READS' | 'EDITS' | 'SHELL' | 'THINKING' | 'CONTROL' | 'OTHER'
 
-/** 折叠条/卡片类别 icon（无文字标题——ocdroid §1 模式；Wave 3 F4 换 Material 组件）。 */
-export const CATEGORY_ICONS: Record<FoldCategory, Component> = {
+/** 工具卡类别 icon。 */
+export const CATEGORY_ICONS: Record<ToolCategory, Component> = {
   READS: IconFileOpen,
   EDITS: IconEdit,
   SHELL: IconTerminal,
@@ -62,7 +62,7 @@ export const CATEGORY_ICONS: Record<FoldCategory, Component> = {
   OTHER: IconExtension,
 }
 
-export const CATEGORY_LABELS: Record<FoldCategory, string> = {
+export const CATEGORY_LABELS: Record<ToolCategory, string> = {
   READS: '读取',
   EDITS: '编辑',
   SHELL: '命令',
@@ -81,7 +81,7 @@ export interface ConversationBlock {
   /**
    * 卡片级展开态键（需求①）：`${messageId}|${partId}`（无 part id 回退
    * 消息内 part 索引）——长正文折叠/展开态在 ChatMessageList 级 Record
-   * 持有，键须跨分页 prepend 稳定（foldKey 同策略）。
+    * 持有，键须跨分页 prepend 稳定（cardKey 同策略）。
    */
   cardKey: string
   /** sidecar 3.1.0 omitted text; the reference is retained for the UI card. */
@@ -107,25 +107,10 @@ export interface ToolRunBlock {
   kind: 'tool-run'
   key: string
   part: RawPart
-  category: FoldCategory
+  category: ToolCategory
 }
 
-export interface FoldEntry {
-  part: RawPart
-  category: FoldCategory
-}
-
-export interface FoldBlock {
-  kind: 'fold'
-  key: string
-  /** 展开记忆键：`${messageId}|${首 part id}`（两段均为稳定 id——无 id 不成 Fold）。 */
-  foldKey: string
-  entries: FoldEntry[]
-  /** 折叠条计数（按类别）。 */
-  counts: Partial<Record<FoldCategory, number>>
-  /** 成员中是否存在 state.status === "running" 的 tool。 */
-  hasRunning: boolean
-}
+// 分组类型已移除——每个 tool part 独立成 ToolRun 块。
 
 export interface TagBlock {
   kind: 'tag'
@@ -175,13 +160,14 @@ export interface SubAgentBlock {
   sessionId: string | null
   /** state.status === 'running'。 */
   running: boolean
+  /** part.state.status 原值透传。 */
+  status: string
 }
 
 export type RenderBlock =
   | ConversationBlock
   | ReasoningBlock
   | ToolRunBlock
-  | FoldBlock
   | TagBlock
   | FrameworkNoticeBlock
   | SubAgentBlock
@@ -189,7 +175,7 @@ export type RenderBlock =
 export type PartClass =
   | { kind: 'conversation'; omitted?: ExpandRef }
   | { kind: 'reasoning'; omitted?: ExpandRef }
-  | { kind: 'tool'; category: FoldCategory; foldable: boolean }
+  | { kind: 'tool'; category: ToolCategory }
   | { kind: 'subagent' }
   | { kind: 'hidden' }
   | { kind: 'tag' }
@@ -309,6 +295,8 @@ export interface SubAgentFields {
   description: string | null
   sessionId: string | null
   running: boolean
+  /** part.state.status 原值透传（'success'|'error'|'running'|'pending'）。 */
+  status: string
 }
 
 /** task tool part 的子会话 id：metadata.sessionId（camelCase 优先）→ sessionID
@@ -328,11 +316,13 @@ export function sessionRefOf(part: RawPart): string | null {
 export function subAgentFieldsOf(part: RawPart): SubAgentFields {
   const state = recordOf(part['state'])
   const input = recordOf(state['input'])
+  const rawStatus = strOf(state['status'])
   return {
     agentName: strOf(input['subagent_type']) ?? strOf(input['agent']),
     description: strOf(input['description']),
     sessionId: sessionRefOf(part),
-    running: state['status'] === 'running',
+    running: rawStatus === 'running',
+    status: rawStatus ?? 'pending',
   }
 }
 
@@ -368,25 +358,25 @@ export function classifyPart(part: RawPart): PartClass {
   if (type === 'question' || type === 'step-start' || type === 'step-finish') {
     return { kind: 'hidden' }
   }
-  if (type === 'patch') return { kind: 'tool', category: 'EDITS', foldable: true }
+  if (type === 'patch') return { kind: 'tool', category: 'EDITS' }
   if (type === 'tool') {
     const tool = typeof part['tool'] === 'string' ? (part['tool'] as string) : ''
     if (tool === 'question') return { kind: 'hidden' }
     if (tool === 'task') return { kind: 'subagent' }
-    if (READ_TOOLS.has(tool)) return { kind: 'tool', category: 'READS', foldable: true }
-    if (EDIT_TOOLS.has(tool)) return { kind: 'tool', category: 'EDITS', foldable: true }
-    if (tool === 'bash') return { kind: 'tool', category: 'SHELL', foldable: true }
-    if (tool === 'todowrite') return { kind: 'tool', category: 'CONTROL', foldable: true }
-    return { kind: 'tool', category: 'OTHER', foldable: true }
+    if (READ_TOOLS.has(tool)) return { kind: 'tool', category: 'READS' }
+    if (EDIT_TOOLS.has(tool)) return { kind: 'tool', category: 'EDITS' }
+    if (tool === 'bash') return { kind: 'tool', category: 'SHELL' }
+    if (tool === 'todowrite') return { kind: 'tool', category: 'CONTROL' }
+    return { kind: 'tool', category: 'OTHER' }
   }
   return { kind: 'tag' }
 }
 
 export interface BuildBlocksOptions {
   /**
-   * 所属消息 id（foldKey 组成部分）。null = 消息无 id → 全部平铺不折叠：
-   * 折叠仅对跨分页稳定的键启用（rev 修复 MAJOR-1——idx 回退键在 prepend
-   * 后漂移会导致展开记忆丢失/串键，故无 id 时禁用折叠分组）。
+   * 所属消息 id（cardKey 组成部分）。null = 消息无 id → 全部平铺不折叠：
+    * 展开记忆仅对跨分页稳定的键启用（rev 修复 MAJOR-1——idx 回退键在 prepend
+    * 后漂移会导致展开记忆丢失/串键，故无 id 时禁用卡片展开分组）。
    */
   messageId: string | null
   /** Message-level references (for categories projected on info). */
@@ -467,35 +457,6 @@ export function isPlaceholderPart(part: RawPart): boolean {
  */
 export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): RenderBlock[] {
   const blocks: RenderBlock[] = []
-  let buffer: FoldEntry[] = []
-  let bufferStart = 0
-
-  const flush = (): void => {
-    if (buffer.length === 0) return
-    if (buffer.length >= 2) {
-      // buffer 只收「消息有 id + part 有 id」的折叠 tool——foldKey 两段均稳定。
-      const firstId = stablePartId(buffer[0]!.part)!
-      const foldKey = `${opts.messageId}|${firstId}`
-      const hasRunning = buffer.some((entry) => partIsRunning(entry.part))
-      updateFoldRunning(foldKey, hasRunning)
-      blocks.push({
-        kind: 'fold',
-        key: `fold-${bufferStart}`,
-        foldKey,
-        entries: buffer,
-        counts: countCategories(buffer),
-        hasRunning,
-      })
-    } else {
-      blocks.push({
-        kind: 'tool-run',
-        key: `tool-${bufferStart}`,
-        part: buffer[0]!.part,
-        category: buffer[0]!.category,
-      })
-    }
-    buffer = []
-  }
 
   /** 卡片级展开态键（需求①）：part id 优先（跨分页稳定），回退消息内索引。 */
   const cardKeyOf = (part: RawPart, i: number): string =>
@@ -505,8 +466,6 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
     // BLOCKER-1（rev 修复）：占位判定按 ID 前缀且先于 type 分类——协议允许
     // 无 type/text 的占位 part，按 type 判定会落 Tag 弱标签丢展开入口。
     if (isPlaceholderPart(part)) {
-      // 占位是可见块：硬缝（flush 折叠段），text 缺省收窄为空串。
-      flush()
       blocks.push({
         kind: 'conversation',
         key: `text-${i}`,
@@ -517,12 +476,10 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
       return
     }
     const omitted = omittedRefForPart(part, opts.expandRefs)
-    // 需求 1：user 角色 text part 命中框架注入模式 → FrameworkNotice 块
-    // （硬缝，flush 折叠段）。不命中/非 user 角色 → 走下方原分类（严格回退）。
+    // 需求 1：user 角色 text part 命中框架注入模式 → FrameworkNotice 块。
     if (opts.role === 'user' && part['type'] === 'text' && typeof part['text'] === 'string') {
       const notice = parseFrameworkNoticeText(part['text'] as string)
       if (notice !== null) {
-        flush()
         blocks.push({ kind: 'framework-notice', key: `notice-${i}`, ...notice })
         return
       }
@@ -537,7 +494,6 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
       case 'hidden':
         return
       case 'conversation':
-        flush()
         blocks.push({
           kind: 'conversation',
           key: `text-${i}`,
@@ -548,7 +504,6 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
         })
         return
       case 'reasoning':
-        flush()
         blocks.push({
           kind: 'reasoning',
           key: `think-${i}`,
@@ -558,7 +513,6 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
         })
         return
       case 'tag':
-        flush()
         blocks.push({
           kind: 'tag',
           key: `tag-${i}`,
@@ -566,90 +520,16 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
         })
         return
       case 'tool': {
-        // MAJOR-1（rev 修复）：折叠仅对稳定键启用——消息无 id（messageId
-        // =null）或 part 无 id 时不参与折叠分组，平铺为独立 ToolRun
-        // （idx 键在分页 prepend 后漂移 → 展开记忆丢失/串键）。
-        if (!cls.foldable || opts.messageId === null || stablePartId(part) === null) {
-          // task 等独立工具 / 键不稳定：独立 ToolRun，打断折叠段（保持顺序）。
-          flush()
-          blocks.push({ kind: 'tool-run', key: `tool-${i}`, part, category: cls.category })
-          return
-        }
-        if (buffer.length === 0) bufferStart = i
-        buffer.push({ part, category: cls.category })
+        blocks.push({ kind: 'tool-run', key: `tool-${i}`, part, category: cls.category })
         return
       }
       case 'subagent': {
-        // 需求 2：task 派发独立成块（硬分界，不与相邻工具折叠组），携带
-        // SubAgentCard 字段（agentName/sessionId 提取链/running）。
-        flush()
         blocks.push({ kind: 'subagent', key: `agent-${i}`, part, ...subAgentFieldsOf(part) })
         return
       }
     }
   })
-  flush()
   return blocks
 }
 
-function countCategories(entries: FoldEntry[]): Partial<Record<FoldCategory, number>> {
-  const counts: Partial<Record<FoldCategory, number>> = {}
-  for (const entry of entries) {
-    counts[entry.category] = (counts[entry.category] ?? 0) + 1
-  }
-  return counts
-}
-
-function partIsRunning(part: RawPart): boolean {
-  const state = part['state']
-  return typeof state === 'object' && state !== null && (state as Record<string, unknown>)['status'] === 'running'
-}
-
-/* ---------------------------------------------------------------------------
- * 折叠展开记忆（模块级 Set + ref 替换触发依赖更新；跨组件重建保持）。
- * ------------------------------------------------------------------------- */
-
-export type FoldExpansionState = 'auto-open' | 'user-open' | 'user-closed' | 'unset'
-
-const foldExpansionStates = ref<ReadonlyMap<string, FoldExpansionState>>(new Map())
-const foldRunningStates = new Map<string, boolean>()
-
-function stateFor(foldKey: string): FoldExpansionState {
-  return foldExpansionStates.value.get(foldKey) ?? 'unset'
-}
-
-function updateFoldRunning(foldKey: string, hasRunning: boolean): void {
-  const wasRunning = foldRunningStates.get(foldKey) ?? false
-  if (!wasRunning && hasRunning && stateFor(foldKey) === 'unset') {
-    const next = new Map(foldExpansionStates.value)
-    next.set(foldKey, 'auto-open')
-    foldExpansionStates.value = next
-  }
-  foldRunningStates.set(foldKey, hasRunning)
-}
-
-export function isFoldExpanded(foldKey: string): boolean {
-  const state = stateFor(foldKey)
-  return state === 'auto-open' || state === 'user-open'
-}
-
-export function toggleFold(foldKey: string): void {
-  const current = stateFor(foldKey)
-  const next = new Map(foldExpansionStates.value)
-  next.set(
-    foldKey,
-    current === 'auto-open' || current === 'user-open' ? 'user-closed' : 'user-open',
-  )
-  foldExpansionStates.value = next
-}
-
-/** 切会话时清空展开状态；保留旧名字供既有测试/调用方兼容。 */
-export function resetFoldState(): void {
-  foldExpansionStates.value = new Map()
-  foldRunningStates.clear()
-}
-
-/** 测试辅助：清空展开记忆（隔离用例；生产代码不得调用）。 */
-export function resetFoldExpansionForTests(): void {
-  resetFoldState()
-}
+// countCategories / partIsRunning 已移除（Lane F2）。

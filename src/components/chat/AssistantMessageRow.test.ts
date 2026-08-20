@@ -61,6 +61,67 @@ describe('AssistantMessageRow code copy delegation', () => {
     expect(feedback.text()).toBe('已复制')
   })
 
+  it('SubAgentCard 接收 status prop 并渲染对应徽标（success）', async () => {
+    const row = {
+      key: 'm2',
+      id: 'm2',
+      role: 'assistant',
+      time: '10:00',
+      clock: '10:00',
+      agent: null,
+      providerID: null,
+      model: null,
+      tokens: null,
+      blocks: [{
+        kind: 'subagent' as const,
+        key: 'agent-0',
+        agentName: 'fixer',
+        description: '修 bug',
+        sessionId: 'ses_sub1',
+        running: false,
+        status: 'success',
+      }],
+      expandRefs: [],
+    }
+    const wrapper = mount(AssistantMessageRow, {
+      props: { row: row as any, sessionId: 's1', directory: '/tmp', tokenStreaming: false },
+    })
+    expect(wrapper.find('[data-testid="subagent-card"]').exists()).toBe(true)
+    const statusEl = wrapper.find('[data-testid="tool-card-status"]')
+    expect(statusEl.exists()).toBe(true)
+    expect(statusEl.text()).toContain('完成')
+  })
+
+  it('SubAgentCard 接收 status prop 并渲染对应徽标（error）', async () => {
+    const row = {
+      key: 'm3',
+      id: 'm3',
+      role: 'assistant',
+      time: '10:00',
+      clock: '10:00',
+      agent: null,
+      providerID: null,
+      model: null,
+      tokens: null,
+      blocks: [{
+        kind: 'subagent' as const,
+        key: 'agent-0',
+        agentName: 'fixer',
+        description: '修 bug',
+        sessionId: 'ses_sub2',
+        running: false,
+        status: 'error',
+      }],
+      expandRefs: [],
+    }
+    const wrapper = mount(AssistantMessageRow, {
+      props: { row: row as any, sessionId: 's1', directory: '/tmp', tokenStreaming: false },
+    })
+    const statusEl = wrapper.find('[data-testid="tool-card-status"]')
+    expect(statusEl.exists()).toBe(true)
+    expect(statusEl.text()).toContain('失败')
+  })
+
   it('T3-C4: non-copy click continues to BODY_CLICK', async () => {
     const bodyClick = vi.fn()
     const wrapper = mount(AssistantMessageRow, {

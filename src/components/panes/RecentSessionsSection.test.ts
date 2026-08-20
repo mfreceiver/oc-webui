@@ -4,6 +4,7 @@ import { getChildren } from '../../api/endpoints'
 import type { SessionSkeleton } from '../../api/protocol'
 import { projectColorOf } from '../../utils/projectColor'
 import RecentSessionsSection from './RecentSessionsSection.vue'
+import SessionRow from './SessionRow.vue'
 
 vi.mock('../../api/endpoints', () => ({ getChildren: vi.fn() }))
 
@@ -220,5 +221,130 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
     expect(dot.attributes('style')).toContain(`background-color: ${projectColorOf('/p/a')}`)
     const subtitle = wrapper.get('.session-row__subtitle')
     expect(subtitle.element.firstElementChild).toBe(dot.element)
+  })
+})
+
+describe('RecentSessionsSection 需求⑦ 子条目高亮 + rename 转发', () => {
+  it('子行 selectedId 匹配时加 class recent__child-row--selected', async () => {
+    getChildrenMock.mockResolvedValue([sess('child-1', '/p/a', { parentID: 'root-1' })])
+    const wrapper = mountSection([sess('root-1', '/p/a')], { selectedId: 'child-1' })
+
+    await wrapper.get('[data-testid="session-expand"]').trigger('click')
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="session-child-row"]').exists()).toBe(true),
+    )
+    const childRow = wrapper.get('[data-testid="session-child-row"]')
+    expect(childRow.classes()).toContain('recent__child-row--selected')
+  })
+
+  it('子行 selectedId 不匹配时无 selected class', async () => {
+    getChildrenMock.mockResolvedValue([sess('child-1', '/p/a', { parentID: 'root-1' })])
+    const wrapper = mountSection([sess('root-1', '/p/a')], { selectedId: 'other-id' })
+
+    await wrapper.get('[data-testid="session-expand"]').trigger('click')
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="session-child-row"]').exists()).toBe(true),
+    )
+    const childRow = wrapper.get('[data-testid="session-child-row"]')
+    expect(childRow.classes()).not.toContain('recent__child-row--selected')
+  })
+
+  it('选中子会话时向根行传 descendantSelected=true', async () => {
+    getChildrenMock.mockResolvedValue([sess('child-1', '/p/a', { parentID: 'root-1' })])
+    const wrapper = mountSection([sess('root-1', '/p/a')], { selectedId: 'child-1' })
+
+    await wrapper.get('[data-testid="session-expand"]').trigger('click')
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="session-child-row"]').exists()).toBe(true),
+    )
+    // 根行 SessionRow 收到 descendantSelected prop
+    const rootRow = wrapper.getComponent(SessionRow)
+    expect(rootRow.props('descendantSelected')).toBe(true)
+  })
+
+  it('选中根行自身时 descendantSelected=false（不高亮三角）', () => {
+    const wrapper = mountSection([sess('root-1', '/p/a')], { selectedId: 'root-1' })
+    const rootRow = wrapper.getComponent(SessionRow)
+    expect(rootRow.props('descendantSelected')).toBe(false)
+  })
+
+  it('rename 事件从 SessionRow 向上转发', async () => {
+    getChildrenMock.mockResolvedValue([sess('child-1', '/p/a', { parentID: 'root-1' })])
+    const wrapper = mountSection([sess('root-1', '/p/a')])
+
+    // 通过根 SessionRow 触发 rename
+    const rootRow = wrapper.getComponent(SessionRow)
+    const payload = { session: sess('root-1', '/p/a'), returnFocusEl: null as HTMLElement | null }
+    rootRow.vm.$emit('rename', payload)
+    expect(wrapper.emitted('rename')).toHaveLength(1)
+    expect(wrapper.emitted('rename')![0]).toEqual([payload])
+  })
+
+  describe('Lane J2 selectedParentId（缺陷 1 回归）', () => {
+    it('selectedParentId 匹配根 id → descendantSelected=true（从未展开/未加载 children）', () => {
+      const wrapper = mountSection([sess('root-1', '/p/a')], {
+        selectedId: 'child-1',
+        selectedParentId: 'root-1',
+      })
+      const rootRow = wrapper.getComponent(SessionRow)
+      expect(rootRow.props('descendantSelected')).toBe(true)
+    })
+
+    it('selectedParentId 不匹配 → descendantSelected=false', () => {
+      const wrapper = mountSection([sess('root-1', '/p/a')], {
+        selectedId: 'child-1',
+        selectedParentId: 'other-root',
+      })
+      const rootRow = wrapper.getComponent(SessionRow)
+      expect(rootRow.props('descendantSelected')).toBe(false)
+    })
+
+    it('selectedParentId 缺省 → 回退本地 children 缓存（兼容旧行为）', async () => {
+      getChildrenMock.mockResolvedValue([sess('child-1', '/p/a', { parentID: 'root-1' })])
+      const wrapper = mountSection([sess('root-1', '/p/a')], { selectedId: 'child-1' })
+      // 展开后 isDescendantSelected 命中 children 缓存
+      await wrapper.get('[data-testid="session-expand"]').trigger('click')
+      await vi.waitFor(() =>
+        expect(wrapper.find('[data-testid="session-child-row"]').exists()).toBe(true),
+      )
+      const rootRow = wrapper.getComponent(SessionRow)
+      expect(rootRow.props('descendantSelected')).toBe(true)
+    })
+  })
+
+  describe('Lane J2 per-root 副标题（缺陷 2 回归）', () => {
+    it('childActivityOf 返回晚于根 updated → SessionRow activity 取子活动时间', () => {
+      const childTs = Date.parse('2026-08-20T10:00:00Z')
+      const wrapper = mountSection(
+        [sess('root-1', '/p/a', { time: { updated: '2026-08-18T10:00:00Z' } })],
+        {
+          childActivityOf: (dir: string, sid: string) =>
+            dir === '/p/a' && sid === 'root-1' ? childTs : null,
+        },
+      )
+      const rootRow = wrapper.getComponent(SessionRow)
+      expect(rootRow.props('activity')).toBe(childTs)
+    })
+
+    it('childActivityOf 无子活动 → SessionRow activity 取根自身 updated', () => {
+      const selfTs = Date.parse('2026-08-18T10:00:00Z')
+      const wrapper = mountSection(
+        [sess('root-1', '/p/a', { time: { updated: '2026-08-18T10:00:00Z' } })],
+      )
+      const rootRow = wrapper.getComponent(SessionRow)
+      expect(rootRow.props('activity')).toBe(selfTs)
+    })
+
+    it('childActivityOf 早于根 updated → SessionRow activity 取根自身 updated', () => {
+      const selfTs = Date.parse('2026-08-18T10:00:00Z')
+      const wrapper = mountSection(
+        [sess('root-1', '/p/a', { time: { updated: '2026-08-18T10:00:00Z' } })],
+        {
+        childActivityOf: (dir: string, sid: string) =>
+          dir === '/p/a' && sid === 'root-1' ? Date.parse('2026-08-16T10:00:00Z') : null,
+      })
+      const rootRow = wrapper.getComponent(SessionRow)
+      expect(rootRow.props('activity')).toBe(selfTs)
+    })
   })
 })

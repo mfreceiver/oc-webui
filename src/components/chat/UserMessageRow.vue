@@ -69,7 +69,7 @@ const footerLabel = computed(() => {
 </script>
 
 <template>
-  <article class="msg-u" data-testid="message-item">
+  <article class="msg-u" :class="{ 'msg-u--notice': isNoticeOnlyRow }" data-testid="message-item">
     <!-- 需求 1：框架注入通知整行非气泡——透明条目卡直接渲染（展开态外部持有）。 -->
     <template v-if="isNoticeOnlyRow">
       <template v-for="block in row.blocks" :key="block.key">
@@ -224,6 +224,10 @@ const footerLabel = computed(() => {
 }
 
 /* footer 右对齐（§3.3）。 */
+.msg-u--notice {
+  align-items: flex-start;
+}
+
 .msg-u__footer {
   margin-top: var(--sp-1);
   font-size: var(--fs-caption);

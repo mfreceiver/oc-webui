@@ -1,24 +1,34 @@
 <script setup lang="ts">
 // M4B（m4-plan §3）：工具卡片统一外壳——icon + title + subtitle + 状态徽标 +
-// chevron + 默认 slot（正文摘要）。纯展示：不持有选中/展开态。
-// Wave 3 F4：icon 优先为 Material 组件（blocks.ts CATEGORY_ICONS / 覆写表提供）；
-// 保留字符串回退以兼容外部调用方与旧协议测试 fixture。
+// chevron + 默认 slot（正文摘要）。
+// Lane F1：升级为唯一卡片基座：
+//   - status 四态字面量 'success'|'error'|'running'|'pending'
+//   - interactive 形态（button 根节点）
+//   - width:fit-content; max-width:100%
 import type { Component } from 'vue'
 import { IconCheckCircle, IconChevronRight } from './icons'
 
 type ToolIcon = Component | string
-withDefaults(
+const props = withDefaults(
   defineProps<{
     icon: ToolIcon
     title: string
     subtitle?: string
-    /** thin skeleton part.state.status（pending/running/error/success）。 */
-    status?: string | null
+    /** 四态徽标。 */
+    status?: 'success' | 'error' | 'running' | 'pending' | null
     expanded?: boolean
     chevron?: boolean
+    /** interactive 形态：根节点渲染 <button>，emit select。 */
+    interactive?: boolean
+    disabled?: boolean
   }>(),
-  { subtitle: '', status: null, expanded: false, chevron: false },
+  {
+    subtitle: '', status: null, expanded: false, chevron: false,
+    interactive: false, disabled: false,
+  },
 )
+
+const emit = defineEmits<{ select: [] }>()
 
 const STATUS_LABELS: Record<string, string> = {
   pending: '待运行',
@@ -30,13 +40,26 @@ const STATUS_LABELS: Record<string, string> = {
 function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? status
 }
+
+function onClick(): void {
+  if (props.interactive && !props.disabled) {
+    emit('select')
+  }
+}
 </script>
 
 <template>
-  <div
+  <component
+    :is="interactive ? 'button' : 'div'"
     class="tool-card"
-    :class="{ 'tool-card--expanded': expanded }"
+    :class="{
+      'tool-card--expanded': expanded,
+      'tool-card--interactive': interactive,
+    }"
     data-testid="tool-card"
+    :disabled="interactive ? disabled : undefined"
+    :aria-expanded="interactive ? expanded : undefined"
+    @click="onClick"
   >
     <div class="tool-card__head">
       <span class="tool-card__icon" aria-hidden="true">
@@ -51,11 +74,14 @@ function statusLabel(status: string): string {
       <span
         v-if="status"
         class="tool-card__status"
-        :class="status ? `tool-card__status--${status}` : ''"
+        :class="`tool-card__status--${status}`"
         data-testid="tool-card-status"
       >
-        <!-- Wave 3 F4：完成态前缀 Material `check_circle`。 -->
-        <IconCheckCircle v-if="status === 'success'" :size="12" />{{ statusLabel(status) }}</span
+        <IconCheckCircle v-if="status === 'success'" :size="12" />
+        <span v-else-if="status === 'running'" class="spinner" aria-hidden="true"></span>
+        <span v-else-if="status === 'error'" class="tool-card__status-x" aria-hidden="true">✗</span>
+        <span v-else-if="status === 'pending'" class="tool-card__status-dot" aria-hidden="true"></span>
+        {{ statusLabel(status) }}</span
       >
       <!-- Wave 3 F4：Material `chevron_right`，展开态 CSS 旋转 90°（朝下）。 -->
       <IconChevronRight v-if="chevron" class="tool-card__chevron" :size="14" />
@@ -63,16 +89,38 @@ function statusLabel(status: string): string {
     <div v-if="$slots.default" class="tool-card__body">
       <slot />
     </div>
-  </div>
+  </component>
 </template>
 
 <style scoped>
 /* §3.5 无边框单行工具卡：surfaceVariant 50% 透明底、6px 圆角、padding 6px 10px。 */
+/* Lane F1: width:fit-content; max-width:100% 适配内容列限宽。 */
 .tool-card {
+  width: fit-content;
+  max-width: 100%;
   background: color-mix(in srgb, var(--surface-variant) 50%, transparent);
   border-radius: var(--r-sm);
   padding: 6px 10px;
   color: var(--on-surface);
+  text-align: left;
+  font-size: inherit;
+  font-family: inherit;
+  border: none;
+  cursor: default;
+}
+.tool-card--interactive {
+  cursor: pointer;
+}
+.tool-card--interactive:hover {
+  background: var(--surface-c);
+}
+.tool-card--interactive:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+.tool-card--interactive:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 .tool-card__head {
   display: flex;
@@ -93,7 +141,10 @@ function statusLabel(status: string): string {
 .tool-card__title {
   flex: none;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tool-card__subtitle {
   flex: 1;
@@ -125,7 +176,16 @@ function statusLabel(status: string): string {
   background: var(--error-container);
 }
 .tool-card__status--success { color: var(--state-success-fg); }
+.tool-card__status--pending { color: var(--outline); }
 .tool-card__status :deep(svg) { flex: none; }
+.tool-card__status-x { font-size: 10px; }
+.tool-card__status-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
 .tool-card__chevron {
   flex: none;
   color: var(--on-surface-variant);

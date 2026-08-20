@@ -167,7 +167,7 @@ describe('PartCards', () => {
         category: 'SHELL',
       },
     })
-    expect(wrapper.find('[data-testid="tool-card-status"]').text()).toBe('失败')
+    expect(wrapper.find('[data-testid="tool-card-status"]').text()).toBe('✗ 失败')
     expect(linesOf(wrapper)).toEqual(['$ foo', '错误：command not found: foo'])
   })
 

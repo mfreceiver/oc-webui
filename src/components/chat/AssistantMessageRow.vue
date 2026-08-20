@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 助手消息行（redesign §3.3）：全宽无气泡，左侧 4px primary 装饰竖条；
- * 正文走 buildRenderBlocks 管线（Conversation/Reasoning/ToolRun/Fold/Tag，
+ * 正文走 buildRenderBlocks 管线（Conversation/Reasoning/ToolRun/Tag，
  * 自 MessageView 模板原样迁移），assistant 全文 part 即 markdown（Wave 3 F5
  * 起不再门控在手动展开上；rows computed 预计算 html，sanitize 输出）；
  * footer 左对齐 hh:mm。
@@ -13,17 +13,14 @@ import type {
   ExpandRef,
 } from '../../api/protocol'
 import {
-  isFoldExpanded,
   omittedRefForPart,
 } from '../../chat/blocks'
 import PartCards from './PartCards.vue'
-import ToolFoldBar from './ToolFoldBar.vue'
 import SubAgentCard from './SubAgentCard.vue'
 import ExpandCard from '../ExpandCard.vue'
 import {
   BODY_CLICK_KEY,
   CARD_EXPAND_KEY,
-  FOLD_ANCHOR_KEY,
   summarize,
   TEXT_SUMMARY_LIMIT,
   type MessageRow,
@@ -44,10 +41,6 @@ const emit = defineEmits<{
   selectSubagent: [sessionId: string]
 }>()
 
-const fold = inject(FOLD_ANCHOR_KEY, {
-  setFoldAnchor: () => {},
-  handleFoldToggle: () => {},
-})
 const onBodyClick = inject(BODY_CLICK_KEY, () => {})
 
 function onMarkdownClick(event: MouseEvent): void {
@@ -186,31 +179,10 @@ function footerLabel(): string {
           :description="block.description"
           :session-id="block.sessionId"
           :running="block.running"
+          :status="block.status"
           @select="block.sessionId !== null && emit('selectSubagent', block.sessionId)"
         />
-        <template v-else-if="block.kind === 'fold'">
-          <!-- Fold：折叠条（类别 icon+计数）；展开态记忆在模块级 Map。 -->
-          <div :ref="(element) => fold.setFoldAnchor(block.foldKey, element)">
-            <ToolFoldBar
-              :counts="block.counts"
-              :expanded="isFoldExpanded(block.foldKey)"
-              @toggle="fold.handleFoldToggle(block.foldKey)"
-            />
-          </div>
-          <template v-if="isFoldExpanded(block.foldKey)">
-            <PartCards
-              v-for="(entry, k) in block.entries"
-              :key="`${block.key}-${k}`"
-              :part="entry.part"
-              :category="entry.category"
-              :session-id="sessionId"
-              :directory="directory"
-              :streaming="tokenStreaming"
-              :expand-refs="row.expandRefs"
-              @expanded="emit('expanded', requiredOmittedRef(entry.part, row.expandRefs), $event)"
-            />
-          </template>
-        </template>
+
       </template>
     </div>
     <footer class="msg-a__footer" data-testid="message-time">{{ footerLabel() }}</footer>
@@ -230,6 +202,7 @@ function footerLabel(): string {
   flex-direction: column;
   gap: var(--sp-1);
   min-width: 0;
+  max-width: 720px;
 }
 
 .msg-a__text {

@@ -35,6 +35,10 @@ const props = defineProps<{
   favorites: string[]
   directories: DirectoryEntry[] | null
   selectedId: string | null
+  /** Lane J2：选中会话的父会话 id（子会话时非 null），传给 RecentSessionsSection 用于未展开父行三角高亮。 */
+  selectedParentId?: string | null
+  /** Lane J2：子活动时间戳查询函数，传给 RecentSessionsSection 用于每根行副标题计算。 */
+  childActivityOf?: ((directory: string, rootSid: string) => number | null) | null
   busySessionIds?: ReadonlySet<string>
   createLoading?: boolean
 }>()
@@ -51,6 +55,8 @@ const emit = defineEmits<{
   delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   toast: [message: string]
   reconnect: []
+  rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  createInProject: [directory: string]
 }>()
 
 const linkDialogOpen = ref(false)
@@ -151,6 +157,8 @@ watch(() => props.drawerOpen, (open) => {
       :error="recentError"
       :pending-sids="pendingSids"
       :selected-id="selectedId"
+      :selected-parent-id="selectedParentId ?? null"
+      :child-activity-of="childActivityOf ?? undefined"
       :busy-session-ids="busySessionIds"
       :create-loading="createLoading"
       :drawer-open="drawerOpen"
@@ -162,6 +170,7 @@ watch(() => props.drawerOpen, (open) => {
       @delete="emit('delete', $event)"
       @toast="emit('toast', $event)"
       @toggle-collapse="toggleSection('recent')"
+      @rename="emit('rename', $event)"
     />
 
     <LinkedProjectsSection
@@ -176,6 +185,7 @@ watch(() => props.drawerOpen, (open) => {
       @open-link-dialog="linkDialogOpen = true"
       @open-folder-picker="folderPickerOpen = true"
       @toggle-collapse="toggleSection('projects')"
+      @create-in-project="emit('createInProject', $event)"
     />
 
     <LinkProjectDialog

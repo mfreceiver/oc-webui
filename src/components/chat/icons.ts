@@ -86,6 +86,6 @@ export const IconAgent = IconSmartToy
 export const IconArrowDown = IconKeyboardArrowDown
 export const IconFile = IconDescription
 
-/** 名称 → 组件注册表（工具卡/FoldBar 按字符串解析 Material 图标名用）。 */
+/** 名称 → 组件注册表（工具卡按字符串解析 Material 图标名用）。 */
 export const MATERIAL_ICONS: Record<string, Component> = {
   'menu': IconMenu, 'info': IconInfo, 'send': IconSend, 'stop': IconStop, 'check': IconCheck, 'add': IconAdd, 'smart_toy': IconSmartToy, 'memory': IconMemory, 'keyboard_arrow_down': IconKeyboardArrowDown, 'arrow_back': IconArrowBack, 'refresh': IconRefresh, 'chat': IconChat, 'error_outline': IconErrorOutline, 'help_outline': IconHelpOutline, 'archive': IconArchive, 'delete': IconDelete, 'content_copy': IconContentCopy, 'more_vert': IconMoreVert, 'manage_search': IconManageSearch, 'folder': IconFolder, 'folder_open': IconFolderOpen, 'description': IconDescription, 'article': IconArticle, 'chevron_right': IconChevronRight, 'expand_more': IconExpandMore, 'close': IconClose, 'dns': IconDns, 'forum': IconForum, 'search_off': IconSearchOff, 'cloud_off': IconCloudOff, 'sync': IconSync, 'warning': IconWarning, 'check_circle': IconCheckCircle, 'open_in_new': IconOpenInNew, 'terminal': IconTerminal, 'edit': IconEdit, 'psychology': IconPsychology, 'account_tree': IconAccountTree, 'search': IconSearch, 'bolt': IconBolt, 'code': IconCode, 'visibility': IconVisibility, 'build': IconBuild, 'extension': IconExtension, 'file_open': IconFileOpen }

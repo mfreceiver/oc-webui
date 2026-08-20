@@ -1,5 +1,6 @@
 /**
  * FrameworkNoticeCard 组件测试（需求 1）：
+ *  - Lane F1：头部使用 ToolCardShell interactive 形态；
  *  - 折叠态单行（title+subtitle，无 body）；
  *  - 点击标题栏 emit toggle(messageId)（受控展开，不在组件内翻转）；
  *  - expanded=true → 正文 markdown 渲染（renderMarkdown 同管线）；
@@ -26,7 +27,7 @@ describe('FrameworkNoticeCard', () => {
   it('折叠态：单行 title+subtitle，正文不渲染', () => {
     const wrapper = mountCard()
     expect(wrapper.get('[data-testid="framework-notice-toggle"]').text()).toContain('修好登录 bug')
-    expect(wrapper.get('[data-testid="framework-notice-subtitle"]').text()).toBe('已修复并跑通用例')
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe('已修复并跑通用例')
     expect(wrapper.find('[data-testid="framework-notice-body"]').exists()).toBe(false)
   })
 
@@ -48,7 +49,7 @@ describe('FrameworkNoticeCard', () => {
 
   it('subtitle 为空不渲染副标题；notify kind 正常渲染', () => {
     const wrapper = mountCard({ subtitle: '', kind: 'notify' })
-    expect(wrapper.find('[data-testid="framework-notice-subtitle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="framework-notice"]').attributes('data-kind')).toBe('notify')
   })
 
@@ -66,11 +67,16 @@ describe('FrameworkNoticeCard', () => {
     expect(wrapper.emitted('toggle')).toEqual([['msg_1']])
   })
 
-  it('T3-C6: chevron uses transform 180ms ease-out', async () => {
+  it('根容器内联 style 包含 min(100%,720px)（窄屏不溢出）', () => {
+    const wrapper = mountCard()
+    const root = wrapper.get('[data-testid="framework-notice"]')
+    expect(root.attributes('style')).toMatch(/min\(100%,\s*720px\)/i)
+  })
+
+  it('T3-C6: chevron 由 ToolCardShell 提供（200ms ease-out）', async () => {
     // @ts-expect-error - node:fs needed for source contract in src test (src tsconfig excludes node types but vitest provides it at runtime)
     const fs = await import('fs')
-    const src = fs.readFileSync('src/components/chat/FrameworkNoticeCard.vue', 'utf-8')
-    expect(src).toContain('transition: transform 180ms ease-out')
-    expect(src).not.toContain('0.15s ease')
+    const src = fs.readFileSync('src/components/chat/ToolCardShell.vue', 'utf-8')
+    expect(src).toContain('transition: transform 200ms ease-out')
   })
 })

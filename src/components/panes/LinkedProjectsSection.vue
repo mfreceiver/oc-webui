@@ -44,6 +44,8 @@ const emit = defineEmits<{
   openLinkDialog: []
   openFolderPicker: []
   toggleCollapse: []
+  /** B4：在此项目新建会话。 */
+  createInProject: [directory: string]
 }>()
 
 const names = computed(() => {
@@ -218,6 +220,7 @@ function onUnlink(directory: string): void {
             <span class="project-row__name">{{ names.get(dir) ?? dirBasename(dir) }}</span>
             <span class="project-row__counts">{{ countLine(dir) }}</span>
           </span>
+          <!-- B4：取消关联按钮移到名称/计数右侧（同一文本行组之后）。 -->
           <button
             type="button"
             class="project-row__unlink"
@@ -229,6 +232,18 @@ function onUnlink(directory: string): void {
           >
             <!-- Wave 3 F4：Material `close`。SF1：keydown.stop——按钮键盘激活不串到父行。 -->
             <IconClose :size="14" />
+          </button>
+          <!-- B4：条目最右「新会话」按钮。 -->
+          <button
+            type="button"
+            class="project-row__new-session"
+            data-testid="linked-project-new-session"
+            title="在此项目新建会话"
+            aria-label="在此项目新建会话"
+            @click.stop="emit('createInProject', dir)"
+            @keydown.stop
+          >
+            <IconAdd :size="14" />
           </button>
         </div>
         <div v-if="expanded.has(normalizeDirKey(dir))" class="project-sessions">
@@ -462,5 +477,24 @@ function onUnlink(directory: string): void {
 .project-row__unlink:hover {
   background: var(--surface-c-high);
   color: var(--error);
+}
+
+/* B4：新会话按钮——类似 unlink 样式但始终可见、hover 变色不走 error。 */
+.project-row__new-session {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font-size: var(--fs-small);
+  line-height: 1;
+  color: var(--on-surface-variant);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.project-row__new-session:hover {
+  background: var(--surface-c);
+  color: var(--on-surface);
 }
 </style>

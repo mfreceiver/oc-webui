@@ -3,7 +3,10 @@ import { computed, ref, watch } from 'vue'
 import type { SessionSkeleton } from '../../api/protocol'
 import type { ContextUsage } from './UsageRing.vue'
 import type { MessageTokenUsage } from '../chat/ChatMessageList.vue'
+import type { TodoSnapshot } from '../../chat/todoState'
 import { getSessionSkeleton } from '../../api/endpoints'
+import { copyText } from '../../utils/clipboard'
+import { IconContentCopy } from '../chat/icons'
 
 /**
  * ChatView lastRequestTokens expose 的镜像形状（结构一致；MainShell/RightPane
@@ -26,6 +29,12 @@ const props = defineProps<{
   sessionPageDegraded?: boolean
   /** 最近一次请求的 token 分解（右栏明细区数据源）；缺省/null → 显示占位提示。 */
   lastRequestTokens?: LastRequestTokensSample | null
+  /** 待办快照（由后续车道从 contextMessages 提取并传入）。 */
+  todos?: TodoSnapshot | null
+}>()
+
+const emit = defineEmits<{
+  toast: [message: string]
 }>()
 
 function stringField(source: Record<string, unknown> | null, key: string): string | null {
@@ -224,6 +233,25 @@ const requestBreakdownModelText = computed(() => {
   return model !== null && model !== '' ? model : null
 })
 
+/* ------------------------------------------------------------------------- *
+ * 复制会话 ID（需求⑤b）
+ * ------------------------------------------------------------------------- */
+async function handleCopySessionId(): Promise<void> {
+  const id = props.session?.id
+  if (!id) return
+  const ok = await copyText(id)
+  emit('toast', ok ? '已复制会话 ID' : '复制失败')
+}
+
+/* ------------------------------------------------------------------------- *
+ * Todo 卡数据（需求①）
+ * ------------------------------------------------------------------------- */
+const todoCompletedText = computed(() => {
+  const t = props.todos
+  if (!t) return ''
+  return `待办 · ${t.completed}/${t.items.length}`
+})
+
 /** ⑥⑦：最近一次消息的 agent 标注（车道 A 接线 ChatView expose 前缺省不渲染）。 */
 const requestBreakdownAgentText = computed(() => {
   const agent = props.lastRequestTokens?.agent ?? null
@@ -239,7 +267,20 @@ const requestBreakdownAgentText = computed(() => {
         <span>会话名称</span>
         <strong data-testid="context-session-name">{{ sessionName }}</strong>
         <span>会话 ID</span>
-        <strong data-testid="context-session-id">{{ session?.id ?? '—' }}</strong>
+        <span class="context-session-id-cell">
+          <strong data-testid="context-session-id">{{ session?.id ?? '—' }}</strong>
+          <button
+            v-if="session?.id"
+            type="button"
+            class="context-copy-btn"
+            data-testid="context-session-id-copy"
+            aria-label="复制会话 ID"
+            :title="'复制会话 ID'"
+            @click="handleCopySessionId"
+          >
+            <IconContentCopy :size="14" />
+          </button>
+        </span>
         <span class="context-usage-label">上下文长度</span>
         <strong v-if="contextUsage" data-testid="context-usage-text">
           {{ formatNumber(contextUsage.tokens.total) }} / {{ formatNumber(contextUsage.limit) }}
@@ -248,6 +289,29 @@ const requestBreakdownAgentText = computed(() => {
         <span class="context-usage-label">tokens 总量</span>
         <strong data-testid="context-token-total">{{ tokenTotalText }}<span v-if="tokenIncompleteMarker" data-testid="context-token-partial">（数据不完整）</span></strong>
       </div>
+    </section>
+
+    <section
+      v-if="todos"
+      class="context-card context-todo-card"
+      data-testid="context-todo-card"
+    >
+      <h3>{{ todoCompletedText }}</h3>
+      <ul class="context-todo-list">
+        <li
+          v-for="(item, i) in todos.items"
+          :key="i"
+          class="context-todo-item"
+          :class="{ 'context-todo-item--done': item.status === 'completed' }"
+        >
+          <span class="context-todo-icon" aria-hidden="true">
+            <span v-if="item.status === 'completed'" class="context-todo-check">✓</span>
+            <span v-else-if="item.status === 'in_progress'" class="spinner" />
+            <span v-else class="context-todo-circle" />
+          </span>
+          <span class="context-todo-text">{{ item.content }}</span>
+        </li>
+      </ul>
     </section>
 
     <section
@@ -349,5 +413,86 @@ const requestBreakdownAgentText = computed(() => {
   padding: 0 2px;
   color: var(--on-surface-variant);
   font-size: var(--fs-small);
+}
+
+/* 会话 ID 单元格：ID + 复制按钮行内排列 */
+.context-session-id-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.context-copy-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--on-surface-variant);
+  cursor: pointer;
+  padding: 0;
+}
+.context-copy-btn:hover {
+  background: var(--surface-hover);
+  color: var(--on-surface);
+}
+
+/* Todo 卡 */
+.context-todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.context-todo-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+
+.context-todo-item--done .context-todo-text {
+  color: var(--on-surface-variant);
+  text-decoration: line-through;
+}
+
+.context-todo-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 2px;
+}
+
+.context-todo-check {
+  color: var(--state-success-fg);
+  font-size: 14px;
+  font-weight: bold;
+}
+
+.context-todo-circle {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--outline);
+}
+
+.context-todo-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--on-surface);
 }
 </style>

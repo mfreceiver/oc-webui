@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import SessionActionMenu from './SessionActionMenu.vue'
+
+const mockSession = { id: 'sess-1', directory: '/work', title: '测试会话' }
 
 function anchor(): HTMLButtonElement {
   const button = document.createElement('button')
@@ -26,15 +28,13 @@ beforeEach(() => {
 
 afterEach(() => {
   document.body.innerHTML = ''
-  vi.unstubAllGlobals()
-  vi.restoreAllMocks()
 })
 
 describe('SessionActionMenu', () => {
   it('Teleport 到 body、定位钳制在视口内，并支持归档/删除动作', async () => {
     const wrapper = mount(SessionActionMenu, {
       attachTo: document.body,
-      props: { open: true, anchor: anchor(), sessionId: 'sess-1' },
+      props: { open: true, anchor: anchor(), session: mockSession },
       global: { stubs: { Teleport: true } },
     })
     await flushPromises()
@@ -52,7 +52,7 @@ describe('SessionActionMenu', () => {
   it('Escape、外点、滚动与 resize 均请求关闭', async () => {
     const wrapper = mount(SessionActionMenu, {
       attachTo: document.body,
-      props: { open: true, anchor: anchor(), sessionId: 'sess-1' },
+      props: { open: true, anchor: anchor(), session: mockSession },
       global: { stubs: { Teleport: true } },
     })
     await flushPromises()
@@ -66,33 +66,32 @@ describe('SessionActionMenu', () => {
     expect(wrapper.emitted('close')).toHaveLength(4)
   })
 
-  it('clipboard 成功复制会话 ID', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    vi.stubGlobal('navigator', { clipboard: { writeText } })
+  it('重命名项渲染并 emit rename 事件带正确 payload', async () => {
     const wrapper = mount(SessionActionMenu, {
       attachTo: document.body,
-      props: { open: true, anchor: anchor(), sessionId: 'sess-copy' },
+      props: { open: true, anchor: anchor(), session: mockSession },
       global: { stubs: { Teleport: true } },
     })
-    await wrapper.get('[data-testid="session-action-copy"]').trigger('click')
     await flushPromises()
-    expect(writeText).toHaveBeenCalledWith('sess-copy')
-    expect(wrapper.emitted('toast')?.at(-1)).toEqual(['已复制会话 ID'])
+    const renameBtn = wrapper.get('[data-testid="session-action-rename"]')
+    expect(renameBtn.text()).toContain('重命名')
+    await renameBtn.trigger('click')
+    expect(wrapper.emitted('rename')).toHaveLength(1)
+    const payload = wrapper.emitted('rename')?.[0]?.[0] as { session: typeof mockSession; returnFocusEl: HTMLElement }
+    expect(payload).toMatchObject({ session: mockSession })
+    expect(payload.returnFocusEl).toBeInstanceOf(HTMLElement)
   })
 
-  it('clipboard 失败时使用 textarea + execCommand fallback 并提示', async () => {
-    vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) } })
-    Object.defineProperty(document, 'execCommand', { configurable: true, value: vi.fn(() => true) })
-    const execCommand = vi.mocked(document.execCommand)
+  it('disabled 时 rename 和 archive/delete 不触发事件', async () => {
     const wrapper = mount(SessionActionMenu, {
       attachTo: document.body,
-      props: { open: true, anchor: anchor(), sessionId: 'sess-fallback' },
+      props: { open: true, anchor: anchor(), session: mockSession, disabled: true },
       global: { stubs: { Teleport: true } },
     })
-    await wrapper.get('[data-testid="session-action-copy"]').trigger('click')
     await flushPromises()
-    expect(execCommand).toHaveBeenCalledWith('copy')
-    expect(document.body.querySelector('textarea[data-copy-fallback]')).toBeNull()
-    expect(wrapper.emitted('toast')?.at(-1)?.[0]).toContain('兼容方式')
+    await wrapper.get('[data-testid="session-action-rename"]').trigger('click')
+    expect(wrapper.emitted('rename')).toBeUndefined()
+    await wrapper.get('[data-testid="session-action-archive"]').trigger('click')
+    expect(wrapper.emitted('action')).toBeUndefined()
   })
 })

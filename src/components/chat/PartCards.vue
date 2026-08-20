@@ -11,7 +11,7 @@ import type { ExpandFragmentResponse, ExpandRef } from '../../api/protocol'
 import {
   CATEGORY_ICONS,
   CATEGORY_LABELS,
-  type FoldCategory,
+  type ToolCategory,
   type RawPart,
   omittedRefForPart,
 } from '../../chat/blocks'
@@ -32,7 +32,7 @@ import {
 
 const props = defineProps<{
   part: RawPart
-  category: FoldCategory
+  category: ToolCategory
   /** 卡片级展开态键（blocks.ts cardKey；缺失时思考卡不可展开）。 */
   cardKey?: string
   sessionId?: string
@@ -69,7 +69,11 @@ const toolName = computed(
   () =>
     asString(props.part['tool']) ?? (props.part['type'] === 'patch' ? 'patch' : 'tool'),
 )
-const status = computed(() => asString(state.value['status']) ?? null)
+const status = computed<'success' | 'error' | 'running' | 'pending' | null>(() => {
+  const s = asString(state.value['status'])
+  if (s === 'success' || s === 'error' || s === 'running' || s === 'pending') return s
+  return null
+})
 const stateTitle = computed(() => asString(state.value['title']))
 /** 首选文件路径：state.input.path/filePath/file_path（skeleton 白名单）。 */
 const path = computed(

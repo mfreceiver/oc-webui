@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import { projectColorOf } from '../../utils/projectColor'
 import SessionRow from './SessionRow.vue'
+import SessionActionMenu from './SessionActionMenu.vue'
 
 function makeSession(overrides: Partial<SessionSkeleton> = {}): SessionSkeleton {
   return {
@@ -171,5 +172,49 @@ describe('SessionRow 展开子会话 chevron（左栏改造需求 2）', () => {
     expect(wrapper.find('.session-row__glyph').exists()).toBe(false)
     await wrapper.setProps({ expanded: true })
     expect(wrapper.get('[data-testid="session-expand"]').attributes('aria-expanded')).toBe('true')
+  })
+})
+
+describe('SessionRow 需求⑦ descendantSelected 三角高亮', () => {
+  it('descendantSelected + 未展开 → 三角有高亮 class', () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession(), expandable: true, expanded: false, descendantSelected: true },
+    })
+    const expandBtn = wrapper.get('[data-testid="session-expand"]')
+    expect(expandBtn.classes()).toContain('session-row__expand--descendant-selected')
+  })
+
+  it('descendantSelected + 已展开 → 三角无高亮 class（子行自身高亮负责指示）', () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession(), expandable: true, expanded: true, descendantSelected: true },
+    })
+    const expandBtn = wrapper.get('[data-testid="session-expand"]')
+    expect(expandBtn.classes()).not.toContain('session-row__expand--descendant-selected')
+  })
+
+  it('descendantSelected=false（默认）→ 三角无高亮 class', () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession(), expandable: true, expanded: false },
+    })
+    const expandBtn = wrapper.get('[data-testid="session-expand"]')
+    expect(expandBtn.classes()).not.toContain('session-row__expand--descendant-selected')
+  })
+})
+
+describe('SessionRow 新 SessionActionMenu API 适配', () => {
+  it('SessionActionMenu 接收 session prop 而非 session-id', () => {
+    const session = makeSession()
+    const wrapper = mount(SessionRow, { props: { session } })
+    const menu = wrapper.findComponent(SessionActionMenu)
+    expect(menu.props('session')).toStrictEqual(session)
+  })
+
+  it('SessionActionMenu 的 rename 事件原样向上转发', () => {
+    const wrapper = mount(SessionRow, { props: { session: makeSession() } })
+    const menu = wrapper.findComponent(SessionActionMenu)
+    const payload = { session: makeSession(), returnFocusEl: null as HTMLElement | null }
+    menu.vm.$emit('rename', payload)
+    expect(wrapper.emitted('rename')).toHaveLength(1)
+    expect(wrapper.emitted('rename')![0]).toEqual([payload])
   })
 })

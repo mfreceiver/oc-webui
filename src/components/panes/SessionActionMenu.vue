@@ -1,18 +1,19 @@
 <script setup lang="ts">
+import type { SessionSkeleton } from '../../api/protocol'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { IconArchive, IconContentCopy, IconDelete } from '../chat/icons'
+import { IconArchive, IconDelete, IconEdit } from '../chat/icons'
 
 const props = defineProps<{
   open: boolean
   anchor: HTMLElement | null
-  sessionId: string
+  session: SessionSkeleton
   disabled?: boolean
 }>()
 
 const emit = defineEmits<{
   close: []
   action: [action: 'archive' | 'delete']
-  toast: [message: string]
+  rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
 }>()
 
 const menuEl = ref<HTMLElement | null>(null)
@@ -22,7 +23,7 @@ function position(): void {
   if (!props.open || props.anchor === null) return
   const rect = props.anchor.getBoundingClientRect()
   const width = 216
-  const height = menuEl.value?.offsetHeight ?? 132
+  const height = menuEl.value?.offsetHeight ?? 116
   const gap = 6
   const left = Math.min(Math.max(8, rect.right - width), window.innerWidth - width - 8)
   const below = rect.bottom + gap
@@ -77,39 +78,15 @@ watch(
 
 onBeforeUnmount(uninstall)
 
-async function copySessionId(): Promise<void> {
-  let copied = false
-  let usedFallback = false
-  try {
-    await navigator.clipboard.writeText(props.sessionId)
-    copied = true
-  } catch {
-    usedFallback = true
-    const textarea = document.createElement('textarea')
-    textarea.value = props.sessionId
-    textarea.dataset.copyFallback = ''
-    textarea.setAttribute('readonly', '')
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-    textarea.select()
-    try {
-      copied = document.execCommand('copy')
-    } catch {
-      copied = false
-    } finally {
-      textarea.remove()
-    }
-  }
-  emit('toast', copied
-    ? usedFallback ? '已通过兼容方式复制会话 ID' : '已复制会话 ID'
-    : '复制会话 ID 失败')
-  close()
-}
-
 function choose(action: 'archive' | 'delete'): void {
   if (props.disabled) return
   emit('action', action)
+  close()
+}
+
+function onRename(): void {
+  if (props.disabled) return
+  emit('rename', { session: props.session, returnFocusEl: props.anchor })
   close()
 }
 </script>
@@ -124,9 +101,8 @@ function choose(action: 'archive' | 'delete'): void {
       role="menu"
       :style="style"
     >
-      <button type="button" role="menuitem" data-testid="session-action-copy" @click="copySessionId">
-        <!-- Wave 3 F4：Material `content_copy` / `archive` / `delete`。 -->
-        <IconContentCopy :size="16" />复制会话 ID
+      <button type="button" role="menuitem" data-testid="session-action-rename" :disabled="disabled" @click="onRename">
+        <IconEdit :size="16" />重命名
       </button>
       <button
         type="button"

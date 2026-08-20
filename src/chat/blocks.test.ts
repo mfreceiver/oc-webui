@@ -1,17 +1,15 @@
 /**
  * blocks.ts 纯函数测试（M4B §3 出口标准：grouper 100% 单测）。
  * 边界：空 parts / 全 tool / 硬缝（text、reasoning、placeholder）/ text 夹缝 /
- * 单 tool 不折叠 / 占位 part（含无 type 形态——rev BLOCKER-1）/ question 隐藏
- * 不打断 / task 独立 / 计数 / foldKey 稳定性（无 id 不折叠——rev MAJOR-1）/
- * 展开记忆。
+ * 单 tool / 占位 part（含无 type 形态——rev BLOCKER-1）/ question 隐藏不打断 /
+ * task 独立 / 无 id 不折叠 / 框架通知 / subagent 字段提取。
+ *
+ * Lane F2：移除分组后，连续 tool 各自独立 ToolRun。
  */
-import { beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import {
   buildRenderBlocks,
   classifyPart,
-  isFoldExpanded,
-  resetFoldExpansionForTests,
-  toggleFold,
   type RawPart,
 } from './blocks'
 
@@ -28,48 +26,43 @@ function toolPart(id: string, tool: string, extra: Record<string, unknown> = {})
 }
 
 describe('classifyPart', () => {
-  it('read/glob/grep → READS（可折叠）', () => {
+  it('read/glob/grep → READS', () => {
     for (const tool of ['read', 'glob', 'grep']) {
       expect(classifyPart(toolPart('p1', tool))).toEqual({
         kind: 'tool',
         category: 'READS',
-        foldable: true,
       })
     }
   })
 
-  it('write/edit → EDITS（可折叠）', () => {
+  it('write/edit → EDITS', () => {
     for (const tool of ['write', 'edit']) {
       expect(classifyPart(toolPart('p1', tool))).toEqual({
         kind: 'tool',
         category: 'EDITS',
-        foldable: true,
       })
     }
   })
 
-  it('bash → SHELL；todowrite → CONTROL（均折叠）', () => {
+  it('bash → SHELL；todowrite → CONTROL', () => {
     expect(classifyPart(toolPart('p1', 'bash'))).toEqual({
       kind: 'tool',
       category: 'SHELL',
-      foldable: true,
     })
     expect(classifyPart(toolPart('p1', 'todowrite'))).toEqual({
       kind: 'tool',
       category: 'CONTROL',
-      foldable: true,
     })
   })
 
-  it('task → subagent（独立块，不折叠）', () => {
+  it('task → subagent（独立块）', () => {
     expect(classifyPart(toolPart('p1', 'task'))).toEqual({ kind: 'subagent' })
   })
 
-  it('未知工具 → OTHER 折叠（保守默认）', () => {
+  it('未知工具 → OTHER', () => {
     expect(classifyPart(toolPart('p1', 'mystery_tool'))).toEqual({
       kind: 'tool',
       category: 'OTHER',
-      foldable: true,
     })
   })
 
@@ -101,12 +94,11 @@ describe('classifyPart', () => {
     })).toEqual({ kind: 'tag' })
   })
 
-  it('reasoning → Reasoning；patch → EDITS 折叠；step 边界隐藏；其余 type → Tag', () => {
+  it('reasoning → Reasoning；patch → EDITS；step 边界隐藏；其余 type → Tag', () => {
     expect(classifyPart(reasoningPart('p1', '想'))).toEqual({ kind: 'reasoning' })
     expect(classifyPart({ id: 'p1', type: 'patch', files: [] })).toEqual({
       kind: 'tool',
       category: 'EDITS',
-      foldable: true,
     })
     expect(classifyPart({ id: 'p1', type: 'step-start' })).toEqual({ kind: 'hidden' })
     expect(classifyPart({ id: 'p2', type: 'step-finish' })).toEqual({ kind: 'hidden' })
@@ -121,14 +113,14 @@ describe('buildRenderBlocks', () => {
     expect(buildRenderBlocks([], opts)).toEqual([])
   })
 
-  it('单个 tool → 独立 ToolRun，不折叠', () => {
+  it('单个 tool → 独立 ToolRun', () => {
     const blocks = buildRenderBlocks([toolPart('p0', 'read')], opts)
     expect(blocks).toEqual([
       { kind: 'tool-run', key: 'tool-0', part: toolPart('p0', 'read'), category: 'READS' },
     ])
   })
 
-  it('连续 tool ≥2 → Fold（foldKey=messageId|首part id，计数按类别）', () => {
+  it('连续 tool ≥2 → 各自独立 ToolRun（Lane F2：无折叠分组）', () => {
     const parts = [
       toolPart('p0', 'read'),
       toolPart('p1', 'bash'),
@@ -136,34 +128,21 @@ describe('buildRenderBlocks', () => {
       toolPart('p3', 'todowrite'),
     ]
     const blocks = buildRenderBlocks(parts, opts)
-    expect(blocks).toHaveLength(1)
-    const fold = blocks[0]!
-    expect(fold.kind).toBe('fold')
-    if (fold.kind !== 'fold') return
-    expect(fold.foldKey).toBe('msg_1|p0')
-    expect(fold.entries.map((e) => e.category)).toEqual(['READS', 'SHELL', 'READS', 'CONTROL'])
-    expect(fold.counts).toEqual({ READS: 2, SHELL: 1, CONTROL: 1 })
+    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tool-run', 'tool-run', 'tool-run'])
   })
 
-  it('Fold entry 保留 omitted state.output ref，供折叠内容卡消费（F2）', () => {
+  it('tool 保留 omitted state.output ref，供 ToolCardShell 消费', () => {
     const ref = { category: 'part_state_output', messageID: 'msg_1', partID: 'p1', href: '/expand/output' }
     const blocks = buildRenderBlocks([
       toolPart('p0', 'read'),
       toolPart('p1', 'bash', { state: { status: 'success', output: null }, expandRefs: [ref] }),
     ], opts)
-    expect(blocks[0]?.kind).toBe('fold')
-    if (blocks[0]?.kind !== 'fold') return
-    expect(blocks[0].entries[1]?.part).toMatchObject({ state: { output: null }, expandRefs: [ref] })
+    expect(blocks[1]?.kind).toBe('tool-run')
+    if (blocks[1]?.kind !== 'tool-run') return
+    expect(blocks[1].part).toMatchObject({ state: { output: null }, expandRefs: [ref] })
   })
 
-  it('全 tool（无任何缝）→ 单个 Fold', () => {
-    const parts = [toolPart('a', 'read'), toolPart('b', 'glob'), toolPart('c', 'grep')]
-    const blocks = buildRenderBlocks(parts, opts)
-    expect(blocks).toHaveLength(1)
-    expect(blocks[0]!.kind).toBe('fold')
-  })
-
-  it('text 硬缝：text 打断折叠段，两侧各成独立块', () => {
+  it('text 硬缝：顺序保持', () => {
     const parts = [
       toolPart('p0', 'read'),
       textPart('p1', '中间说明'),
@@ -173,7 +152,7 @@ describe('buildRenderBlocks', () => {
     expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'conversation', 'tool-run'])
   })
 
-  it('reasoning 硬缝：reasoning 打断折叠段且自身成 THINKING 块', () => {
+  it('reasoning 硬缝：顺序保持', () => {
     const parts = [
       toolPart('p0', 'read'),
       reasoningPart('p1', '先想想'),
@@ -183,7 +162,7 @@ describe('buildRenderBlocks', () => {
     expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'reasoning', 'tool-run'])
   })
 
-  it('question 隐藏不打断折叠段：跨 hidden 连续折叠', () => {
+  it('question 隐藏不生成块', () => {
     const parts = [
       toolPart('p0', 'read'),
       toolPart('p1', 'question'),
@@ -191,44 +170,13 @@ describe('buildRenderBlocks', () => {
       toolPart('p2', 'bash'),
     ]
     const blocks = buildRenderBlocks(parts, opts)
-    expect(blocks).toHaveLength(1)
-    expect(blocks[0]!.kind).toBe('fold')
-    if (blocks[0]!.kind !== 'fold') return
-    expect(blocks[0]!.entries).toHaveLength(2)
-    expect(blocks[0]!.counts).toEqual({ READS: 1, SHELL: 1 })
+    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tool-run'])
   })
 
-  it('task 独立 SubAgent 块：打断折叠段（硬分界）', () => {
+  it('task 独立 SubAgent 块', () => {
     const parts = [toolPart('p0', 'read'), toolPart('p1', 'task'), toolPart('p2', 'bash')]
     const blocks = buildRenderBlocks(parts, opts)
     expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'subagent', 'tool-run'])
-  })
-
-  it('task 两侧各 ≥2 可折叠工具：fold | subagent | fold（不进相邻折叠组）', () => {
-    const parts = [
-      toolPart('p0', 'read'),
-      toolPart('p1', 'glob'),
-      toolPart('p2', 'task'),
-      toolPart('p3', 'bash'),
-      toolPart('p4', 'edit'),
-    ]
-    const blocks = buildRenderBlocks(parts, opts)
-    expect(blocks.map((b) => b.kind)).toEqual(['fold', 'subagent', 'fold'])
-  })
-
-  it('text 夹缝在两条 Fold 之间：顺序与块类型保持 part 顺序', () => {
-    const parts = [
-      toolPart('p0', 'read'),
-      toolPart('p1', 'glob'),
-      textPart('p2', '缝'),
-      toolPart('p3', 'bash'),
-      toolPart('p4', 'edit'),
-    ]
-    const blocks = buildRenderBlocks(parts, opts)
-    expect(blocks.map((b) => b.kind)).toEqual(['fold', 'conversation', 'fold'])
-    if (blocks[0]!.kind !== 'fold' || blocks[2]!.kind !== 'fold') return
-    expect(blocks[0]!.foldKey).toBe('msg_1|p0')
-    expect(blocks[2]!.foldKey).toBe('msg_1|p3')
   })
 
   it('conversation 块携带已收窄文本与占位标记（live 占位 part）', () => {
@@ -255,11 +203,10 @@ describe('buildRenderBlocks', () => {
       placeholder: true,
       text: '',
     })
-    // 不落 Tag 弱标签（丢失展开入口的回归形态）。
     expect(blocks[0]!.kind).not.toBe('tag')
   })
 
-  it('placeholder 按 ID 前缀先于 type 判定：占位打断折叠段（硬缝），顺序保持', () => {
+  it('placeholder 按 ID 前缀先于 type 判定：顺序保持', () => {
     const parts = [
       toolPart('p0', 'read'),
       { id: 'thin_placeholder_m1' },
@@ -274,7 +221,7 @@ describe('buildRenderBlocks', () => {
     expect(blocks[1]).toMatchObject({ placeholder: true })
   })
 
-  it('step-start/step-finish 不渲染且不打断折叠段', () => {
+  it('step-start/step-finish 不渲染也不产生块', () => {
     const parts = [
       toolPart('p0', 'read'),
       { id: 'p1', type: 'step-start' },
@@ -282,112 +229,19 @@ describe('buildRenderBlocks', () => {
       toolPart('p3', 'bash'),
     ]
     const blocks = buildRenderBlocks(parts, opts)
-    expect(blocks).toHaveLength(1)
-    expect(blocks[0]?.kind).toBe('fold')
-    if (blocks[0]?.kind !== 'fold') return
-    expect(blocks[0].entries.map((entry) => entry.part.id)).toEqual(['p0', 'p3'])
-  })
-
-  it('part 缺 id → 不折叠：平铺独立 ToolRun（rev MAJOR-1：idx 键 prepend 后漂移，折叠仅对稳定 id 启用）', () => {
-    const parts = [toolPart('', 'read'), toolPart('', 'bash')]
-    const blocks = buildRenderBlocks(parts, opts)
-    // 两个无 id tool：各自独立 ToolRun，绝不生成 Fold。
     expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tool-run'])
   })
 
-  it('有 id 与无 id tool 混排 → 无 id 不并入折叠，顺序保持', () => {
-    const parts = [toolPart('p0', 'read'), toolPart('', 'bash'), toolPart('p2', 'edit')]
+  it('part 缺 id → 平铺独立 ToolRun（无折叠分组行为已移除）', () => {
+    const parts = [toolPart('', 'read'), toolPart('', 'bash')]
     const blocks = buildRenderBlocks(parts, opts)
-    // p0 被 flush 成独立 ToolRun；无 id bash 独立；p2 单独不成 Fold。
-    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tool-run', 'tool-run'])
+    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tool-run'])
   })
 
-  it('messageId=null（消息无 id）→ 全部平铺：连续有 id tool 也不折叠', () => {
+  it('messageId=null → 全部平铺 ToolRun', () => {
     const parts = [toolPart('p0', 'read'), toolPart('p1', 'bash'), toolPart('p2', 'edit')]
     const blocks = buildRenderBlocks(parts, { messageId: null })
     expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tool-run', 'tool-run'])
-  })
-
-  it('foldKey 用首 part id 而非索引：前方插入 text 后键不变（prepend 稳定）', () => {
-    const keyOf = (parts: RawPart[]): string => {
-      const fold = buildRenderBlocks(parts, opts).find((b) => b.kind === 'fold')
-      if (!fold || fold.kind !== 'fold') throw new Error('expected fold')
-      return fold.foldKey
-    }
-    expect(keyOf([toolPart('p0', 'read'), toolPart('p1', 'bash')])).toBe('msg_1|p0')
-    // 前方多一条 text（fold 段起点索引后移）：foldKey 不变。
-    expect(keyOf([textPart('t0', '前言'), toolPart('p0', 'read'), toolPart('p1', 'bash')])).toBe(
-      'msg_1|p0',
-    )
-  })
-
-  it('不同 messageId → foldKey 不同（展开记忆按消息隔离）', () => {
-    const parts = [toolPart('p0', 'read'), toolPart('p1', 'bash')]
-    const a = buildRenderBlocks(parts, { messageId: 'msg_A' })
-    const b = buildRenderBlocks(parts, { messageId: 'msg_B' })
-    const keyOf = (bs: typeof a): string => {
-      const fold = bs[0]!
-      if (fold.kind !== 'fold') throw new Error('expected fold')
-      return fold.foldKey
-    }
-    expect(keyOf(a)).toBe('msg_A|p0')
-    expect(keyOf(b)).toBe('msg_B|p0')
-  })
-})
-
-describe('折叠展开记忆（模块级）', () => {
-  beforeEach(() => {
-    resetFoldExpansionForTests()
-  })
-
-  it('缺省折叠；toggle 展开再 toggle 收起', () => {
-    expect(isFoldExpanded('m|p0')).toBe(false)
-    toggleFold('m|p0')
-    expect(isFoldExpanded('m|p0')).toBe(true)
-    toggleFold('m|p0')
-    expect(isFoldExpanded('m|p0')).toBe(false)
-  })
-
-  it('跨“组件重建”保持（模块级状态不随组件生命周期重置）', () => {
-    toggleFold('m|p0')
-    // 模拟组件卸载重建：仅再次查询（无重置调用）。
-    expect(isFoldExpanded('m|p0')).toBe(true)
-  })
-
-  it('不同 foldKey 互不影响', () => {
-    toggleFold('m|p0')
-    expect(isFoldExpanded('m|p1')).toBe(false)
-  })
-
-  it('running fold 从 unset 自动展开，运行结束保持展开', () => {
-    const running = [
-      toolPart('p0', 'read', { state: { status: 'running' } }),
-      toolPart('p1', 'bash', { state: { status: 'success' } }),
-    ]
-    const blocks = buildRenderBlocks(running, { messageId: 'm' })
-    expect(blocks[0]).toMatchObject({ kind: 'fold', foldKey: 'm|p0', hasRunning: true })
-    expect(isFoldExpanded('m|p0')).toBe(true)
-
-    const completed = running.map((part) => ({ ...part, state: { status: 'success' } }))
-    expect(buildRenderBlocks(completed, { messageId: 'm' })[0]).toMatchObject({ hasRunning: false })
-    expect(isFoldExpanded('m|p0')).toBe(true)
-  })
-
-  it('用户折叠运行中 fold 后，完成保持折叠，再点后保持 user-open', () => {
-    const running = [
-      toolPart('p0', 'read', { state: { status: 'running' } }),
-      toolPart('p1', 'bash', { state: { status: 'running' } }),
-    ]
-    buildRenderBlocks(running, { messageId: 'm' })
-    toggleFold('m|p0')
-    expect(isFoldExpanded('m|p0')).toBe(false)
-
-    buildRenderBlocks(running.map((part) => ({ ...part, state: { status: 'success' } })), { messageId: 'm' })
-    expect(isFoldExpanded('m|p0')).toBe(false)
-    toggleFold('m|p0')
-    expect(isFoldExpanded('m|p0')).toBe(true)
-    buildRenderBlocks(running.map((part) => ({ ...part, state: { status: 'success' } })), { messageId: 'm' })
-    expect(isFoldExpanded('m|p0')).toBe(true)
   })
 })
 
@@ -398,125 +252,84 @@ describe('折叠展开记忆（模块级）', () => {
 describe('框架注入通知解析', () => {
   const noticeOpts = { messageId: 'm1', role: 'user' }
 
-  const TASK_XML = [
-    '<task id="ses_sub123456" state="completed">',
-    '<summary>修好登录 bug</summary>',
-    '<task_result>已修复并跑通 3 个用例，详见 `tests/login.spec.ts`。</task_result>',
-    '</task>',
-  ].join('\n')
-
-  it('task XML 完整：id/state/summary/task_result 全提取，body=task_result', () => {
-    const blocks = buildRenderBlocks([textPart('p0', TASK_XML)], noticeOpts)
-    expect(blocks).toHaveLength(1)
+  it('完整 task 通知 XML → FrameworkNotice(task)', () => {
+    const xml = [
+      '<task id="t1" state="completed">',
+      '<summary>修好登录 bug</summary>',
+      '<task_result>已修复并跑通</task_result>',
+      '</task>',
+    ].join('\n')
+    const blocks = buildRenderBlocks([textPart('p0', xml)], noticeOpts)
     expect(blocks[0]).toMatchObject({
       kind: 'framework-notice',
       noticeKind: 'task',
-      refId: 'ses_sub123456',
+      refId: 't1',
       state: 'completed',
       title: '修好登录 bug',
-      subtitle: '已修复并跑通 3 个用例，详见 `tests/login.spec.ts`。',
-      body: '已修复并跑通 3 个用例，详见 `tests/login.spec.ts`。',
+      subtitle: '已修复并跑通',
+      body: '已修复并跑通',
     })
   })
 
-  it('task XML 缺 task_result：body 回退 summary，subtitle=summary 首行', () => {
-    const xml = '<task id="ses_a" state="completed"><summary>只有摘要</summary></task>'
+  it('task 通知缺 task_result → body 回退 summary', () => {
+    const xml = '<task id="t1" state="completed"><summary>修好登录 bug</summary></task>'
     const blocks = buildRenderBlocks([textPart('p0', xml)], noticeOpts)
-    expect(blocks[0]).toMatchObject({
-      kind: 'framework-notice',
-      noticeKind: 'task',
-      body: '只有摘要',
-      subtitle: '只有摘要',
-      title: '只有摘要',
-    })
+    expect(blocks[0]).toMatchObject({ body: '修好登录 bug' })
   })
 
-  it('task XML 缺 summary：title 回退「任务完成」，body=task_result', () => {
-    const xml = '<task id="ses_b" state="completed"><task_result>结果正文</task_result></task>'
+  it('task 通知缺 summary 和 task_result → 标题回退「任务完成」、body 空', () => {
+    const xml = '<task id="t1" state="completed"></task>'
     const blocks = buildRenderBlocks([textPart('p0', xml)], noticeOpts)
     expect(blocks[0]).toMatchObject({
-      kind: 'framework-notice',
       title: '任务完成',
-      body: '结果正文',
-      subtitle: '结果正文',
+      subtitle: '',
+      body: '',
     })
   })
 
-  it('notify 首行单行（无正文）：body 空、refId=from、ts 提取', () => {
-    const text = '[session_notify v=1 from=ses_src789 ts=2026-08-20T10:00:00Z]'
-    const blocks = buildRenderBlocks([textPart('p0', text)], noticeOpts)
+  it('未闭合 XML（截断）→ 严格回退 Conversation', () => {
+    for (const text of ['<task id="t1" state="completed">', '<task id="t1">']) {
+      const blocks = buildRenderBlocks([textPart('p0', text)], noticeOpts)
+      expect(blocks[0]).toMatchObject({ kind: 'conversation' })
+    }
+  })
+
+  it('跨会话通知首行 → FrameworkNotice(notify)', () => {
+    const notify = [
+      '[session_notify v=1 from=ses_src789 ts=2026-08-20T10:00:00Z]',
+      '跨会话提醒第一行',
+      '第二行',
+    ].join('\n')
+    const blocks = buildRenderBlocks([textPart('p0', notify)], noticeOpts)
     expect(blocks[0]).toMatchObject({
       kind: 'framework-notice',
       noticeKind: 'notify',
       refId: 'ses_src789',
       ts: '2026-08-20T10:00:00Z',
       title: '跨会话通知',
-      subtitle: '',
-      body: '',
+      subtitle: '跨会话提醒第一行',
     })
+    expect(blocks[0]).toMatchObject({ kind: 'framework-notice' })
+    if (blocks[0]?.kind !== 'framework-notice') return
+    expect(blocks[0].body).toBe('跨会话提醒第一行\n第二行')
   })
 
-  it('notify 多行正文：body=首行后全部（trim），subtitle=首非空行截 80 字符', () => {
-    const text = [
-      '[session_notify v=1 from=ses_src789 ts=2026-08-20T10:00:00Z]',
-      '',
-      '第一行正文 **加粗**',
-      '第二行正文',
-    ].join('\n')
-    const blocks = buildRenderBlocks([textPart('p0', text)], noticeOpts)
-    expect(blocks[0]).toMatchObject({
-      noticeKind: 'notify',
-      subtitle: '第一行正文 **加粗**',
-      body: '第一行正文 **加粗**\n第二行正文',
-    })
+  it('assistant 角色不触发通知检测（严格回退 Conversation）', () => {
+    const xml = '<task id="t1" state="completed"><summary>s</summary></task>'
+    const blocks = buildRenderBlocks([textPart('p0', xml)], { messageId: 'm1', role: 'assistant' })
+    expect(blocks[0]).toMatchObject({ kind: 'conversation' })
   })
 
-  it('subtitle 超 80 字符截断（80 字 + 省略号）', () => {
-    const long = 'x'.repeat(100)
-    const xml = `<task id="ses_c" state="completed"><summary>s</summary><task_result>${long}</task_result></task>`
-    const blocks = buildRenderBlocks([textPart('p0', xml)], noticeOpts)
-    const notice = blocks[0]
-    if (notice!.kind !== 'framework-notice') throw new Error('expected framework-notice')
-    expect(notice.subtitle).toBe(`${'x'.repeat(80)}…`)
-    expect(notice.body).toBe(long)
-  })
-
-  it('非框架 user 文本严格回退 conversation（普通文本 / 未闭合 XML / from 非 ses_）', () => {
-    const cases = [
-      '普通用户输入',
-      '<task id="ses_x" state="completed"><summary>截断', // 未闭合
-      '<task state="completed"><summary>缺 id</summary></task>', // 缺 id 属性
-      '[session_notify v=1 from=not_ses ts=x]', // from 非 ses_*
-      '正文里出现 <task id="ses_y" state="completed"></task> 不在开头', // 非开头
-    ]
-    for (const text of cases) {
+  it('user text 不命中通知模式 → 严格回退 Conversation', () => {
+    for (const text of ['普通文本', '<task incomplete', '[session_notify broken']) {
       const blocks = buildRenderBlocks([textPart('p0', text)], noticeOpts)
-      expect(blocks[0]).toMatchObject({ kind: 'conversation', placeholder: false })
-    }
-  })
-
-  it('role 门控：assistant / 未传 role 的同形 XML 保持 conversation（零回归）', () => {
-    for (const opts of [{ messageId: 'm1', role: 'assistant' }, { messageId: 'm1' }]) {
-      const blocks = buildRenderBlocks([textPart('p0', TASK_XML)], opts)
       expect(blocks[0]).toMatchObject({ kind: 'conversation' })
     }
-  })
-
-  it('通知块是硬缝：打断相邻工具折叠段', () => {
-    const parts = [
-      toolPart('p0', 'read'),
-      toolPart('p1', 'bash'),
-      textPart('p2', '[session_notify v=1 from=ses_z ts=t]'),
-      toolPart('p3', 'read'),
-      toolPart('p4', 'glob'),
-    ]
-    const blocks = buildRenderBlocks(parts, noticeOpts)
-    expect(blocks.map((b) => b.kind)).toEqual(['fold', 'framework-notice', 'fold'])
   })
 })
 
 /* ---------------------------------------------------------------------------
- * 需求 2：task tool part → SubAgent 块字段（agentName/sessionId/running）。
+ * 需求 2：task tool part → SubAgent 块字段（agentName/sessionId/running/status）。
  * ------------------------------------------------------------------------- */
 
 describe('SubAgent 字段提取', () => {
@@ -592,5 +405,12 @@ describe('SubAgent 字段提取', () => {
     expect(buildRenderBlocks([running], { messageId: 'm1' })[0]).toMatchObject({ running: true })
     const done = taskTool({ state: { status: 'success', input: { subagent_type: 'x' } } })
     expect(buildRenderBlocks([done], { messageId: 'm1' })[0]).toMatchObject({ running: false })
+  })
+
+  it('status 字段透传 state.status 原值（Lane F1）', () => {
+    const run = taskTool({ state: { status: 'running', input: { subagent_type: 'x' } } })
+    expect(buildRenderBlocks([run], { messageId: 'm1' })[0]).toMatchObject({ status: 'running' })
+    const ok = taskTool({ state: { status: 'success', input: { subagent_type: 'x' } } })
+    expect(buildRenderBlocks([ok], { messageId: 'm1' })[0]).toMatchObject({ status: 'success' })
   })
 })

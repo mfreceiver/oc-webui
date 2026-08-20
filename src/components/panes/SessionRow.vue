@@ -37,6 +37,8 @@ const props = defineProps<{
   expandable?: boolean
   /** 子会话清单当前展开态（状态由父层持有——展开记忆不在本组件）。 */
   expanded?: boolean
+  /** 需求⑦：该行有子会话被选中（仅影响未展开时三角高亮，行本身不高亮）。 */
+  descendantSelected?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -46,7 +48,7 @@ const emit = defineEmits<{
   toggleExpand: []
   archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
-  toast: [message: string]
+  rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
 }>()
 
 const menuOpen = ref(false)
@@ -63,7 +65,8 @@ const title = computed(() => {
 
 const subtitle = computed(() => {
   const dir = dirBasename(props.session.directory)
-  const ts = props.activity ?? (Number(props.session.time?.updated) || null)
+  const parsed = Date.parse(props.session.time?.updated ?? '')
+  const ts = props.activity ?? (Number.isFinite(parsed) ? parsed : null)
   const rel = formatRelativeTime(ts, Date.now())
   return rel ? `${dir} · ${rel}` : dir
 })
@@ -102,6 +105,7 @@ function requestAction(action: 'archive' | 'delete'): void {
       v-if="expandable"
       type="button"
       class="session-row__expand"
+      :class="{ 'session-row__expand--descendant-selected': descendantSelected && !expanded }"
       data-testid="session-expand"
       :aria-expanded="expanded ? 'true' : 'false'"
       :aria-label="expanded ? '收起子会话' : '展开子会话'"
@@ -162,11 +166,11 @@ function requestAction(action: 'archive' | 'delete'): void {
     <SessionActionMenu
       :open="menuOpen"
       :anchor="menuButton"
-      :session-id="session.id"
+      :session="session"
       :disabled="busy"
       @close="menuOpen = false"
       @action="requestAction($event)"
-      @toast="emit('toast', $event)"
+      @rename="emit('rename', $event)"
     />
   </div>
 </template>
@@ -207,6 +211,12 @@ function requestAction(action: 'archive' | 'delete'): void {
 .session-row__expand:focus-visible {
   background: var(--surface-c);
   outline: none;
+}
+
+.session-row__expand--descendant-selected {
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+  border-radius: var(--r-md);
 }
 
 .session-row__select {

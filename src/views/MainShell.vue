@@ -31,9 +31,11 @@ import {
   createSession,
   deleteSession,
   detectApiMode,
+  getSessionSkeleton,
   permissionReply,
   questionReject,
   questionReply,
+  renameSession,
 } from '../api/endpoints'
 import { SSE_EVENTS } from '../api/protocol'
 import type {
@@ -58,9 +60,12 @@ import { onDigestTurnEdge, resetTurnEdges } from '../composables/useTurnEdges'
 import { narrowSessionModel } from '../utils/model'
 import { useControlSse } from '../sse/connect'
 import type { SseFrame } from '../sse/parse'
+import type { TodoSnapshot } from '../chat/todoState'
+import { extractLatestTodos } from '../chat/todoState'
 import ChatView from '../components/chat/ChatView.vue'
 import { IconForum, IconInfo, IconMenu } from '../components/chat/icons'
 import LeftPane from '../components/panes/LeftPane.vue'
+import RenameDialog from '../components/panes/RenameDialog.vue'
 import RightPane from '../components/panes/RightPane.vue'
 import SessionConfirmDialog from '../components/panes/SessionConfirmDialog.vue'
 import { APP_DISPLAY_NAME } from '../version'
@@ -130,6 +135,18 @@ const ReadyShell = defineComponent({
     const msgView = ref<InstanceType<typeof ChatView> | null>(null)
     const busySessionIds = reactive(new Set<string>())
     const createLoading = ref(false)
+
+    /** 重命名流状态。 */
+    const renameTarget = ref<{ session: SessionSkeleton; returnFocusEl: HTMLElement | null } | null>(null)
+    const renamePending = ref(false)
+
+    /** Todo 快照：从消息列表提取最新 todowrite 调用。 */
+    const todos = computed<TodoSnapshot | null>(() => {
+      const rows = msgView.value?.sessionMessages
+      if (!rows || rows.length === 0) return null
+      return extractLatestTodos(rows)
+    })
+
     interface SessionConfirmation {
       action: 'archive' | 'delete'
       session: SessionSkeleton
@@ -314,11 +331,18 @@ const ReadyShell = defineComponent({
       list.directoriesState.value === 'loaded' ? list.directories.value : null,
     )
 
-    /** 中栏 ChatView 顶栏标题（左栏 digest 数据源复用；title 缺失回退 null → id 前 8 位）。 */
+    /** 中栏 ChatView 顶栏标题（左栏 digest 数据源复用；title 缺失回退 null → id 前 8 位）。
+     *  依次查：recent.sessions（根 top-N）→ fullMerged（全量根）→ skeletonFallback（异步单查，含子会话）。 */
     const selectedTitle = computed(() => {
       if (selected.value === null) return null
-      const hit = recent.sessions.value.find((s) => s.id === selected.value!.id)
-      return hit?.title ?? null
+      const id = selected.value.id
+      const hit = recent.sessions.value.find((s) => s.id === id)
+      if (hit?.title) return hit.title
+      const merged = recent.fullMerged.value.find((s) => s.id === id)
+      if (merged?.title) return merged.title
+      const fb = skeletonFallback.value
+      if (fb?.id === id && fb?.title) return fb.title
+      return null
     })
 
     /** 中栏 StatusSlot Retry/Running 数据源（statuses 键 `${directory} ${id}`，与 cardKey 同形）。 */
@@ -350,9 +374,13 @@ const ReadyShell = defineComponent({
       () => selectedSkeletonExact.value ?? skeletonFallback.value,
     )
 
+    /** Lane J2：选中会话的父会话 id（子会话时非 null），经 LeftPane 传 RecentSectionsSection 用于三角高亮。 */
+    const selectedParentId = computed<string | null>(() => selectedSkeleton.value?.parentID ?? null)
+
     // 兜底单查：精确命中即清空（回列表数据源）；miss（子会话/被 top-N 截断/
     // directory 变更）经共享去重层单查（changed 定向刷新同入口，勿裸调
-    // getSessionSkeleton）。结果锚定当前 selected.id——迟到/切换不串台。
+    // getSessionSkeleton）。结果锚定当前 selected.id+directory——迟到/切换不串台。
+    // 代次守卫：directory+id 变化后丢弃过期结果，防竞态。
     // 触发源除 selected 外还含精确命中态：列表刷新使会话跌出（hit→miss）
     // 同样要补兜底，不能只盯选中切换。
     watch(
@@ -370,17 +398,61 @@ const ReadyShell = defineComponent({
           return
         }
         const sid = target.id
-        void fetchSessionSkeletonCached(sid, target.directory).then(
+        const dir = target.directory
+        void fetchSessionSkeletonCached(sid, dir).then(
           (skeleton) => {
-            if (selected.value?.id !== sid) return // 迟到丢弃
+            if (selected.value?.id !== sid || selected.value?.directory !== dir) return // 迟到/切换丢弃（含 directory 变化）
             if (selectedSkeletonExact.value !== null) return // 期间列表已覆盖
             skeletonFallback.value = skeleton
           },
           () => {
             // 单查失败：保持 null（ContextTab 按 session===null 显示「—」，不崩溃）。
-            if (selected.value?.id === sid && selectedSkeletonExact.value === null) {
+            if (selected.value?.id === sid && selected.value?.directory === dir && selectedSkeletonExact.value === null) {
               skeletonFallback.value = null
             }
+          },
+        )
+      },
+      { immediate: true },
+    )
+
+    /** 父会话标题（子会话时有效）。优先从列表查，miss 时异步单查（带代次守卫）。 */
+    const parentTitle = ref<string | null>(null)
+    let parentTitleGen = 0
+
+    watch(
+      () => {
+        const sk = selectedSkeleton.value
+        if (!sk?.parentID) return null
+        return { parentID: sk.parentID, directory: sk.directory, id: sk.id }
+      },
+      (target) => {
+        if (target === null) {
+          parentTitle.value = null
+          return
+        }
+        const myGen = ++parentTitleGen
+        const { parentID, directory } = target
+
+        // 先查列表
+        const found =
+          recent.sessions.value.find((s) => s.id === parentID) ??
+          recent.fullMerged.value.find((s) => s.id === parentID) ??
+          null
+        if (found?.title) {
+          parentTitle.value = found.title
+          return
+        }
+
+        // 列表 miss → 异步单查父骨架
+        void getSessionSkeleton(parentID, { directory }).then(
+          (parent) => {
+            if (myGen !== parentTitleGen || selected.value?.id !== target.id) return // 代次守卫
+            parentTitle.value = parent.title ?? null
+          },
+          () => {
+            if (myGen !== parentTitleGen || selected.value?.id !== target.id) return
+            parentTitle.value = null // 单查失败不显示父标题
           },
         )
       },
@@ -628,6 +700,62 @@ const ReadyShell = defineComponent({
       }
     }
 
+    /** 处理 LeftPane @rename：存目标并打开 RenameDialog。 */
+    function handleRename(payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }): void {
+      renameTarget.value = payload
+    }
+
+    /** 处理 RenameDialog @confirm：调用 API → 本地改名 → toast → 焦点归还。 */
+    async function handleRenameConfirm(title: string): Promise<void> {
+      const target = renameTarget.value
+      if (!target) return
+      renamePending.value = true
+      const sid = target.session.id
+      const directory = target.session.directory
+      try {
+        await renameSession(sid, title, { directory })
+        recent.updateLocalTitle(sid, title)
+        showToast('已重命名', 'success')
+      } catch (error) {
+        showToast(`重命名失败：${errorCopy(error)}`, 'error')
+      } finally {
+        renamePending.value = false
+        renameTarget.value = null
+        // 焦点归还（已脱离文档则跳过）
+        try {
+          target.returnFocusEl?.focus()
+        } catch {
+          // 元素已脱离文档
+        }
+      }
+    }
+
+    /** 处理 RenameDialog @cancel：关闭并归还焦点。 */
+    function handleRenameCancel(): void {
+      const el = renameTarget.value?.returnFocusEl ?? null
+      renameTarget.value = null
+      try {
+        el?.focus()
+      } catch {
+        // 元素已脱离文档
+      }
+    }
+
+    /** 处理 LeftPane @create-in-project：新建会话并选中。 */
+    async function createInProject(directory: string): Promise<void> {
+      if (createLoading.value) return
+      createLoading.value = true
+      try {
+        const created = await createSession(directory)
+        onSelectSession({ id: created.id, directory })
+        void recent.refresh()
+      } catch (error) {
+        showToast(`新建会话失败：${errorCopy(error)}`, 'error')
+      } finally {
+        createLoading.value = false
+      }
+    }
+
     async function onCreateSession(): Promise<void> {
       if (createLoading.value) return
       const directory = selectedProjectDirectory.value
@@ -698,6 +826,8 @@ const ReadyShell = defineComponent({
               favorites: favs.favorites.value,
               directories: directoriesForPane.value,
               selectedId: selected.value?.id ?? null,
+              selectedParentId: selectedParentId.value,
+              childActivityOf: recent.childActivityOf,
               busySessionIds,
               createLoading: createLoading.value,
               onSelect: (p: SelectedSession) => onSelectSession(p),
@@ -720,6 +850,12 @@ const ReadyShell = defineComponent({
               onToast: showToast,
               onCreateSession: () => { void onCreateSession() },
               onReconnect: () => sse.reconnect(),
+              onRename: (payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }) => {
+                handleRename(payload)
+              },
+              onCreateInProject: (directory: string) => {
+                void createInProject(directory)
+              },
             }),
           ],
         ),
@@ -774,6 +910,7 @@ const ReadyShell = defineComponent({
                 subagent: (selectedSkeleton.value?.parentID ?? null) !== null,
                 serverMerge: props.serverMerge,
                 sessionTitle: selectedTitle.value,
+                parentTitle: parentTitle.value,
                 sessionAgent: selectedSkeleton.value?.agent ?? null,
                 sessionModel: narrowSessionModel(selectedSkeleton.value?.model),
                 sessionStatus: selectedStatus.value,
@@ -869,6 +1006,8 @@ const ReadyShell = defineComponent({
                   providers: msgView.value?.modelProviders ?? [],
                   contextUsage: msgView.value?.contextUsage ?? null,
                   lastRequestTokens: msgView.value?.lastRequestTokens ?? null,
+                  todos: todos.value,
+                  onToast: showToast,
                 }),
               ],
             ),
@@ -889,6 +1028,13 @@ const ReadyShell = defineComponent({
           returnFocus: confirmation.value?.returnFocusEl ?? null,
           onClose: () => { confirmation.value = null },
           onConfirm: () => { void confirmSessionAction() },
+        }),
+        h(RenameDialog, {
+          open: renameTarget.value !== null,
+          initialTitle: renameTarget.value?.session.title ?? '',
+          pending: renamePending.value,
+          onConfirm: (title: string) => { void handleRenameConfirm(title) },
+          onCancel: handleRenameCancel,
         }),
       ])
   },
@@ -1189,6 +1335,9 @@ onMounted(() => {
   display: grid;
   height: 100dvh;
   background: var(--bg);
+  /* 需求③：整体最大宽度 1800px，超出部分左右留空（body 背景同为 var(--bg)）。 */
+  width: min(100%, 1800px);
+  margin-inline: auto;
 }
 
 :deep(.shell--three) {

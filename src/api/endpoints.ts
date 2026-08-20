@@ -1187,6 +1187,27 @@ export async function deleteSession(sid: string, directory: string): Promise<voi
   })
 }
 
+/**
+ * 重命名会话：PATCH /slimapi/session/{sid}?v=4，body {title}。
+ * 镜像 archiveSession 的 modeWrite 模式；入参校验：sid 非空，title trim 后非空。
+ */
+export async function renameSession(
+  sid: string,
+  title: string,
+  opts?: { directory?: string | null },
+): Promise<SessionSkeleton> {
+  if (sid === '') throw new TypeError('renameSession: sid 不得为空')
+  const trimmed = title.trim()
+  if (trimmed === '') throw new TypeError('renameSession: title 不得为空或纯空白')
+  const response = await modeWrite({
+    method: 'PATCH',
+    path: `/session/${encodeURIComponent(sid)}`,
+    directory: opts?.directory ?? '',
+    body: { title: trimmed },
+  })
+  return (await readLooseJson(response, 'rename session')) as SessionSkeleton
+}
+
 /** 创建会话；按 Wave 2 最小输入发送 directory。 */
 export async function createSession(directory: string): Promise<CreatedSession> {
   const response = await modeWrite({

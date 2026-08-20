@@ -71,7 +71,7 @@ import {
 import { useStreamPacer } from '../../composables/useStreamPacer'
 import { dirBasename } from '../../utils/path'
 import { narrowSessionModel } from '../../utils/model'
-import { buildRenderBlocks, omittedRefForPart, isFoldExpanded } from '../../chat/blocks'
+import { buildRenderBlocks, omittedRefForPart } from '../../chat/blocks'
 import ChatTopBar from './ChatTopBar.vue'
 import ChatMessageList, { BODY_CLICK_KEY, formatClock, type MessageRow, type MessageTokenUsage } from './ChatMessageList.vue'
 import ChatComposer from './ChatComposer.vue'
@@ -114,6 +114,8 @@ const props = withDefaults(defineProps<{
    * 不发请求、不渲染发送控件。
    */
   subagent?: boolean
+  /** 父会话标题（子会话在面包屑中显示「父 / 子」）。 */
+  parentTitle?: string | null
 }>(), {  })
 
 const emit = defineEmits<{
@@ -507,7 +509,7 @@ function partsOf(m: MessageSkeleton): Array<{ id?: string; [key: string]: unknow
 /**
  * rows computed 同时完成分组（buildRenderBlocks）与 markdown 预计算
  * （live 流不经过此管线——useTokenStream liveParts 既有直渲路径不变）。
- * 消息无 id → messageId=null → 折叠分组关闭。
+ * 消息无 id → messageId=null → 卡片分组关闭。
  */
 const rows = computed<MessageRow[]>(() => {
   void highlighterReady.value
@@ -519,7 +521,7 @@ const rows = computed<MessageRow[]>(() => {
     // expand 形态）即走 markdown（renderMarkdown sanitize 后 v-html）——此前门控在
     // 消息级 isExpanded 上，列表响应自带全文的消息既无展开入口也永远进不了
     // expanded，终态=纯文本 + 200 字摘要截断（回归根因）。
-    // 需求①：消息级展开机制（isExpanded/expanding/error）已移除——折叠/展开
+    // 需求①：消息级展开机制（isExpanded/expanding/error）已移除——展开
     // 收敛到卡片级（思考卡/长正文卡，展开态在 ChatMessageList 级 Record）。
     const mdEnabled = role === 'assistant'
     const messageRefs = Array.isArray(m.info?.expandRefs) ? m.info.expandRefs : []
@@ -545,12 +547,6 @@ const rows = computed<MessageRow[]>(() => {
       }
       if (block.kind === 'tool-run') {
         return { ...block, part: expandedPart(block.part, messageRefs) }
-      }
-      if (block.kind === 'fold') {
-        return {
-          ...block,
-          entries: block.entries.map((entry) => ({ ...entry, part: expandedPart(entry.part, messageRefs) })),
-        }
       }
       return block
     })
@@ -649,14 +645,6 @@ defineExpose({
   contextUsage,
   lastRequestTokens,
 })
-
-/** Fold 高度变化不会必然改变 rows.length；把展开态与运行态组成签名，
- *  供跟底逻辑感知自动展开带来的布局变化。 */
-const expandedFoldSignature = computed(() => rows.value
-  .flatMap((row) => row.blocks
-    .filter((block) => block.kind === 'fold')
-    .map((block) => `${block.foldKey}:${block.hasRunning ? 'running' : 'idle'}:${isFoldExpanded(block.foldKey) ? 'open' : 'closed'}`))
-  .join('|'))
 
 /** 列表为空时的初始加载态（全屏态；loadMore/refresh 不置 loading）。 */
 const initialLoading = computed(() => loading.value)
@@ -1056,9 +1044,17 @@ const sessionPermissions = computed(() =>
   (props.permissions ?? []).filter((p) => p.sessionID === props.sessionId),
 )
 
-/** 顶栏标题/副标题。tooltip 携带完整标识（无 title 时 = 完整会话 id，旧行为等价迁移）。 */
-const topbarTitle = computed(() => props.sessionTitle?.trim() || props.sessionId.slice(0, 8))
-const topbarTitleFull = computed(() => props.sessionTitle?.trim() || props.sessionId)
+/** 顶栏标题/副标题。子会话时显示「父标题 / 子标题」，回退 id 前 8 位。 */
+const topbarTitle = computed(() => {
+  const child = props.sessionTitle?.trim()
+  if (child && props.parentTitle) return `${props.parentTitle} / ${child}`
+  return child || props.sessionId.slice(0, 8)
+})
+const topbarTitleFull = computed(() => {
+  const child = props.sessionTitle?.trim()
+  if (child && props.parentTitle) return `${props.parentTitle} / ${child}`
+  return child || props.sessionId
+})
 const topbarSubtitle = computed(() => dirBasename(props.directory))
 
 /* StatusSlot 事件转发（模板内不构造多参 emit 调用）。 */
@@ -1103,7 +1099,6 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
     <template v-else>
       <ChatMessageList
         :rows="rows"
-        :expanded-fold-signature="expandedFoldSignature"
         :session-id="sessionId"
         :directory="directory"
         :token-streaming="tokenStreaming"

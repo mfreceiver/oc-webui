@@ -7,11 +7,16 @@
 // 数据源全部经 props 下传（MainShell 统一装配）；FilesTab 自行加载目录/文件。
 import type { MessageSkeleton, ProviderEntry, SessionSkeleton } from '../../api/protocol'
 import type { MessageRow, MessageTokenUsage } from '../chat/ChatMessageList.vue'
+import type { TodoSnapshot } from '../../chat/todoState'
 import { useRightPane, type RightPaneTab } from '../../composables/useRightPane'
 import FilesTab from './FilesTab.vue'
 import DiffTab from './DiffTab.vue'
 import ContextTab from './ContextTab.vue'
 import type { ContextUsage } from './UsageRing.vue'
+
+const emit = defineEmits<{
+  toast: [message: string]
+}>()
 
 const props = defineProps<{
   /** 当前会话 id（null = 未选会话 → 文件/Diff tab 空态引导）。 */
@@ -35,12 +40,14 @@ const props = defineProps<{
     providerID: string | null
     agent?: string | null
   } | null
+  /** 待办快照（由 MainShell 从 contextMessages 提取并传入；转发 ContextTab）。 */
+  todos?: TodoSnapshot | null
 }>()
 
 const { tab, setTab } = useRightPane()
 
 const TABS: { key: RightPaneTab; label: string }[] = [
-  { key: 'context', label: '上下文' },
+  { key: 'context', label: '会话信息' },
   { key: 'files', label: '文件' },
   { key: 'diff', label: 'Diff' },
 ]
@@ -74,6 +81,8 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
         :context-usage="contextUsage"
         :last-request-tokens="lastRequestTokens"
         :session-page-degraded="sessionPageDegraded"
+        :todos="todos"
+        @toast="emit('toast', $event)"
       />
 
       <template v-else-if="tab === 'files'">

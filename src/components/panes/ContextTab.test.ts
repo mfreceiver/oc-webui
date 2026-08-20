@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ContextTab from './ContextTab.vue'
 import type { SessionSkeleton } from '../../api/protocol'
@@ -358,5 +358,128 @@ describe('「最近消息」token 分解区（lastRequestTokens prop；⑥⑦ ag
     expect(w.get('[data-testid="context-request-total"]').text()).toBe('1,000')
     expect(w.find('[data-testid="context-request-cache-read"]').exists()).toBe(false)
     expect(w.get('[data-testid="context-request-model"]').text()).toBe('glm-5.3')
+  })
+})
+
+describe('ContextTab Todo 卡（需求①）', () => {
+  function mountWithTodos(todos: unknown) {
+    return mount(ContextTab, {
+      props: {
+        session: baseSession,
+        todos: todos as any,
+      },
+    })
+  }
+
+  it('todos=null 不渲染 Todo 卡', () => {
+    const w = mountWithTodos(null)
+    expect(w.find('[data-testid="context-todo-card"]').exists()).toBe(false)
+  })
+
+  it('todos=undefined 不渲染 Todo 卡', () => {
+    const w = mount(ContextTab, { props: { session: baseSession } })
+    expect(w.find('[data-testid="context-todo-card"]').exists()).toBe(false)
+  })
+
+  it('渲染 Todo 卡标题和列表', () => {
+    const w = mountWithTodos({
+      items: [
+        { content: '任务 A', status: 'completed' },
+        { content: '任务 B', status: 'pending' },
+      ],
+      completed: 1,
+    })
+    const card = w.get('[data-testid="context-todo-card"]')
+    expect(card.find('h3').text()).toBe('待办 · 1/2')
+    const items = card.findAll('.context-todo-item')
+    expect(items).toHaveLength(2)
+  })
+
+  it('completed 状态显示 ✓ 和删除线', () => {
+    const w = mountWithTodos({
+      items: [{ content: '已完成', status: 'completed' }],
+      completed: 1,
+    })
+    const item = w.get('.context-todo-item')
+    expect(item.find('.context-todo-check').exists()).toBe(true)
+    expect(item.classes()).toContain('context-todo-item--done')
+    expect(item.find('.context-todo-text').text()).toBe('已完成')
+  })
+
+  it('in_progress 状态显示 spinner', () => {
+    const w = mountWithTodos({
+      items: [{ content: '进行中', status: 'in_progress' }],
+      completed: 0,
+    })
+    const item = w.get('.context-todo-item')
+    expect(item.find('.spinner').exists()).toBe(true)
+    expect(item.find('.context-todo-circle').exists()).toBe(false)
+  })
+
+  it('其余状态显示空心圆', () => {
+    const w = mountWithTodos({
+      items: [
+        { content: '待处理', status: 'pending' },
+        { content: '取消', status: 'cancelled' },
+      ],
+      completed: 0,
+    })
+    const circles = w.findAll('.context-todo-circle')
+    expect(circles).toHaveLength(2)
+  })
+})
+
+describe('ContextTab 复制会话 ID 按钮（需求⑤b）', () => {
+  function mountWithSession(session: unknown) {
+    return mount(ContextTab, {
+      props: { session: session as any },
+      global: {
+        stubs: { IconContentCopy: true },
+      },
+    })
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('navigator', {
+      clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('有会话 ID 时渲染复制按钮', () => {
+    const w = mountWithSession(baseSession)
+    expect(w.find('[data-testid="context-session-id-copy"]').exists()).toBe(true)
+  })
+
+  it('session=null 时不渲染复制按钮', () => {
+    const w = mountWithSession(null)
+    expect(w.find('[data-testid="context-session-id-copy"]').exists()).toBe(false)
+  })
+
+  it('点击复制按钮后 emit toast（成功）', async () => {
+    const w = mountWithSession(baseSession)
+    await w.get('[data-testid="context-session-id-copy"]').trigger('click')
+    await flushPromises()
+    expect(w.emitted('toast')?.[0]).toEqual(['已复制会话 ID'])
+  })
+
+  it('复制失败时 emit "复制失败"', async () => {
+    vi.stubGlobal('navigator', {
+      clipboard: {
+        writeText: vi.fn().mockRejectedValue(new Error('denied')),
+      },
+    })
+    // execCommand 也失败
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: vi.fn(() => false),
+    })
+    const w = mountWithSession(baseSession)
+    await w.get('[data-testid="context-session-id-copy"]').trigger('click')
+    await flushPromises()
+    expect(w.emitted('toast')?.[0]).toEqual(['复制失败'])
   })
 })

@@ -43,6 +43,6 @@ beforeEach(() => {
 describe('RightPane：tab 顺序', () => {
   it('按 [上下文][文件][Diff] 顺序渲染', () => {
     const wrapper = mountPane()
-    expect(wrapper.findAll('[role="tab"]').map((tab) => tab.text())).toEqual(['上下文', '文件', 'Diff'])
+    expect(wrapper.findAll('[role="tab"]').map((tab) => tab.text())).toEqual(['会话信息', '文件', 'Diff'])
   })
 })

@@ -1903,6 +1903,67 @@ describe('Wave 2 modeWrite 方法与双模语义', () => {
   })
 })
 
+describe('renameSession', () => {
+  it('PATCH /slimapi/session/{sid}?v=4&directory=，body {title}，返回 SessionSkeleton', async () => {
+    installFetch(() => jsonResponse({ id: 'ses_1', directory: '/work', title: '新标题' }))
+    const { renameSession } = await loadEndpoints()
+    const result = await renameSession('ses_1', '新标题', { directory: '/work' })
+    expect(result).toMatchObject({ id: 'ses_1', title: '新标题' })
+    expect(calls).toHaveLength(1)
+    expect(calls[0].method).toBe('PATCH')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/session/ses_1')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ title: '新标题' })
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/work')
+  })
+
+  it('空 title（空串/纯空白）抛 TypeError 且不发请求', async () => {
+    installFetch(() => jsonResponse({}))
+    const { renameSession } = await loadEndpoints()
+    await expect(renameSession('ses_1', '', { directory: '/w' })).rejects.toThrow(TypeError)
+    await expect(renameSession('ses_1', '   ', { directory: '/w' })).rejects.toThrow(TypeError)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('空 sid 抛 TypeError', async () => {
+    installFetch(() => jsonResponse({}))
+    const { renameSession } = await loadEndpoints()
+    await expect(renameSession('', '标题', { directory: '/w' })).rejects.toThrow(TypeError)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('title trim 后发送，body {title} 不含原始空白', async () => {
+    installFetch(() => jsonResponse({ id: 'ses_1', directory: '/w', title: 'trimmed' }))
+    const { renameSession } = await loadEndpoints()
+    await renameSession('ses_1', '  trimmed  ', { directory: '/w' })
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ title: 'trimmed' })
+  })
+
+  it('directory 参数透传（如 archiveSession 模式）', async () => {
+    installFetch(() => jsonResponse({ id: 'ses_1', directory: '/custom/dir', title: 't' }))
+    const { renameSession } = await loadEndpoints()
+    await renameSession('ses_1', 't', { directory: '/custom/dir' })
+    expect(queryOf(calls[0].url).get('directory')).toBe('/custom/dir')
+  })
+
+  it('失败响应解析为 ApiError', async () => {
+    installFetch(() => jsonResponse({ code: 'write_rejected' }, { status: 409 }))
+    const { renameSession } = await loadEndpoints()
+    await expect(renameSession('ses_1', 't', { directory: '/w' })).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'write_rejected',
+      httpStatus: 409,
+    })
+  })
+
+  it('特殊字符 sid 经 encodeURIComponent 编码', async () => {
+    installFetch(() => jsonResponse({ id: 'ses/1 x', directory: '/w', title: 't' }))
+    const { renameSession } = await loadEndpoints()
+    await renameSession('ses/1 x', 't', { directory: '/w' })
+    expect(pathOf(calls[0].url)).toBe('/slimapi/session/ses%2F1%20x')
+  })
+})
+
 /* ------- sidecar v4.3.0 §16：session 写操作 POST 等效路由（readiness 门控） ------- */
 
 /** 协商门闩（globalSessions）+ readiness.satisfied 声明 session.post-actions.v4。 */

@@ -291,6 +291,81 @@ describe('LinkedProjectsSection：SF1 嵌套交互键盘事件不串扰', () => 
   })
 })
 
+describe('LinkedProjectsSection：B4 关联项目条目按钮重排', () => {
+  function mountSection() {
+    return mount(LinkedProjectsSection, {
+      props: {
+        collapsed: false,
+        favorites: ['/p/a'],
+        directories: [{ directory: '/p/a', rootSessionCount: 2, activeRootSessionCount: 2 }],
+        projectGroups: {
+          'p/a': [
+            session({ id: 's1', directory: '/p/a', title: '会话一' }),
+            session({ id: 's2', directory: '/p/a', title: '会话二' }),
+          ],
+        },
+        partial: [],
+      },
+    })
+  }
+
+  it('新会话按钮（IconAdd）渲染于行最右，带正确 testid/title/aria-label', () => {
+    const wrapper = mountSection()
+    const btn = wrapper.get('[data-testid="linked-project-new-session"]')
+    expect(btn).toBeTruthy()
+    expect(btn.attributes('title')).toBe('在此项目新建会话')
+    expect(btn.attributes('aria-label')).toBe('在此项目新建会话')
+  })
+
+  it('新会话按钮点击 emit createInProject 且携带正确 dir，不触发现有 projectClick', async () => {
+    const wrapper = mountSection()
+    const row = wrapper.get('[data-testid="linked-project-row"]')
+    await row.trigger('click') // 先展开，用于确认 projectClick 计数
+    expect(wrapper.emitted('projectClick')).toHaveLength(1)
+
+    const btn = wrapper.get('[data-testid="linked-project-new-session"]')
+    await btn.trigger('click')
+    expect(wrapper.emitted('createInProject')).toEqual([['/p/a']])
+    // 不触发行展开/收起：projectClick 仍为 1
+    expect(wrapper.emitted('projectClick')).toHaveLength(1)
+    // 行展开态不变
+    expect(wrapper.findAll('[data-testid="linked-project-session"]')).toHaveLength(2)
+  })
+
+  it('取消关联按钮仍在（位置变更后）可点击 emit unlink，不触发行展开', async () => {
+    const wrapper = mountSection()
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const row = wrapper.get('[data-testid="linked-project-row"]')
+    await row.trigger('click')
+    expect(wrapper.emitted('projectClick')).toHaveLength(1)
+
+    const unlink = wrapper.get('[data-testid="linked-project-unlink"]')
+    await unlink.trigger('click')
+    expect(wrapper.emitted('unlink')).toEqual([['/p/a']])
+    expect(wrapper.emitted('projectClick')).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="linked-project-session"]')).toHaveLength(2)
+  })
+
+  it('新会话按钮 keydown.enter 不触发行展开，Enter/Space 不冒泡', async () => {
+    const wrapper = mountSection()
+    const row = wrapper.get('[data-testid="linked-project-row"]')
+    await row.trigger('click') // 先展开
+    expect(wrapper.findAll('[data-testid="linked-project-session"]')).toHaveLength(2)
+
+    const btn = wrapper.get('[data-testid="linked-project-new-session"]')
+    await btn.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.findAll('[data-testid="linked-project-session"]')).toHaveLength(2)
+    expect(row.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.emitted('projectClick')).toHaveLength(1)
+
+    const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    btn.element.dispatchEvent(space)
+    expect(space.defaultPrevented).toBe(false) // 父行 .prevent 未吞掉按钮 Space
+    expect(wrapper.findAll('[data-testid="linked-project-session"]')).toHaveLength(2)
+    expect(row.attributes('aria-expanded')).toBe('true')
+  })
+})
+
 describe('LinkedProjectsSection：SF2 取消关联纯净性', () => {
   it('取消关联只 emit unlink：零 SlimAPI 请求（fetch 未被调用）、不改 projectGroups / session.directory', async () => {
     const fetchSpy = vi.fn()

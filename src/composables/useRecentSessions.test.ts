@@ -5,6 +5,7 @@ import type { SessionSkeleton } from '../api/protocol'
 import { useRecentSessions } from './useRecentSessions'
 import { normalizeDirKey } from './useProjectFavorites'
 import { clearSkeletonFetchCache } from './skeletonFetchCache'
+import { clearSidDirectoryCache } from './sidDirectoryCache'
 
 vi.mock('../api/endpoints', () => ({
   getSessions: vi.fn(),
@@ -41,6 +42,25 @@ function setup(favs: string[]) {
     api = useRecentSessions({ favorites })
   })
   return { favorites, scope, api }
+}
+
+/** v4 全局页（envelope {items,nextCursor,complete,degraded?}）。 */
+function gpage(
+  items: SessionSkeleton[],
+  nextCursor: string | null,
+  complete: boolean,
+  degraded = false,
+) {
+  return { items, nextCursor, complete, ...(degraded ? { degraded: true as const } : {}) }
+}
+
+/** 冷启动到 global 视图就绪（getSessions 恰 1 次），返回 api 并清零计数。 */
+async function setupGlobal(favs: string[], items: SessionSkeleton[]) {
+  vi.mocked(getSessions).mockResolvedValue(gpage(items, null, true))
+  const ctx = setup(favs)
+  await vi.advanceTimersByTimeAsync(0)
+  vi.mocked(getSessions).mockClear()
+  return ctx
 }
 
 beforeEach(() => {
@@ -404,16 +424,6 @@ describe('useRecentSessions', () => {
 
 import { ApiError } from '../api/client'
 import { __resetFavoritesFromStorage } from './useProjectFavorites'
-
-/** v4 全局页（envelope {items,nextCursor,complete,degraded?}）。 */
-function gpage(
-  items: SessionSkeleton[],
-  nextCursor: string | null,
-  complete: boolean,
-  degraded = false,
-) {
-  return { items, nextCursor, complete, ...(degraded ? { degraded: true as const } : {}) }
-}
 
 function apiErr(code: string, httpStatus: number): ApiError {
   return new ApiError({ code, httpStatus, message: `mock ${code}` })
@@ -834,8 +844,6 @@ describe('useRecentSessions T1 onDigest global-first（wire=4）', () => {
 
 /* ------------- 任务 2：changed 定向 upsert（changed-refinement / wire=4 §7.2） ------------- */
 
-import { clearSidDirectoryCache } from './sidDirectoryCache'
-
 describe('useRecentSessions 任务 2：global changed 定向精拉 upsert（wire=4）', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -848,15 +856,6 @@ describe('useRecentSessions 任务 2：global changed 定向精拉 upsert（wire
   afterEach(() => {
     vi.useRealTimers()
   })
-
-  /** 冷启动到 global 视图就绪（getSessions 恰 1 次），返回 api 并清零计数。 */
-  async function setupGlobal(favs: string[], items: SessionSkeleton[]) {
-    vi.mocked(getSessions).mockResolvedValue(gpage(items, null, true))
-    const ctx = setup(favs)
-    await vi.advanceTimersByTimeAsync(0)
-    vi.mocked(getSessions).mockClear()
-    return ctx
-  }
 
   it('changed 命中已成员 sid → 定向精拉一次落地，窗口内零全量 refresh', async () => {
     vi.mocked(getSessionSkeleton).mockResolvedValue(
@@ -1094,5 +1093,221 @@ describe('useRecentSessions 任务 2：global changed 定向精拉 upsert（wire
     expect(getSessionSkeleton).toHaveBeenCalledTimes(1) // TTL 命中
     expect(api.sessions.value.map((s) => s.id)).toEqual(['s1'])
     expect(getSessions).toHaveBeenCalledTimes(0)
+  })
+})
+
+/* ------------- Lane E1：子会话活动提升排序 + 本地标题更新 ------------- */
+
+describe('useRecentSessions Lane E1：子会话活动提升排序（需求⑥）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockReset()
+    vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
+    vi.mocked(getSessionSkeleton).mockReset()
+    clearSkeletonFetchCache()
+    clearSidDirectoryCache()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('changed 子会话（带 parentID，父在列表）→ 父排序提升到正确位置；childActivityOf 返回正确时间戳', async () => {
+    // 初始：s1（较旧）s2（较新）→ sessions 顺序 [s2, s1]
+    vi.mocked(getSessionSkeleton).mockResolvedValue(
+      sess('c1', '/p/a', '2026-08-20T10:00:00Z', undefined, 's1'), // 子会话，父=s1
+    )
+    const { api } = await setupGlobal(['/p/a'], [
+      sess('s1', '/p/a', '2026-08-17T10:00:00Z'),
+      sess('s2', '/p/a', '2026-08-18T10:00:00Z'),
+    ])
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s2', 's1'])
+
+    // child c1 的 changed → 子活动写入，s1 应提升到 s2 之前
+    api.onDigest({ sessionID: 'c1', directory: '/p/a', changed: ['c1'], updatedAt: 20 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    // s1 被 c1 的 2026-08-20 提升 → effectiveUpdated = max(s1.updated, c1.updated) = c1's ts
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s1', 's2'])
+    expect(api.groupsByKey.value['p/a'].map((s) => s.id)).toEqual(['s1', 's2'])
+    // childActivityOf 返回子活动时间戳
+    const childTs = api.childActivityOf('/p/a', 's1')
+    expect(childTs).toBe(Date.parse('2026-08-20T10:00:00Z'))
+    // 无子活动的根返回 null
+    expect(api.childActivityOf('/p/a', 's2')).toBeNull()
+    expect(getSessions).toHaveBeenCalledTimes(0) // 精拉替代全量
+  })
+
+  it('父不在列表 / parentID 为空 → 不写入不重排', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValueOnce(
+      sess('c1', '/p/a', '2026-08-20T10:00:00Z', undefined, 'nonexistent'), // 父不在列表
+    )
+    vi.mocked(getSessionSkeleton).mockResolvedValueOnce(
+      sess('s3', '/p/a', '2026-08-19T10:00:00Z'), // 无 parentID（普通根）
+    )
+    const { api } = await setupGlobal(['/p/a'], [
+      sess('s1', '/p/a', '2026-08-17T10:00:00Z'),
+      sess('s2', '/p/a', '2026-08-18T10:00:00Z'),
+    ])
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s2', 's1'])
+
+    // 父不在列表 → 不写入
+    api.onDigest({ sessionID: 'c1', directory: '/p/a', changed: ['c1'], updatedAt: 30 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s2', 's1'])
+    expect(api.childActivityOf('/p/a', 's1')).toBeNull()
+    expect(api.childActivityOf('/p/a', 's2')).toBeNull()
+
+    // 无 parentID → 作为根 upsert，不触发子活动逻辑
+    api.onDigest({ sessionID: 's3', directory: '/p/a', changed: ['s3'], updatedAt: 31 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s3', 's2', 's1'])
+    expect(api.childActivityOf('/p/a', 's3')).toBeNull()
+    expect(getSessions).toHaveBeenCalledTimes(0)
+  })
+
+  it('多次 changed 取 max 不回退', async () => {
+    vi.mocked(getSessionSkeleton)
+      .mockResolvedValueOnce(
+        sess('c1', '/p/a', '2026-08-20T10:00:00Z', undefined, 's1'), // 子会话，ts 较大
+      )
+      .mockResolvedValueOnce(
+        sess('c2', '/p/a', '2026-08-16T10:00:00Z', undefined, 's1'), // 另一个子会话，ts 较小
+      )
+    const { api } = await setupGlobal(['/p/a'], [
+      sess('s1', '/p/a', '2026-08-17T10:00:00Z'),
+      sess('s2', '/p/a', '2026-08-18T10:00:00Z'),
+    ])
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s2', 's1'])
+
+    // 第一次 changed：c1 ts=2026-08-20 → s1 提升到 s2 前
+    api.onDigest({ sessionID: 'c1', directory: '/p/a', changed: ['c1'], updatedAt: 40 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s1', 's2'])
+    const tsAfterFirst = api.childActivityOf('/p/a', 's1')
+    expect(tsAfterFirst).toBe(Date.parse('2026-08-20T10:00:00Z'))
+
+    // 第二次 changed：c2 ts=2026-08-16（较小）→ 不回退
+    api.onDigest({ sessionID: 'c2', directory: '/p/a', changed: ['c2'], updatedAt: 41 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s1', 's2']) // 排序不变
+    const tsAfterSecond = api.childActivityOf('/p/a', 's1')
+    expect(tsAfterSecond).toBe(Date.parse('2026-08-20T10:00:00Z')) // max 保留
+    expect(getSessions).toHaveBeenCalledTimes(0)
+  })
+
+  it('全量刷新后 Map 清空、排序回后端顺序', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValue(
+      sess('c1', '/p/a', '2026-08-20T10:00:00Z', undefined, 's1'),
+    )
+    const { api } = await setupGlobal(['/p/a'], [
+      sess('s1', '/p/a', '2026-08-17T10:00:00Z'),
+      sess('s2', '/p/a', '2026-08-18T10:00:00Z'),
+    ])
+    // 子活动提升 s1
+    api.onDigest({ sessionID: 'c1', directory: '/p/a', changed: ['c1'], updatedAt: 50 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s1', 's2'])
+    expect(api.childActivityOf('/p/a', 's1')).not.toBeNull()
+
+    // 全量刷新（模拟后端新数据）
+    vi.mocked(getSessions).mockResolvedValue(
+      gpage([
+        sess('s1', '/p/a', '2026-08-17T10:00:00Z'),
+        sess('s2', '/p/a', '2026-08-18T10:00:00Z'),
+      ], null, true),
+    )
+    await api.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+
+    // Map 清空，排序回后端顺序（s2 更新）
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s2', 's1'])
+    expect(api.childActivityOf('/p/a', 's1')).toBeNull()
+  })
+
+  it('组合键：不同 directory 不串（同一父 sid 不同目录）', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValue(
+      sess('c1', '/p/a', '2026-08-20T10:00:00Z', undefined, 'root'),
+    )
+    const { api } = await setupGlobal(['/p/a', '/p/b'], [
+      sess('root', '/p/a', '2026-08-17T10:00:00Z'),
+      sess('root', '/p/b', '2026-08-17T10:00:00Z'), // 同名 root sid，不同目录
+    ])
+    // sessions 去重 id，只剩最后一条 /p/b 的 root；但 groupsByKey 保留两条
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['root'])
+
+    // 子活动在 /p/a 目录下
+    api.onDigest({ sessionID: 'c1', directory: '/p/a', changed: ['c1'], updatedAt: 60 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    // /p/a 的 root 受提升；/p/b 的 root 不受影响（组合键不同）
+    expect(api.childActivityOf('/p/a', 'root')).toBe(Date.parse('2026-08-20T10:00:00Z'))
+    expect(api.childActivityOf('/p/b', 'root')).toBeNull()
+    expect(getSessions).toHaveBeenCalledTimes(0)
+  })
+
+  it('子活动写入后 tie-break 仍稳定：effectiveUpdated 相同时按 id desc', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValue(
+      sess('c1', '/p/a', '2026-08-18T10:00:00Z', undefined, 's2'), // 子活动时间 = s2 自身时间
+    )
+    // s1 和 s2 在同一目录，s1.updated < s2.updated，c1.updated = s2.updated
+    // s1 自身时间较旧但无子活动，s2 自身时间较新但子活动相同 → effectiveUpdated 相等
+    // tie-break：id desc → 's2' < 's1'（字符串比较），所以 's1' 应在 's2' 之前（id desc 降序）
+    const { api } = await setupGlobal(['/p/a'], [
+      sess('s1', '/p/a', '2026-08-16T10:00:00Z'),
+      sess('s2', '/p/a', '2026-08-18T10:00:00Z'),
+    ])
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s2', 's1'])
+
+    // c1 的 ts = s2 的 updated → effectiveUpdated(s2) = max(s2.updated, c1.updated) = s2.updated
+    // effectiveUpdated(s1) = s1.updated（无子活动）→ 不等，s2 仍领先
+    api.onDigest({ sessionID: 'c1', directory: '/p/a', changed: ['c1'], updatedAt: 70 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(api.sessions.value.map((s) => s.id)).toEqual(['s2', 's1'])
+    expect(getSessions).toHaveBeenCalledTimes(0)
+  })
+})
+
+describe('useRecentSessions Lane E1：本地标题更新 updateLocalTitle（需求⑤a 配套）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockReset()
+    vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
+    vi.mocked(getSessionSkeleton).mockReset()
+    clearSkeletonFetchCache()
+    clearSidDirectoryCache()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('三处同步更新（sessions/fullMerged/groupsByKey），命中返回 true', async () => {
+    const { api } = await setupGlobal(['/p/a', '/p/b'], [
+      sess('s1', '/p/a', '2026-08-18T10:00:00Z'),
+      sess('s2', '/p/b', '2026-08-17T10:00:00Z'),
+    ])
+
+    const result = api.updateLocalTitle('s1', '新标题')
+
+    expect(result).toBe(true)
+    // sessions
+    expect(api.sessions.value.find((s) => s.id === 's1')?.title).toBe('新标题')
+    // fullMerged
+    expect(api.fullMerged.value.find((s) => s.id === 's1')?.title).toBe('新标题')
+    // groupsByKey
+    expect(api.groupsByKey.value['p/a'].find((s) => s.id === 's1')?.title).toBe('新标题')
+    // 其他条目不变
+    expect(api.sessions.value.find((s) => s.id === 's2')?.title).toBe('s2')
+  })
+
+  it('未命中返回 false，不抛异常', async () => {
+    const { api } = await setupGlobal(['/p/a'], [
+      sess('s1', '/p/a', '2026-08-18T10:00:00Z'),
+    ])
+
+    const result = api.updateLocalTitle('nonexistent', '不可见')
+    expect(result).toBe(false)
+    // 现有条目不受影响
+    expect(api.sessions.value.find((s) => s.id === 's1')?.title).toBe('s1')
   })
 })

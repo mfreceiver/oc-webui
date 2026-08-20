@@ -42,7 +42,7 @@
  * 数据源改用 `projectGroups`（normalizeDirKey → 完整已加载分组，不截断）；
  * `partial` 键统一 normalizeDirKey，且「成功但可能被分页/合并上限截断」也算不完整。
  */
-import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, onScopeDispose, reactive, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { ApiError } from '../api/client'
 import { getSessions, getSessionStatus } from '../api/endpoints'
 import type { DigestPayload, SessionSkeleton, SessionStatusEntry, SessionsPage } from '../api/protocol'
@@ -124,6 +124,16 @@ export interface UseRecentSessionsReturn {
   onDigest(payload: DigestPayload): void
   /** server.connected / resync 帧入口：与 digest 共用同一节流窗口。 */
   onResync(): void
+  /**
+   * 返回指定根会话的子活动提升时间戳，若无返回 null。调用方自行与 updated 取 max。
+   * 供 UI 车道在排序/展示时使用。
+   */
+  childActivityOf(directory: string, rootSid: string): number | null
+  /**
+   * 本地即时更新标题（sessions/fullMerged/groupsByKey 三处同步）。
+   * 返回是否命中条目。SSE digest 后续到达时自然校正。
+   */
+  updateLocalTitle(sid: string, title: string): boolean
 }
 
 function updatedTs(s: SessionSkeleton): number {
@@ -133,9 +143,18 @@ function updatedTs(s: SessionSkeleton): number {
   return Number.isNaN(t) ? 0 : t
 }
 
-/** 合并排序（服务端 desc(time_updated),desc(id) 平局规则，两模式共用）。 */
-function compareDesc(a: SessionSkeleton, b: SessionSkeleton): number {
-  const d = updatedTs(b) - updatedTs(a)
+/** Lane E1：子会话活动提升版 comparator——effectiveUpdated = max(s.time.updated,
+ *  childActivityByRootKey.get(directory\u0000sid))，降序、tie-break id。只影响根列表排序。 */
+function compareDescWithChildActivity(
+  a: SessionSkeleton,
+  b: SessionSkeleton,
+  childMap: Map<string, number>,
+): number {
+  const keyA = `${normalizeDirKey(a.directory)}\u0000${a.id}`
+  const keyB = `${normalizeDirKey(b.directory)}\u0000${b.id}`
+  const aEff = Math.max(updatedTs(a), childMap.get(keyA) ?? -Infinity)
+  const bEff = Math.max(updatedTs(b), childMap.get(keyB) ?? -Infinity)
+  const d = bEff - aEff
   if (d !== 0) return d
   return a.id < b.id ? 1 : a.id > b.id ? -1 : 0
 }
@@ -180,6 +199,10 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   /** 收藏组（normalize 键 → desc 会话数组）。 */
   const groupsByKey = ref<Record<string, SessionSkeleton[]>>({})
 
+  /** Lane E1：子会话活动提升根排序——key=`directory\u0000rootSid`，value=子会话 time.updated 时间戳。
+   *  子会话被删除时保留值（简化语义）。全量刷新时清空。 */
+  const childActivityByRootKey = reactive(new Map<string, number>())
+
   /** 代次守卫：每次 refresh/loadMore 自增；收藏集变化在途的旧响应按代次丢弃。 */
   let gen = 0
   let pendingRefresh = false
@@ -210,6 +233,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     degraded.value = false
     precise.value = false
     hasMore.value = false
+    childActivityByRootKey.clear()
   }
 
   /**
@@ -354,7 +378,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       const k = normalizeDirKey(s.directory)
       ;(groups[k] ??= []).push(s)
     }
-    for (const k of Object.keys(groups)) groups[k].sort(compareDesc)
+    for (const k of Object.keys(groups)) groups[k].sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
     const favKeys = new Set(dirs.map(normalizeDirKey))
     const favGroups = Object.create(null) as Record<string, SessionSkeleton[]>
     for (const k of favKeys) {
@@ -363,7 +387,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     groupsByKey.value = favGroups
     // RECENT 合并：收藏目录会话合并 desc 取 top（语义保留）。
     const favSessions = nonArchived.filter((s) => favKeys.has(normalizeDirKey(s.directory)))
-    favSessions.sort(compareDesc)
+    favSessions.sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
     fullMerged.value = nonArchived // N2：截断前全局快照（activity 从全局数据派生）
     sessions.value = favSessions.slice(0, top)
     // v4 状态旗标（③④ 冻结判据暴露）。
@@ -428,6 +452,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   async function refresh(): Promise<void> {
     const myGen = ++gen
     cancelScheduled() // M4A-002：强制刷新作废已排定的节流触发
+    childActivityByRootKey.clear() // 全量刷新清空子活动提升，接受后端顺序
     const dirs = opts.favorites.value
     const myKey = dirsSignature(dirs)
     if (dirs.length === 0) {
@@ -503,7 +528,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       const k = normalizeDirKey(s.directory)
       ;(groups[k] ??= []).push(s)
     }
-    for (const k of Object.keys(groups)) groups[k].sort(compareDesc)
+    for (const k of Object.keys(groups)) groups[k].sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
     return groups
   })
 
@@ -540,7 +565,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     // fullMerged 定点替换（维持「未归档 primary」不变量；域外/归档 → 移除）
     const merged = fullMerged.value.filter((s) => s.id !== skeleton.id)
     if (eligible) merged.push(skeleton)
-    merged.sort(compareDesc)
+    merged.sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
     fullMerged.value = merged
     sessions.value = merged.slice(0, top)
     // groupsByKey 定点更新（deleted 移除同款展开方式：旧键移除 + 新键插入）
@@ -555,7 +580,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     if (eligible) {
       const group = [...(nextGroups[norm] ?? [])]
       group.push(skeleton)
-      group.sort(compareDesc)
+      group.sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
       nextGroups[norm] = group
     }
     groupsByKey.value = nextGroups
@@ -599,9 +624,36 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
         resolved.map(({ sid, directory }) => fetchSessionSkeletonCached(sid, directory)),
       )
       if (myGen !== gen || myKey !== dirsSignature(opts.favorites.value)) return // 迟到整批丢弃
+      let childActivityRecorded = false
       for (const skeleton of skeletons) {
         recordSidDirectory(skeleton.id, skeleton.directory)
+        // Lane E1：子会话 skeleton 带 parentID → 若父根在列表，提升其排序位置
+        if (skeleton.parentID) {
+          const parent = fullMerged.value.find(
+            (s) => s.id === skeleton.parentID && !s.parentID,
+          )
+          if (parent) {
+            const key = `${normalizeDirKey(skeleton.directory)}\u0000${skeleton.parentID}`
+            const ts = updatedTs(skeleton)
+            if (ts > 0) {
+              childActivityByRootKey.set(key, Math.max(childActivityByRootKey.get(key) ?? 0, ts))
+              childActivityRecorded = true
+            }
+          }
+        }
         applySessionUpsert(skeleton)
+      }
+      // 若子活动已记录但 applySessionUpsert 因子会话不可插入（parentID 过滤）未触发重排，
+      // 显式重排所有视图以反映提升后的排序
+      if (childActivityRecorded) {
+        const merged = [...fullMerged.value].sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
+        fullMerged.value = merged
+        sessions.value = merged.slice(0, top)
+        const nextGroups = Object.assign(Object.create(null) as Record<string, SessionSkeleton[]>, groupsByKey.value)
+        for (const k of Object.keys(nextGroups)) {
+          nextGroups[k] = [...nextGroups[k]].sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
+        }
+        groupsByKey.value = nextGroups
       }
     } catch {
       if (myGen !== gen || myKey !== dirsSignature(opts.favorites.value)) return
@@ -693,6 +745,30 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     }
   })
 
+  /** Lane E1：返回子活动提升时间戳或 null，调用方自行与 updated 取 max。 */
+  function childActivityOf(directory: string, rootSid: string): number | null {
+    const val = childActivityByRootKey.get(`${normalizeDirKey(directory)}\u0000${rootSid}`)
+    return val ?? null
+  }
+
+  /** Lane E1：本地即时更新标题（sessions/fullMerged/groupsByKey 三处同步）。
+   *  返回是否命中条目。SSE digest 后续到达时自然校正。 */
+  function updateLocalTitle(sid: string, title: string): boolean {
+    let hit = false
+    for (const s of sessions.value) {
+      if (s.id === sid) { s.title = title; hit = true }
+    }
+    for (const s of fullMerged.value) {
+      if (s.id === sid) { s.title = title; hit = true }
+    }
+    for (const group of Object.values(groupsByKey.value)) {
+      for (const s of group) {
+        if (s.id === sid) { s.title = title; hit = true }
+      }
+    }
+    return hit
+  }
+
   return {
     sessions,
     fullMerged,
@@ -711,5 +787,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     loadMore,
     onDigest: handleDigest,
     onResync: scheduleThrottled,
+    childActivityOf,
+    updateLocalTitle,
   }
 }

@@ -13,7 +13,7 @@ import RightPane from '../panes/RightPane.vue'
 import { useRightPane } from '../../composables/useRightPane'
 import { abortSession, getAgents, getCommands, getExpand, getMessageFull, getMessages, getProviders, sendPrompt } from '../../api/endpoints'
 import type { AgentEntry, MessageSkeleton, Page, ProviderEntry } from '../../api/protocol'
-import { resetFoldExpansionForTests } from '../../chat/blocks'
+
 
 // 终审 F2：mock 工厂改为 importOriginal 展开——parseFileContentHref（点击拦截
 // 反解）与 getFileContent（FileViewer 真实拉取）必须走真实实现，页面级用例方能
@@ -140,9 +140,7 @@ beforeEach(() => {
   vi.mocked(getAgents).mockReset().mockResolvedValue([])
   vi.mocked(getCommands).mockReset().mockResolvedValue([])
   vi.mocked(getProviders).mockReset().mockResolvedValue([])
-  // rev-1 MINOR-2：Wave 2 用例共享模块级 Fold 状态——顶层统一重置，
-  // 消除 anchor-fold 等跨用例键的顺序依赖（独立运行/随机排序安全）。
-  resetFoldExpansionForTests()
+  // rev-1 MINOR-2：Wave 2 用例共享模块级状态——顶层统一重置。
   // MessageView 挂载即开 token 流（useTokenStream → fetch）：stub 为挂起响应，
   // 既有 M1 测试不受流式影响；需要推帧的 M2 测试自行 override。
   vi.stubGlobal(
@@ -2470,7 +2468,7 @@ describe('框架注入通知与子会话跳转', () => {
     expect(wrapper.find('[data-testid="message-text"]').exists()).toBe(false)
     const toggle = wrapper.get('[data-testid="framework-notice-toggle"]')
     expect(toggle.text()).toContain('修好登录 bug')
-    expect(wrapper.get('[data-testid="framework-notice-subtitle"]').text()).toContain('已修复并跑通')
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toContain('已修复并跑通')
   })
 
   it('通知卡点击展开：外部持有态翻转后 markdown 正文可见', async () => {
@@ -2493,7 +2491,7 @@ describe('框架注入通知与子会话跳转', () => {
     ].join('\n')
     vi.mocked(getMessages).mockResolvedValue(pageOf([textMsg('m8', notify), textMsg('m7', '普通输入')]))
     const wrapper = await mountAndView()
-    expect(wrapper.get('[data-testid="framework-notice-subtitle"]').text()).toBe('跨会话提醒第一行')
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe('跨会话提醒第一行')
     expect(wrapper.get('[data-testid="message-text"]').text()).toBe('普通输入')
   })
 
@@ -2511,8 +2509,8 @@ describe('框架注入通知与子会话跳转', () => {
       }),
     ]))
     const wrapper = await mountAndView()
-    expect(wrapper.get('[data-testid="subagent-agent"]').text()).toBe('fixer')
-    expect(wrapper.get('[data-testid="subagent-desc"]').text()).toBe('修登录 bug')
+    expect(wrapper.get('[data-testid="tool-card-title"]').text()).toBe('fixer')
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe('修登录 bug')
     await wrapper.get('[data-testid="subagent-card"]').trigger('click')
     expect(wrapper.emitted('selectSubagent')).toEqual([['ses_sub123456', '/work']])
   })

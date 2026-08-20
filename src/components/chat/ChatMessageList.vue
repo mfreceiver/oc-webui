@@ -41,13 +41,6 @@ export interface MessageTokenUsage {
   }
 }
 
-/** Fold 视觉锚定上下文（ChatMessageList provide，AssistantMessageRow inject）。 */
-export interface FoldAnchorContext {
-  setFoldAnchor: (foldKey: string, element: unknown) => void
-  handleFoldToggle: (foldKey: string) => void
-}
-export const FOLD_ANCHOR_KEY: InjectionKey<FoldAnchorContext> = Symbol('chat-fold-anchor')
-
 /**
  * 框架注入通知展开态上下文（需求 1：折叠态外部持有——ChatMessageList 级
  * Record，key = 消息 id；UserMessageRow/FrameworkNoticeCard 消费）。不在消息
@@ -102,7 +95,7 @@ export function formatClock(iso?: string): string | null {
  *  - 升序消息（旧→新，新在底）；user → 右气泡（UserMessageRow），其余 → 全宽
  *    助手行（AssistantMessageRow）；
  *  - 滚动锚定（自 MessageView 原样迁移）：atBottom 阈值 80px、锁底跟滚、
- *    fold 手动 toggle 视觉锚定（scrollTop += delta，双 rAF 代次守卫）；
+ *    展开态手动 toggle 视觉锚定（scrollTop += delta，双 rAF 代次守卫）；
  *  - §3.8 自动分页：scrollTop < 200px 触发 loadMore，prepend 后
  *    scrollTop += scrollHeight 差值锚定（不跳位）；
  *  - 跳底 FAB 40px（解锁且有消息时出现）；
@@ -112,7 +105,6 @@ import {
   computed,
   nextTick,
   onMounted,
-  onScopeDispose,
   provide,
   ref,
   watch,
@@ -120,11 +112,6 @@ import {
 import type {
   ExpandFragmentResponse,
 } from '../../api/protocol'
-import {
-  isFoldExpanded,
-  resetFoldState,
-  toggleFold,
-} from '../../chat/blocks'
 import UserMessageRow from './UserMessageRow.vue'
 import AssistantMessageRow from './AssistantMessageRow.vue'
 import StreamingText from './StreamingText.vue'
@@ -166,7 +153,7 @@ const emit = defineEmits<{
 
 /* --------------------------------------------------------------------------
  * 框架注入通知展开态（需求 1）：本组件级持有（Record，key = 消息 id），
- * 行组件经 NOTICE_EXPAND_KEY inject 读写——与 Fold 展开记忆同模式。
+ * 行组件经 NOTICE_EXPAND_KEY inject 读写——与卡片展开记忆同模式。
  * ------------------------------------------------------------------------ */
 const noticeExpanded = ref<Record<string, boolean>>({})
 
@@ -211,51 +198,6 @@ const AT_BOTTOM_THRESHOLD = 80
 const LOAD_MORE_THRESHOLD = 200
 const scrollEl = ref<HTMLElement | null>(null)
 const atBottom = ref(true)
-const foldAnchors = new Map<string, HTMLElement>()
-let foldToggleGeneration = 0
-let pendingFoldRaf: number | null = null
-
-function setFoldAnchor(foldKey: string, element: unknown): void {
-  const candidate = element instanceof HTMLElement
-    ? element
-    : (element as { $el?: unknown } | null)?.$el
-  if (candidate instanceof HTMLElement) foldAnchors.set(foldKey, candidate)
-  else foldAnchors.delete(foldKey)
-}
-
-function cancelFoldAnchorCompensation(): void {
-  if (pendingFoldRaf !== null) {
-    cancelAnimationFrame(pendingFoldRaf)
-    pendingFoldRaf = null
-  }
-}
-
-/** plan §2.1：仅手动 toggle 做视觉锚定，自动展开和锁底交给跟底逻辑。 */
-function handleFoldToggle(foldKey: string): void {
-  cancelFoldAnchorCompensation()
-  const generation = ++foldToggleGeneration
-  const anchor = foldAnchors.get(foldKey)
-  const scroll = scrollEl.value
-  const locked = atBottom.value
-  const beforeTop = anchor?.getBoundingClientRect().top
-
-  toggleFold(foldKey)
-  if (locked || anchor === undefined || scroll === null || beforeTop === undefined) return
-
-  void nextTick().then(() => {
-    if (generation !== foldToggleGeneration) return
-    pendingFoldRaf = requestAnimationFrame(() => {
-      if (generation !== foldToggleGeneration) return
-      pendingFoldRaf = requestAnimationFrame(() => {
-        pendingFoldRaf = null
-        if (generation !== foldToggleGeneration) return
-        scroll.scrollTop += anchor.getBoundingClientRect().top - beforeTop
-      })
-    })
-  })
-}
-
-provide(FOLD_ANCHOR_KEY, { setFoldAnchor, handleFoldToggle })
 
 function updateAtBottom(): void {
   const el = scrollEl.value
@@ -317,13 +259,10 @@ watch(
   },
 )
 
-// 切会话/重新进入：重置锁底与折叠态（fold 展开记忆键跨分页稳定，但会话边界清零）。
+// 切会话/重新进入：重置锁底、展开态、卡片级展开。
 watch(
   () => props.sessionId,
   () => {
-    cancelFoldAnchorCompensation()
-    foldToggleGeneration += 1
-    resetFoldState()
     noticeExpanded.value = {}
     cardExpanded.value = {}
     atBottom.value = true
@@ -358,27 +297,7 @@ watch(
   },
 )
 
-onScopeDispose(() => {
-  cancelFoldAnchorCompensation()
-  foldToggleGeneration += 1
-  foldAnchors.clear()
-})
-
-/** Fold 高度变化签名（自动展开带来的布局变化也要跟底）。 */
-const expandedFoldSignature = computed(() => props.rows
-  .flatMap((row) => row.blocks
-    .filter((block) => block.kind === 'fold')
-    .map((block) => `${block.foldKey}:${block.hasRunning ? 'running' : 'idle'}:${isFoldExpanded(block.foldKey) ? 'open' : 'closed'}`))
-  .join('|'))
-
-watch(expandedFoldSignature, (next, previous) => {
-  if (next === previous || !atBottom.value) return
-  void nextTick().then(() => {
-    if (atBottom.value) scrollToBottom()
-  })
-})
-
-/** 通知卡/思考卡/长正文卡展开同样改变布局高度：锁底时跟底（与 fold 签名同策略）。 */
+/** 通知卡/思考卡/长正文卡展开改变布局高度：锁底时跟底。 */
 watch(
   () =>
     [
