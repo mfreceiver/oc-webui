@@ -213,7 +213,8 @@ describe('ChatMessageList #2：滚动锚定（自 MessageView 迁移）', () => 
     while (rafs.length > 0) rafs.shift()!(0)
     expect(scroll.scrollTop).toBe(1100)
 
-    // 在途补偿（不排空 rafs）遇切会话：代次 bump + 取消挂起回调，迟到回调丢弃。
+    // 在途补偿（不排空 rafs）遇切会话：代次 bump + 取消挂起回调，迟到回调丢弃；
+    // 且切会话强制跳底（会话切换应停在最新位置，见下方专项测试）。
     top = 300
     await wrapper.get('[data-testid="tool-fold-bar"]').trigger('click')
     await flushPromises()
@@ -222,7 +223,7 @@ describe('ChatMessageList #2：滚动锚定（自 MessageView 迁移）', () => 
     await wrapper.setProps({ sessionId: 'sess-reset' })
     await flushPromises()
     while (rafs.length > 0) rafs.shift()!(0)
-    expect(scroll.scrollTop).toBe(1100)
+    expect(scroll.scrollTop).toBe(2000) // 跳底后迟到回调不得拉离底部
     wrapper.unmount()
   })
 
@@ -350,6 +351,74 @@ describe('ChatMessageList #2：滚动锚定（自 MessageView 迁移）', () => 
     nextTickControl.mode = 'auto'
     expect(unlockedEl.scrollTop).toBe(600) // 复查放弃滚底：停留用户位置
     unlocked.unmount()
+  })
+
+  it('切会话后新会话消息落地强制跳底（不依赖锁底状态）；与「加载更早」前插补偿互不干扰', async () => {
+    const wrapper = mountList({ rows: [textRow('a1', '旧会话消息')], hasMore: true })
+    await flushPromises()
+    const el = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
+    // 用户在旧会话上滚到中部（解锁，跳底 FAB 出现）。
+    stubScrollGeometry(el, 2000, 500, 600)
+    el.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+
+    // 切会话（sessionId 变化）且新会话消息落地 → 强制跳底 + 重新锁底。
+    await wrapper.setProps({
+      sessionId: 'sess-newsession1',
+      rows: [textRow('b1', '新会话一'), textRow('b2', '新会话二')],
+    })
+    await flushPromises()
+    expect(el.scrollTop).toBe(2000)
+    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(false)
+
+    // 跳底后的「加载更早」prepend 仍走差值锚定（不跳位、不误触发会话跳底）。
+    stubScrollGeometry(el, 2000, 500, 50)
+    el.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(wrapper.emitted('loadMore')).toHaveLength(1)
+    stubScrollGeometry(el, 2600, 500, 50)
+    await wrapper.setProps({
+      rows: [textRow('b0', '更早'), textRow('b1', '新会话一'), textRow('b2', '新会话二')],
+    })
+    await flushPromises()
+    expect(el.scrollTop).toBe(650)
+    wrapper.unmount()
+  })
+
+  it('切会话后加载中（rows 清空）不提前跳底，落地非空才跳', async () => {
+    const wrapper = mountList({ rows: [textRow('a1', '旧会话消息')] })
+    await flushPromises()
+    const el = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
+    stubScrollGeometry(el, 2000, 500, 600)
+    el.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+
+    // 切会话：旧消息被清空（加载中）——保持原位，不提前跳。
+    await wrapper.setProps({ sessionId: 'sess-empty', rows: [] })
+    await flushPromises()
+    expect(el.scrollTop).toBe(600)
+
+    // 新会话消息落地 → 跳底。
+    stubScrollGeometry(el, 1800, 500, 600)
+    await wrapper.setProps({ rows: [textRow('c1', '新消息')] })
+    await flushPromises()
+    expect(el.scrollTop).toBe(1800)
+    wrapper.unmount()
+  })
+
+  it('重挂载（会话切换经 ChatView initialLoading v-if 卸载重建）时 rows 已就位：挂载即跳底', async () => {
+    // hold nextTick：挂载期 onMounted 的跳底延迟到几何 stub 就绪后释放。
+    nextTickControl.mode = 'hold'
+    const wrapper = mountList({ rows: [textRow('m1', '你好，世界'), textRow('m2', '第二条')] })
+    const el = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
+    stubScrollGeometry(el, 2000, 500, 0)
+    expect(nextTickControl.deferred).not.toBeNull()
+    nextTickControl.deferred!.resolve()
+    await flushPromises()
+    nextTickControl.mode = 'auto'
+    expect(el.scrollTop).toBe(2000)
+    wrapper.unmount()
   })
 })
 

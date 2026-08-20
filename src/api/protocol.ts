@@ -386,7 +386,11 @@ export interface LegacyEntry {
 export interface ProviderModelEntry {
   id: string
   name: string
-  limit: {
+  /**
+   * v4 投影（sidecar 4.2.0 实测）模型元数据（providerID/status/variants）不携带
+   * 上下文上限——limit 可选；缺省 = 未知（消费端降级为只显 token 数）。
+   */
+  limit?: {
     context: number
   }
 }

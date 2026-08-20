@@ -89,6 +89,7 @@ export function formatClock(iso?: string): string | null {
 import {
   computed,
   nextTick,
+  onMounted,
   onScopeDispose,
   provide,
   ref,
@@ -265,6 +266,33 @@ watch(
     resetFoldState()
     atBottom.value = true
     prependAnchor = null
+    pendingSessionJump = true
+  },
+)
+
+/**
+ * 会话切换强制跳底：sessionId 变化置位，待新会话消息落地（rows 非空）后复用
+ * jumpToBottom（跳底 FAB 同源）强制锁底——用户在旧会话的上滚解锁不再残留。
+ * 与「加载更早」前插补偿正交：不触碰 prependAnchor，prepend 期间的锚定仍由
+ * rows watcher 的差值补偿负责；本标志仅在会话边界置位并消费一次。
+ * 另：会话切换会经 ChatView 的 initialLoading v-if 卸载/重挂本组件——重挂时
+ * rows 已就位但无变化边沿，onMounted 直接跳底补齐该路径。
+ */
+let pendingSessionJump = false
+
+onMounted(() => {
+  if (props.rows.length > 0) void nextTick().then(jumpToBottom)
+})
+
+watch(
+  [() => props.sessionId, () => props.rows.length > 0] as const,
+  ([sessionId], [previousSessionId]) => {
+    if (sessionId !== previousSessionId) pendingSessionJump = true
+    if (!pendingSessionJump || props.rows.length === 0) return
+    pendingSessionJump = false
+    void nextTick().then(() => {
+      if (props.sessionId === sessionId && props.rows.length > 0) jumpToBottom()
+    })
   },
 )
 

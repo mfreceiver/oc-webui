@@ -1757,7 +1757,7 @@ describe('ChatView Wave 3 F3：agent/model 默认沿用前一轮', () => {
     await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
     await vi.advanceTimersByTimeAsync(0)
     await wrapper.get('[data-testid="composer-model-default"]').trigger('click')
-    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('模型: 默认')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('默认')
 
     // 权威刷新落地新的一轮（openai/gpt-5）→ model 不回填（显式意图锁定）；
     // agent 未手动改过 → 仍按最新消息回填（两项独立）。
@@ -1773,7 +1773,7 @@ describe('ChatView Wave 3 F3：agent/model 默认沿用前一轮', () => {
     })
     await vi.advanceTimersByTimeAsync(5_000)
     await vi.advanceTimersByTimeAsync(0)
-    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('模型: 默认')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('默认')
     expect(wrapper.get('[data-testid="composer-agent-label"]').text()).toContain('build')
   })
 
@@ -1840,7 +1840,7 @@ describe('ChatView Wave 2：模型选择器', () => {
 
     await wrapper.setProps({ sessionId: 'sess-next' })
     await flushPromises()
-    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('模型: 默认')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('默认')
 
     await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
     await flushPromises()
@@ -1848,7 +1848,7 @@ describe('ChatView Wave 2：模型选择器', () => {
     await wrapper.setProps({ directory: '/repo2' })
     await flushPromises()
     expect(getProviders).toHaveBeenLastCalledWith('/repo2')
-    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('模型: 默认')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('默认')
   })
 
   it('模型目录失败显示独立横幅，点击重试成功后恢复模型选项', async () => {

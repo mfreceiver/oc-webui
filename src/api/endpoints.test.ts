@@ -1307,6 +1307,44 @@ describe('getSessionSkeleton', () => {
       httpStatus: 404,
     })
   })
+
+  it('tokens_* 五平铺列 → tokenColumns 归一化（与 getSessions 列表投影同形，changed 定向刷新消费）', async () => {
+    // live 实测（sidecar 4.2.0）：单查 skeleton_session 投影带 tokens_* 平铺列。
+    // 归一化后 changed 定向刷新用单查结果替换列表条目时 token 列不缺失——
+    // ContextTab.readTokenColumns / applySessionUpsert 消费 tokenColumns 嵌套形状。
+    installFetch(
+      route(versionsV4, () =>
+        jsonResponse({
+          id: 'ses_1',
+          directory: '/w',
+          title: 't',
+          tokens_input: 1200,
+          tokens_output: 300,
+          tokens_reasoning: null, // null = 显式归零
+          tokens_cache_read: 50,
+          tokens_cache_write: null,
+        }),
+      ),
+    )
+    const { getSessionSkeleton } = await loadEndpoints()
+    await expect(getSessionSkeleton('ses_1', { directory: '/w' })).resolves.toEqual({
+      id: 'ses_1',
+      directory: '/w',
+      title: 't',
+      tokens_input: 1200,
+      tokens_output: 300,
+      tokens_reasoning: null,
+      tokens_cache_read: 50,
+      tokens_cache_write: null,
+      tokenColumns: { input: 1200, output: 300, reasoning: 0, cache_read: 50, cache_write: 0 },
+    })
+  })
+
+  it('无 tokens_* 平铺列 → 不注入 tokenColumns（原样返回）', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ id: 'ses_2', directory: '/w' })))
+    const { getSessionSkeleton } = await loadEndpoints()
+    await expect(getSessionSkeleton('ses_2')).resolves.toEqual({ id: 'ses_2', directory: '/w' })
+  })
 })
 
 /* ---------------------------------------------------------------------------
@@ -1889,7 +1927,9 @@ describe('Wave 2 只读端点与闭合投影', () => {
     expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBeUndefined()
   })
 
-  it('getProviders：仅返回闭合 DTO，明文 key/env/options 与其它字段不外泄', async () => {
+  it('getProviders：v4 数组投影（limit 在场）→ 闭合 DTO，明文 key/env/options 与其它字段不外泄', async () => {
+    // v4 live 形状（sidecar 4.2.0 实测）：models 为数组；本例 limit 在场
+    // （可选字段出现时须为有限数值 context）。
     installFetch(() =>
       jsonResponse({
         providers: [
@@ -1900,16 +1940,16 @@ describe('Wave 2 只读端点与闭合投影', () => {
             env: ['PROVIDER_KEY'],
             key: 'sk-plaintext-secret',
             options: { apiKey: 'another-secret' },
-            models: {
-              'model-a': {
+            models: [
+              {
                 id: 'model-a',
                 providerID: 'provider-a',
                 name: 'Model A',
                 limit: { context: 128_000, output: 8_192 },
-                options: { reasoning: true },
-                headers: { Authorization: 'Bearer secret' },
+                status: { state: 'ready' },
+                variants: [{ id: 'default', options: { apiKey: 'variant-secret' } }],
               },
-            },
+            ],
           },
         ],
         default: { 'provider-a': 'model-a' },
@@ -1928,21 +1968,33 @@ describe('Wave 2 只读端点与闭合投影', () => {
     expect(JSON.stringify(result)).not.toContain('sk-plaintext-secret')
     expect(JSON.stringify(result)).not.toContain('PROVIDER_KEY')
     expect(JSON.stringify(result)).not.toContain('options')
+    expect(JSON.stringify(result)).not.toContain('variant-secret')
     expect(pathOf(calls[0].url)).toBe('/slimapi/config/providers')
     expect(queryOf(calls[0].url).get('directory')).toBe('/work')
   })
 
-  it('T3 providers v4 fixture：无 env/key/options/apiKey 的投影形状正常通过且输出闭合投影', async () => {
-    // v4 sidecar 投影已在上游收敛——fixture 只含 id/name/models（无敏感/杂字段）。
+  it('T3 providers v4 live 投影：models 数组 + 无 limit 字段 → 正常解析（limit 缺省仍可用）', async () => {
+    // v4 live 实测（sidecar 4.2.0）：顶层 {default, providers[]}；providers[] 元素
+    // {id, name, source?, models:[...]}；models 元素 {id, name, providerID, status,
+    // variants}——**无 limit**。缺省条目不带 limit 键（消费端只显 token 数）。
     installFetch(() =>
       jsonResponse({
+        default: { 'zhipuai-coding-plan': 'glm-5.3' },
         providers: [
           {
-            id: 'provider-v4',
-            name: 'Provider V4',
-            models: {
-              'model-v4': { id: 'model-v4', name: 'Model V4', limit: { context: 128_000 } },
-            },
+            id: 'zhipuai-coding-plan',
+            name: '智谱',
+            source: 'api',
+            models: [
+              {
+                id: 'glm-5.3',
+                name: 'GLM 5.3',
+                providerID: 'zhipuai-coding-plan',
+                status: { state: 'ready', detail: null },
+                variants: [{ id: 'default', name: 'Default' }],
+              },
+              { id: 'glm-5.3-air', name: 'GLM 5.3 Air', providerID: 'zhipuai-coding-plan' },
+            ],
           },
         ],
       }),
@@ -1951,15 +2003,64 @@ describe('Wave 2 只读端点与闭合投影', () => {
     const result = await getProviders('/work')
     expect(result).toEqual([
       {
-        id: 'provider-v4',
-        name: 'Provider V4',
-        models: [{ id: 'model-v4', name: 'Model V4', limit: { context: 128_000 } }],
+        id: 'zhipuai-coding-plan',
+        name: '智谱',
+        models: [
+          { id: 'glm-5.3', name: 'GLM 5.3' },
+          { id: 'glm-5.3-air', name: 'GLM 5.3 Air' },
+        ],
       },
     ])
+    // 闭合投影：default/source/providerID/status/variants 均不穿透。
     const json = JSON.stringify(result)
-    for (const banned of ['env', 'apiKey', 'options', 'key']) {
+    for (const banned of ['env', 'apiKey', 'options', 'key', 'variants', 'status', 'source', 'default']) {
       expect(json).not.toContain(banned)
     }
+  })
+
+  it('T3 providers v4：limit 缺省与在场混排——在场条目保留 context，缺省条目无 limit 键', async () => {
+    installFetch(() =>
+      jsonResponse({
+        providers: [
+          {
+            id: 'mixed',
+            name: 'Mixed',
+            models: [
+              { id: 'with-limit', name: 'With Limit', limit: { context: 200_000, output: 8_192 } },
+              { id: 'no-limit', name: 'No Limit' },
+            ],
+          },
+        ],
+      }),
+    )
+    const { getProviders } = await loadEndpoints()
+    await expect(getProviders('/work')).resolves.toEqual([
+      {
+        id: 'mixed',
+        name: 'Mixed',
+        models: [
+          { id: 'with-limit', name: 'With Limit', limit: { context: 200_000 } },
+          { id: 'no-limit', name: 'No Limit' },
+        ],
+      },
+    ])
+  })
+
+  it('T3 providers v4：limit 在场但畸形（非有限数值）→ fail-closed malformed', async () => {
+    installFetch(() =>
+      jsonResponse({
+        providers: [
+          {
+            id: 'broken',
+            name: 'Broken',
+            models: [{ id: 'm', name: 'M', limit: { context: 'unlimited' } }],
+          },
+        ],
+      }),
+    )
+    const { getProviders } = await loadEndpoints()
+    const error = await getProviders('/work').catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ code: 'malformed_response' })
   })
 
   it('getProviders：畸形响应错误不携带原始敏感字段', async () => {

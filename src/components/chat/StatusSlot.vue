@@ -1,9 +1,11 @@
 <script setup lang="ts">
 /**
- * 状态槽（redesign §3.6 StatusSlot）：输入框上方的状态区——7 级优先级互斥
+ * 状态槽（redesign §3.6 StatusSlot）：输入框上方的状态区——优先级互斥
  * v-if 链（Permission > Question > LastError > Retry > Running > Connecting；
  * 方案第 5 级 Compacting 因 SessionStatusEntry 无 compacting 字段暂不实现，
- * 见 P2 报告偏差说明）。同类多卡垂直堆叠；stale 提示独立于优先级链置顶。
+ * 见 P2 报告偏差说明）。Running 档的 RunningPill 已移至 ChatComposer 的
+ * chip 行（处理中加载条与 agent/model 切换同行），本槽仅保留其对
+ * Connecting 的压制语义。同类多卡垂直堆叠；stale 提示独立于优先级链置顶。
  *
  * q/p 卡片动作逻辑在 MainShell（per-key latch / 乐观移除 / isMissingCardError
  * stale），本组件只做优先级展示与事件上抛——disabled/error 按键
@@ -18,7 +20,6 @@ import type {
 } from '../../api/protocol'
 import PermissionCard from '../PermissionCard.vue'
 import QuestionCard from '../QuestionCard.vue'
-import RunningPill from './RunningPill.vue'
 
 const props = withDefaults(defineProps<{
   /** 当前会话的 pending 卡片（MainShell 已按 sessionID 过滤）。 */
@@ -128,8 +129,9 @@ const showConnecting = computed(() => !showRunning.value && props.connecting)
       <span class="spinner" aria-hidden="true"></span>
       重试中{{ status?.turn !== undefined ? `（turn ${status.turn}）` : '' }}…
     </p>
-    <!-- 6. Running（busy 或流式） -->
-    <RunningPill v-else-if="showRunning" />
+    <!-- 5. Running（busy 或流式）：RunningPill 已移至 ChatComposer chip 行
+         （处理中加载条与 agent/model 切换同行），本槽不再渲染，仅保留
+         showRunning 对 Connecting 的压制语义（运行中不显示「连接中」）。 -->
     <!-- 7. Connecting -->
     <p v-else-if="showConnecting" class="status-slot__connecting" data-testid="status-connecting" role="status">
       <span class="spinner" aria-hidden="true"></span>

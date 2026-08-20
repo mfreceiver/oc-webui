@@ -5,7 +5,8 @@ import type { PermissionEntry, QuestionEntry } from '../../api/protocol'
 import type { SessionStatusEntry } from '../../api/protocol'
 
 // 用 stub 隔离子组件（PermissionCard/QuestionCard 自身测试覆盖其内部行为），
-// 本套件只验证 §3.6 的 7 级（实现为 6 级，见偏差说明）优先级互斥链与事件转发。
+// 本套件只验证 §3.6 的优先级互斥链与事件转发。Running 档的 RunningPill 已
+// 移至 ChatComposer chip 行（见 ChatComposer.test.ts），本槽不渲染。
 const PermissionCardStub = {
   name: 'PermissionCard',
   props: ['card', 'disabled', 'error'],
@@ -17,11 +18,6 @@ const QuestionCardStub = {
   props: ['card', 'disabled', 'error'],
   emits: ['reply', 'reject'],
   template: '<div data-testid="question-stub" />',
-}
-const RunningPillStub = {
-  name: 'RunningPill',
-  props: ['active', 'label'],
-  template: '<div data-testid="running-pill-stub" />',
 }
 
 function makePermission(id = 'perm1'): PermissionEntry {
@@ -54,7 +50,6 @@ function mountSlot(overrides: Record<string, unknown> = {}) {
       stubs: {
         PermissionCard: PermissionCardStub,
         QuestionCard: QuestionCardStub,
-        RunningPill: RunningPillStub,
       },
     },
   })
@@ -74,7 +69,6 @@ describe('StatusSlot 优先级互斥（§3.6）', () => {
     expect(w.find('[data-testid="question-stub"]').exists()).toBe(false)
     expect(w.find('[data-testid="status-last-error"]').exists()).toBe(false)
     expect(w.find('[data-testid="status-retry"]').exists()).toBe(false)
-    expect(w.find('[data-testid="running-pill-stub"]').exists()).toBe(false)
     expect(w.find('[data-testid="status-connecting"]').exists()).toBe(false)
   })
 
@@ -89,7 +83,6 @@ describe('StatusSlot 优先级互斥（§3.6）', () => {
     expect(w.find('[data-testid="question-stub"]').exists()).toBe(true)
     expect(w.find('[data-testid="status-last-error"]').exists()).toBe(false)
     expect(w.find('[data-testid="status-retry"]').exists()).toBe(false)
-    expect(w.find('[data-testid="running-pill-stub"]').exists()).toBe(false)
     expect(w.find('[data-testid="status-connecting"]').exists()).toBe(false)
   })
 
@@ -111,7 +104,6 @@ describe('StatusSlot 优先级互斥（§3.6）', () => {
     expect(err.exists()).toBe(true)
     expect(err.text()).toContain('发送失败：网络断开')
     expect(w.find('[data-testid="status-retry"]').exists()).toBe(false)
-    expect(w.find('[data-testid="running-pill-stub"]').exists()).toBe(false)
     await w.find('[data-testid="status-resend"]').trigger('click')
     expect(w.emitted('resend')).toHaveLength(1)
   })
@@ -125,23 +117,21 @@ describe('StatusSlot 优先级互斥（§3.6）', () => {
     const retry = w.find('[data-testid="status-retry"]')
     expect(retry.exists()).toBe(true)
     expect(retry.text()).toContain('3')
-    expect(w.find('[data-testid="running-pill-stub"]').exists()).toBe(false)
     expect(w.find('[data-testid="status-connecting"]').exists()).toBe(false)
   })
 
-  it('P5 Running：busy 或 streaming 显示 RunningPill，压过连接中', () => {
+  it('P5 Running：busy/streaming 不在本槽渲染（RunningPill 已移至 ChatComposer chip 行），仍压过连接中', () => {
     const w = mountSlot({
       status: { type: 'busy' } as SessionStatusEntry,
       connecting: true,
     })
-    expect(w.find('[data-testid="running-pill-stub"]').exists()).toBe(true)
     expect(w.find('[data-testid="status-connecting"]').exists()).toBe(false)
+    expect(w.element.children).toHaveLength(0)
   })
 
   it('P6 Connecting：仅 connecting 时显示连接中', () => {
     const w = mountSlot({ connecting: true })
     expect(w.find('[data-testid="status-connecting"]').exists()).toBe(true)
-    expect(w.find('[data-testid="running-pill-stub"]').exists()).toBe(false)
   })
 
   it('全空时不渲染任何状态位', () => {
@@ -150,7 +140,6 @@ describe('StatusSlot 优先级互斥（§3.6）', () => {
     expect(w.find('[data-testid="question-stub"]').exists()).toBe(false)
     expect(w.find('[data-testid="status-last-error"]').exists()).toBe(false)
     expect(w.find('[data-testid="status-retry"]').exists()).toBe(false)
-    expect(w.find('[data-testid="running-pill-stub"]').exists()).toBe(false)
     expect(w.find('[data-testid="status-connecting"]').exists()).toBe(false)
   })
 

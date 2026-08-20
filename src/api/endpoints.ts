@@ -512,7 +512,9 @@ export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
  * 单会话 skeleton 精拉（B5a-5 digest changed 定向发现消费）：
  * `GET /slimapi/session/{sid}?v=4&directory=`（F10 read_groups session_single，
  * skeleton_session 投影）。200 逐条校验 id/directory 非空（directory 供 B5a-5
- * 移组判定——assertSessionSkeletons 同规 fail-closed）；404/4xx/5xx 由
+ * 移组判定——assertSessionSkeletons 同规 fail-closed）；tokens_* 五平铺列经
+ * applyV4TokenColumns 归一化为 tokenColumns（与 getSessions 列表投影同形——
+ * changed 定向刷新替换列表条目时 token 列不缺失）；404/4xx/5xx 由
  * apiErrorFromResponse 抛 ApiError（调用方按 404→remove / 其余→隔离失败语义处理）。
  */
 export async function getSessionSkeleton(
@@ -525,7 +527,9 @@ export async function getSessionSkeleton(
     throw malformed('session single 响应非对象')
   }
   assertSessionSkeletons([body], 'session single')
-  return body as SessionSkeleton
+  const skeleton = body as SessionSkeleton
+  applyV4TokenColumns(skeleton)
+  return skeleton
 }
 
 /**
@@ -759,7 +763,15 @@ function projectLegacyEntries(body: unknown): LegacyEntry[] {
   })
 }
 
-/** Provider raw response → 闭合 DTO；错误消息不拼接 raw 值，避免敏感字段进入 ApiError。 */
+/**
+ * Provider raw response → 闭合 DTO；错误消息不拼接 raw 值，避免敏感字段进入 ApiError。
+ * v4 投影形状（sidecar 4.2.0 实测）：顶层 {default, providers[]}；providers[] 元素
+ * {id, name, source?, models: [...]}；models 为**数组**，元素
+ * {id, name, providerID, status, variants}——**无 limit 字段**（可选兼容：出现时
+ * 须为有限数值 limit.context，fail-closed 防畸形透传）。闭合投影只收
+ * id/name/limit.context，其余（default/source/status/variants/options/env/key 等）
+ * 一律丢弃。
+ */
 function projectProviders(body: unknown): ProviderEntry[] {
   if (!isRecord(body) || !Array.isArray(body['providers'])) {
     throw malformed('providers 响应缺 providers 数组')
@@ -773,28 +785,29 @@ function projectProviders(body: unknown): ProviderEntry[] {
     const rawModels = provider['models']
     if (typeof id !== 'string' || id === '') throw malformed('providers[] 元素缺非空 id')
     if (typeof name !== 'string' || name === '') throw malformed('providers[] 元素缺非空 name')
-    if (!isRecord(rawModels) || Array.isArray(rawModels)) {
-      throw malformed('providers[] 元素 models 非对象')
-    }
-    const models = Object.values(rawModels).map((model) => {
+    if (!Array.isArray(rawModels)) throw malformed('providers[] 元素 models 非数组')
+    const models = rawModels.map((model) => {
       if (!isRecord(model) || Array.isArray(model)) {
         throw malformed('providers[].models 含非对象元素')
       }
       const modelId = model['id']
       const modelName = model['name']
-      const limit = model['limit']
       if (typeof modelId !== 'string' || modelId === '') {
         throw malformed('providers[].models 元素缺非空 id')
       }
       if (typeof modelName !== 'string' || modelName === '') {
         throw malformed('providers[].models 元素缺非空 name')
       }
+      // v4 投影无 limit（模型元数据不带上下文上限）——可选：缺省条目不带 limit
+      // 键（消费端降级为只显 token 数）；出现时须为有限数值。
+      const limit = model['limit']
+      if (limit === undefined) return { id: modelId, name: modelName }
       if (
         !isRecord(limit) ||
         typeof limit['context'] !== 'number' ||
         !Number.isFinite(limit['context'])
       ) {
-        throw malformed('providers[].models 元素缺有限数值 limit.context')
+        throw malformed('providers[].models 元素 limit.context 非有限数值')
       }
       return { id: modelId, name: modelName, limit: { context: limit['context'] } }
     })

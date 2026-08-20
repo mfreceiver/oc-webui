@@ -261,3 +261,31 @@ describe('ChatComposer：模型选择器', () => {
     wrapper.unmount()
   })
 })
+
+describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () => {
+  it('模型 chip 无「模型：」前缀：默认态只显示「默认」，选中态只显示 provider/model', async () => {
+    const wrapper = mountComposer({ providers: PROVIDERS })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toBe('默认')
+    await wrapper.setProps({ selectedModel: { providerID: 'openai', modelID: 'gpt-5' } })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toBe('openai/gpt-5')
+    wrapper.unmount()
+  })
+
+  it('running 时 chip 行左端渲染 RunningPill；空闲不渲染（不占行）', async () => {
+    const idle = mountComposer({ providers: PROVIDERS })
+    await flushPromises()
+    expect(idle.find('[data-testid="running-pill"]').exists()).toBe(false)
+    idle.unmount()
+
+    const busy = mountComposer({ providers: PROVIDERS, running: true })
+    await flushPromises()
+    const pill = busy.get('[data-testid="running-pill"]')
+    // 与 agent/model chips 同行：位于 .composer__pickers 内、chips 容器之前。
+    expect(pill.element.closest('.composer__pickers')).not.toBeNull()
+    expect(busy.find('.composer__pickers .composer__chips').exists()).toBe(true)
+    expect(pill.element.nextElementSibling?.classList.contains('composer__chips')).toBe(true)
+    busy.unmount()
+  })
+})

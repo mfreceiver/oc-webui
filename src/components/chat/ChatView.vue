@@ -541,7 +541,8 @@ const contextUsage = computed<ContextUsage | null>(() => {
     if (row.providerID === null || row.model === null) continue
     const provider = modelProviders.value.find((entry) => entry.id === row.providerID)
     const model = provider?.models.find((entry) => entry.id === row.model)
-    const limit = model?.limit.context
+    // v4 投影模型元数据可不带 limit（上下文上限未知）→ 无百分比圆环。
+    const limit = model?.limit?.context
     if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
       return { tokens: row.tokens, limit }
     }
@@ -917,6 +918,18 @@ const streamReconnecting = computed(
 /** §3.6 Connecting：token 流连接中（重连退避期间亦显示）。 */
 const connecting = computed(() => token.status.value === 'connecting')
 
+/**
+ * §3.6 Running 档（渲染位置迁移）：处理中加载指示（RunningPill）从
+ * StatusSlot 独占行移入 ChatComposer 的 chip 行（左状态、右 chips，仅处理中
+ * 占行）。判定与 StatusSlot 优先级链同源：retry 档压过 running；busy 或
+ * token 流式即处理中；StatusSlot 侧保留 Running 对 Connecting 的压制。
+ */
+const composerRunning = computed(
+  () =>
+    props.sessionStatus?.type !== 'retry' &&
+    (props.sessionStatus?.type === 'busy' || tokenStreaming.value),
+)
+
 /* --------------------------------------------------------------------------
  * §3.4：流式文本节流渲染（useStreamPacer：150ms 窗口；窗口外首字节立即、
  * liveDone 终态 flush）。displayText 是 live 渲染唯一数据源。
@@ -1049,6 +1062,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         :models-loading="modelsLoading"
         :disabled="authorityBusy"
         :streaming="tokenStreaming"
+        :running="composerRunning"
         :aborting="aborting"
         :abort-error="abortError?.message"
         @send="send"

@@ -249,6 +249,28 @@ describe('ContextTab T3 tokens 权威化', () => {
     expect(totalOf(w)).toBe('20,000 / 200,000（10%）')
   })
 
+  it('热修回归：session.model 对象形态 + v4 catalog 条目无 limit → 模型名照常解析、总量只显 token 数（不崩溃）', async () => {
+    // live（sidecar 4.2.0）：session.model 为对象 {id, providerID}；providers 投影
+    // models[] 元素无 limit 字段——modelLimit 查找命中但 limit 缺省 → null 降级。
+    vi.mocked(getProviders).mockResolvedValueOnce([
+      {
+        id: 'zhipuai-coding-plan',
+        name: '智谱',
+        models: [{ id: 'glm-5.3', name: 'GLM 5.3' }],
+      },
+    ])
+    const w = mountTokens({
+      ...baseSession,
+      modelID: undefined,
+      model: { id: 'glm-5.3', providerID: 'zhipuai-coding-plan' } as unknown as SessionSkeleton['model'],
+      tokenColumns: { input: 20_000, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 },
+    })
+    await flushPromises()
+    await flushPromises()
+    expect(w.get('[data-testid="context-session-model"]').text()).toBe('glm-5.3')
+    expect(totalOf(w)).toBe('20,000') // 无 limit → 只显 token 数
+  })
+
   it('session=null：tokens 行显示破折号，不单查', async () => {
     const w = mountTokens(null)
     await flushPromises()

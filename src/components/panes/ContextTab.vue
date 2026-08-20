@@ -173,7 +173,8 @@ const modelLimit = computed(() => {
   if (target === '—') return null
   for (const provider of catalog.providers.value) {
     const hit = provider.models.find((entry) => entry.id === target)
-    if (hit) return hit.limit.context
+    // v4 投影模型元数据可不带 limit（上下文上限未知）→ 只显 token 数。
+    if (hit) return hit.limit?.context ?? null
   }
   return null
 })

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 /**
  * 聊天输入区（redesign §3.7 ChatComposer，自 MessageInput 迁移）：
+ *  - 处理中状态条（RunningPill，§3.6 自 StatusSlot 移入）与 Agent / Model
+ *    chip 同行：左状态、右 chips，仅 running 时占行；
  *  - Agent / Model chip + 共享键盘弹出层；catalog 已在数据层过滤；
  *  - textarea 自动增高，max 3 行；Enter 换行 / Ctrl(Cmd)+Enter 发送；
  *  - Send / Stop 切换（streaming 时显示 Stop）；Stop 经 StopConfirmDialog
@@ -13,6 +15,7 @@ import type { ProviderEntry } from '../../api/protocol'
 import type { AgentEntry } from '../../composables/useCatalogs'
 import type { SelectedModel } from '../../composables/useModelCatalog'
 import StopConfirmDialog from './StopConfirmDialog.vue'
+import RunningPill from './RunningPill.vue'
 import { IconCheck, IconMemory, IconSend, IconSmartToy, IconStop } from './icons'
 
 const props = defineProps<{
@@ -22,6 +25,9 @@ const props = defineProps<{
   disabled?: boolean
   /** 流式进行中：显示 Stop 按钮、隐藏发送按钮。 */
   streaming?: boolean
+  /** 处理中（busy 或流式）：chip 行左端渲染 RunningPill（§3.6 自 StatusSlot
+   *  移入同行；仅处理中占位，空闲不占行，窄屏随行折行）。 */
+  running?: boolean
   /** 中止请求在途。 */
   aborting?: boolean
   /** 中止失败时允许直接重试，跳过确认对话框。 */
@@ -286,8 +292,15 @@ const placeholder = computed(() => {
 
 <template>
   <div class="composer" data-testid="message-input">
-    <!-- Agent / Model chips：单开弹层，共享键盘协议。 -->
-    <div class="composer__pickers">
+    <!-- 处理中状态条 + Agent / Model chips 同行（左状态、右 chips）：RunningPill
+         仅 running 时渲染（§3.6 自 StatusSlot 移入，空闲不占行）；chips 单开
+         弹层，共享键盘协议；窄屏整行 flex-wrap 折行。 -->
+    <div
+      class="composer__pickers"
+      :class="{ 'composer__pickers--running': running }"
+    >
+      <RunningPill v-if="running" />
+      <div class="composer__chips">
       <div class="composer__picker">
       <button
         ref="agentTriggerEl"
@@ -370,7 +383,7 @@ const placeholder = computed(() => {
         >
           <!-- Wave 3 F4：模型触发器前缀 Material `memory`（Outlined，顶栏组）。 -->
           <IconMemory :size="14" />
-          <span data-testid="composer-model-label">模型: {{ modelLabel }}</span>
+          <span data-testid="composer-model-label">{{ modelLabel }}</span>
         </button>
         <div
           v-if="modelOpen"
@@ -429,6 +442,7 @@ const placeholder = computed(() => {
           <p v-else-if="modelOptions.length === 0" class="composer__picker-message">无可用模型</p>
         </div>
       </div>
+      </div>
     </div>
 
     <div class="composer__row">
@@ -484,13 +498,31 @@ const placeholder = computed(() => {
   padding: var(--sp-2) var(--sp-4) var(--sp-3);
 }
 
-/* Agent / Model chips + 共享弹出层 */
+/* 处理中状态条 + Agent / Model chips（同一行；§3.6 RunningPill 移入） */
 .composer__pickers {
   display: flex;
   align-items: center;
-  gap: var(--sp-1);
+  gap: var(--sp-2);
   align-self: flex-start;
   max-width: 100%;
+  flex-wrap: wrap; /* 窄屏：状态条与 chips 允许折行 */
+}
+
+/* 处理中：行撑满宽度，左状态、右 chips 分列。 */
+.composer__pickers--running {
+  align-self: stretch;
+  justify-content: space-between;
+}
+
+.composer__pickers--running :deep(.running-pill) {
+  align-self: center;
+}
+
+.composer__chips {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
 }
 
 .composer__picker {
