@@ -9,6 +9,8 @@
  */
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+// @ts-ignore - Vitest supplies node built-ins at runtime; app tsconfig omits node types.
+import { readFile } from 'node:fs/promises'
 import ChatMessageList, { type MessageRow } from './ChatMessageList.vue'
 import { buildRenderBlocks } from '../../chat/blocks'
 import type { RawPart } from '../../chat/blocks'
@@ -384,6 +386,16 @@ describe('ChatMessageList 渲染态与事件转发', () => {
   })
 })
 
+describe('聊天列宽度与溢出约束', () => {
+  it('以统一 gutter 填充可用宽度，且聊天滚动容器不会建立横向滚动', async () => {
+    const source = await readFile('src/components/chat/ChatMessageList.vue', 'utf8')
+    expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?width:\s*100%/)
+    expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?min-width:\s*0/)
+    expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?overflow-x:\s*hidden/)
+    expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?padding:\s*var\(--sp-3\)\s+var\(--chat-inline-gutter\)\s+var\(--sp-4\)/)
+  })
+})
+
 /* =========================================================================
  * 需求①：卡片级展开（FrameworkNoticeCard 模式）——消息级「展开完整内容」
  * 机制已移除；长 text part（>200 字）与 reasoning 思考卡默认折叠，点击
@@ -415,22 +427,13 @@ describe('ChatMessageList 需求①：卡片级展开', () => {
     }
   }
 
-  it('长 text 默认折叠：200 字摘要 + toggle；点击展开全文、再点收起（零网络）', async () => {
+  it('长 assistant text 默认完整展示，且不再提供展开全文按钮', async () => {
     const wrapper = mountList({ rows: [textRow('m-long', LONG_TEXT)] })
     await flushPromises()
     const item = wrapper.get('[data-testid="message-item"]')
-    // 默认折叠：summarize 200 + 省略号；无消息级「展开完整内容」按钮。
-    expect(item.get('[data-testid="message-text"]').text()).toHaveLength(201)
-    expect(item.get('[data-testid="message-text"]').text().endsWith('…')).toBe(true)
-    expect(item.get('[data-testid="message-text-toggle"]').text()).toBe('展开全文')
-    expect(item.find('[data-testid="message-expand"]').exists()).toBe(false)
-    // 展开：全文可见（fixture 无预计算 html → 纯文本全文分支）。
-    await item.get('[data-testid="message-text-toggle"]').trigger('click')
     expect(item.get('[data-testid="message-text"]').text()).toBe(LONG_TEXT)
-    expect(item.get('[data-testid="message-text-toggle"]').text()).toBe('收起')
-    // 收起：回到摘要。
-    await item.get('[data-testid="message-text-toggle"]').trigger('click')
-    expect(item.get('[data-testid="message-text"]').text()).toHaveLength(201)
+    expect(item.find('[data-testid="message-text-toggle"]').exists()).toBe(false)
+    expect(item.find('[data-testid="message-expand"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -453,47 +456,49 @@ describe('ChatMessageList 需求①：卡片级展开', () => {
     expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
     expect(item.get('[data-testid="part-card-line"]').text()).toHaveLength(121)
     expect(item.get('[data-testid="part-card-line"]').text().endsWith('…')).toBe(true)
-    // 点击卡片 → 展开全文 + 副标题切换「点击收起」。
+    // 点击卡片 → 展开全文 + 副标题切换为收起提示。
     await card.trigger('click')
     expect(item.get('[data-testid="thinking-full"]').text()).toBe(LONG_THINK)
     expect(item.find('[data-testid="part-card-line"]').exists()).toBe(false)
-    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toBe('点击收起')
+    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toBe('收起完整思考')
     // 再点 → 折叠复位（纯本地折叠，全程序零 expand 网络请求——无 ExpandCard 渲染）。
     await card.trigger('click')
     expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
-    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toBe('点击展开')
+    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toBe('展开完整思考')
     wrapper.unmount()
   })
 
-  it('短思考（≤120 字）不可展开：无点击语义，正文摘要直显', async () => {
+  it('短思考（≤120 字）保持正文直显，但仍可展开标题', async () => {
     const wrapper = mountList({ rows: [reasoningRow('m-short', '短思考')] })
     await flushPromises()
     const item = wrapper.get('[data-testid="message-item"]')
     await item.get('[data-testid="part-card"]').trigger('click')
     expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
     expect(item.get('[data-testid="part-card-line"]').text()).toBe('短思考')
-    // 不可展开：无 toggle 副标题（空 subtitle 不渲染节点）。
+    expect(item.get('[data-testid="part-card"]').classes()).toContain('tool-card--expanded')
+    // 短思考无需正文提示。
     expect(item.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
   it('展开态列表级持有：rows 同 cardKey 重建（权威刷新）仍保持展开', async () => {
-    const wrapper = mountList({ rows: [textRow('m-hold', LONG_TEXT)] })
+    const wrapper = mountList({ rows: [reasoningRow('m-hold')] })
     await flushPromises()
-    await wrapper.get('[data-testid="message-text-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="part-card"]').trigger('click')
     // 权威刷新：rows prop 整体替换（同 id → 同 cardKey）→ 展开态不丢。
-    await wrapper.setProps({ rows: [textRow('m-hold', LONG_TEXT)] })
-    expect(wrapper.get('[data-testid="message-text"]').text()).toBe(LONG_TEXT)
+    await wrapper.setProps({ rows: [reasoningRow('m-hold')] })
+    expect(wrapper.get('[data-testid="thinking-full"]').text()).toBe(LONG_THINK)
     wrapper.unmount()
   })
 
-  it('会话切换清空展开态：sessionId prop 变化 → 回到折叠摘要', async () => {
-    const wrapper = mountList({ rows: [textRow('m-sess', LONG_TEXT)] })
+  it('会话切换清空展开态：sessionId prop 变化 → 回到思考摘要', async () => {
+    const wrapper = mountList({ rows: [reasoningRow('m-sess')] })
     await flushPromises()
-    await wrapper.get('[data-testid="message-text-toggle"]').trigger('click')
-    expect(wrapper.get('[data-testid="message-text"]').text()).toBe(LONG_TEXT)
+    await wrapper.get('[data-testid="part-card"]').trigger('click')
+    expect(wrapper.get('[data-testid="thinking-full"]').text()).toBe(LONG_THINK)
     await wrapper.setProps({ sessionId: 'sess-other789012' })
-    expect(wrapper.get('[data-testid="message-text"]').text()).toHaveLength(201)
+    expect(wrapper.find('[data-testid="thinking-full"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="part-card-line"]').text()).toHaveLength(121)
     wrapper.unmount()
   })
 })

@@ -44,7 +44,7 @@ const props = defineProps<{
 const emit = defineEmits<{ expanded: [response: ExpandFragmentResponse] }>()
 const omitted = computed(() => omittedRefForPart(props.part, props.expandRefs ?? []))
 
-/** 卡片级展开态（需求①；隔离挂载时回退惰性默认——恒折叠）。 */
+/** 卡片级展开态；隔离挂载时回退为静态折叠。 */
 const cards = inject(CARD_EXPAND_KEY, {
   isCardExpanded: () => false,
   toggleCard: () => {},
@@ -129,28 +129,49 @@ function clip(text: string, max: number): string {
 }
 
 /* ---------------------------------------------------------------------------
- * 思考卡卡片级展开（需求①）：折叠态摘要截断（与旧 bodyLines 同 120 字），
- * 点击卡片 toggle 全文——纯文本折叠，无 expand-ref 网络请求；每卡独立
- * 展开态（ChatMessageList 级 Record，key = cardKey）。文本被骨架 omitted
+ * 卡片级展开：标题默认单行截断，展开后完整换行。思考正文同时从 120 字摘要
+ * 展开为全文——纯文本折叠，无 expand-ref 网络请求；每卡独立展开态
+ * （ChatMessageList 级 Record，key = cardKey）。文本被骨架 omitted
  * （text === null）时无可折叠正文：卡内嵌 ExpandCard 拉取片段（合法展开）。
  * ------------------------------------------------------------------------- */
 const THINKING_COLLAPSE_LIMIT = 120
 
 const thinkingText = computed(() => asString(props.part['text']))
+/**
+ * An omitted reasoning fragment owns its first expansion: its nested
+ * ExpandCard performs the network request. Keeping the outer shell static
+ * prevents a button inside a button and keeps that request independent from
+ * the local title/text toggle used once text is available.
+ */
+const omittedThinkingUsesNetwork = computed(
+  () =>
+    props.category === 'THINKING' &&
+    omitted.value !== undefined &&
+    props.sessionId !== undefined &&
+    props.directory !== undefined,
+)
+const cardExpandable = computed(
+  () =>
+    !omittedThinkingUsesNetwork.value &&
+    props.cardKey !== undefined &&
+    props.cardKey !== '',
+)
+const cardExpanded = computed(
+  () => cardExpandable.value && cards.isCardExpanded(props.cardKey!),
+)
 const thinkingExpandable = computed(
   () =>
     props.category === 'THINKING' &&
-    props.cardKey !== undefined &&
-    props.cardKey !== '' &&
+    cardExpandable.value &&
     thinkingText.value !== undefined &&
     thinkingText.value.length > THINKING_COLLAPSE_LIMIT,
 )
 const thinkingExpanded = computed(
-  () => thinkingExpandable.value && cards.isCardExpanded(props.cardKey!),
+  () => thinkingExpandable.value && cardExpanded.value,
 )
 
-function onCardClick(): void {
-  if (!thinkingExpandable.value) return
+function onCardSelect(): void {
+  if (!cardExpandable.value) return
   cards.toggleCard(props.cardKey!)
 }
 
@@ -198,14 +219,14 @@ const diffDeletions = computed(() => diffStats.value?.deletions ?? null)
 const title = computed<string>(() => {
   switch (props.category) {
     case 'READS':
-      return path.value ?? (clip(stateTitle.value ?? '', 80) || CATEGORY_LABELS.READS)
+      return path.value ?? stateTitle.value ?? CATEGORY_LABELS.READS
     case 'EDITS':
       if (files.value.length > 0) return files.value[0]!.path
-      return path.value ?? (clip(stateTitle.value ?? '', 80) || CATEGORY_LABELS.EDITS)
+      return path.value ?? stateTitle.value ?? CATEGORY_LABELS.EDITS
     case 'SHELL':
       return (
-        clip(command.value !== undefined ? firstLine(command.value) : '', 80) ||
-        clip(stateTitle.value ?? '', 80) ||
+        firstLine(command.value ?? '') ||
+        stateTitle.value ||
         CATEGORY_LABELS.SHELL
       )
     case 'THINKING':
@@ -214,8 +235,8 @@ const title = computed<string>(() => {
       return `${todos.value.length} 项待办`
     case 'OTHER':
       return (
-        clip(stateTitle.value ?? '', 80) ||
-        clip(description.value ?? '', 80) ||
+        stateTitle.value ||
+        description.value ||
         toolName.value
       )
   }
@@ -229,8 +250,7 @@ const subtitle = computed<string>(() => {
     case 'CONTROL':
       return toolName.value
     case 'THINKING':
-      // 可展开思考卡：折叠/展开提示语即副标题（可点击语义的可见线索）。
-      return thinkingExpandable.value ? (thinkingExpanded.value ? '点击收起' : '点击展开') : ''
+      return thinkingExpandable.value ? (thinkingExpanded.value ? '收起完整思考' : '展开完整思考') : ''
     case 'OTHER':
       return toolName.value
   }
@@ -298,10 +318,12 @@ const bodyLines = computed<string[]>(() => {
     :title="title"
     :subtitle="subtitle"
     :status="status"
-    :expanded="thinkingExpanded"
-    :class="{ 'part-card--toggle': thinkingExpandable }"
+    :expanded="cardExpanded"
+    :chevron="cardExpandable"
+    :interactive="cardExpandable"
+    :class="{ 'part-card--toggle': cardExpandable }"
     data-testid="part-card"
-    @click="onCardClick"
+    @select="onCardSelect"
   >
     <template #meta v-if="hasDiffStats">
       <span aria-hidden="true"> · </span>

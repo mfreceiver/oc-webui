@@ -1591,10 +1591,9 @@ describe('ChatView M2：assistant markdown（需求①：卡片级展开）', ()
     expect(wrapper.get('[data-testid="message-md"]').html()).toContain('class="shiki')
   })
 
-  it('Wave 3 F5 回归 + 需求①：长文本默认折叠摘要，卡片级展开后 md 全文渲染', async () => {
+  it('Wave 3 F5 回归 + 需求①：长文本默认完整 markdown 渲染，无正文展开按钮', async () => {
     // 复现真实 v3 数据形状：text part 全文内联（无 thin_placeholder 前缀）。
-    // 需求①新语义：>200 字默认折叠（summarize 摘要 + toggle），展开后才渲染
-    // markdown 全文——200 字以外的尾部在展开态可见、加粗真渲染。
+    // 需求①新语义：Markdown 全文始终渲染。
     const head = '前'.repeat(300)
     const tail = '尾部标记 **加粗尾巴**'
     vi.mocked(getMessages)
@@ -1606,19 +1605,10 @@ describe('ChatView M2：assistant markdown（需求①：卡片级展开）', ()
     await flushPromises()
 
     const items = wrapper.findAll('[data-testid="message-item"]')
-    // 默认折叠：201 字摘要（200 + …）+ 「展开全文」toggle；md 未渲染。
-    expect(items[0]!.get('[data-testid="message-text"]').text()).toHaveLength(201)
-    expect(items[0]!.get('[data-testid="message-text"]').text().endsWith('…')).toBe(true)
-    expect(items[0]!.find('[data-testid="message-md"]').exists()).toBe(false)
-    expect(items[0]!.get('[data-testid="message-text-toggle"]').text()).toBe('展开全文')
-
-    // 卡片级展开：markdown 全文——200 字以外的尾部与加粗都在。
-    await items[0]!.get('[data-testid="message-text-toggle"]').trigger('click')
-    await flushPromises()
     const md = items[0]!.get('[data-testid="message-md"]')
     expect(md.html()).toContain('<strong>加粗尾巴</strong>')
     expect(md.text()).toContain(head)
-    expect(items[0]!.get('[data-testid="message-text-toggle"]').text()).toBe('收起')
+    expect(items[0]!.find('[data-testid="message-text-toggle"]').exists()).toBe(false)
 
     // thin placeholder 形态不受影响：静态 [未展开消息]，无消息级展开入口（不渲染 md）。
     expect(items[1]!.get('[data-testid="message-placeholder"]').text()).toContain('未展开消息')

@@ -387,9 +387,13 @@ watch(
 .chat-list {
   position: relative;
   flex: 1;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--sp-3) var(--sp-4) var(--sp-4);
+  overflow-x: hidden;
+  box-sizing: border-box;
+  padding: var(--sp-3) var(--chat-inline-gutter) var(--sp-4);
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);

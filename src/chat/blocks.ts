@@ -108,6 +108,8 @@ export interface ToolRunBlock {
   key: string
   part: RawPart
   category: ToolCategory
+  /** 卡片标题/正文共用的展开态键。 */
+  cardKey: string
 }
 
 // 分组类型已移除——每个 tool part 独立成 ToolRun 块。
@@ -520,7 +522,13 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
         })
         return
       case 'tool': {
-        blocks.push({ kind: 'tool-run', key: `tool-${i}`, part, category: cls.category })
+        blocks.push({
+          kind: 'tool-run',
+          key: `tool-${i}`,
+          part,
+          category: cls.category,
+          cardKey: cardKeyOf(part, i),
+        })
         return
       }
       case 'subagent': {

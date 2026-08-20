@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { formatTokens } from '../../utils/formatTokens'
 
 export interface UsageTokenDetails {
   total: number
@@ -30,7 +31,7 @@ const props = defineProps<{
   estimated?: boolean
 }>()
 
-const formatter = new Intl.NumberFormat('en-US')
+const detailFormatter = new Intl.NumberFormat('en-US')
 const radius = 42
 const circumference = 2 * Math.PI * radius
 
@@ -74,8 +75,8 @@ const details = computed(() => {
 
 function formatDetail(label: string, value: number): string {
   return label === 'total / limit'
-    ? `${formatter.format(value)} / ${formatter.format(props.limit ?? 0)}`
-    : formatter.format(value)
+    ? `${formatTokens(value)} / ${formatTokens(props.limit ?? 0)}`
+    : detailFormatter.format(value)
 }
 </script>
 
@@ -88,7 +89,7 @@ function formatDetail(label: string, value: number): string {
     :role="hasValidUsage ? 'meter' : undefined"
     :title="
       hasValidUsage
-        ? `上下文 ${formatter.format(usage!.total)} / ${formatter.format(limit!)}${estimated ? '（约' : ' ('}${percentage}%${estimated ? '，估算分母）' : ')'}`
+        ? `上下文 ${formatTokens(usage!.total)} / ${formatTokens(limit!)}${estimated ? '（约' : ' ('}${percentage}%${estimated ? '，估算分母）' : ')'}`
         : '上下文用量不可用'
     "
     :aria-label="

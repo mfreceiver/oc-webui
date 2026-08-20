@@ -20,9 +20,6 @@ import SubAgentCard from './SubAgentCard.vue'
 import ExpandCard from '../ExpandCard.vue'
 import {
   BODY_CLICK_KEY,
-  CARD_EXPAND_KEY,
-  summarize,
-  TEXT_SUMMARY_LIMIT,
   type MessageRow,
 } from './ChatMessageList.vue'
 import { formatDuration } from '../../composables/useTurnEdges'
@@ -47,12 +44,6 @@ function onMarkdownClick(event: MouseEvent): void {
   if (handleCodeCopyClick(event)) return
   onBodyClick(event)
 }
-/** 卡片级展开态（需求①；隔离挂载时回退惰性默认——恒折叠）。 */
-const cards = inject(CARD_EXPAND_KEY, {
-  isCardExpanded: () => false,
-  toggleCard: () => {},
-})
-
 function requiredOmittedRef(part: { [key: string]: unknown }, refs: ExpandRef[]): ExpandRef {
   const result = omittedRefForPart(part, refs)
   if (result === undefined) throw new Error('expand ref missing')
@@ -91,36 +82,7 @@ function footerLabel(): string {
             data-testid="message-placeholder"
             >[未展开消息]</p
           >
-          <!-- 长正文卡片级展开（需求①）：默认 summarize 200 字截断纯文本，
-               点击展开全文（assistant 为 markdown），每块独立展开态。 -->
-          <template v-else-if="block.text.length > TEXT_SUMMARY_LIMIT">
-            <!-- eslint-disable-next-line vue/no-v-html -->
-            <div
-              v-if="cards.isCardExpanded(block.cardKey) && block.html !== undefined"
-              class="msg-a__md markdown-content"
-              data-testid="message-md"
-              v-html="block.html"
-              @click="onMarkdownClick"
-            ></div>
-            <p
-              v-else-if="cards.isCardExpanded(block.cardKey)"
-              class="msg-a__text"
-              data-testid="message-text"
-              >{{ block.text }}</p
-            >
-            <p v-else class="msg-a__text" data-testid="message-text"
-              >{{ summarize(block.text) }}</p
-            >
-            <button
-              type="button"
-              class="msg-a__toggle"
-              data-testid="message-text-toggle"
-              @click="cards.toggleCard(block.cardKey)"
-            >
-              {{ cards.isCardExpanded(block.cardKey) ? '收起' : '展开全文' }}
-            </button>
-          </template>
-          <!-- assistant 展开态 markdown（rows computed 预计算，sanitize 输出）。 -->
+          <!-- assistant 正文始终完整展示；Markdown HTML 已由 rows computed 预计算并 sanitize。 -->
           <!-- eslint-disable-next-line vue/no-v-html -->
           <div
             v-else-if="block.html !== undefined"
@@ -165,6 +127,7 @@ function footerLabel(): string {
             v-else
             :part="block.part"
             :category="block.category"
+            :card-key="block.cardKey"
             :session-id="sessionId"
             :directory="directory"
             :streaming="tokenStreaming"
@@ -201,8 +164,8 @@ function footerLabel(): string {
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
+  width: min(720px, 100%);
   min-width: 0;
-  max-width: 720px;
 }
 
 .msg-a__text {
@@ -217,24 +180,12 @@ function footerLabel(): string {
   font-size: var(--fs-small);
 }
 
-.msg-a__toggle {
-  align-self: flex-start;
-  padding: 2px var(--sp-2);
-  font-size: var(--fs-caption);
-  color: var(--primary);
-  background: none;
-  border: none;
-  cursor: pointer;
-}
-
-.msg-a__toggle:hover {
-  text-decoration: underline;
-}
-
 .msg-a__md {
+  min-width: 0;
   font-size: var(--fs-body);
   line-height: 1.6;
   color: var(--on-surface);
+  overflow-wrap: anywhere;
 }
 
 /* footer 左对齐 hh:mm（§3.3）。 */

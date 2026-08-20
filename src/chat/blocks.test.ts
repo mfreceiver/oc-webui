@@ -116,7 +116,7 @@ describe('buildRenderBlocks', () => {
   it('单个 tool → 独立 ToolRun', () => {
     const blocks = buildRenderBlocks([toolPart('p0', 'read')], opts)
     expect(blocks).toEqual([
-      { kind: 'tool-run', key: 'tool-0', part: toolPart('p0', 'read'), category: 'READS' },
+      { kind: 'tool-run', key: 'tool-0', part: toolPart('p0', 'read'), category: 'READS', cardKey: 'msg_1|p0' },
     ])
   })
 

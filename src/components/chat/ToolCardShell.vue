@@ -4,7 +4,7 @@
 // Lane F1：升级为唯一卡片基座：
 //   - status 四态字面量 'success'|'error'|'running'|'pending'
 //   - interactive 形态（button 根节点）
-//   - width:fit-content; max-width:100%
+//   - cards share a readable 640px cap inside the 720px message column
 import type { Component } from 'vue'
 import { IconCheckCircle, IconChevronRight } from './icons'
 
@@ -93,11 +93,9 @@ function onClick(): void {
 </template>
 
 <style scoped>
-/* §3.5 无边框单行工具卡：surfaceVariant 50% 透明底、6px 圆角、padding 6px 10px。 */
-/* Lane F1: width:fit-content; max-width:100% 适配内容列限宽。 */
+/* §3.5 无边框工具卡：统一 640px 限宽，留出正文列的呼吸空间。 */
 .tool-card {
-  width: fit-content;
-  max-width: 100%;
+  width: min(100%, 640px);
   background: color-mix(in srgb, var(--surface-variant) 50%, transparent);
   border-radius: var(--r-sm);
   padding: 6px 10px;
@@ -139,16 +137,23 @@ function onClick(): void {
   color: var(--on-surface-variant);
 }
 .tool-card__title {
-  flex: none;
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tool-card--expanded .tool-card__head { align-items: flex-start; }
+.tool-card--expanded .tool-card__title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .tool-card__subtitle {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 36%;
   font-size: 13px;
   color: var(--on-surface-variant);
   white-space: nowrap;

@@ -40,7 +40,7 @@ describe('ContextTab：会话信息与当前加载窗口用量', () => {
     expect(wrapper.find('[data-testid="context-session-model"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('fallback-model')
     // UsageRing 数据链（contextUsage prop）保持不动：上下文长度仍显 total / limit。
-    expect(wrapper.get('[data-testid="context-usage-text"]').text()).toContain('32,000 / 128,000')
+    expect(wrapper.get('[data-testid="context-usage-text"]').text()).toContain('32.0k / 128.0k')
     expect(wrapper.find('[data-testid="usage-ring"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="context-conn-card"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="context-linked-card"]').exists()).toBe(false)
@@ -97,7 +97,7 @@ describe('ContextTab T3 tokens 权威化', () => {
     })
     await flushPromises()
     expect(getSessionSkeleton).not.toHaveBeenCalled()
-    expect(totalOf(w)).toBe('1,750')
+    expect(totalOf(w)).toBe('1.8k')
     expect(w.find('[data-testid="context-token-partial"]').exists()).toBe(false)
   })
 
@@ -157,7 +157,7 @@ describe('ContextTab T3 tokens 权威化', () => {
     await flushPromises()
     await flushPromises()
     // 并集：input 以单查为准（1000）+ output 200 → 1,200；三列缺 → 标记。
-    expect(totalOf(w)).toContain('1,200')
+    expect(totalOf(w)).toContain('1.2k')
     expect(totalOf(w)).toContain('数据不完整')
   })
 
@@ -207,7 +207,7 @@ describe('ContextTab T3 tokens 权威化', () => {
     })
     await flushPromises()
     await flushPromises()
-    expect(totalOf(w)).toBe('20,000')
+    expect(totalOf(w)).toBe('20.0k')
   })
 
   it('⑥⑦ modelLimit/useModelCatalog 链移除：ContextTab 不再请求 providers 目录', async () => {
@@ -220,7 +220,7 @@ describe('ContextTab T3 tokens 权威化', () => {
     await flushPromises()
     expect(getProviders).not.toHaveBeenCalled()
     expect(w.find('[data-testid="context-session-model"]').exists()).toBe(false)
-    expect(totalOf(w)).toBe('20,000')
+    expect(totalOf(w)).toBe('20.0k')
   })
 
   it('session=null：tokens 行显示破折号，不单查', async () => {

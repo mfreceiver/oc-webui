@@ -997,6 +997,14 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
   })
 })
 
+describe('MainShell 聊天可用宽度', () => {
+  it('中栏是可收缩网格项，右栏隐藏时收为两列，且中栏不会承接横向溢出', async () => {
+    const source = await readFile('src/views/MainShell.vue', 'utf8')
+    expect(source).toMatch(/\.shell--three\.shell--three-no-right\)\s*\{[\s\S]*?grid-template-columns:\s*clamp\(280px,\s*22vw,\s*320px\)\s+minmax\(0,\s*1fr\)/)
+    expect(source).toMatch(/\.shell__center\)\s*\{[\s\S]*?min-width:\s*0[\s\S]*?overflow-x:\s*hidden/)
+  })
+})
+
 describe('MainShell SF2 取消关联集成测试（修复叶子组件测试缺口）', () => {
   it('取消关联确认后 localStorage 移除目录、零网络写请求、会话数据不变', async () => {
     // happy-dom 无 confirm 实现，全局打桩

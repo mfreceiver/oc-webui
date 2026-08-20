@@ -1,5 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi, afterEach } from 'vitest'
+// @ts-ignore - Vitest supplies node built-ins at runtime; app tsconfig omits node types.
+import { readFile } from 'node:fs/promises'
 import AssistantMessageRow from './AssistantMessageRow.vue'
 import { BODY_CLICK_KEY } from './ChatMessageList.vue'
 import { renderMarkdown } from '../../markdown/renderer'
@@ -147,5 +149,13 @@ describe('AssistantMessageRow code copy delegation', () => {
     const md2 = wrapper.get('[data-testid="message-md"]')
     await md2.trigger('click')
     expect(bodyClick).toHaveBeenCalled()
+  })
+})
+
+describe('AssistantMessageRow 宽度约束', () => {
+  it('正文列以 720px 上限和可用宽度中的较小值回流，并允许长 token 断行', async () => {
+    const source = await readFile('src/components/chat/AssistantMessageRow.vue', 'utf8')
+    expect(source).toMatch(/\.msg-a__body\s*\{[\s\S]*?width:\s*min\(720px,\s*100%\)/)
+    expect(source).toMatch(/\.msg-a__md\s*\{[\s\S]*?overflow-wrap:\s*anywhere/)
   })
 })

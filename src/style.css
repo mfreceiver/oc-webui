@@ -203,6 +203,7 @@
   --sp-4: 16px;
   --sp-6: 24px;
   --sp-8: 32px;
+  --chat-inline-gutter: var(--sp-4);
   /* 圆角（ocdroid Shape.kt 5 档 + pill） */
   --r-xs: 4px;
   --r-sm: 6px; /* tool 卡 */
@@ -348,12 +349,17 @@ pre {
 
 pre {
   margin: 0;
+  max-width: 100%;
   background: var(--surface-variant);
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-sm);
   padding: var(--sp-3);
   overflow-x: auto;
   line-height: 1.45;
+}
+
+code {
+  overflow-wrap: anywhere;
 }
 
 /* 通用 spinner（12px 默认；busy 徽标 / 刷新指示复用） */

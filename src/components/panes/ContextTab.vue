@@ -6,6 +6,7 @@ import type { MessageTokenUsage } from '../chat/ChatMessageList.vue'
 import type { TodoSnapshot } from '../../chat/todoState'
 import { getSessionSkeleton } from '../../api/endpoints'
 import { copyText } from '../../utils/clipboard'
+import { formatTokens } from '../../utils/formatTokens'
 import { IconContentCopy } from '../chat/icons'
 
 /**
@@ -180,7 +181,7 @@ const tokenIncompleteMarker = computed(
  * 移除，UsageRing 的 contextUsage 数据链不受影响）。 */
 const tokenTotalText = computed(() => {
   const total = tokenTotal.value
-  return total === null ? '—' : formatNumber(total)
+  return total === null ? '—' : formatTokens(total)
 })
 
 /* ------------------------------------------------------------------------- *
@@ -283,7 +284,7 @@ const requestBreakdownAgentText = computed(() => {
         </span>
         <span class="context-usage-label">上下文长度</span>
         <strong v-if="contextUsage" data-testid="context-usage-text">
-          {{ formatNumber(contextUsage.tokens.total) }} / {{ formatNumber(contextUsage.limit) }}
+          {{ formatTokens(contextUsage.tokens.total) }} / {{ formatTokens(contextUsage.limit) }}
         </strong>
         <strong v-else data-testid="context-usage-missing">—</strong>
         <span class="context-usage-label">tokens 总量</span>

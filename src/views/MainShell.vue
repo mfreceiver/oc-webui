@@ -1388,6 +1388,7 @@ onMounted(() => {
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 /* 抽屉（two 档右栏 / one 档双侧）：200ms ease-out，遮罩 rgba(0,0,0,.32)。 */

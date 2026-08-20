@@ -655,7 +655,7 @@ const placeholder = computed(() => {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-1);
+  gap: var(--sp-3);
   padding: var(--sp-2) var(--sp-4) var(--sp-3);
 }
 

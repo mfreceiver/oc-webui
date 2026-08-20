@@ -3,7 +3,7 @@
  *  - 统一卡片基座：icon/title/subtitle/状态徽标/chevron/slot
  *  - 四态徽标（success/error/running/pending）
  *  - interactive 形态（button 根节点 + emit select）
- *  - fit-content 宽度 class
+ *  - shared width and title truncation/expansion contract
  */
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
@@ -47,7 +47,7 @@ describe('ToolCardShell', () => {
     expect(wrapper.find('.tool-card__chevron').exists()).toBe(false)
   })
 
-  it('chevron=true 时显示且随 expanded 切换旋转 class', async () => {
+  it('chevron=true 时显示且随 expanded 切换旋转及标题换行 class', async () => {
     const wrapper = mount(ToolCardShell, {
       props: { icon: '⚙', title: 'x', chevron: true, expanded: false },
     })
@@ -56,6 +56,7 @@ describe('ToolCardShell', () => {
     await wrapper.setProps({ expanded: true })
     expect(wrapper.find('svg.tool-card__chevron').exists()).toBe(true)
     expect(wrapper.find('.tool-card--expanded').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="tool-card-title"]').classes()).toContain('tool-card__title')
   })
 
   it('interactive=false（缺省）：根节点为 div，无 select emit', async () => {
@@ -85,7 +86,7 @@ describe('ToolCardShell', () => {
     expect(wrapper.emitted('select')).toBeUndefined()
   })
 
-  it('fit-content 宽度 class 存在', () => {
+  it('提供统一卡片宽度与可截断标题的稳定 class hooks', () => {
     const wrapper = mount(ToolCardShell, { props: { icon: '⚙', title: 'x' } })
     expect(wrapper.classes()).toContain('tool-card')
   })
