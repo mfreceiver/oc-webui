@@ -858,3 +858,66 @@ describe('组合场景', () => {
     expect(html).toContain('&lt;img src=x&gt;')
   })
 })
+
+// ---------------------------------------------------------------------------
+// Task 3: Sanitized Code-Block Toolbar (T3-C1, T3-C2)
+// ---------------------------------------------------------------------------
+
+describe('Task 3: code-block toolbar', () => {
+  function renderFenceDom(lang: string, code: string): HTMLElement {
+    const html = renderMarkdown(`\`\`\`${lang}\n${code}\n\`\`\``)
+    const root = document.createElement('div')
+    root.innerHTML = html
+    return root
+  }
+
+  it('T3-C1: fallback fence renders sanitized wrapper with escaped language, copy button, feedback, one pre code', async () => {
+    const root = renderFenceDom('unknownLang', 'const n = 1')
+    expect(root.querySelectorAll('[data-code-block]')).toHaveLength(1)
+    expect(root.querySelector('[data-code-language]')?.textContent).toBe('unknownlang')
+    expect(root.querySelector('[data-code-copy]')?.getAttribute('type')).toBe('button')
+    expect(root.querySelector('[data-code-feedback]')?.getAttribute('role')).toBe('status')
+    expect(root.querySelectorAll('pre code')).toHaveLength(1)
+    expect(root.querySelector('[data-code-copy]')?.getAttribute('aria-label')).toBe('复制代码')
+  })
+
+  it('T3-C1: highlighted fence (supported language) also renders toolbar', async () => {
+    await ensureHighlighter()
+    const root = renderFenceDom('ts', 'const n = 1')
+    expect(root.querySelectorAll('[data-code-block]')).toHaveLength(1)
+    expect(root.querySelector('[data-code-language]')?.textContent).toBe('ts')
+    expect(root.querySelector('[data-code-copy]')?.getAttribute('type')).toBe('button')
+    expect(root.querySelector('[data-code-feedback]')?.getAttribute('role')).toBe('status')
+    expect(root.querySelectorAll('pre code')).toHaveLength(1)
+  })
+
+  it('T3-C1: empty language renders as text and escapes malicious language', () => {
+    const rootEmpty = renderFenceDom('', 'hello')
+    expect(rootEmpty.querySelector('[data-code-language]')?.textContent).toBe('text')
+    const rootMalicious = document.createElement('div')
+    rootMalicious.innerHTML = renderMarkdown('```"><svg onload=alert(1)\nhello\n```')
+    expect(rootMalicious.querySelector('svg')).toBeNull()
+    expect(rootMalicious.querySelector('[data-code-language]')?.textContent).toContain('svg')
+    expect(rootMalicious.querySelectorAll('[data-code-block]')).toHaveLength(1)
+  })
+
+  it('T3-C2: toolbar contains no inline event or request-capable attribute', async () => {
+    await ensureHighlighter()
+    const html = renderMarkdown('```ts\nconst n = 1\n```')
+    expect(html).not.toMatch(/onclick/i)
+    expect(html).not.toMatch(/<script/i)
+    expect(html).not.toMatch(/\ssrc=/i)
+    expect(html).not.toMatch(/\ssrcset=/i)
+    expect(html).not.toMatch(/onload|onerror/i)
+    const root = document.createElement('div')
+    root.innerHTML = html
+    expect(root.querySelector('[data-code-copy]')).not.toBeNull()
+    expect(root.querySelector('[data-code-feedback]')?.getAttribute('aria-live')).toBe('polite')
+  })
+
+  it('T3-C2: raw HTML remains escaped even with toolbar', () => {
+    const html = renderMarkdown('<script>alert(1)</script>\n\n```ts\ncode\n```')
+    expect(html).toContain('&lt;script&gt;')
+    expect(html).not.toMatch(/<script/i)
+  })
+})

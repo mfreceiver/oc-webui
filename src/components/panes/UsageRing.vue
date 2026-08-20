@@ -149,16 +149,20 @@ function formatDetail(label: string, value: number): string {
   stroke-width: 10;
 }
 
-.usage-ring[data-level='medium'] {
-  --usage-color: var(--state-success-fg);
+.usage-ring[data-level="low"] {
+  --usage-color: var(--usage-low-fg);
 }
 
-.usage-ring[data-level='high'] {
-  --usage-color: var(--state-warning-fg);
+.usage-ring[data-level="medium"] {
+  --usage-color: var(--usage-medium-fg);
 }
 
-.usage-ring[data-level='critical'] {
-  --usage-color: var(--error);
+.usage-ring[data-level="high"] {
+  --usage-color: var(--usage-high-fg);
+}
+
+.usage-ring[data-level="critical"] {
+  --usage-color: var(--usage-critical-fg);
 }
 
 .usage-ring__visual {

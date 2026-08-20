@@ -312,7 +312,7 @@ function onReject(): void {
   padding: 0.15rem 0.4rem;
   border: 1px solid var(--outline-variant);
   border-radius: 6px;
-  font-size: var(--fs-small, 0.85rem);
+  font-size: var(--fs-code);
 }
 .qcard-actions {
   display: flex;

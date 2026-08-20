@@ -10,6 +10,13 @@ const usage = {
   cache: { read: 1_500, write: 500 },
 }
 
+function mountUsageRing(ratio: number) {
+  const total = Math.round(ratio * 100_000)
+  return mount(UsageRing, {
+    props: { usage: { total }, limit: 100_000 },
+  })
+}
+
 describe('UsageRing：上下文用量色阶与明细', () => {
   it.each([
     [24_000, 'low'],
@@ -21,6 +28,18 @@ describe('UsageRing：上下文用量色阶与明细', () => {
       props: { usage: { total }, limit: 100_000 },
     })
     expect(wrapper.get('[data-testid="usage-ring"]').attributes('data-level')).toBe(level)
+  })
+
+  it.each([
+    [0.2499, 'low'],
+    [0.25, 'medium'],
+    [0.4999, 'medium'],
+    [0.5, 'high'],
+    [0.7499, 'high'],
+    [0.75, 'critical'],
+  ] as const)('maps %.4f usage to %s', (ratio, expected) => {
+    const wrapper = mountUsageRing(ratio)
+    expect(wrapper.get('[data-testid="usage-ring"]').attributes('data-level')).toBe(expected)
   })
 
   it('渲染 SVG 双环、title/aria-label 与存在的 token 明细', () => {

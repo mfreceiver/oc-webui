@@ -100,3 +100,36 @@
 .markdown-content p:last-child {
   margin-bottom: 0;
 }
+
+/* ---- Code block toolbar (Task 3) ---- */
+.markdown-content .md-code-block {
+  overflow: hidden;
+  margin: var(--sp-2) 0;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-md);
+  background: var(--surface-c-low);
+}
+.markdown-content .md-code-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 32px;
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  border-bottom: 1px solid var(--outline-variant);
+  color: var(--on-surface-variant);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+}
+.markdown-content .md-code-feedback { margin-left: auto; }
+.markdown-content .md-code-copy {
+  flex: none;
+  min-height: 28px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  color: var(--on-surface);
+}
+.markdown-content .md-code-copy:hover { background: var(--surface-c); }
+.markdown-content .md-code-block pre {
+  margin: 0;
+  border-radius: 0;
+}

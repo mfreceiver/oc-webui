@@ -128,22 +128,37 @@ function renderFenceFallback(rawCode: string, rawLanguage: string): string {
   return `<pre><code${languageClass}>${escapeHtml(rawCode)}</code></pre>\n`
 }
 
+function renderFenceBlock(preHtml: string, rawLanguage: string): string {
+  const language = escapeHtml(rawLanguage === '' ? 'text' : rawLanguage)
+  return [
+    '<div class="md-code-block" data-code-block>',
+    '<div class="md-code-toolbar">',
+    `<span class="md-code-language" data-code-language>${language}</span>`,
+    '<span class="md-code-feedback" data-code-feedback role="status" aria-live="polite"></span>',
+    '<button type="button" class="md-code-copy" data-code-copy aria-label="复制代码">复制</button>',
+    '</div>',
+    preHtml,
+    '</div>\n',
+  ].join('')
+}
+
 /** Shiki output is still sent through the L4 DOMPurify pass in renderMarkdown. */
 md.renderer.rules.fence = (tokens, idx) => {
   const token = tokens[idx]
   const { raw, lang } = fenceLanguage(token.info)
   if (highlighter !== null && lang !== null) {
     try {
-      return highlighter.codeToHtml(token.content, {
+      const preHtml = highlighter.codeToHtml(token.content, {
         lang,
         themes: SHIKI_THEMES,
         defaultColor: false,
       }) + '\n'
+      return renderFenceBlock(preHtml, raw)
     } catch {
       // Runtime/grammar errors retain the escaped legacy fallback.
     }
   }
-  return renderFenceFallback(token.content, raw)
+  return renderFenceBlock(renderFenceFallback(token.content, raw), raw)
 }
 
 // L2 第一层：禁用 inline image 规则（同时覆盖 ![x](..)、![x][ref]、![x] 快捷引用）

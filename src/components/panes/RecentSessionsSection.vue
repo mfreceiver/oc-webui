@@ -397,6 +397,7 @@ function childTitle(c: SessionSkeleton): string {
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
+  min-height: 36px;
   padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-xs);
   text-align: left;

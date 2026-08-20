@@ -225,7 +225,7 @@ onUnmounted(() => {
 
 .stop-confirm__btn--danger {
   background: var(--error);
-  color: var(--on-primary);
+  color: var(--on-error);
 }
 
 .stop-confirm__btn--danger:not(:disabled):hover {

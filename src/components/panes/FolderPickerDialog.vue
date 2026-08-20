@@ -162,12 +162,12 @@ onBeforeUnmount(() => {
 .folder-picker__panel { width: min(560px, 100%); max-height: min(620px, calc(100vh - 40px)); display: flex; flex-direction: column; gap: 12px; padding: 18px; border: 1px solid var(--outline-variant); border-radius: 12px; background: var(--surface); color: var(--on-surface); box-shadow: var(--shadow-modal); }
 .folder-picker__panel header, .folder-picker__panel footer, .folder-picker__location, .folder-picker__manual { display: flex; align-items: center; gap: 8px; }
 .folder-picker__panel header { justify-content: space-between; }
-.folder-picker__panel h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 17px; }
+.folder-picker__panel h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-16); }
 .folder-picker__manual input { min-width: 0; flex: 1; border: 1px solid var(--outline-variant); border-radius: 8px; padding: 8px 12px; background: transparent; color: var(--on-surface); font-size: var(--fs-body); }
 .folder-picker__manual input::placeholder { color: var(--on-surface-variant); }
 .folder-picker__manual input:focus { border-color: var(--primary); }
 .folder-picker__manual input:disabled { opacity: 0.45; }
-.folder-picker__location code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--on-surface-variant); }
+.folder-picker__location code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--on-surface-variant); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .folder-picker__list { min-height: 140px; overflow: auto; display: grid; align-content: start; gap: 4px; }
 .folder-picker__list button { display: flex; align-items: center; gap: 8px; padding: 9px; border-radius: 8px; text-align: left; }
 .folder-picker__list button:hover { background: var(--surface-c); }

@@ -16,7 +16,7 @@ import {
 } from '../chat/icons'
 
 /**
- * 近期会话行（redesign §2.2）：56px 高、10px 目录色点、标题 + dirBasename·相对时间
+ * 近期会话行（redesign §2.2）：48px 高、10px 目录色点、标题 + dirBasename·相对时间
  * 副标题；徽标优先级 question/permission 待处理 > retry > busy spinner；
  * 选中态 secondaryContainer 圆角 8px。
  */
@@ -176,7 +176,7 @@ function requestAction(action: 'archive' | 'delete'): void {
   display: flex;
   align-items: center;
   width: 100%;
-  height: 56px;
+  height: 48px;
   border-radius: var(--r-md);
   text-align: left;
 }
@@ -194,6 +194,7 @@ function requestAction(action: 'archive' | 'delete'): void {
   flex: none;
   align-self: stretch;
   width: 28px;
+  min-height: 36px;
   margin-left: 2px;
   display: inline-flex;
   align-items: center;
@@ -213,6 +214,7 @@ function requestAction(action: 'archive' | 'delete'): void {
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
+  min-height: 36px;
   height: 100%;
   flex: 1;
   padding: var(--sp-2) 4px var(--sp-2) var(--sp-3);
@@ -287,6 +289,7 @@ function requestAction(action: 'archive' | 'delete'): void {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
 
 .session-row__badge {

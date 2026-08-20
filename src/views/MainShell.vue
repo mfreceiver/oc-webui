@@ -139,13 +139,19 @@ const ReadyShell = defineComponent({
     const confirmation = ref<SessionConfirmation | null>(null)
 
     /** 轻量 toast（关联项目等瞬时提示）。 */
-    const toast = ref<string | null>(null)
+    type ToastVariant = 'info' | 'success' | 'warning' | 'error'
+    interface ToastState {
+      message: string
+      variant: ToastVariant
+    }
+    const toast = ref<ToastState | null>(null)
     let toastTimer: ReturnType<typeof setTimeout> | undefined
-    function showToast(msg: string): void {
-      toast.value = msg
+    function showToast(message: string, variant: ToastVariant = 'info'): void {
+      toast.value = { message, variant }
       if (toastTimer !== undefined) clearTimeout(toastTimer)
       toastTimer = setTimeout(() => {
         toast.value = null
+        toastTimer = undefined
       }, 3200)
     }
 
@@ -554,10 +560,10 @@ const ReadyShell = defineComponent({
           returnFocusEl: payload.returnFocusEl,
         }
         if (snapshot.failedParentIds.length > 0) {
-          showToast(`${snapshot.failedParentIds.length} 个分支无法读取，将处理已发现的会话`)
+          showToast(`${snapshot.failedParentIds.length} 个分支无法读取，将处理已发现的会话`, 'warning')
         }
       } catch (error) {
-        showToast(`读取子会话失败：${errorCopy(error)}`)
+        showToast(`读取子会话失败：${errorCopy(error)}`, 'error')
       }
     }
 
@@ -609,11 +615,14 @@ const ReadyShell = defineComponent({
         }
         clearSelectedIfDeleted(changed)
         await recent.refresh()
-        showToast(failed > 0
-          ? `成功 ${success} / 失败 ${failed}`
-          : current.action === 'archive'
-            ? `已归档 ${success} 个会话`
-            : `已删除 ${success} 个会话`)
+        showToast(
+          failed > 0
+            ? `成功 ${success} / 失败 ${failed}`
+            : current.action === 'archive'
+              ? `已归档 ${success} 个会话`
+              : `已删除 ${success} 个会话`,
+          failed > 0 ? 'warning' : 'success',
+        )
       } finally {
         busySessionIds.delete(current.session.id)
       }
@@ -625,7 +634,7 @@ const ReadyShell = defineComponent({
         ?? selected.value?.directory
         ?? favs.favorites.value[0]
       if (directory === undefined || directory === '') {
-        showToast('没有可用于新建会话的目录')
+        showToast('没有可用于新建会话的目录', 'error')
         return
       }
       createLoading.value = true
@@ -634,7 +643,7 @@ const ReadyShell = defineComponent({
         onSelectSession({ id: created.id, directory }, selectedProjectDirectory.value !== null)
         void recent.refresh()
       } catch (error) {
-        showToast(`新建会话失败：${errorCopy(error)}`)
+        showToast(`新建会话失败：${errorCopy(error)}`, 'error')
       } finally {
         createLoading.value = false
       }
@@ -700,7 +709,7 @@ const ReadyShell = defineComponent({
               onUnlink: (d: string) => favs.toggleFavorite(d),
               onLinked: (d: string) => {
                 selectedProjectDirectory.value = d
-                showToast('项目已关联')
+                showToast('项目已关联', 'success')
               },
               onArchive: (payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }) => {
                 void requestSessionAction(payload, 'archive')
@@ -864,7 +873,11 @@ const ReadyShell = defineComponent({
               ],
             ),
         toast.value !== null
-          ? h('div', { class: 'shell__toast', role: 'status' }, toast.value)
+          ? h('div', {
+              class: ['shell__toast', `shell__toast--${toast.value.variant}`],
+              role: 'status',
+              'data-variant': toast.value.variant,
+            }, toast.value.message)
           : null,
         h(SessionConfirmDialog, {
           open: confirmation.value !== null,
@@ -1142,7 +1155,7 @@ onMounted(() => {
 }
 
 .startup__probe-summary--ok {
-  color: #2e9e5b;
+  color: var(--state-success-fg);
 }
 
 .startup__probe-summary--fail {
@@ -1360,5 +1373,20 @@ onMounted(() => {
   color: var(--toast-fg);
   font-size: var(--fs-small);
   box-shadow: var(--elev-1);
+}
+
+:deep(.shell__toast--success) {
+  background: var(--toast-success-container);
+  color: var(--state-success-fg);
+}
+
+:deep(.shell__toast--warning) {
+  background: var(--toast-warning-container);
+  color: var(--state-warning-fg);
+}
+
+:deep(.shell__toast--error) {
+  background: var(--toast-error-container);
+  color: var(--error);
 }
 </style>

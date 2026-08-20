@@ -10,6 +10,7 @@
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { ensureHighlighter, renderMarkdown } from '../../markdown/renderer'
 import { BODY_CLICK_KEY } from './ChatMessageList.vue'
+import { handleCodeCopyClick } from '../../markdown/codeCopy'
 
 const props = defineProps<{
   /** 节流后的展示文本（useStreamPacer.displayText）。 */
@@ -20,6 +21,11 @@ const props = defineProps<{
 
 /** markdown 渲染体内的 file 链接点击委托（ChatView provide）。 */
 const onBodyClick = inject(BODY_CLICK_KEY, undefined)
+
+function onMarkdownClick(event: MouseEvent): void {
+  if (handleCodeCopyClick(event)) return
+  onBodyClick?.(event)
+}
 
 const bodyEl = ref<HTMLElement | null>(null)
 /** 历史最大内容高度（px）——切换渲染形态时 container 不回缩。 */
@@ -64,7 +70,7 @@ const html = computed(() => {
       ref="bodyEl"
       :class="props.done ? 'streaming-text__md markdown-content' : 'streaming-text__plain'"
       data-testid="message-live-body"
-      @click="onBodyClick?.($event)"
+      @click="onMarkdownClick"
     >
       <!-- eslint-disable-next-line vue/no-v-html -->
       <span v-if="props.done" v-html="html"></span>

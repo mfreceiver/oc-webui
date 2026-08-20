@@ -130,6 +130,7 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
   background: transparent;
   color: var(--on-surface-variant);
   font-size: 14px;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
 .right-pane__tab:hover {

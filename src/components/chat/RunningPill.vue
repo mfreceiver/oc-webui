@@ -61,4 +61,10 @@ const { elapsedLabel } = useElapsedTimer(toRef(props, 'active'))
   font-variant-numeric: tabular-nums;
   color: var(--on-surface-variant);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .running-pill__dot {
+    animation: none;
+  }
+}
 </style>

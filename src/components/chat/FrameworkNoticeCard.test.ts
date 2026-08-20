@@ -6,7 +6,7 @@
  *  - subtitle 缺省不渲染副标题。
  */
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import FrameworkNoticeCard from './FrameworkNoticeCard.vue'
 
 function mountCard(props: Record<string, unknown> = {}) {
@@ -50,5 +50,27 @@ describe('FrameworkNoticeCard', () => {
     const wrapper = mountCard({ subtitle: '', kind: 'notify' })
     expect(wrapper.find('[data-testid="framework-notice-subtitle"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="framework-notice"]').attributes('data-kind')).toBe('notify')
+  })
+
+  it('T3-C4: code block copy works while expand toggle unchanged', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const wrapper = mountCard({ body: '```ts\nconst n = 1\n```', expanded: true })
+    const copyBtn = wrapper.find('[data-code-copy]')
+    expect(copyBtn.exists()).toBe(true)
+    await copyBtn.trigger('click')
+    await new Promise<void>((r) => setTimeout(r, 0))
+    expect(writeText).toHaveBeenCalled()
+    expect(wrapper.find('[data-code-feedback]').text()).toBe('已复制')
+    await wrapper.get('[data-testid="framework-notice-toggle"]').trigger('click')
+    expect(wrapper.emitted('toggle')).toEqual([['msg_1']])
+  })
+
+  it('T3-C6: chevron uses transform 180ms ease-out', async () => {
+    // @ts-expect-error - node:fs needed for source contract in src test (src tsconfig excludes node types but vitest provides it at runtime)
+    const fs = await import('fs')
+    const src = fs.readFileSync('src/components/chat/FrameworkNoticeCard.vue', 'utf-8')
+    expect(src).toContain('transition: transform 180ms ease-out')
+    expect(src).not.toContain('0.15s ease')
   })
 })

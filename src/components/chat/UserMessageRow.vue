@@ -229,5 +229,6 @@ const footerLabel = computed(() => {
   font-size: var(--fs-caption);
   color: var(--on-surface-variant);
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 </style>

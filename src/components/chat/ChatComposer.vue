@@ -680,7 +680,8 @@ const placeholder = computed(() => {
 }
 
 .composer__btn--send:disabled {
-  opacity: 0.4;
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .composer__btn--stop {
@@ -693,6 +694,7 @@ const placeholder = computed(() => {
 }
 
 .composer__btn--stop:disabled {
-  opacity: 0.6;
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 </style>

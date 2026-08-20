@@ -12,6 +12,7 @@
  */
 import { computed } from 'vue'
 import { renderMarkdown } from '../../markdown/renderer'
+import { handleCodeCopyClick } from '../../markdown/codeCopy'
 import { IconCheckCircle, IconForum, IconKeyboardArrowDown } from './icons'
 
 const props = withDefaults(defineProps<{
@@ -62,7 +63,7 @@ const bodyHtml = computed(() => renderMarkdown(props.body))
     </button>
     <div v-if="expanded" class="notice__body" data-testid="framework-notice-body">
       <!-- eslint-disable-next-line vue/no-v-html -->
-      <div class="notice__md markdown-content" v-html="bodyHtml"></div>
+      <div class="notice__md markdown-content" v-html="bodyHtml" @click="handleCodeCopyClick"></div>
     </div>
   </div>
 </template>
@@ -139,7 +140,7 @@ const bodyHtml = computed(() => renderMarkdown(props.body))
 .notice__chevron {
   flex: none;
   color: var(--on-surface-variant);
-  transition: transform 0.15s ease;
+  transition: transform 180ms ease-out;
 }
 
 .notice__chevron--open {

@@ -7,6 +7,7 @@
  * footer 左对齐 hh:mm。
  */
 import { inject } from 'vue'
+import { handleCodeCopyClick } from '../../markdown/codeCopy'
 import type {
   ExpandFragmentResponse,
   ExpandRef,
@@ -48,6 +49,11 @@ const fold = inject(FOLD_ANCHOR_KEY, {
   handleFoldToggle: () => {},
 })
 const onBodyClick = inject(BODY_CLICK_KEY, () => {})
+
+function onMarkdownClick(event: MouseEvent): void {
+  if (handleCodeCopyClick(event)) return
+  onBodyClick(event)
+}
 /** 卡片级展开态（需求①；隔离挂载时回退惰性默认——恒折叠）。 */
 const cards = inject(CARD_EXPAND_KEY, {
   isCardExpanded: () => false,
@@ -101,7 +107,7 @@ function footerLabel(): string {
               class="msg-a__md markdown-content"
               data-testid="message-md"
               v-html="block.html"
-              @click="onBodyClick"
+              @click="onMarkdownClick"
             ></div>
             <p
               v-else-if="cards.isCardExpanded(block.cardKey)"
@@ -128,7 +134,7 @@ function footerLabel(): string {
             class="msg-a__md markdown-content"
             data-testid="message-md"
             v-html="block.html"
-            @click="onBodyClick"
+            @click="onMarkdownClick"
           ></div>
           <p v-else class="msg-a__text" data-testid="message-text">{{ block.text }}</p>
         </template>

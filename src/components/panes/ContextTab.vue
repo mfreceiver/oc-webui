@@ -318,6 +318,11 @@ const requestBreakdownAgentText = computed(() => {
   overflow-wrap: anywhere;
   color: var(--on-surface);
   text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-testid='context-session-id'] {
+  font-family: var(--font-mono);
 }
 
 .context-usage-label {
