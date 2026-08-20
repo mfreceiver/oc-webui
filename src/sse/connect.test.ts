@@ -100,19 +100,17 @@ afterEach(() => {
 })
 
 function start(
-  mode: 'v2' | 'v3' = 'v2',
   onFrame?: (frame: SseFrame) => void,
-  wireVersion?: number,
 ): { scope: EffectScope; state: Ref<SseState> & { reconnect(): void } } {
   const scope = effectScope()
-  const state = scope.run(() => useControlSse(mode, undefined, onFrame, wireVersion))!
+  const state = scope.run(() => useControlSse(undefined, onFrame))!
   return { scope, state }
 }
 
 describe('useControlSse', () => {
   it('reconnect() 中止当前连接并立即以同一配置重建', async () => {
     respond = () => sseResponse([], 200, true)
-    const { scope, state } = start('v3', undefined, 4)
+    const { scope, state } = start()
     await vi.advanceTimersByTimeAsync(0)
     expect(calls).toHaveLength(1)
     const firstSignal = calls[0].signal
@@ -125,18 +123,18 @@ describe('useControlSse', () => {
     expect(calls[1].url).toBe('/slimapi/events?v=4')
     scope.stop()
   })
-  it('sends the required constant headers on connect', async () => {
+  it('sends the required constant headers on connect (v4-only: zero version header)', async () => {
     respond = () => sseResponse(['data: hi\n\n'])
     const { scope } = start()
     await vi.advanceTimersByTimeAsync(0)
     expect(calls.length).toBe(1)
-    expect(calls[0].url).toBe('/slimapi/events')
+    expect(calls[0].url).toBe('/slimapi/events?v=4')
     expect(calls[0].headers).toMatchObject({
-      'X-Slimapi-Version': '2',
       'X-Client-Name': 'oc-webui',
       'X-Client-Version': APP_VERSION,
       Accept: 'text/event-stream',
     })
+    expect('X-Slimapi-Version' in calls[0].headers).toBe(false)
     scope.stop()
   })
 
@@ -255,7 +253,7 @@ describe('useControlSse', () => {
     // 诊断缓冲（50 环形）会把它淘汰（下方断言），onFrame 回调必须无损收到。
     const single = `data: ${qp}\n\n` + Array.from({ length: 59 }, (_, i) => `data: filler-${i}\n\n`).join('')
     respond = () => sseResponse([single], 200, true)
-    const { scope, state } = start('v2', (f) => seen.push(f))
+    const { scope, state } = start((f) => seen.push(f))
     await vi.advanceTimersByTimeAsync(0)
     expect(seen).toHaveLength(60) // 每帧恰一次、无丢失
     expect(seen[0].event).toBe('message') // q/p IMMEDIATE 帧无 event: 字段 → 缺省名
@@ -274,7 +272,7 @@ describe('useControlSse', () => {
       'event: resync\ndata: {}\n\n',
     ]
     respond = () => sseResponse(chunks, 200, true)
-    const { scope } = start('v2', (f) => seen.push(f.event))
+    const { scope } = start((f) => seen.push(f.event))
     await vi.advanceTimersByTimeAsync(0)
     expect(seen).toEqual(['server.connected', 'session.digest', 'resync'])
     scope.stop()
@@ -291,7 +289,7 @@ describe('useControlSse', () => {
         seen.push(f.data)
       })
     respond = () => sseResponse(['data: a\n\ndata: b\n\n'], 200, true)
-    const { scope, state } = start('v2', onFrame)
+    const { scope, state } = start(onFrame)
     await vi.advanceTimersByTimeAsync(0)
     expect(onFrame).toHaveBeenCalledTimes(2) // 第一帧抛错后第二帧仍被调用
     expect(seen).toEqual(['b'])
@@ -301,23 +299,9 @@ describe('useControlSse', () => {
     scope.stop()
   })
 
-  it('v3 mode: connects to /slimapi/events?v=3 with ZERO version header (X-Client-* + Accept only)', async () => {
+  it('connects to /slimapi/events?v=4 (wire=4 唯一形态)', async () => {
     respond = () => sseResponse(['data: hi\n\n'])
-    const { scope } = start('v3')
-    await vi.advanceTimersByTimeAsync(0)
-    expect(calls[0].url).toBe('/slimapi/events?v=3')
-    expect(calls[0].headers).toMatchObject({
-      'X-Client-Name': 'oc-webui',
-      'X-Client-Version': APP_VERSION,
-      Accept: 'text/event-stream',
-    })
-    expect('X-Slimapi-Version' in calls[0].headers).toBe(false)
-    scope.stop()
-  })
-
-  it('v3 mode: follows an injected wireVersion=4 in the SSE URL', async () => {
-    respond = () => sseResponse(['data: hi\n\n'])
-    const { scope } = start('v3', undefined, 4)
+    const { scope } = start()
     await vi.advanceTimersByTimeAsync(0)
     expect(calls[0].url).toBe('/slimapi/events?v=4')
     scope.stop()
@@ -385,7 +369,7 @@ describe('useControlSse B5b-2（v4 id: 重放消费）', () => {
         ? sseResponse([META_E1, ...Array.from({ length: 10 }, (_, i) => ided(i + 1))])
         : sseResponse([])
     }
-    const { scope } = start('v3', seqCollector(seen), 4)
+    const { scope } = start(seqCollector(seen))
     await vi.advanceTimersByTimeAsync(0)
     expect(calls[0].url).toBe('/slimapi/events?v=4')
     expect('Last-Event-ID' in calls[0].headers).toBe(false)
@@ -409,7 +393,7 @@ describe('useControlSse B5b-2（v4 id: 重放消费）', () => {
         ? sseResponse([META_E1, ...Array.from({ length: 10 }, (_, i) => ided(i + 1))])
         : sseResponse([META_E1, ...[8, 9, 10, 11, 12, 13].map((s) => ided(s))], 200, true)
     }
-    const { scope } = start('v3', seqCollector(seen), 4)
+    const { scope } = start(seqCollector(seen))
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(1_000) // 断线 → 1s 重连 → 整读重放流
     // 已见 1..10 + 重放重叠 8..10 抑制 + 缺口 11..13 投放 → 恰 13 次、无重复。
@@ -434,7 +418,7 @@ describe('useControlSse B5b-2（v4 id: 重放消费）', () => {
             true,
           )
     }
-    const { scope } = start('v3', seqCollector(seen), 4)
+    const { scope } = start(seqCollector(seen))
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(1_000)
     // 新世界 seq 1、2（均 < 旧世界 10）照常投放。
@@ -442,11 +426,11 @@ describe('useControlSse B5b-2（v4 id: 重放消费）', () => {
     scope.stop()
   })
 
-  it('v3 回归：无 id 帧（v3 现网形态）零抑制——重复 data 帧两次都到达 onFrame', async () => {
+  it('无 id 帧零抑制——重复 data 帧两次都到达 onFrame（fail-safe 投放语义）', async () => {
     const seen: string[] = []
     const dup = 'event: session.digest\ndata: {"sessionID":"s1"}\n\n'
     respond = () => sseResponse([dup, dup, 'event: resync\ndata: {}\n\n'], 200, true)
-    const { scope } = start('v3', (f) => seen.push(f.event), 3)
+    const { scope } = start((f) => seen.push(f.event))
     await vi.advanceTimersByTimeAsync(0)
     expect(seen).toEqual(['session.digest', 'session.digest', 'resync'])
     scope.stop()
@@ -460,7 +444,7 @@ describe('useControlSse B5b-2（v4 id: 重放消费）', () => {
       'id: legacy-opaque\ndata: {"k":3}\n\n', // 非重放语法
     ]
     respond = () => sseResponse(chunks, 200, true)
-    const { scope } = start('v3', (f) => seen.push(f.data), 4)
+    const { scope } = start((f) => seen.push(f.data))
     await vi.advanceTimersByTimeAsync(0)
     expect(seen).toEqual(['{"k":1}', '{"k":2}', '{"k":3}'])
     scope.stop()
@@ -492,7 +476,7 @@ describe('useControlSse F1（rev-sgpt B5b 终审：跨连接恢复游标不被�
       if (f.event !== 'session.digest') return
       seen.push((JSON.parse(f.data) as { seq: number }).seq)
     }
-    const { scope } = start('v3', collect, 4)
+    const { scope } = start(collect)
     await vi.advanceTimersByTimeAsync(0)
     expect(seen).toEqual([1, 2, 3, 4, 5])
 
@@ -523,7 +507,7 @@ describe('useControlSse F1（rev-sgpt B5b 终审：跨连接恢复游标不被�
           ? sseResponse([]) // 空流：一个帧都没有（无 id 也无 meta）
           : sseResponse([META_E1, ided(4)], 200, true)
     }
-    const { scope } = start('v3', undefined, 4)
+    const { scope } = start()
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(1_000) // → 第二连（空流 EOF；帧已重置退避 1s）
     // 第二连零帧 → 退避翻倍 2s 后才发起第三连。
@@ -558,13 +542,12 @@ describe('§5.3 回滚开关（v2 方案：回退=代码改动+重部署，开�
       }
       return sseResponse(['data: {}\n\n'], 200, true)
     }
-    // 真实 endpoints 模块（协商门闩所在——T1 后回退只能靠代码改动+重部署）。
+    // 真实 endpoints 模块（协商门闩所在——v4-only 后回退只能靠代码改动+重部署）。
     const { detectApiMode } = await import('../api/endpoints')
-    const mode = await detectApiMode()
-    expect(mode.mode).toBe('v3')
-    expect(mode.selectedWireVersion).toBe(4) // 开关不再整体降回 v3（v2 方案废除运行时降级）
+    const info = await detectApiMode()
+    expect(info.selectedWireVersion).toBe(4) // 开关不影响协商（运行时降级已废除）
 
-    const { scope } = start(mode.mode, undefined, mode.selectedWireVersion)
+    const { scope } = start()
     await vi.advanceTimersByTimeAsync(0)
     const sseCalls = calls.filter((c) => c.url.includes('/slimapi/events'))
     expect(sseCalls.length).toBeGreaterThan(0)
@@ -615,7 +598,7 @@ describe('useControlSse F1 rev-2（continuity resync 清游标——终止性：
       }
       if (f.event === 'session.digest') seen.push((JSON.parse(f.data) as { seq: number }).seq)
     }
-    const { scope } = start('v3', onFrame, 4)
+    const { scope } = start(onFrame)
     await vi.advanceTimersByTimeAsync(0)
     expect(seen).toEqual([1, 2, 3])
 
@@ -642,7 +625,7 @@ describe('useControlSse F1 rev-2（continuity resync 清游标——终止性：
           ? sseResponse([META_E1, 'event: server.heartbeat\ndata: {}\n\n'])
           : sseResponse([META_E1, ided(4)], 200, true)
     }
-    const { scope } = start('v3', undefined, 4)
+    const { scope } = start()
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(1_000) // → 第二连（meta+heartbeat，EOF）
     await vi.advanceTimersByTimeAsync(1_000) // → 第三连
@@ -682,7 +665,7 @@ describe('useControlSse R3（rev-3 F1：存量连接 resync 双清——防 pars
       }
       if (f.event === 'session.digest') seen.push((JSON.parse(f.data) as { seq: number }).seq)
     }
-    const { scope } = start('v3', onFrame, 4)
+    const { scope } = start(onFrame)
     await vi.advanceTimersByTimeAsync(0)
     expect(seen).toEqual([1, 2, 3])
     expect(resyncCount).toBe(1) // 全量恢复恰触发一次
@@ -709,7 +692,7 @@ describe('useControlSse R3（rev-3 F1：存量连接 resync 双清——防 pars
       }
       return sseResponse([META_E1, ided(3)], 200, true)
     }
-    const { scope } = start('v3', undefined, 4)
+    const { scope } = start()
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(1_000)
     expect(calls.length).toBe(2)
@@ -731,11 +714,9 @@ describe('useControlSse R3（rev-3 F1：存量连接 resync 双清——防 pars
     }
     const seen: number[] = []
     const { scope } = start(
-      'v3',
       (f) => {
         if (f.event === 'session.digest') seen.push((JSON.parse(f.data) as { seq: number }).seq)
       },
-      4,
     )
     await vi.advanceTimersByTimeAsync(0)
     expect(seen).toEqual([7])
@@ -757,11 +738,9 @@ describe('useControlSse R3（rev-3 F1：存量连接 resync 双清——防 pars
     }
     const seen: number[] = []
     const { scope } = start(
-      'v3',
       (f) => {
         if (f.event === 'session.digest') seen.push((JSON.parse(f.data) as { seq: number }).seq)
       },
-      4,
     )
     await vi.advanceTimersByTimeAsync(0)
     expect(seen).toEqual([1, 9])
@@ -779,7 +758,7 @@ describe('useControlSse R3（rev-3 F1：存量连接 resync 双清——防 pars
       }
       return sseResponse([META_E1, ided(3)], 200, true)
     }
-    const { scope } = start('v3', undefined, 4)
+    const { scope } = start()
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(1_000)
     expect(calls.length).toBe(2)
@@ -794,7 +773,7 @@ describe('useControlSse T2（v4-adoption R1：SseState.epoch 镜像——meta �
   const meta = (epoch: string) =>
     `event: slimapi.meta\ndata: ${JSON.stringify({ capabilities: { sseReplay: true }, epoch, seqBase: 0 })}\n\n`
 
-  it('wire=4：meta 帧到达 → state.epoch 镜像为该 epoch；epoch 变化随之更新', async () => {
+  it('meta 帧到达 → state.epoch 镜像为该 epoch；epoch 变化随之更新', async () => {
     let conn = 0
     respond = () => {
       conn += 1
@@ -802,7 +781,7 @@ describe('useControlSse T2（v4-adoption R1：SseState.epoch 镜像——meta �
         ? sseResponse([meta(E1)]) // EOF → 断线
         : sseResponse([meta(E2)], 200, true)
     }
-    const { scope, state } = start('v3', undefined, 4)
+    const { scope, state } = start()
     await vi.advanceTimersByTimeAsync(0)
     expect(state.value.epoch).toBe(E1)
     // 重连收到新 epoch meta → 镜像更新（消费侧据此做 epoch 恢复决策）。
@@ -811,12 +790,4 @@ describe('useControlSse T2（v4-adoption R1：SseState.epoch 镜像——meta �
     scope.stop()
   })
 
-  it('wire=3：无重放层 → state.epoch 恒 null（两代策略显式分开）', async () => {
-    respond = () => sseResponse([`event: server.connected\ndata: {}\n\n`], 200, true)
-    const { scope, state } = start('v3', undefined, 3)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(state.value.connected).toBe(true)
-    expect(state.value.epoch).toBeNull()
-    scope.stop()
-  })
 })

@@ -3,9 +3,9 @@
  * 覆盖：冷启动 allSettled 双拉、一败一成、asked 帧直投与三级目录降级
  * （v1/v2 前缀双形态归一）、resolved 乐观移除（F6 (directory,id) 二元组 +
  * 冲突/缺失放弃）、F1 partial envelope 保留合并 + directoryErrors 暴露、
- * F2 刷新代次乱序丢弃 + scope dispose 清 timer/失活、F3 mode 注入。
+ * F2 刷新代次乱序丢弃 + scope dispose 清 timer/失活。
  */
-import { effectScope, ref, type EffectScope } from 'vue'
+import { effectScope, type EffectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getPermissions, getQuestions } from '../api/endpoints'
 import type { PermissionEntry, QpControlFrame, QpDirectoryError, QuestionEntry } from '../api/protocol'
@@ -49,10 +49,10 @@ function deferred<T>() {
 
 let scope: EffectScope | null = null
 
-function setup(mode: 'v2' | 'v3' = 'v2'): PendingCardsState {
+function setup(): PendingCardsState {
   scope?.stop()
   scope = effectScope()
-  return scope.run(() => usePendingCards(ref(mode)))!
+  return scope.run(() => usePendingCards())!
 }
 
 beforeEach(() => {
@@ -75,22 +75,13 @@ describe('usePendingCards', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(getQuestions).toHaveBeenCalledTimes(1)
     expect(getPermissions).toHaveBeenCalledTimes(1)
-    expect(getQuestions).toHaveBeenCalledWith('v2')
-    expect(getPermissions).toHaveBeenCalledWith('v2')
+    expect(getQuestions).toHaveBeenCalledWith()
+    expect(getPermissions).toHaveBeenCalledWith()
     expect(cards.questions.value).toEqual(QUESTIONS)
     expect(cards.permissions.value).toEqual(PERMISSIONS)
     expect(cards.error.value).toBeNull()
     expect(cards.directoryErrors.value).toEqual([])
     expect(cards.loading.value).toBe(false)
-  })
-
-  it('F3 mode 注入：读取当前 mode.value，切换后重拉用新值', async () => {
-    const cards = setup('v3')
-    await vi.advanceTimersByTimeAsync(0)
-    expect(getQuestions).toHaveBeenCalledWith('v3')
-    expect(getQuestions).not.toHaveBeenCalledWith('v2')
-    await cards.refresh()
-    expect(getQuestions).toHaveBeenLastCalledWith('v3')
   })
 
   it('一败一成（allSettled）：questions 失败不拖 permissions；error 记录失败侧，成功侧数据保留', async () => {

@@ -17,14 +17,12 @@ describe('ConnectionDiagnostics：从 ContextTab 抽出的诊断卡', () => {
         epoch: null,
         },
         tokenDiagnostics: { status: 'connected', heartbeatCount: 7, lastEventAt: null },
-        mode: 'v3',
-        wireVersion: 4,
       },
     })
     expect(wrapper.get('[data-testid="connection-diagnostics"]').text()).toContain('已连接')
     expect(wrapper.get('[data-testid="connection-sse-heartbeats"]').text()).toBe('59')
     expect(wrapper.get('[data-testid="connection-token-status"]').text()).toBe('connected')
-    expect(wrapper.text()).toContain('v3 · wire v4')
+    expect(wrapper.text()).toContain('wire v4')
   })
 
   it('保留连接中、错误详情与未选 token 会话的原卡片信息', () => {
@@ -41,8 +39,6 @@ describe('ConnectionDiagnostics：从 ContextTab 抽出的诊断卡', () => {
         epoch: null,
         },
         tokenDiagnostics: null,
-        mode: 'v2',
-        wireVersion: 3,
       },
     })
 
@@ -50,7 +46,7 @@ describe('ConnectionDiagnostics：从 ContextTab 抽出的诊断卡', () => {
     expect(wrapper.text()).toContain('最近心跳')
     expect(wrapper.text()).toContain('网络中断')
     expect(wrapper.get('[data-testid="connection-token-status"]').text()).toBe('未选择会话')
-    expect(wrapper.text()).toContain('v2 · wire v3')
+    expect(wrapper.text()).toContain('wire v4')
   })
 
   it('非错误连接状态使用灰度指示器，错误状态仍保留错误色语义', () => {
@@ -67,8 +63,6 @@ describe('ConnectionDiagnostics：从 ContextTab 抽出的诊断卡', () => {
         epoch: null,
         },
         tokenDiagnostics: null,
-        mode: 'v3',
-        wireVersion: 3,
       },
     })
     expect(connected.get('.connection-diagnostics__dot').classes()).toContain(
@@ -88,8 +82,6 @@ describe('ConnectionDiagnostics：从 ContextTab 抽出的诊断卡', () => {
         epoch: null,
         },
         tokenDiagnostics: null,
-        mode: 'v3',
-        wireVersion: 3,
       },
     })
     expect(error.get('.connection-diagnostics__dot').classes()).toContain(
@@ -115,8 +107,6 @@ describe('ConnectionDiagnostics：从 ContextTab 抽出的诊断卡', () => {
           heartbeatCount: 2,
           lastEventAt: 1_700_000_000_000,
         },
-        mode: 'v3',
-        wireVersion: 4,
       },
     })
 

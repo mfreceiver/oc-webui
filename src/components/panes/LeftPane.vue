@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { ApiMode, DirectoryEntry, SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
+import type { DirectoryEntry, SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import type { SseState } from '../../sse/connect'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import ConnectionPopover from './ConnectionPopover.vue'
@@ -19,8 +19,6 @@ import logoUrl from '../../assets/logo.svg'
 const props = defineProps<{
   sse: SseState
   tokenDiagnostics: TokenStreamDiagnostics | null
-  mode: ApiMode
-  wireVersion: number
   drawerOpen?: boolean
   sessions: SessionSkeleton[]
   /** B2：项目展开数据源——normalizeDirKey → 完整已加载分组（不随全局 top-N 截断）。 */
@@ -29,7 +27,6 @@ const props = defineProps<{
   activityByKey: Record<string, number>
   degraded?: boolean
   partial: string[]
-  failedDirs: string[]
   hasMore: boolean
   recentLoading: boolean
   recentError: string | null
@@ -135,7 +132,6 @@ watch(() => props.drawerOpen, (open) => {
       :activity-by-key="activityByKey"
       :degraded="degraded"
       :partial="partial"
-      :failed-dirs="failedDirs"
       :has-more="hasMore"
       :loading="recentLoading"
       :error="recentError"
@@ -184,8 +180,6 @@ watch(() => props.drawerOpen, (open) => {
       :anchor="connectionAnchor"
       :sse="sse"
       :token-diagnostics="tokenDiagnostics"
-      :mode="mode"
-      :wire-version="wireVersion"
       @close="connectionOpen = false"
       @reconnect="emit('reconnect')"
     />

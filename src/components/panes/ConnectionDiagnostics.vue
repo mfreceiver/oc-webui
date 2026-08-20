@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { ApiMode } from '../../api/protocol'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import type { SseState } from '../../sse/connect'
 import { formatRelativeTime } from '../../utils/time'
@@ -8,8 +7,6 @@ import { formatRelativeTime } from '../../utils/time'
 const props = defineProps<{
   sse: SseState
   tokenDiagnostics: TokenStreamDiagnostics | null
-  mode: ApiMode
-  wireVersion: number
 }>()
 
 const sseStateLabel = computed(() => {
@@ -67,7 +64,7 @@ const sseStateLabel = computed(() => {
       </template>
 
       <span>版本协商</span>
-      <strong class="mono">{{ mode }} · wire v{{ wireVersion }}</strong>
+      <strong class="mono">wire v4</strong>
     </div>
   </section>
 </template>

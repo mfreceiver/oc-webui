@@ -20,24 +20,20 @@
  * NOTE (source truth vs task brief): `api_version` / `accepted_client_versions`
  * are INTEGER wire-protocol versions (config.py: `tuple[int, int]`), compared
  * against the selected request wire version — NOT the semver client app
- * version. The gate below defaults to legacy v2 wire 2; callers pass
- * selectedWireVersion for negotiated V3 requests. `X-Client-Version: 3.1.3` is
- * attribution-only. compareVersions handles both ints and dotted strings.
+ * version. v4-only：请求恒 `?v=4`（WIRE_VERSION），门闩默认比较 4。
+ * `X-Client-Version: a.b.c` is attribution-only. compareVersions handles both
+ * ints and dotted strings.
  */
 
-import type { ApiMode } from './protocol'
-import { V3_WIRE_VERSION, wireVersionParam } from './protocol'
+import { WIRE_VERSION, wireVersionParam } from './protocol'
 import {
-  apiGet,
   apiErrorFromResponse,
-  apiRequest,
   ApiError,
   CLIENT_NAME,
   CLIENT_VERSION,
   ERROR_CODE_SEMANTICS,
   isRecord,
   NETWORK_ERROR_CODE,
-  SLIMAPI_PROTOCOL_VERSION,
 } from './client'
 
 export { ERROR_CODE_SEMANTICS } from './client'
@@ -81,27 +77,19 @@ export interface HealthResponse {
 export const HEALTH_PATH = '/slimapi/health'
 
 /**
- * GET /slimapi/health（rev-sgpt F2 模式参数化）。
- * - v2（缺省）：现状——apiGet 注入 X-Slimapi-Version: 2 + X-Client-*。
- * - v3：`/slimapi/health?v=<selectedWireVersion>`，**零版本头**（X-Client-* 照发）；响应为 v3 视图
- *   （api_version=3 / accepted_client_versions=[2,3]），字段蛇形不变。
+ * GET /slimapi/health（v4-only）。
+ * - `/slimapi/health?v=4`，仅 X-Client-* 归因头（零版本头）；响应为 v4 视图，
+ *   字段蛇形不变。
  */
-export async function getHealth(
-  mode: ApiMode = 'v2',
-  baseUrl = '',
-  wireVersion: number = V3_WIRE_VERSION,
-): Promise<HealthResponse> {
-  if (mode === 'v2') {
-    return apiGet<HealthResponse>(`${baseUrl}${HEALTH_PATH}`)
-  }
-  return v3Get<HealthResponse>(
-    `${baseUrl}${HEALTH_PATH}?${new URLSearchParams([wireVersionParam(wireVersion)]).toString()}`,
+export async function getHealth(baseUrl = ''): Promise<HealthResponse> {
+  return wireGet<HealthResponse>(
+    `${baseUrl}${HEALTH_PATH}?${new URLSearchParams([wireVersionParam(WIRE_VERSION)]).toString()}`,
   )
 }
 
-/** v3 形态 GET：?v=<selectedWireVersion> + 仅 X-Client-* 头（零版本头）。 */
-async function v3Get<T>(url: string): Promise<T> {
-  const response = await v3Fetch(url)
+/** wire GET：?v=4 + 仅 X-Client-* 头（零版本头）。 */
+async function wireGet<T>(url: string): Promise<T> {
+  const response = await wireFetch(url)
   if (!response.ok) {
     throw await apiErrorFromResponse(response)
   }
@@ -109,7 +97,7 @@ async function v3Get<T>(url: string): Promise<T> {
 }
 
 /** 裸 fetch（X-Client-* only）；网络错误映射 ApiError network_error（同 client.ts）。 */
-async function v3Fetch(url: string): Promise<Response> {
+async function wireFetch(url: string): Promise<Response> {
   try {
     return await fetch(url, {
       method: 'GET',
@@ -138,7 +126,7 @@ export interface VersionGateResult {
   status: VersionGateStatus
   /** Set (always) on fail — human-readable cause. */
   reason?: string
-  /** The wire version this client negotiates (X-Slimapi-Version). */
+  /** The wire version this client negotiates (?v=4). */
   clientVersion: number | string
   apiVersion?: number | string
   accepted?: (number | string)[]
@@ -191,8 +179,8 @@ function isFiniteInteger(value: unknown): value is number {
  * 5. `sidecar.ok === true` (self-reported unhealthy ⇒ contract
  *    unverifiable ⇒ fail).
  *
- * `clientVersion`：调用方传本次请求协商出的 selectedWireVersion；未传时
- * 保留 legacy v2 wire=2 默认值。语义不变（整数字典序区间比较）。
+ * `clientVersion`：调用方传本次请求协商出的 wire 版本（v4-only 恒 WIRE_VERSION=4）；
+ *  未传时默认 4。语义不变（整数字典序区间比较）。
  *
  * `slimapi_contract` / `schema` / `features` deep structure is deliberately
  * NOT validated — feature flags are consumed from M1 on, by which point each
@@ -201,7 +189,7 @@ function isFiniteInteger(value: unknown): value is number {
  */
 export function checkVersionGate(
   health: HealthResponse,
-  clientVersion: number | string = SLIMAPI_PROTOCOL_VERSION,
+  clientVersion: number | string = WIRE_VERSION,
 ): VersionGateResult {
   const fail = (reason: string): VersionGateResult => ({ status: 'fail', reason, clientVersion })
 
@@ -279,7 +267,7 @@ export function versionGateFromApiError(error: ApiError): VersionGateResult | nu
   return {
     status: 'fail',
     reason: `sidecar 拒绝版本协商（${error.code}）：${error.message}`,
-    clientVersion: SLIMAPI_PROTOCOL_VERSION,
+    clientVersion: WIRE_VERSION,
     accepted: Array.isArray(accepted) ? [...accepted] : undefined,
   }
 }
@@ -321,30 +309,21 @@ export interface ProbeOutcome {
  * - any other 4xx/5xx, or network unreachable → warn (normal in M0)
  * Never rejects; each endpoint's failure is isolated into its result row.
  *
- * 模式参数化：v3（缺省 'v2' 保持既有行为）时每路径加
- * `?v=<selectedWireVersion>`
- * 且**零版本头**（X-Client-* 照发）；v2 现状（X-Slimapi-Version 头）。
- * `path` 字段记录完整请求 URL（v3 含 selected wire query）。
+ * 每路径恒加 `?v=4`（仅 X-Client-* 头，零版本头）；
+ * `path` 字段记录完整请求 URL（含 wire query）。
  */
-export async function probeEndpoints(
-  mode: ApiMode = 'v2',
-  baseUrl = '',
-  wireVersion: number = V3_WIRE_VERSION,
-): Promise<ProbeOutcome> {
+export async function probeEndpoints(baseUrl = ''): Promise<ProbeOutcome> {
   const results: EndpointProbeResult[] = []
   for (const path of PROBE_ENDPOINT_PATHS) {
-    const url =
-      mode === 'v3'
-        ? `${baseUrl}${path}?${new URLSearchParams([wireVersionParam(wireVersion)]).toString()}`
-        : `${baseUrl}${path}`
-    results.push(await probeEndpoint(url, mode))
+    const url = `${baseUrl}${path}?${new URLSearchParams([wireVersionParam(WIRE_VERSION)]).toString()}`
+    results.push(await probeEndpoint(url))
   }
   return { ok: results.every((r) => r.status !== 'fail'), results }
 }
 
-async function probeEndpoint(url: string, mode: ApiMode): Promise<EndpointProbeResult> {
+async function probeEndpoint(url: string): Promise<EndpointProbeResult> {
   try {
-    const response = mode === 'v3' ? await v3Fetch(url) : await apiRequest(url)
+    const response = await wireFetch(url)
     if (response.ok || response.status === 304) {
       return { path: url, status: 'ok', httpStatus: response.status }
     }

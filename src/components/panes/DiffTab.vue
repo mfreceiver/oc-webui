@@ -11,13 +11,11 @@
 // diff 文本全部防御性提取，畸形条目跳过而不是崩溃（R3 同款纪律）。
 import { computed, ref, watch } from 'vue'
 import { getExpand } from '../../api/endpoints'
-import type { ApiMode, InfoSummaryDiffsFragmentData, MessageSkeleton, SessionSkeleton } from '../../api/protocol'
+import type { InfoSummaryDiffsFragmentData, MessageSkeleton, SessionSkeleton } from '../../api/protocol'
 
 const props = defineProps<{
   sessionId: string
   directory: string
-  mode: ApiMode
-  wireVersion: number
   /** 会话骨架（统计条数据源；null = 尚未在列表中拿到）。 */
   session: SessionSkeleton | null
   /** 当前会话消息（expandRef 扫描源）。 */
@@ -38,9 +36,6 @@ const hasSummary = computed(() => {
 })
 
 /* --------------------------- ② 逐文件 diff --------------------------- */
-
-/** v2 无 expand API → 逐文件区隐藏（§4.2 降级第三条）。 */
-const canExpand = computed(() => props.mode !== 'v2')
 
 /** 扫描消息 info.expandRefs：第一个 info_summary_diffs 所在的 messageID。 */
 const diffMessageId = computed<string | null>(() => {
@@ -105,7 +100,7 @@ function toDiffFileEntry(raw: unknown, index: number): DiffFileEntry | null {
 let expandSeq = 0
 async function expandDiffs(): Promise<void> {
   const mid = diffMessageId.value
-  if (mid === null || !canExpand.value) return
+  if (mid === null) return
   const seq = ++expandSeq
   const sid = props.sessionId
   expandState.value = 'loading'
@@ -113,8 +108,6 @@ async function expandDiffs(): Promise<void> {
   try {
     const resp = await getExpand(sid, 'info_summary_diffs', mid, undefined, {
       directory: props.directory,
-      mode: props.mode,
-      wireVersion: props.wireVersion,
     })
     if (seq !== expandSeq || props.sessionId !== sid) return
     const data = resp.data as InfoSummaryDiffsFragmentData | undefined
@@ -140,7 +133,7 @@ watch(
     diffFiles.value = []
     expandedPaths.value = new Set()
     expandError.value = null
-    if (diffMessageId.value !== null && canExpand.value) {
+    if (diffMessageId.value !== null) {
       void expandDiffs()
     } else {
       expandState.value = 'idle'
@@ -198,7 +191,7 @@ const STATUS_LABEL: Record<DiffFileEntry['status'], string> = {
 
     <!-- 降级：有统计但无逐文件 expandRef -->
     <p
-      v-if="hasSummary && diffMessageId === null && canExpand"
+      v-if="hasSummary && diffMessageId === null"
       class="diff-tab__degraded"
       data-testid="diff-degraded"
     >
@@ -206,7 +199,7 @@ const STATUS_LABEL: Record<DiffFileEntry['status'], string> = {
     </p>
 
     <!-- ② 逐文件手风琴（v2 隐藏整个区域） -->
-    <template v-if="canExpand && diffMessageId !== null">
+    <template v-if="diffMessageId !== null">
       <p v-if="expandState === 'loading'" class="diff-tab__degraded" data-testid="diff-loading">
         逐文件 diff 加载中…
       </p>

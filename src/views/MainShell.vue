@@ -3,11 +3,12 @@
 //
 // 启动链（loading/error/ready phases）与 SSE 帧派发逻辑自 HomeView.vue 原样迁移，
 // 行为等价：
-//   mode-detect：detectApiMode()（裸 GET /slimapi/versions）
-//     ├─ 失败（网络错/畸形）→ mode-failed：「无法判定服务模式」+ 重试，零下游请求
-//     └─ v2 | v3 → checking（getHealth(mode) + checkVersionGate(h, wire 版本)；零下游）
+//   mode-detect：detectApiMode()（裸 GET /slimapi/versions，v4-only 协商）
+//     ├─ 失败（网络错/畸形/无 wire=4）→ mode-failed：「无法判定服务模式」+ 重试，零下游请求
+//     └─ wire=4（available 含 4 且 capabilities["4"].globalSessions===true）
+//          → checking（getHealth() + checkVersionGate(h)；零下游）
 //          ├─ 门闩 fail → gate-failed：原因展示，「重新检测」从 mode-detect 重来
-//          └─ pass → probing（probeEndpoints(mode) 5 GET）
+//          └─ pass → probing（probeEndpoints() 5 GET，恒 ?v=4）
 //               ├─ 含 fail（404+thin_route_not_found）→ probe-failed：不挂 SSE
 //               └─ ok / 含 warn → ready：此刻才建 SSE 连接 + 会话列表
 //
@@ -20,7 +21,7 @@
 //
 // 断点（§1.3）：three ≥1280 / two ≥768 / one <768；two 档右栏 fixed 抽屉，
 // one 档双侧抽屉（遮罩 rgba(0,0,0,.32)，200ms ease-out）。
-import { computed, defineComponent, h, onMounted, reactive, ref, toRef, watch, type PropType } from 'vue'
+import { computed, defineComponent, h, onMounted, reactive, ref, watch } from 'vue'
 import { ApiError } from '../api/client'
 import { errorCopy } from '../api/errorCopy'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
@@ -34,7 +35,7 @@ import {
   questionReject,
   questionReply,
 } from '../api/endpoints'
-import { SSE_EVENTS, V3_WIRE_VERSION, type ApiMode } from '../api/protocol'
+import { SSE_EVENTS } from '../api/protocol'
 import type {
   DigestPayload,
   PermissionEntry,
@@ -87,8 +88,6 @@ interface SelectedSession {
 const ReadyShell = defineComponent({
   name: 'ReadyShell',
   props: {
-    mode: { type: String as PropType<ApiMode>, required: true },
-    selectedWireVersion: { type: Number, required: true },
     serverMerge: { type: Boolean, required: true },
   },
   setup(props) {
@@ -97,7 +96,7 @@ const ReadyShell = defineComponent({
     const list = useSessionList()
     const favs = useProjectFavorites()
     const recent = useRecentSessions({ favorites: favs.favorites })
-    const cards = usePendingCards(toRef(props, 'mode'))
+    const cards = usePendingCards()
     const subtree = useSessionSubtree()
 
     /**
@@ -194,7 +193,7 @@ const ReadyShell = defineComponent({
       if (pendingActions.has(key)) return
       pendingActions.add(key)
       try {
-        await questionReply(card.id, answers, card.directory, props.mode)
+        await questionReply(card.id, answers, card.directory)
         if (!pendingActions.has(key)) return
         actionErrors.delete(key)
         // question 无 resolved IMMEDIATE 帧 → 本地乐观移除 + refresh 兜底。
@@ -223,7 +222,7 @@ const ReadyShell = defineComponent({
       if (pendingActions.has(key)) return
       pendingActions.add(key)
       try {
-        await questionReject(card.id, card.directory, props.mode)
+        await questionReject(card.id, card.directory)
         if (!pendingActions.has(key)) return
         actionErrors.delete(key)
         cards.questions.value = cards.questions.value.filter(
@@ -255,7 +254,7 @@ const ReadyShell = defineComponent({
       if (pendingActions.has(key)) return
       pendingActions.add(key)
       try {
-        await permissionReply(card.sessionID, card.id, value, card.directory, message, props.mode)
+        await permissionReply(card.sessionID, card.id, value, card.directory, message)
         if (!pendingActions.has(key)) return
         actionErrors.delete(key)
         // resolved SSE 帧也会乐观移除；本地立即移除更稳（帧丢失不悬挂）。
@@ -422,15 +421,11 @@ const ReadyShell = defineComponent({
           // data 非法 JSON → 忽略该帧，等权威 status 刷新纠正。
         }
       } else if (frame.event === SSE_EVENTS.connected || frame.event === SSE_EVENTS.resync) {
-        if (props.selectedWireVersion === 4) {
-          // T2（v4-adoption R1）：v4 走 epoch 决策——延迟到微任务，让同批 meta
-          // 帧先到齐再判断（connected+meta 同批不双恢复）；v3 维持现状全量。
-          if (frame.event === SSE_EVENTS.resync) epochBatchHadResync = true
-          queueEpochDecision()
-        } else {
-          runFullSseRecovery()
-        }
-      } else if (frame.event === SSE_EVENTS.meta && props.selectedWireVersion === 4) {
+        // T2（v4-adoption R1）：epoch 决策——延迟到微任务，让同批 meta
+        // 帧先到齐再判断（connected+meta 同批不双恢复）。
+        if (frame.event === SSE_EVENTS.resync) epochBatchHadResync = true
+        queueEpochDecision()
+      } else if (frame.event === SSE_EVENTS.meta) {
         // meta 帧也排队决策：connected 的微任务可能先于同批 meta 执行（读循环
         // await 边界），meta 到达后须有机会以新 epoch 重判——同一队列幂等合并。
         queueEpochDecision()
@@ -448,8 +443,8 @@ const ReadyShell = defineComponent({
         }
       }
     }
-    // SSE 连接跟随统一 selectedWireVersion（v2 头 / v3 ?v= query）。
-    const sse = useControlSse(props.mode, undefined, handleSseFrame, props.selectedWireVersion)
+    // SSE 连接恒 ?v=4（v4-only，零版本头）。
+    const sse = useControlSse(undefined, handleSseFrame)
 
     /**
      * 控制面断开可见性：lastError 非空（至少失败过一次）且当前未连接 →
@@ -500,10 +495,7 @@ const ReadyShell = defineComponent({
     }, action: 'archive' | 'delete'): Promise<void> {
       if (busySessionIds.has(payload.session.id)) return
       try {
-        const snapshot = await subtree.collect(payload.session.id, payload.session.directory, {
-          mode: props.mode,
-          selectedWireVersion: props.selectedWireVersion,
-        })
+        const snapshot = await subtree.collect(payload.session.id, payload.session.directory)
         confirmation.value = {
           action,
           session: payload.session,
@@ -535,7 +527,7 @@ const ReadyShell = defineComponent({
         if (current.action === 'archive') {
           const archivedAt = Date.now()
           const outcomes = await Promise.allSettled(
-            current.ids.map((id) => archiveSession(id, current.session.directory, props.mode, archivedAt)),
+            current.ids.map((id) => archiveSession(id, current.session.directory, archivedAt)),
           )
           outcomes.forEach((result, index) => {
             const id = current.ids[index]!
@@ -546,14 +538,14 @@ const ReadyShell = defineComponent({
           })
         } else {
           try {
-            await deleteSession(current.session.id, current.session.directory, props.mode)
+            await deleteSession(current.session.id, current.session.directory)
             success = current.ids.length
             for (const id of current.ids) changed.add(id)
           } catch {
             failed = 1
             const remaining = current.ids.filter((id) => id !== current.session.id)
             const outcomes = await Promise.allSettled(
-              remaining.map((id) => deleteSession(id, current.session.directory, props.mode)),
+              remaining.map((id) => deleteSession(id, current.session.directory)),
             )
             outcomes.forEach((result, index) => {
               const id = remaining[index]!
@@ -587,7 +579,7 @@ const ReadyShell = defineComponent({
       }
       createLoading.value = true
       try {
-        const created = await createSession(directory, props.mode)
+        const created = await createSession(directory)
         onSelectSession({ id: created.id, directory }, selectedProjectDirectory.value !== null)
         void recent.refresh()
       } catch (error) {
@@ -630,8 +622,6 @@ const ReadyShell = defineComponent({
             h(LeftPane, {
               sse: sse.value,
               tokenDiagnostics: msgView.value?.diagnostics ?? null,
-              mode: props.mode,
-              wireVersion: props.selectedWireVersion,
               drawerOpen: layout.value !== 'one' || leftOpen.value,
               sessions: recent.sessions.value,
               // B2：项目展开数据源 = 完整已加载分组（不随全局 top-N 截断）；sessions（top-N）
@@ -641,7 +631,6 @@ const ReadyShell = defineComponent({
               activityByKey: recent.activityByKey.value,
               degraded: recent.degraded.value,
               partial: recent.partial.value,
-              failedDirs: recent.failedDirs.value,
               hasMore: recent.hasMore.value,
               recentLoading: recent.loading.value,
               recentError: recent.error.value,
@@ -722,8 +711,6 @@ const ReadyShell = defineComponent({
                 ref: msgView,
                 sessionId: selected.value.id,
                 directory: selected.value.directory,
-                mode: props.mode,
-                selectedWireVersion: props.selectedWireVersion,
                 serverMerge: props.serverMerge,
                 sessionTitle: selectedTitle.value,
                 sessionAgent: selectedSkeleton.value?.agent ?? null,
@@ -809,8 +796,6 @@ const ReadyShell = defineComponent({
                 h(RightPane, {
                   sessionId: selected.value?.id ?? null,
                   directory: selected.value?.directory ?? null,
-                  mode: props.mode,
-                  wireVersion: props.selectedWireVersion,
                   session: selectedSkeleton.value,
                   sessionPageDegraded: recent.pageDegraded.value,
                   messages: msgView.value?.sessionMessageSkeletons ?? [],
@@ -841,8 +826,6 @@ const ReadyShell = defineComponent({
 const phase = ref<Phase>('checking')
 /** true while the startup chain is in flight (guards re-entry, disables button). */
 const running = ref(false)
-const mode = ref<ApiMode>('v3')
-const selectedWireVersion = ref(V3_WIRE_VERSION)
 const health = ref<HealthResponse | null>(null)
 const healthError = ref<string | null>(null)
 const versionGate = ref<VersionGateResult | null>(null)
@@ -873,23 +856,21 @@ async function runStartup(): Promise<void> {
   serverMerge.value = false
   let modeDetected = false
   try {
-    // 步骤 0：模式判定（成功被 API 层缓存；失败不缓存，recheck 可重探）。
-    const info = await detectApiMode()
+    // 步骤 0：版本协商（v4-only；成功被 API 层缓存；失败不缓存，recheck 可重探）。
+    await detectApiMode()
     modeDetected = true
-    mode.value = info.mode
-    selectedWireVersion.value = info.selectedWireVersion
-    // 步骤 1：health + 版本门闩（比较统一协商出的 selectedWireVersion）。
-    health.value = await getHealth(info.mode, '', info.selectedWireVersion)
+    // 步骤 1：health + 版本门闩（wire=4）。
+    health.value = await getHealth('')
     serverMerge.value = health.value.features.serverMerge === true
-    const gate = checkVersionGate(health.value, info.selectedWireVersion)
+    const gate = checkVersionGate(health.value)
     versionGate.value = gate
     if (gate.status !== 'pass') {
       phase.value = 'gate-failed'
       return
     }
-    // 步骤 2：能力探测（v3 路径跟随 selectedWireVersion）。
+    // 步骤 2：能力探测（恒 ?v=4）。
     phase.value = 'probing'
-    probe.value = await probeEndpoints(info.mode, '', info.selectedWireVersion)
+    probe.value = await probeEndpoints('')
     phase.value = probe.value.ok ? 'ready' : 'probe-failed'
   } catch (error) {
     // 网络 / HTTP 错误一律 fail-closed：模式未定 → mode-failed；其后 → gate-failed。
@@ -923,8 +904,6 @@ onMounted(() => {
     <!-- SSE + 会话列表仅在 ready 挂载：门闩/探测 fail-closed 期间零连接零请求 -->
     <ReadyShell
       v-if="phase === 'ready'"
-      :mode="mode"
-      :selected-wire-version="selectedWireVersion"
       :server-merge="serverMerge"
     />
     <!-- 非 ready：启动 loading / 失败页（自检诊断 + 重试；HealthPanel 已删，内联实现）。 -->

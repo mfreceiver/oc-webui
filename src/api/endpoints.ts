@@ -1,42 +1,37 @@
 /**
- * M1 只读端点层（mvp-plan §6.2 v3-first 双模）——真实现。
+ * 只读端点层（v4-only）——真实现。
  *
  * 模式判定 detectApiMode()（启动一次，模块级缓存；失败不缓存，可重试）：
  * 裸 GET /slimapi/versions，**无任何头**（契约 §2/§3：该端点无条件豁免选择器
- * 与版本头门禁——否则鸡生蛋）：
+ * 与版本门禁——否则鸡生蛋）：
  * - 200 + 形状严格校验（rev4 §3：current 整数、available 唯一升序 number 整数数组；
- *   '3' 字符串/3.5/null/重复/乱序一律 reject，畸形 200 不得误判 v3）后 available 含 3
- *   → 计算 selectedWireVersion 最高交集并进入 v3（ModeInfo 携带完整 versions 体）
- * - 200 + 无交集且 available 全部 ≤3 → v2，selectedWireVersion=2（legacy 降级）
- * - 200 + 仅有 >3 版本 → unsupported_version fail-closed，不静默降级 v2
- * - 404（thin_route_not_found 或 FastAPI 默认体）→ v2
- * - 400 code=version_required → v2（生产实测：v1.6.0 门禁中间件先于路由拒裸请求）
- * - 其余（网络错/5xx/其它 4xx/畸形 200）→ reject fail-closed
+ *   '4' 字符串/4.5/null/重复/乱序一律 reject）后 available 含 4 **且**
+ *   capabilities["4"].globalSessions===true → wire=4（ModeInfo 携带完整 versions 体）
+ * - 门闩不满足（无 4 / 缺 globalSessions 能力键）→ unsupported_version
+ *   fail-closed ApiError（旧 sidecar 放弃，不降级 v2/v3）
+ * - 404 / 400 / 其余（网络错/5xx/其它 4xx/畸形 200）→ reject fail-closed
  *
- * v3 请求形态（契约 rev3 §1/§2/§5 [冻结]）：query ?v=<selectedWireVersion> + ?directory=（消费集端点），
- * 头仅 X-Client-Name/X-Client-Version——**不发 X-Slimapi-Version**（v3 语义下该头被
- * 忽略，但避免矛盾头的前向风险；client.ts 的 apiRequest/buildApiHeaders 会强注版本
- * 头，故 v3 请求走内部裸 fetch + 导入常量自组头）。
- * v2 请求形态：复用 client.ts apiRequest（X-Slimapi-Version: 2 + X-Opencode-Directory）。
+ * v4 请求形态（契约 §1/§5）：query ?v=4 + ?directory=（消费集端点），头仅
+ * X-Client-Name/X-Client-Version——走内部裸 fetch（client.ts 的 apiRequest
+ * 不再注版本头，保留归因头语义）。
  *
- * envelope 形状按契约 rev4 §4 [冻结]（与任务简报所引旧草案不同，防御性兼容两者）：
- * - messages v3：{items, nextCursor}——nextCursor 须显式 string|null（缺失/空串/其它
+ * envelope 形状按契约 rev4 §4 [冻结]：
+ * - messages：{items, nextCursor}——nextCursor 须显式 string|null（缺失/空串/其它
  *   类型 → reject）；complete 仅类型检查（出现须为布尔），值不采用，
  *   complete ≡ nextCursor===null（推导为准）
- * - sessions v3：{items, complete}——complete 须显式布尔（缺失/非布尔 → reject）；
- *   旧草案 nextCursor 字段宽容（仅类型检查 string|null，值不采用）
- * - sessions/status v3：**不 envelope 化**（裸 Record）；兼容旧草案 envelope 及
+ * - sessions（v4 全局）：{items, nextCursor, complete, degraded?}——nextCursor 须
+ *   显式 string|null（真实 keyset 游标）、complete 显式布尔、degraded 出现须为布尔
+ *   （false=正常未降级，true 才标记降级页——sidecar 4.2.0 实测语义）
+ * - sessions/status：**不 envelope 化**（裸 Record）；兼容旧草案 envelope 及
  *   items 歧义形态（Record / [{sid,…}] / [{sessionID,…}]）防御性归一；归一后逐条目
  *   type ∈ {busy,idle,retry} 强校验（F3）
- * - directories：两模式同形 {items, discoveryComplete}（v2 冻结契约，非 v3 草案端点）
+ * - directories：{items, discoveryComplete}（冻结契约，非 envelope 端点）
  *
- * ETag 条件请求（v3-traffic-plan Task 1）：getSessions / getSessionStatus /
- * getMessages 经 modeGet 条件通道带 If-None-Match；缓存的是「版本归一 +
- * envelope 校验之后」的规范化结果（见 etagCache.ts）。不手工设置
- * Accept-Encoding（浏览器/运行时自管）。
+ * ETag 条件请求：getSessions / getSessionStatus / getMessages 经 modeGet 条件通道带
+ * If-None-Match；缓存的是「版本归一 + envelope 校验之后」的规范化结果（见
+ * etagCache.ts）。不手工设置 Accept-Encoding（浏览器/运行时自管）。
  */
 import type {
-  ApiMode,
   AgentEntry,
   CommandEntry,
   CreatedSession,
@@ -64,12 +59,11 @@ import type {
 } from './protocol'
 import {
   API_PATHS,
-  V2_HEADERS,
   V3_ENVELOPE,
   V3_QUERY,
-  V3_WIRE_VERSION,
   V4_QUERY,
   CLIENT_SUPPORTED_WIRE,
+  WIRE_VERSION,
   VERSIONS_FIELDS,
   messageFullPath,
   messagesPath,
@@ -79,12 +73,10 @@ import {
 } from './protocol'
 import {
   ApiError,
-  buildApiHeaders,
   CLIENT_NAME,
   CLIENT_VERSION,
   NETWORK_ERROR_CODE,
   apiErrorFromResponse,
-  apiRequest,
   isRecord,
 } from './client'
 import {
@@ -100,12 +92,11 @@ import {
 /** 客户端侧 fail-closed 错误码：2xx 但响应体不符合契约形状。 */
 const MALFORMED_RESPONSE_CODE = 'malformed_response'
 
-/** 启动模式判定（mvp-plan §6 冷启动步骤 0）。裸 GET /slimapi/versions，无任何头/query。 */
+/** 启动协商结果（v4-only）。裸 GET /slimapi/versions，无任何头/query。 */
 export interface ModeInfo {
-  mode: ApiMode
-  /** 请求级统一 wire 版本；所有 HTTP/SSE 端点必须跟随此值。 */
+  /** 请求级统一 wire 版本；所有 HTTP/SSE 端点必须跟随此值（v4-only 恒 4）。 */
   selectedWireVersion: number
-  /** v3 模式下携带完整 versions 响应（capabilities 供 feature-detection）；v2 模式为 undefined。 */
+  /** 携带完整 versions 响应（capabilities 供 feature-detection）。 */
   versions?: VersionsResponse
 }
 
@@ -158,102 +149,74 @@ export function detectApiMode(): Promise<ModeInfo> {
 
 /**
  * 读取已完成协商的缓存模式（同步、无探测副作用）。consumer（composable）
- * 只跟随启动协商结果，不自行触发探测——未协商（null）时调用方走 legacy 语义。
+ * 只跟随启动协商结果，不自行触发探测。
  */
 export function getCachedMode(): ModeInfo | null {
   return cachedMode
 }
 
-/** v4-adoption T1：global sessions 是否激活——selectedWireVersion=4 且协商时
- *  capabilities["4"].globalSessions===true（双保险：协商层已保证，此处兜底
- *  cachedMode 竞态下的行为一致性）。 */
-export function isGlobalSessionsMode(): boolean {
-  const mode = cachedMode
-  if (mode === null || mode.mode !== 'v3') {
-    return false
-  }
-  return v4FeatureEnabled(mode.selectedWireVersion, mode.versions?.[VERSIONS_FIELDS.capabilities], 'globalSessions')
-}
-
 async function probeApiMode(): Promise<ModeInfo> {
   const response = await bareFetch(API_PATHS.versions)
-  if (response.status === 404) {
-    return { mode: 'v2', selectedWireVersion: 2 }
+  if (!response.ok) {
+    throw await apiErrorFromResponse(response)
   }
-  if (response.ok) {
-    const body = await readJsonBody(response, 'versions')
-    if (!isRecord(body)) {
-      throw malformed('versions 响应非对象')
+  const body = await readJsonBody(response, 'versions')
+  if (!isRecord(body)) {
+    throw malformed('versions 响应非对象')
+  }
+  // rev4 §3 严格校验（rev-gpt F1）：current 整数；available 为唯一升序 number
+  // 整数数组——'4' 字符串 / 4.5 / null / 重复 / 乱序一律畸形，禁止 Number()
+  // 宽容转换（畸形 200 不得误判可用）。
+  const current = body[VERSIONS_FIELDS.current]
+  if (typeof current !== 'number' || !Number.isInteger(current)) {
+    throw malformed('versions.current 缺失或非整数')
+  }
+  const available = body[VERSIONS_FIELDS.available]
+  if (
+    !Array.isArray(available) ||
+    !available.every((v) => typeof v === 'number' && Number.isInteger(v))
+  ) {
+    throw malformed('versions.available 缺失或非整数数组')
+  }
+  for (let i = 1; i < available.length; i += 1) {
+    if (!(available[i - 1] < available[i])) {
+      throw malformed('versions.available 非唯一升序')
     }
-    // rev4 §3 严格校验（rev-gpt F1）：current 整数；available 为唯一升序 number
-    // 整数数组——'3' 字符串 / 3.5 / null / 重复 / 乱序一律畸形，禁止 Number()
-    // 宽容转换（畸形 200 不得误判 v3）。
-    const current = body[VERSIONS_FIELDS.current]
-    if (typeof current !== 'number' || !Number.isInteger(current)) {
-      throw malformed('versions.current 缺失或非整数')
-    }
-    const available = body[VERSIONS_FIELDS.available]
-    if (
-      !Array.isArray(available) ||
-      !available.every((v) => typeof v === 'number' && Number.isInteger(v))
-    ) {
-      throw malformed('versions.available 缺失或非整数数组')
-    }
-    for (let i = 1; i < available.length; i += 1) {
-      if (!(available[i - 1] < available[i])) {
-        throw malformed('versions.available 非唯一升序')
-      }
-    }
-    // rev4 §3 不变量（rev-sgpt F3）：current ∈ available——空 available 或
-    // {current:2,available:[3]} 一律畸形，不得判 v3/v2。
-    if (!available.includes(current)) {
-      throw malformed('versions.current 不在 available 中（违反 current ∈ available 不变量）')
-    }
-    // T1 协商门闩（v4-adoption-plan）：选 4 需 available 含 4 且
-    // capabilities["4"].globalSessions===true；门闩不满足时若可用 3 则降回 3
-    // （杜绝 UI 半激活），无 3 可降 → 沿用既有 fail-closed 路径。
-    const capabilities = isRecord(body[VERSIONS_FIELDS.capabilities])
-      ? (body[VERSIONS_FIELDS.capabilities] as Record<string, VersionCapabilities>)
-      : undefined
-    let selectedWireVersion = selectWireVersion(CLIENT_SUPPORTED_WIRE, available)
-    if (selectedWireVersion === 4 && !v4FeatureEnabled(4, capabilities, 'globalSessions')) {
-      selectedWireVersion = available.includes(V3_WIRE_VERSION) ? V3_WIRE_VERSION : null
-    }
-    if (selectedWireVersion !== null) {
-      return {
-        mode: 'v3',
-        selectedWireVersion,
-        versions: body as unknown as VersionsResponse,
-      }
-    }
-    if (available.every((version) => version <= 3)) {
-      return { mode: 'v2', selectedWireVersion: 2 }
-    }
+  }
+  // rev4 §3 不变量（rev-sgpt F3）：current ∈ available——空 available 或
+  // {current:3,available:[4]} 一律畸形。
+  if (!available.includes(current)) {
+    throw malformed('versions.current 不在 available 中（违反 current ∈ available 不变量）')
+  }
+  // v4-only 协商门闩：available 含 4 且 capabilities["4"].globalSessions===true →
+  // wire=4；否则 fail-closed（旧 sidecar 放弃，无 v2/v3 降级线）。
+  const capabilities = isRecord(body[VERSIONS_FIELDS.capabilities])
+    ? (body[VERSIONS_FIELDS.capabilities] as Record<string, VersionCapabilities>)
+    : undefined
+  const selectedWireVersion = selectWireVersion(CLIENT_SUPPORTED_WIRE, available)
+  if (selectedWireVersion === null || !v4FeatureEnabled(4, capabilities, 'globalSessions')) {
     throw new ApiError({
       code: 'unsupported_version',
-      message: `sidecar wire 版本无交集 available=${JSON.stringify(available)} 客户端支持 ${JSON.stringify(CLIENT_SUPPORTED_WIRE)}`,
+      message: 'sidecar 不支持 wire=4（需 ≥4.0 且 globalSessions 就绪），无法连接',
       httpStatus: response.status,
+      fields: { available, clientSupported: [...CLIENT_SUPPORTED_WIRE] },
     })
   }
-  if (response.status === 400) {
-    const error = await apiErrorFromResponse(response)
-    if (error.code === 'version_required') {
-      return { mode: 'v2', selectedWireVersion: 2 }
-    }
-    throw error
+  return {
+    selectedWireVersion,
+    versions: body as unknown as VersionsResponse,
   }
-  throw await apiErrorFromResponse(response)
 }
 
 /* ---------------------------------------------------------------------------
- * 按模式发 GET（业务 query 参数两模式同名同形；版本标识与 directory 的承载形式分叉）
+ * v4 GET 通道（业务 query 参数 + ?v=4 + ?directory=，头仅 X-Client-*）
  * ------------------------------------------------------------------------- */
 
 interface ModeGetRequest {
   path: string
-  /** 业务 query（模式无关的参数名，如 search/roots/limit/start/before）。 */
+  /** 业务 query（模式无关的参数名，如 parent/cursor/search/limit/before）。 */
   query?: Array<[string, string]>
-  /** 工作目录：v2 → X-Opencode-Directory 头；v3 → ?directory= query（契约 §5）。 */
+  /** 工作目录：?directory= query（契约 §5 消费集端点）。 */
   directory?: string
 }
 
@@ -267,20 +230,9 @@ interface ModeGetResult {
   capturedGlobalGeneration: number
 }
 
-/** 按模式发 GET（可选 If-None-Match——标准头，v2 经 apiRequest 透传、v3 走 bareFetch）。 */
-async function issueModeGet(mode: ModeInfo, req: ModeGetRequest, inm?: string): Promise<Response> {
-  const business = req.query ?? []
-  if (mode.mode === 'v2') {
-    return await apiRequest(req.path + toQueryString(business), {
-      directory: req.directory,
-      ...(inm === undefined ? {} : { headers: { 'If-None-Match': inm } }),
-    })
-  }
-  // micro-PR URL 收敛：?v= 统一经 wireVersionParam（B5a-1 起传 selectedWireVersion）。
-  const params: Array<[string, string]> = [
-    ...business,
-    wireVersionParam(mode.selectedWireVersion),
-  ]
+/** 发 GET（可选 If-None-Match 标准头）：?v=4 + ?directory= + X-Client-* 归因头。 */
+async function issueModeGet(req: ModeGetRequest, inm?: string): Promise<Response> {
+  const params: Array<[string, string]> = [...(req.query ?? []), wireVersionParam(WIRE_VERSION)]
   if (req.directory) {
     params.push([V3_QUERY.directory, req.directory])
   }
@@ -295,20 +247,19 @@ async function issueModeGet(mode: ModeInfo, req: ModeGetRequest, inm?: string): 
 }
 
 /**
- * 按模式发 GET。不带 etagKey → 原有语义（非 2xx 一律 ApiError），返回裸 Response。
+ * 发 GET。不带 etagKey → 原有语义（非 2xx 一律 ApiError），返回裸 Response。
  * 带 etagKey → 条件通道（Task 1）：lookup 命中注入 If-None-Match；304 不抛错，
  * 返回该次 lookup 捕获的 matched 快照（不得二次按 key 查——防淘汰竞态配错 body）；
  * 304 且无 matched（缓存被淘汰/失效的竞态）→ 无 INM 防御重发一次，仍 304 走
  * 通用 !ok 语义抛 ApiError。
  */
-async function modeGet(mode: ModeInfo, req: ModeGetRequest): Promise<Response>
-async function modeGet(mode: ModeInfo, req: ModeGetRequest & { etagKey: string }): Promise<ModeGetResult>
+async function modeGet(req: ModeGetRequest): Promise<Response>
+async function modeGet(req: ModeGetRequest & { etagKey: string }): Promise<ModeGetResult>
 async function modeGet(
-  mode: ModeInfo,
   req: ModeGetRequest & { etagKey?: string },
 ): Promise<Response | ModeGetResult> {
   if (req.etagKey === undefined) {
-    const response = await issueModeGet(mode, req)
+    const response = await issueModeGet(req)
     if (!response.ok) {
       throw await apiErrorFromResponse(response)
     }
@@ -318,12 +269,12 @@ async function modeGet(
   const matched = lookup<unknown>(key)
   const capturedGeneration = matched !== null ? matched.generation : peekGeneration(key)
   const capturedGlobalGeneration = matched !== null ? matched.globalGeneration : peekGlobalGeneration()
-  let response = await issueModeGet(mode, req, matched !== null ? matched.etag : undefined)
+  let response = await issueModeGet(req, matched !== null ? matched.etag : undefined)
   if (response.status === 304) {
     if (matched !== null) {
       return { response, matched, capturedGeneration, capturedGlobalGeneration }
     }
-    response = await issueModeGet(mode, req)
+    response = await issueModeGet(req)
     if (!response.ok) {
       throw await apiErrorFromResponse(response)
     }
@@ -345,12 +296,9 @@ async function modeGet(
  * Task 1：ETag 条件请求辅助（缓存语义见 etagCache.ts）
  * ------------------------------------------------------------------------- */
 
-/** 计算缓存 key 时的 wire 隔离维度：v3 追加 ?v=N（v2 无 wire query，directory 走独立维度）。 */
-function withWireParam(
-  mode: ModeInfo,
-  query: ReadonlyArray<[string, string]>,
-): Array<[string, string]> {
-  return mode.mode === 'v3' ? [...query, wireVersionParam(mode.selectedWireVersion)] : [...query]
+/** 计算缓存 key 时的 wire 隔离维度：恒追加 ?v=4（与请求 URL 同源）。 */
+function withWireParam(query: ReadonlyArray<[string, string]>): Array<[string, string]> {
+  return [...query, wireVersionParam(WIRE_VERSION)]
 }
 
 /** 304 分支读取快照 body；matched 缺失（modeGet 契约外的不可达态）→ fail-closed。 */
@@ -411,12 +359,11 @@ function toQueryString(params: Array<[string, string]>): string {
  * 端点实现
  * ------------------------------------------------------------------------- */
 
-/** 目录切换器数据（两模式均 envelope {items, discoveryComplete}，非分页端点）。 */
+/** 目录切换器数据（envelope {items, discoveryComplete}，非分页端点）。 */
 export async function getDirectories(): Promise<DirectoryEntry[]> {
-  const mode = await detectApiMode()
-  const response = await modeGet(mode, { path: API_PATHS.directories })
+  const response = await modeGet({ path: API_PATHS.directories })
   const body = await readJsonBody(response, 'directories')
-  // items 为 v2 冻结字段（非 v3 草案），字面量不借 V3_ENVELOPE。
+  // items 为冻结字段（非 envelope 端点），字面量不借 V3_ENVELOPE。
   if (!isRecord(body) || !Array.isArray(body['items'])) {
     throw malformed('directories 响应缺 items 数组')
   }
@@ -425,40 +372,27 @@ export async function getDirectories(): Promise<DirectoryEntry[]> {
   return items as DirectoryEntry[]
 }
 
-/** catalog 数组端点：agent/command 两模式均返回裸 JSON 数组。 */
-export async function getAgents(
-  directory?: string,
-  mode?: ModeInfo,
-): Promise<AgentEntry[]> {
-  const selectedMode = mode ?? (await detectApiMode())
-  const response = await modeGet(selectedMode, { path: API_PATHS.agent, directory })
+/** catalog 数组端点：agent/command 均返回裸 JSON 数组。 */
+export async function getAgents(directory?: string): Promise<AgentEntry[]> {
+  const response = await modeGet({ path: API_PATHS.agent, directory })
   const body = await readJsonBody(response, 'agent')
   assertCatalogEntries(body, 'agent')
   return body as AgentEntry[]
 }
 
-export async function getCommands(
-  directory?: string,
-  mode?: ModeInfo,
-): Promise<CommandEntry[]> {
-  const selectedMode = mode ?? (await detectApiMode())
-  const response = await modeGet(selectedMode, { path: API_PATHS.command, directory })
+export async function getCommands(directory?: string): Promise<CommandEntry[]> {
+  const response = await modeGet({ path: API_PATHS.command, directory })
   const body = await readJsonBody(response, 'command')
   assertCatalogEntries(body, 'command')
   return body as CommandEntry[]
 }
 
-/** 目录浏览：v3 走 /slimapi/file，v2 走 legacy /file；返回闭合 LegacyEntry 投影。 */
-export async function listDir(
-  path: string,
-  directory: string,
-  mode?: ModeInfo,
-): Promise<LegacyEntry[]> {
+/** 目录浏览：/slimapi/file（§5 消费集端点）；返回闭合 LegacyEntry 投影。 */
+export async function listDir(path: string, directory: string): Promise<LegacyEntry[]> {
   if (path === '') throw new TypeError('listDir: path 不得为空')
   if (directory === '') throw new TypeError('listDir: directory 不得为空')
-  const selectedMode = mode ?? (await detectApiMode())
-  const response = await modeGet(selectedMode, {
-    path: selectedMode.mode === 'v3' ? API_PATHS.file : '/file',
+  const response = await modeGet({
+    path: API_PATHS.file,
     query: [['path', path]],
     directory,
   })
@@ -466,18 +400,11 @@ export async function listDir(
 }
 
 /** Provider catalog 安全边界：只构造 UI 所需闭合 DTO，原始响应不离开本函数。 */
-export async function getProviders(
-  directory: string,
-  mode?: ModeInfo,
-): Promise<ProviderEntry[]> {
+export async function getProviders(directory: string): Promise<ProviderEntry[]> {
   if (directory === '') throw new TypeError('getProviders: directory 不得为空')
-  const selectedMode = mode ?? (await detectApiMode())
   let response: Response
   try {
-    response = await modeGet(selectedMode, {
-      path: selectedMode.mode === 'v3' ? API_PATHS.providers : '/config/providers',
-      directory,
-    })
+    response = await modeGet({ path: API_PATHS.providers, directory })
   } catch (error) {
     // Provider 错误体也可能带 key/env/options；不允许其 message/fields 穿透到 UI 或日志。
     if (error instanceof ApiError && error.httpStatus > 0) {
@@ -493,209 +420,106 @@ export async function getProviders(
   return projectProviders(await readJsonBody(response, 'providers'))
 }
 
-/** 子会话列表：实际 thin 路径为 /slimapi/sessions/{sid}/children。 */
-export async function getChildren(
-  sid: string,
-  directory: string,
-  mode?: ModeInfo,
-): Promise<SessionSkeleton[]> {
+/** 子会话列表：thin 路径 /slimapi/sessions/{sid}/children。 */
+export async function getChildren(sid: string, directory: string): Promise<SessionSkeleton[]> {
   if (sid === '') throw new TypeError('getChildren: sid 不得为空')
   if (directory === '') throw new TypeError('getChildren: directory 不得为空')
-  const selectedMode = mode ?? (await detectApiMode())
-  const response = await modeGet(selectedMode, {
-    path:
-      selectedMode.mode === 'v3'
-        ? sessionChildrenPath(sid)
-        : `/session/${encodeURIComponent(sid)}/children`,
-    directory,
-  })
+  const response = await modeGet({ path: sessionChildrenPath(sid), directory })
   const body = await readJsonBody(response, 'session children')
   if (!Array.isArray(body)) throw malformed('session children 响应非裸数组')
   assertSessionSkeletons(body, 'session children')
   return body as SessionSkeleton[]
 }
 
-/** 会话列表查询。v2: bare array + X-Complete 头（无前向 cursor → nextCursor 恒 null）；v3: envelope。 */
+/** 会话列表查询（v4 §4.1 全局列表参数矩阵）。 */
 export interface SessionsQuery {
-  directory?: string
   search?: string
-  /** 客户端应显式传 true 排除 subagent/task（v2 契约 §2）。 */
-  roots?: boolean
-  limit?: number
-  /** epoch-ms 时间戳水位 time_updated >= start（非 offset）。 */
-  start?: number
   /** B5b-1 v4（§4.1）：parent 过滤——'none' = 仅根会话（承接 v3 roots=true 语义）。 */
   parent?: 'all' | 'none' | 'only'
   /** B5b-1 v4（§4.1）：keyset 翻页游标（上一页 nextCursor；真实前向游标）。 */
   cursor?: string
   /** B5b-1 v4（§4.1）：archived 三态（缺省 omit）。 */
   archived?: 'omit' | 'only' | 'all'
+  limit?: number
 }
 
 /** v4 全局列表 limit 域（§4.1：1..500；缺省取 500——工单 B5b-1 ①）。 */
 const V4_SESSIONS_LIMIT_MAX = 500
 
 export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
-  const mode = await detectApiMode()
-  // B5b-1：协商选 v4 且 globalSessions 能力键 true → v4 全局列表形态。
-  // **绝不携带 directory**（v4 收 directory → 400 directory_retired_in_v4），
-  // 也不发 roots/start（v4 收 → 422）——query 白名单从零构造。
-  // 缺键 = 该功能 fail-closed（F4：禁用 + UI 提示，不发请求——[4] 无 v3 通道；
-  // available 含 3 时经整体版本重协商降回 v3，非 per-feature 混发）。
-  if (mode.mode === 'v3' && mode.selectedWireVersion === 4) {
-    if (
-      !v4FeatureEnabled(
-        mode.selectedWireVersion,
-        mode.versions?.capabilities,
-        'globalSessions',
-      )
-    ) {
-      throw new ApiError({
-        code: 'v4_feature_disabled',
-        message: 'v4 全局会话列表能力未开放（globalSessions 缺失或非 true，F4 fail-closed）',
-        httpStatus: 503,
-        fields: { feature: 'globalSessions' },
-      })
-    }
-    const query: Array<[string, string]> = []
-    if (q.parent !== undefined) {
-      query.push([V4_QUERY.parent, q.parent])
-    }
-    if (typeof q.cursor === 'string' && q.cursor !== '') {
-      query.push([V4_QUERY.cursor, q.cursor])
-    }
-    if (typeof q.search === 'string' && q.search !== '') {
-      query.push(['search', q.search])
-    }
-    if (q.archived !== undefined) {
-      query.push([V4_QUERY.archived, q.archived])
-    }
-    const rawLimit =
-      typeof q.limit === 'number' && Number.isFinite(q.limit) ? Math.trunc(q.limit) : V4_SESSIONS_LIMIT_MAX
-    const limit = Math.min(Math.max(rawLimit, 1), V4_SESSIONS_LIMIT_MAX)
-    query.push(['limit', String(limit)])
-    const etagKey = cacheKey(API_PATHS.sessions, withWireParam(mode, query))
-    const got = await modeGet(mode, { path: API_PATHS.sessions, query, etagKey })
-    if (got.response.status === 304) {
-      return etagSnapshotBody<SessionsPage>(got.matched, 'sessions（v4）')
-    }
-    const body = await readJsonBody(got.response, 'sessions（v4）')
-    // fail-closed 校验（§4.1，仓库同款风格）：items 数组（assertSessionSkeletons
-    // 同规）+ nextCursor 显式 string|null（真实 keyset 游标）+ complete 显式
-    // boolean + degraded 出现须为 true。400 invalid_cursor / 503
-    // auxiliary_unavailable 经 modeGet 内 apiErrorFromResponse 抛 ApiError。
-    if (!isRecord(body) || !Array.isArray(body[V3_ENVELOPE.items])) {
-      throw malformed('sessions（v4）响应缺 items 数组')
-    }
-    const items = body[V3_ENVELOPE.items] as unknown[]
-    assertSessionSkeletons(items, 'sessions（v4）')
-    const skeletons = items as SessionSkeleton[]
-    for (const item of skeletons) applyV4TokenColumns(item)
-    const nextCursor = requireV3Cursor(body[V3_ENVELOPE.nextCursor], 'sessions（v4）nextCursor')
-    const complete = body[V3_ENVELOPE.complete]
-    if (typeof complete !== 'boolean') {
-      throw malformed('sessions（v4）complete 缺失或非布尔')
-    }
-    const degraded = body['degraded']
-    // sidecar 4.2.0 实测：global 查询（parent=none）显式返回 degraded:false
-    // （未降级=字段存在且为 false）。校验收敛为类型检查——出现须为布尔，
-    // false 即正常未降级；仅 true 时进 SessionsPage.degraded 标记。
-    if (degraded !== undefined && typeof degraded !== 'boolean') {
-      throw malformed('sessions（v4）degraded 非布尔')
-    }
-    const page: SessionsPage = {
-      items: skeletons,
-      nextCursor,
-      complete,
-    }
-    if (degraded === true) page.degraded = true
-    cacheEtagResult(etagKey, got.response, page, got.capturedGeneration, got.capturedGlobalGeneration)
-    return page
-  }
+  // v4 全局列表唯一形态：**绝不携带 directory**（v4 收 directory → 400
+  // directory_retired_in_v4），也不发 roots/start——query 白名单从零构造。
+  // globalSessions 门闩由 detectApiMode 协商层保证（不满足即 fail-closed；
+  // 此处触发协商即第二道防线——启动链之外的直接调用同样被拦）。
+  await detectApiMode()
   const query: Array<[string, string]> = []
+  if (q.parent !== undefined) {
+    query.push([V4_QUERY.parent, q.parent])
+  }
+  if (typeof q.cursor === 'string' && q.cursor !== '') {
+    query.push([V4_QUERY.cursor, q.cursor])
+  }
   if (typeof q.search === 'string' && q.search !== '') {
     query.push(['search', q.search])
   }
-  if (q.roots === true) {
-    query.push(['roots', 'true'])
+  if (q.archived !== undefined) {
+    query.push([V4_QUERY.archived, q.archived])
   }
-  if (typeof q.limit === 'number' && Number.isFinite(q.limit)) {
-    query.push(['limit', String(q.limit)])
-  }
-  if (typeof q.start === 'number' && Number.isFinite(q.start)) {
-    query.push(['start', String(q.start)])
-  }
-  const etagKey = cacheKey(API_PATHS.sessions, withWireParam(mode, query), q.directory)
-  const got = await modeGet(mode, {
-    path: API_PATHS.sessions,
-    query,
-    directory: q.directory,
-    etagKey,
-  })
+  const rawLimit =
+    typeof q.limit === 'number' && Number.isFinite(q.limit) ? Math.trunc(q.limit) : V4_SESSIONS_LIMIT_MAX
+  const limit = Math.min(Math.max(rawLimit, 1), V4_SESSIONS_LIMIT_MAX)
+  query.push(['limit', String(limit)])
+  const etagKey = cacheKey(API_PATHS.sessions, withWireParam(query))
+  const got = await modeGet({ path: API_PATHS.sessions, query, etagKey })
   if (got.response.status === 304) {
-    return etagSnapshotBody<SessionsPage>(got.matched, 'sessions')
+    return etagSnapshotBody<SessionsPage>(got.matched, 'sessions（v4）')
   }
-  const response = got.response
-  const body = await readJsonBody(response, 'sessions')
-  if (mode.mode === 'v2') {
-    if (!Array.isArray(body)) {
-      throw malformed('sessions（v2）响应非裸数组')
-    }
-    assertSessionSkeletons(body, 'sessions（v2）')
-    const page: SessionsPage = {
-      items: body as SessionSkeleton[],
-      nextCursor: null,
-      complete: response.headers.get(V2_HEADERS.complete) === 'true',
-    }
-    cacheEtagResult(etagKey, response, page, got.capturedGeneration, got.capturedGlobalGeneration)
-    return page
-  }
-  // v3（rev4 §4.2）：{items, complete}——complete 须显式布尔（rev-gpt F2：缺失/非
-  // 布尔 → reject，不再静默 false）；旧草案 nextCursor 字段宽容（仅类型检查，值不采用）。
+  const body = await readJsonBody(got.response, 'sessions（v4）')
+  // fail-closed 校验（§4.1，仓库同款风格）：items 数组（assertSessionSkeletons
+  // 同规）+ nextCursor 显式 string|null（真实 keyset 游标）+ complete 显式
+  // boolean + degraded 出现须为布尔。400 invalid_cursor / 503
+  // auxiliary_unavailable 经 modeGet 内 apiErrorFromResponse 抛 ApiError。
   if (!isRecord(body) || !Array.isArray(body[V3_ENVELOPE.items])) {
-    throw malformed('sessions（v3）响应缺 items 数组')
+    throw malformed('sessions（v4）响应缺 items 数组')
   }
   const items = body[V3_ENVELOPE.items] as unknown[]
-  assertSessionSkeletons(items, 'sessions（v3）')
+  assertSessionSkeletons(items, 'sessions（v4）')
+  const skeletons = items as SessionSkeleton[]
+  for (const item of skeletons) applyV4TokenColumns(item)
+  const nextCursor = requireV3Cursor(body[V3_ENVELOPE.nextCursor], 'sessions（v4）nextCursor')
   const complete = body[V3_ENVELOPE.complete]
   if (typeof complete !== 'boolean') {
-    throw malformed('sessions（v3）complete 缺失或非布尔')
+    throw malformed('sessions（v4）complete 缺失或非布尔')
   }
-  const draftCursor = body[V3_ENVELOPE.nextCursor]
-  if (
-    draftCursor !== undefined &&
-    !(draftCursor === null || (typeof draftCursor === 'string' && draftCursor !== ''))
-  ) {
-    throw malformed('sessions（v3）nextCursor 类型非法')
+  const degraded = body['degraded']
+  // sidecar 4.2.0 实测：global 查询（parent=none）显式返回 degraded:false
+  // （未降级=字段存在且为 false）。校验收敛为类型检查——出现须为布尔，
+  // false 即正常未降级；仅 true 时进 SessionsPage.degraded 标记。
+  if (degraded !== undefined && typeof degraded !== 'boolean') {
+    throw malformed('sessions（v4）degraded 非布尔')
   }
   const page: SessionsPage = {
-    items: items as SessionSkeleton[],
-    nextCursor: null,
+    items: skeletons,
+    nextCursor,
     complete,
   }
-  cacheEtagResult(etagKey, response, page, got.capturedGeneration, got.capturedGlobalGeneration)
+  if (degraded === true) page.degraded = true
+  cacheEtagResult(etagKey, got.response, page, got.capturedGeneration, got.capturedGlobalGeneration)
   return page
 }
 
 /**
- * 单会话 skeleton 精拉（micro-PR 预置，B5a-5 digest changed 定向发现消费）：
- * v3 = `GET /slimapi/session/{sid}?v=3&directory=`（F10 read_groups session_single，
- * skeleton_session 投影）；v2 = catch-all legacy `GET /session/{sid}` + directory 头。
- * 200 逐条校验 id/directory 非空（directory 供 B5a-5 移组判定——assertSessionSkeletons
- * 同规 fail-closed）；404/4xx/5xx 由 apiErrorFromResponse 抛 ApiError（调用方按
- * 404→remove / 其余→隔离失败语义处理）。
+ * 单会话 skeleton 精拉（B5a-5 digest changed 定向发现消费）：
+ * `GET /slimapi/session/{sid}?v=4&directory=`（F10 read_groups session_single，
+ * skeleton_session 投影）。200 逐条校验 id/directory 非空（directory 供 B5a-5
+ * 移组判定——assertSessionSkeletons 同规 fail-closed）；404/4xx/5xx 由
+ * apiErrorFromResponse 抛 ApiError（调用方按 404→remove / 其余→隔离失败语义处理）。
  */
 export async function getSessionSkeleton(
   sid: string,
   opts: { directory?: string } = {},
 ): Promise<SessionSkeleton> {
-  const mode = await detectApiMode()
-  // v2 catch-all legacy 无 /slimapi 前缀（与写路径 writePath 同款分叉）。
-  const path =
-    mode.mode === 'v3'
-      ? sessionPath(sid)
-      : `/session/${encodeURIComponent(sid)}`
-  const response = await modeGet(mode, { path, directory: opts.directory })
+  const response = await modeGet({ path: sessionPath(sid), directory: opts.directory })
   const body = await readJsonBody(response, 'session single')
   if (!isRecord(body) || Array.isArray(body)) {
     throw malformed('session single 响应非对象')
@@ -705,16 +529,14 @@ export async function getSessionSkeleton(
 }
 
 /**
- * 会话 busy/idle/retry 状态表。
- * v2: 裸 Record<SessionID, {type, turnIncarnation?, turn?}>；
- * v3（rev4 §4.3）: **不 envelope 化**，同为裸 Record——防御性归一兼容旧草案
- * envelope 及 items 歧义形态（Record / [{sid,…}] / [{sessionID,…}]）；
- * 归一后逐条目 type 强校验（F3：∈ {busy,idle,retry}，非法/缺失 reject）。
+ * 会话 busy/idle/retry 状态表（rev4 §4.3: **不 envelope 化**，裸 Record）——
+ * 防御性归一兼容旧草案 envelope 及 items 歧义形态（Record / [{sid,…}] /
+ * [{sessionID,…}]）；归一后逐条目 type 强校验（F3：∈ {busy,idle,retry}，
+ * 非法/缺失 reject）。
  */
 export async function getSessionStatus(): Promise<Record<string, SessionStatusEntry>> {
-  const mode = await detectApiMode()
-  const etagKey = cacheKey(API_PATHS.sessionsStatus, withWireParam(mode, []))
-  const got = await modeGet(mode, { path: API_PATHS.sessionsStatus, etagKey })
+  const etagKey = cacheKey(API_PATHS.sessionsStatus, withWireParam([]))
+  const got = await modeGet({ path: API_PATHS.sessionsStatus, etagKey })
   if (got.response.status === 304) {
     return etagSnapshotBody<Record<string, SessionStatusEntry>>(got.matched, 'sessions/status')
   }
@@ -724,9 +546,9 @@ export async function getSessionStatus(): Promise<Record<string, SessionStatusEn
   return normalized
 }
 
-/** 骨架消息页（升序）。v2: bare array + X-Next-Cursor；v3: envelope。 */
+/** 骨架消息页（升序）：envelope {items, nextCursor}（rev4 §4.1）。 */
 export interface MessagesQuery {
-  /** 向旧方向翻页游标（来自上一页 nextCursor / X-Next-Cursor）。 */
+  /** 向旧方向翻页游标（来自上一页 nextCursor）。 */
   before?: string
   limit?: number
   mode?: 'merged'
@@ -744,9 +566,8 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
   if (q?.mode === 'merged') {
     query.push(['mode', 'merged'])
   }
-  const mode = await detectApiMode()
-  const etagKey = cacheKey(messagesPath(sid), withWireParam(mode, query), q?.directory)
-  const got = await modeGet(mode, {
+  const etagKey = cacheKey(messagesPath(sid), withWireParam(query), q?.directory)
+  const got = await modeGet({
     path: messagesPath(sid),
     query,
     directory: q?.directory,
@@ -757,32 +578,18 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
   }
   const response = got.response
   const body = await readJsonBody(response, 'messages')
-  if (mode.mode === 'v2') {
-    if (!Array.isArray(body)) {
-      throw malformed('messages（v2）响应非裸数组')
-    }
-    assertMessageSkeletons(body, 'messages（v2）')
-    const nextCursor = readCursor(response.headers.get(V2_HEADERS.nextCursor))
-    const page: Page<MessageSkeleton> = {
-      items: body as MessageSkeleton[],
-      nextCursor,
-      complete: nextCursor === null,
-    }
-    cacheEtagResult(etagKey, response, page, got.capturedGeneration, got.capturedGlobalGeneration)
-    return page
-  }
-  // v3（rev4 §4.1）：{items, nextCursor}——nextCursor 须显式 string|null（rev-gpt F2：
+  // rev4 §4.1：{items, nextCursor}——nextCursor 须显式 string|null（rev-gpt F2：
   // 缺失/空串/其它类型 → reject）；complete 仅类型检查（出现须为布尔），值不采用，
   // complete ≡ nextCursor===null（推导为准，与显式 complete 矛盾不报错）。
   if (!isRecord(body) || !Array.isArray(body[V3_ENVELOPE.items])) {
-    throw malformed('messages（v3）响应缺 items 数组')
+    throw malformed('messages（v4）响应缺 items 数组')
   }
   const items = body[V3_ENVELOPE.items] as unknown[]
-  assertMessageSkeletons(items, 'messages（v3）')
-  const nextCursor = requireV3Cursor(body[V3_ENVELOPE.nextCursor], 'messages（v3）nextCursor')
+  assertMessageSkeletons(items, 'messages（v4）')
+  const nextCursor = requireV3Cursor(body[V3_ENVELOPE.nextCursor], 'messages（v4）nextCursor')
   const rawComplete = body[V3_ENVELOPE.complete]
   if (rawComplete !== undefined && typeof rawComplete !== 'boolean') {
-    throw malformed('messages（v3）complete 非布尔')
+    throw malformed('messages（v4）complete 非布尔')
   }
   const page: Page<MessageSkeleton> = {
     items: items as MessageSkeleton[],
@@ -802,8 +609,7 @@ export async function getMessageFull(
   mid: string,
   directory?: string,
 ): Promise<MessageSkeleton> {
-  const mode = await detectApiMode()
-  const response = await modeGet(mode, { path: messageFullPath(sid, mid), directory })
+  const response = await modeGet({ path: messageFullPath(sid, mid), directory })
   const body = await readJsonBody(response, 'message full')
   if (!isRecord(body) || Array.isArray(body)) {
     throw malformed('message full 响应非对象')
@@ -813,36 +619,19 @@ export async function getMessageFull(
 }
 
 /**
- * Fetch one slimapi 3.1.0 expand fragment. Expand is v3-only: an explicitly
- * selected v2 mode fails before issuing a request rather than silently using
- * the legacy /full path.
+ * Fetch one slimapi expand fragment（§7 expand 组）。
  */
 export async function getExpand<C extends ExpandCategory>(
   sessionId: string,
   category: C,
   messageId: string,
   partId?: string,
-  opts: { directory?: string; mode?: ApiMode; wireVersion?: number } = {},
+  opts: { directory?: string } = {},
 ): Promise<ExpandFragmentResponse<C>> {
-  const selectedMode = opts.mode
-    ? {
-        mode: opts.mode,
-        selectedWireVersion: opts.mode === 'v3' ? opts.wireVersion ?? V3_WIRE_VERSION : 2,
-      }
-    : await detectApiMode()
-  if (selectedMode.mode === 'v2') {
-    throw new ApiError({
-      code: 'unsupported_version',
-      message: 'expand 片段端点仅支持 v3（slimapi 3.1.0）',
-      httpStatus: 400,
-      fields: { supported: [3] },
-    })
-  }
-
   const path = `${messagesPath(sessionId)}/expand/${encodeURIComponent(category)}/${encodeURIComponent(messageId)}${
     partId === undefined ? '' : `/${encodeURIComponent(partId)}`
   }`
-  const response = await modeGet(selectedMode, { path, directory: opts.directory })
+  const response = await modeGet({ path, directory: opts.directory })
   const body = await readJsonBody(response, 'expand fragment')
   assertExpandFragment(body, category, messageId, partId)
   return body as ExpandFragmentResponse<C>
@@ -852,12 +641,7 @@ export async function getExpand<C extends ExpandCategory>(
  * 归一 helpers
  * ------------------------------------------------------------------------- */
 
-/** cursor 归一（v2 响应头）：非空字符串 → 值；否则 null（缺头/空串 = 无游标）。 */
-function readCursor(raw: unknown): string | null {
-  return typeof raw === 'string' && raw !== '' ? raw : null
-}
-
-/** v3 envelope cursor 严格解析（rev-gpt F2）：显式非空 string 或显式 null；
+/** v4 envelope cursor 严格解析（rev-gpt F2）：显式非空 string 或显式 null；
  *  缺失/空串/其它类型 → reject fail-closed（空串游标会导致 before= 空翻页死循环）。 */
 function requireV3Cursor(raw: unknown, what: string): string | null {
   if (raw === null) return null
@@ -1205,32 +989,28 @@ function assertExpandFragment(
       break
   }
 }
-
 /* ---------------------------------------------------------------------------
- * M2 写路径（v2 catch-all / v3 §10.b 收编路由，双模）。
+ * M2 写路径（v4 §10.b 收编路由）。
  *
- * 契约事实（v3-contract.md rev11 §2/§8/§10.b [冻结] + v2-contract.md:60/:62
- * + opencode-src v1.18.16 + proxy.py:107-165 + versioning.py:32-57）：
- * - v3：写路径 = §10.b 收编路由（legacy 路径 + `/slimapi` 前缀），`?v=<selectedWireVersion>` +
+ * 契约事实（v3-contract.md rev11 §2/§8/§10.b [冻结] + opencode-src v1.18.16
+ * + proxy.py:107-165 + versioning.py:32-57）：
+ * - 写路径 = §10.b 收编路由（legacy 路径 + `/slimapi` 前缀），`?v=4` +
  *   `?directory=` query（12 写端点 directory 全消费），零 X-Slimapi-Version /
- *   X-Opencode-Directory 头（X-Client-* 照发）。「不存在 v3 形态 catch-all」。
- * - v2：catch-all 盲转 legacy 路径（无 /slimapi 前缀）+ `X-Opencode-Directory`
- *   头；版本门禁仅作用 /slimapi/**（versioning.py），catch-all 不查——常量头
- *   照发（access log 归因一致）。**q/p 应答同带 directory 头**：上游 /question、
- *   /permission 均 per-Location 路由（WorkspaceRoutingMiddleware），v2-contract
- *   :60/:62「应答仍走 catch-all + X-Opencode-Directory」——directory 取卡片
- *   条目携带值（mvp-plan §6.1 红线），不带会打到 sidecar 默认目录实例 → 404。
+ *   X-Opencode-Directory 头（X-Client-* 照发）。「不存在 catch-all 形态」。
+ * - **q/p 应答同带 directory query**：上游 /question、/permission 均
+ *   per-Location 路由——directory 取卡片条目携带值（mvp-plan §6.1 红线），
+ *   不带会打到 sidecar 默认目录实例 → 404。
  * - 错误两级制（§10）：2xx/4xx 状态码+body 逐字透传（ApiError 正常解析平坦
  *   code）；上游 5xx/网络 → 503 upstream_unavailable；413 response_too_large；
  *   写路径不占 transform 池（无 transform_busy）。Retry-After 头透传集合内。
- * - permissionReply v3 路径含 sid：`/slimapi/session/{sid}/permissions/{pid}`
- *   （§10.b #9 respondPermission；上游 session.ts:101/:395）；v2 走上游
- *   permission 组 legacy `POST /permission/{pid}/reply`（permission.ts:31）。
- * ------------------------------------------------------------------------- */
+ * - permissionReply 路径含 sid：`/slimapi/session/{sid}/permissions/{pid}`
+ *   （§10.b #9 respondPermission；上游 session.ts:101/:395）。
+ * -------------------------------------------------------------------------
+ */
 
 interface ModePostRequest {
-  /** legacy 路径（v2 catch-all 形态，sid/qid/pid 已编码）；v3 自动加 /slimapi 前缀。 */
-  legacyPath: string
+  /** §10.b 收编路由的 legacy 相对路径（sid/qid/pid 已编码）；自动加 /slimapi 前缀。 */
+  path: string
   /** 工作目录（§6.1：session 写取会话 directory；q/p 写取卡片 directory）。 */
   directory: string
   /** JSON body（undefined = 无 body，如 questionReject）。 */
@@ -1243,61 +1023,42 @@ interface ModeWriteRequest extends ModePostRequest {
   method: WriteMethod
 }
 
-/** v3 = §10.b 收编路由（legacy + /slimapi 前缀）；v2 = catch-all legacy 路径。 */
-function writePath(mode: ApiMode, legacyPath: string): string {
-  return mode === 'v3' ? `/slimapi${legacyPath}` : legacyPath
+/** v4 = §10.b 收编路由（legacy 相对路径 + /slimapi 前缀）。 */
+function writePath(path: string): string {
+  return `/slimapi${path}`
 }
 
-/**
- * 写/聚合读端点保留历史 ApiMode 入参；启动已完成协商时跟随其选定版本，
- * 直接注入 v3 的旧调用点则沿用 B5a 默认 3，避免改变公开签名与 URL 形态。
- */
-async function selectedWireVersionForMode(mode: ApiMode): Promise<number> {
-  if (mode === 'v2') return 2
-  if (modePromise) {
-    const detected = await modePromise
-    if (detected.mode === mode) return detected.selectedWireVersion
-  }
-  return V3_WIRE_VERSION
-}
-
-async function modeWrite(mode: ApiMode, req: ModeWriteRequest): Promise<Response> {
-  // rev-3 F2：空目录 fail-closed——v2 会静默退回无目录头（buildApiHeaders 跳过 ''）、
-  // v3 会显式发 directory=，同一参数双模路由语义不一致；§6.1 写路径必带资源目录。
+async function modeWrite(req: ModeWriteRequest): Promise<Response> {
+  // rev-3 F2：空目录 fail-closed——§6.1 写路径必带资源目录。
   if (typeof req.directory !== 'string' || req.directory === '') {
     throw new TypeError(
       `write path requires a non-empty directory (§6.1 resource directory binding), got: ${JSON.stringify(req.directory)}`,
     )
   }
-  let response: Response
-  const path = writePath(mode, req.legacyPath)
-  if (mode === 'v2') {
-    const headers: Record<string, string> = buildApiHeaders({ directory: req.directory })
-    if (req.body !== undefined) {
-      headers['Content-Type'] = 'application/json'
-    }
-    response = await writeFetch(path, req.method, headers, req.body)
-  } else {
-    const params = new URLSearchParams()
-    params.set(...wireVersionParam(await selectedWireVersionForMode(mode)))
-    params.set(V3_QUERY.directory, req.directory)
-    const headers: Record<string, string> = {
-      'X-Client-Name': CLIENT_NAME,
-      'X-Client-Version': CLIENT_VERSION,
-    }
-    if (req.body !== undefined) {
-      headers['Content-Type'] = 'application/json'
-    }
-    response = await writeFetch(`${path}?${params.toString()}`, req.method, headers, req.body)
+  const params = new URLSearchParams()
+  params.set(...wireVersionParam(WIRE_VERSION))
+  params.set(V3_QUERY.directory, req.directory)
+  const headers: Record<string, string> = {
+    'X-Client-Name': CLIENT_NAME,
+    'X-Client-Version': CLIENT_VERSION,
   }
+  if (req.body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+  }
+  const response = await writeFetch(
+    `${writePath(req.path)}?${params.toString()}`,
+    req.method,
+    headers,
+    req.body,
+  )
   if (!response.ok) {
     throw await apiErrorFromResponse(response)
   }
   return response
 }
 
-async function modePost(mode: ApiMode, req: ModePostRequest): Promise<Response> {
-  return modeWrite(mode, { ...req, method: 'POST' })
+async function modePost(req: ModePostRequest): Promise<Response> {
+  return modeWrite({ ...req, method: 'POST' })
 }
 
 /** method-aware 写 fetch：网络错误映射 ApiError network_error（与 client.ts 同款语义）。 */
@@ -1354,16 +1115,15 @@ function readCreatedSession(body: unknown, what: string): CreatedSession {
 export async function archiveSession(
   sid: string,
   directory: string,
-  mode: ApiMode = 'v2',
   archived: number | null = Date.now(),
 ): Promise<CreatedSession> {
   if (sid === '') throw new TypeError('archiveSession: sid 不得为空')
   if (archived !== null && !Number.isFinite(archived)) {
     throw new TypeError('archiveSession: archived 须为有限数值或 null')
   }
-  const response = await modeWrite(mode, {
+  const response = await modeWrite({
     method: 'PATCH',
-    legacyPath: `/session/${encodeURIComponent(sid)}`,
+    path: `/session/${encodeURIComponent(sid)}`,
     directory,
     body: { time: { archived } },
   })
@@ -1371,27 +1131,20 @@ export async function archiveSession(
 }
 
 /** 删除会话；成功响应体无消费语义（兼容 200 boolean 与 204）。 */
-export async function deleteSession(
-  sid: string,
-  directory: string,
-  mode: ApiMode = 'v2',
-): Promise<void> {
+export async function deleteSession(sid: string, directory: string): Promise<void> {
   if (sid === '') throw new TypeError('deleteSession: sid 不得为空')
-  await modeWrite(mode, {
+  await modeWrite({
     method: 'DELETE',
-    legacyPath: `/session/${encodeURIComponent(sid)}`,
+    path: `/session/${encodeURIComponent(sid)}`,
     directory,
   })
 }
 
 /** 创建会话；按 Wave 2 最小输入发送 directory。 */
-export async function createSession(
-  directory: string,
-  mode: ApiMode = 'v2',
-): Promise<CreatedSession> {
-  const response = await modeWrite(mode, {
+export async function createSession(directory: string): Promise<CreatedSession> {
+  const response = await modeWrite({
     method: 'POST',
-    legacyPath: '/session',
+    path: '/session',
     directory,
     body: { directory },
   })
@@ -1399,36 +1152,27 @@ export async function createSession(
 }
 
 /**
- * 发消息（新工作回合）。v2: POST /session/{sid}/prompt_async + directory 头；
- * v3: POST /slimapi/session/{sid}/prompt_async?v=<selectedWireVersion>&directory=（§10.b #4）。
- * body = PromptPayload（PromptInput omit sessionID，上游 prompt.ts:1499）。
- * ack 逐字透传（动态字段），解析为宽松 Record。
+ * 发消息（新工作回合）：POST /slimapi/session/{sid}/prompt_async?v=4&directory=
+ * （§10.b #4）。body = PromptPayload（PromptInput omit sessionID，上游
+ * prompt.ts:1499）。ack 逐字透传（动态字段），解析为宽松 Record。
  */
 export async function sendPrompt(
   sid: string,
   input: TextPromptInput,
   directory: string,
-  mode: ApiMode = 'v2',
 ): Promise<PromptAck> {
-  const response = await modePost(mode, {
-    legacyPath: `/session/${encodeURIComponent(sid)}/prompt_async`,
+  const response = await modePost({
+    path: `/session/${encodeURIComponent(sid)}/prompt_async`,
     directory,
     body: input,
   })
   return (await readLooseJson(response, 'prompt_async')) as PromptAck
 }
 
-/**
- * 取消当前回合。v2: POST /session/{sid}/abort + directory 头；
- * v3: POST /slimapi/session/{sid}/abort?v=<selectedWireVersion>&directory=（§10.b #5）。
- */
-export async function abortSession(
-  sid: string,
-  directory: string,
-  mode: ApiMode = 'v2',
-): Promise<unknown> {
-  const response = await modePost(mode, {
-    legacyPath: `/session/${encodeURIComponent(sid)}/abort`,
+/** 取消当前回合：POST /slimapi/session/{sid}/abort?v=4&directory=（§10.b #5）。 */
+export async function abortSession(sid: string, directory: string): Promise<unknown> {
+  const response = await modePost({
+    path: `/session/${encodeURIComponent(sid)}/abort`,
     directory,
   })
   return readLooseJson(response, 'abort')
@@ -1436,36 +1180,26 @@ export async function abortSession(
 
 /**
  * 应答 pending question（answers 按 question 顺序，每项 = 选中 label 数组——
- * 上游 question.ts:12-16 `{answers: Array(Question.Answer)}`，Answer=Array(String)）。
- * v2: POST /question/{qid}/reply **带 directory 头**（v2-contract :60——上游
- * per-Location 路由，§6.1 取卡片 directory）；
- * v3: POST /slimapi/question/{qid}/reply?v=<selectedWireVersion>&directory=（§10.b #10）。
+ * 上游 question.ts:12-16 `{answers: Array(Question.Answer)}`，Answer=Array(String)）：
+ * POST /slimapi/question/{qid}/reply?v=4&directory=（§10.b #10）。
  */
 export async function questionReply(
   qid: string,
   answers: string[][],
   directory: string,
-  mode: ApiMode = 'v2',
 ): Promise<unknown> {
-  const response = await modePost(mode, {
-    legacyPath: `/question/${encodeURIComponent(qid)}/reply`,
+  const response = await modePost({
+    path: `/question/${encodeURIComponent(qid)}/reply`,
     directory,
     body: { answers },
   })
   return readLooseJson(response, 'question reply')
 }
 
-/**
- * 拒绝 pending question（无 body）。v2: POST /question/{qid}/reject + directory 头；
- * v3: POST /slimapi/question/{qid}/reject?v=<selectedWireVersion>&directory=（§10.b #11）。
- */
-export async function questionReject(
-  qid: string,
-  directory: string,
-  mode: ApiMode = 'v2',
-): Promise<unknown> {
-  const response = await modePost(mode, {
-    legacyPath: `/question/${encodeURIComponent(qid)}/reject`,
+/** 拒绝 pending question（无 body）：POST /slimapi/question/{qid}/reject?v=4&directory=（§10.b #11）。 */
+export async function questionReject(qid: string, directory: string): Promise<unknown> {
+  const response = await modePost({
+    path: `/question/${encodeURIComponent(qid)}/reject`,
     directory,
   })
   return readLooseJson(response, 'question reject')
@@ -1474,10 +1208,9 @@ export async function questionReject(
 /**
  * 应答 pending permission（上游 permission-v1.ts:38 Reply ∈ {once,always,reject}；
  * body `{reply, message?}`，permission.ts:11-14）。
- * **v3 路径含 sid**：POST /slimapi/session/{sid}/permissions/{pid}?v=<selectedWireVersion>&directory=
+ * **路径含 sid**：POST /slimapi/session/{sid}/permissions/{pid}?v=4&directory=
  * （§10.b #9 respondPermission，上游 session.ts:101/:395）——签名因此比任务
- * 简报多 sid 参数；v2: POST /permission/{pid}/reply + directory 头（legacy
- * permission.ts:31，sid 不进路径但保留参数统一双模签名）。
+ * 简报多 sid 参数。
  */
 export async function permissionReply(
   sid: string,
@@ -1485,44 +1218,34 @@ export async function permissionReply(
   reply: PermissionReplyValue,
   directory: string,
   message?: string,
-  mode: ApiMode = 'v2',
 ): Promise<unknown> {
   const body: Record<string, unknown> = { reply }
   // rev-3 F1：上游 schema message 为可选 string，合法空串 "" 不得静默丢弃
   if (message !== undefined) {
     body['message'] = message
   }
-  const legacyPath =
-    mode === 'v3'
-      ? `/session/${encodeURIComponent(sid)}/permissions/${encodeURIComponent(pid)}`
-      : `/permission/${encodeURIComponent(pid)}/reply`
-  const response = await modePost(mode, { legacyPath, directory, body })
+  const path = `/session/${encodeURIComponent(sid)}/permissions/${encodeURIComponent(pid)}`
+  const response = await modePost({ path, directory, body })
   return readLooseJson(response, 'permission reply')
 }
-
 /* ---------------------------------------------------------------------------
- * M2 Wave2-Q：q/p 跨目录聚合读端点（v2-contract.md:60/:62）。
- * 显式 mode 参数（与写端点同款）；无业务参数（sidecar 自发现目录）；
- * v2 版本头（apiRequest）/ v3 ?v=<selectedWireVersion> 零版本头（bareFetch + X-Client-*）。
+ * M2 Wave2-Q：q/p 跨目录聚合读端点（契约 :60/:62）。
+ * 无业务参数（sidecar 自发现目录）；`?v=4` 零版本头（bareFetch + X-Client-*）。
  * 聚合端点不在 directory 消费集——不传 directory。
  * envelope：{items, errors, authoritativeDirectories, discoveryComplete}
  * （routes/questions.py:110-115 / permissions.py:123-127）；errors 为 per-dir
  * 失败（isolated，非整体 fail）——envelope 级不因 errors 非空 reject。
- * ------------------------------------------------------------------------- */
+ * -------------------------------------------------------------------------
+ */
 
-/** 显式 mode 的 GET（无 directory）：v2 → apiRequest（版本头）；v3 → ?v=<selectedWireVersion> 裸头。 */
-async function qpGet(path: string, mode: ApiMode): Promise<Response> {
-  let response: Response
-  if (mode === 'v2') {
-    response = await apiRequest(path)
-  } else {
-    const params = new URLSearchParams()
-    params.set(...wireVersionParam(await selectedWireVersionForMode(mode)))
-    response = await bareFetch(`${path}?${params.toString()}`, {
-      'X-Client-Name': CLIENT_NAME,
-      'X-Client-Version': CLIENT_VERSION,
-    })
-  }
+/** GET（无 directory）：?v=4 裸头。 */
+async function qpGet(path: string): Promise<Response> {
+  const params = new URLSearchParams()
+  params.set(...wireVersionParam(WIRE_VERSION))
+  const response = await bareFetch(`${path}?${params.toString()}`, {
+    'X-Client-Name': CLIENT_NAME,
+    'X-Client-Version': CLIENT_VERSION,
+  })
   if (!response.ok) {
     throw await apiErrorFromResponse(response)
   }
@@ -1660,28 +1383,26 @@ function assertPermissionEntry(item: unknown): void {
 }
 
 /** 跨目录 pending question 聚合（GET /slimapi/questions，无参数）。 */
-export async function getQuestions(mode: ApiMode = 'v2'): Promise<QpEnvelope<QuestionEntry>> {
-  const response = await qpGet(API_PATHS.questions, mode)
+export async function getQuestions(): Promise<QpEnvelope<QuestionEntry>> {
+  const response = await qpGet(API_PATHS.questions)
   return readQpEnvelope(await readJsonBody(response, 'questions'), 'questions', assertQuestionEntry)
 }
 
 /** 跨目录 pending permission 聚合（GET /slimapi/permissions，无参数）。 */
-export async function getPermissions(mode: ApiMode = 'v2'): Promise<QpEnvelope<PermissionEntry>> {
-  const response = await qpGet(API_PATHS.permissions, mode)
+export async function getPermissions(): Promise<QpEnvelope<PermissionEntry>> {
+  const response = await qpGet(API_PATHS.permissions)
   return readQpEnvelope(await readJsonBody(response, 'permissions'), 'permissions', assertPermissionEntry)
 }
 
 /* ---------------------------------------------------------------------------
  * B5b-3（PHASE-5 L7）：/file 通路
  * v3-contract §10.a file 组：GET /slimapi/file/content 是 directory 消费集路由
- * （FileQuery 族——directory 以 query 承载，v3/v4 同规）；v2 模式走 legacy
- * /file/content catch-all（directory 进 X-Opencode-Directory 头，modeGet 分叉）。
- * ------------------------------------------------------------------------- */
+ * （FileQuery 族——directory 以 query 承载）。
+ * -------------------------------------------------------------------------
+ */
 
 /** /file 通路 v3 路由（markdown 链接 href 的唯一放行形态，renderer 白名单同源）。 */
 export const FILE_CONTENT_PATH = '/slimapi/file/content'
-/** v2 catch-all legacy 路径（无 /slimapi 前缀，与 getSessionSkeleton 同款分叉）。 */
-const FILE_CONTENT_PATH_V2 = '/file/content'
 
 /**
  * 文件内容链接 href（B5b-3）：产出 query 形态
@@ -1717,11 +1438,11 @@ function assertSafeFilePath(path: string): void {
 }
 
 /**
- * 拉取文件内容（GET /slimapi/file/content?v=&directory=&path=，v3；v2 走
- * /file/content + directory 头）。响应为 JSON LegacyContent {type, content}
- * （非原始字节），结构校验 fail-closed：type 仅 "text"|"binary"、content 必须
- * string；encoding/mimeType 出现即须 string（缺失合法——分类降级由 FileViewer 处理）。
- * 4xx 错误体逐字透传为 ApiError（413 response_too_large / 403 directory_not_allowed）。
+ * 拉取文件内容（GET /slimapi/file/content?v=4&directory=&path=）。响应为 JSON
+ * LegacyContent {type, content}（非原始字节），结构校验 fail-closed：type 仅
+ * "text"|"binary"、content 必须 string；encoding/mimeType 出现即须 string
+ * （缺失合法——分类降级由 FileViewer 处理）。4xx 错误体逐字透传为 ApiError
+ * （413 response_too_large / 403 directory_not_allowed）。
  */
 export async function getFileContent(
   directory: string,
@@ -1731,9 +1452,8 @@ export async function getFileContent(
     throw new TypeError('getFileContent: directory 不得为空')
   }
   assertSafeFilePath(path)
-  const mode = await detectApiMode()
-  const response = await modeGet(mode, {
-    path: mode.mode === 'v3' ? FILE_CONTENT_PATH : FILE_CONTENT_PATH_V2,
+  const response = await modeGet({
+    path: FILE_CONTENT_PATH,
     query: [['path', path]],
     directory,
   })

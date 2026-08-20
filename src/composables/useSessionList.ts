@@ -37,8 +37,6 @@ import {
   getDirectories,
   getSessionStatus,
   getSessions,
-  isGlobalSessionsMode,
-  type SessionsQuery,
 } from '../api/endpoints'
 import type {
   DirectoryEntry,
@@ -221,29 +219,13 @@ export function useSessionList(): UseSessionListReturn {
     ready = false // F5：新代次开始——窗口期 digest 缓冲（见 onDigest）
     loading.value = true
     error.value = null
-    // B5b-1：协商选 v4 且 globalSessions 能力键 true → v4 全局列表形态
-    // （parent=none + cursor 翻页 + 客户端 directory 过滤）；否则 legacy
-    // directory 形态（v2/v3 逐字节不变，§5.3 开关降回 v3 亦走此路）。
-    // 模式判定读协商缓存（同步零探测——consumer 只跟随启动协商结果）。
-    const globalV4 = isGlobalSessionsMode()
+    // v4-only（协商层 detectApiMode 门梿保证 globalSessions）：全局列表形态
+    // （parent=none + cursor 翻页 + 客户端 directory 过滤）为唯一路径。
     try {
-      if (globalV4) {
-        const [page] = await Promise.all([loadV4Sessions(), refreshStatuses()])
-        if (seq !== loadSeq) return
-        sessions.value = page.items
-        truncated.value = page.truncated
-      } else {
-        const q: SessionsQuery = {
-          directory: directory.value ?? undefined,
-          roots: true, // 排除 subagent/task（v2 契约 §2）
-          search: search.value.trim() || undefined,
-          limit: SESSION_LIMIT,
-        }
-        const [page] = await Promise.all([getSessions(q), refreshStatuses()])
-        if (seq !== loadSeq) return
-        sessions.value = page.items
-        truncated.value = !page.complete
-      }
+      const [page] = await Promise.all([loadV4Sessions(), refreshStatuses()])
+      if (seq !== loadSeq) return
+      sessions.value = page.items
+      truncated.value = page.truncated
       ready = true
       // F5：消费窗口期早到的帧——digest 逐条重放（watermark 判定 + 乐观 busy，
       // 调度 defer：随后的立刻补偿刷新已覆盖），resync 走 trailing 全量恢复。

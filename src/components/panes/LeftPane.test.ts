@@ -19,8 +19,6 @@ function mountPane() {
         frames: [],
       },
       tokenDiagnostics: null,
-      mode: 'v3',
-      wireVersion: 3,
       drawerOpen: true,
       sessions: [{ id: 'sess-1', directory: '/work', title: '会话一' }],
       // B2：项目展开数据源（normalize 键完整分组）。
@@ -110,10 +108,10 @@ describe('LeftPane：分区折叠持久化', () => {
   })
 })
 
-/* ---------------- failedDirs 全局提示条 ---------------- */
+/* ---------------- degraded 全局提示条 ---------------- */
 
-describe('LeftPane：recent__notice 提示条（failedDirs 分离）', () => {
-  it('仅整页截断（partial 非空、failedDirs 空、degraded false）→ 不渲染 recent__notice', async () => {
+describe('LeftPane：recent__notice 提示条（degraded 驱动）', () => {
+  it('仅整页截断（partial 非空、degraded false）→ 不渲染 recent__notice', async () => {
     const wrapper = mount(LeftPane, {
       props: {
         sse: {
@@ -127,15 +125,12 @@ describe('LeftPane：recent__notice 提示条（failedDirs 分离）', () => {
           frames: [],
         },
         tokenDiagnostics: null,
-        mode: 'v3',
-        wireVersion: 3,
         drawerOpen: true,
         sessions: [{ id: 'sess-1', directory: '/work', title: '会话一' }],
         projectGroups: { work: [{ id: 'sess-1', directory: '/work', title: '会话一' }] },
         statuses: {},
         activityByKey: {},
         partial: ['p/full'], // 整页截断 → 进 partial 但不应触发全局提示
-        failedDirs: [],      // 无失败目录
         hasMore: false,
         recentLoading: false,
         recentError: null,
@@ -149,7 +144,7 @@ describe('LeftPane：recent__notice 提示条（failedDirs 分离）', () => {
     expect(wrapper.find('.recent__notice').exists()).toBe(false)
   })
 
-  it('failedDirs 非空 → 渲染 recent__notice', async () => {
+  it('degraded true → 渲染 recent__notice（v4 global envelope 降级透出）', async () => {
     const wrapper = mount(LeftPane, {
       props: {
         sse: {
@@ -163,15 +158,13 @@ describe('LeftPane：recent__notice 提示条（failedDirs 分离）', () => {
           frames: [],
         },
         tokenDiagnostics: null,
-        mode: 'v3',
-        wireVersion: 3,
         drawerOpen: true,
         sessions: [{ id: 'sess-1', directory: '/work', title: '会话一' }],
         projectGroups: { work: [{ id: 'sess-1', directory: '/work', title: '会话一' }] },
         statuses: {},
         activityByKey: {},
-        partial: ['p/bad'],   // 失败目录也在 partial 中
-        failedDirs: ['p/bad'], // 有失败目录 → 触发全局提示
+        partial: ['p/bad'],
+        degraded: true, // v4 envelope 降级 → 触发全局提示
         hasMore: false,
         recentLoading: false,
         recentError: null,

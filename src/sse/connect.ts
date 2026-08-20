@@ -1,9 +1,9 @@
 /**
  * Control-plane SSE connection composable (M0).
  *
- * Connects to `/slimapi/events` (oc-slimapi v2 sidecar) via `fetch` +
- * `ReadableStream` — NOT `EventSource`, which cannot carry the
- * `X-Slimapi-Version` header (docs/mvp-plan.md §5).
+ * Connects to `/slimapi/events?v=4` (oc-slimapi sidecar, wire=4) via `fetch` +
+ * `ReadableStream` — NOT `EventSource`, which cannot set request headers
+ * (docs/mvp-plan.md §5).
  *
  * Heartbeat frame shape (verified in sidecar source, NOT a `: ping` comment):
  *   oc-slimapi/src/oc_slimapi/sse/global_hub.py:425-432 — heartbeat_loop()
@@ -26,7 +26,7 @@
  */
 
 import { onScopeDispose, ref, type Ref } from 'vue'
-import { V3_WIRE_VERSION, wireVersionParam, type ApiMode } from '../api/protocol'
+import { WIRE_VERSION, wireVersionParam } from '../api/protocol'
 import { CLIENT_NAME, CLIENT_VERSION } from '../api/client'
 import { createSseParser, type SseFrame, type SseParser } from './parse'
 import { createSseReplayDedup } from './replay'
@@ -78,37 +78,28 @@ const PREVIEW_MAX = 80
 
 const EVENTS_PATH = '/slimapi/events'
 
-/** 模式无关头（两模式均发）。 */
+/** 常量请求头（版本走 ?v=4 query，零版本头）。 */
 const CLIENT_HEADERS: Record<string, string> = {
   'X-Client-Name': CLIENT_NAME,
   'X-Client-Version': CLIENT_VERSION,
   Accept: 'text/event-stream',
 }
 
-/** v2：+ X-Slimapi-Version wire 版本头；v3：零版本头（版本走 ?v= query）。 */
-const V2_HEADERS: Record<string, string> = { ...CLIENT_HEADERS, 'X-Slimapi-Version': '2' }
-
 /**
- * rev-sgpt F2 模式参数化：v2（缺省）→ `/slimapi/events` + X-Slimapi-Version 头；
- * v3 → `/slimapi/events?v=<selectedWireVersion>`，零版本头（X-Client-* /
- * Accept / Last-Event-ID 照发）。
+ * URL 恒 `/slimapi/events?v=4`（X-Client-* / Accept / Last-Event-ID 照发）。
  *
  * F1（rev-sgpt M2 终审）onFrame：业务事件直递回调——在 handleFrame（解析器
  * 派发处）同步逐帧调用，每帧恰一次、不受 frames 诊断缓冲淘汰影响；回调抛错
  * 被 try/catch 隔离，绝不打断读循环/重连。
  */
 export function useControlSse(
-  mode: ApiMode = 'v2',
   urlOverride?: string,
   onFrame?: (frame: SseFrame) => void,
-  wireVersion: number = V3_WIRE_VERSION,
 ): ControlSseState {
   const url =
     urlOverride ??
-    (mode === 'v3'
-      ? `${EVENTS_PATH}?${new URLSearchParams([wireVersionParam(wireVersion)]).toString()}`
-      : EVENTS_PATH)
-  const baseHeaders = mode === 'v3' ? CLIENT_HEADERS : V2_HEADERS
+    `${EVENTS_PATH}?${new URLSearchParams([wireVersionParam(WIRE_VERSION)]).toString()}`
+  const baseHeaders = CLIENT_HEADERS
   const state = ref<SseState>({
     connected: false,
     status: 'connecting',
@@ -143,9 +134,8 @@ export function useControlSse(
 
   // B5b-2（v4-only，F7 冻结）：重放去重——per-stream 闭包状态（与 lastEventId
   // 同级跨重连持久；token 流在 useTokenStream.ts 另持独立实例，双流天然隔离）。
-  // wireVersion!==4 → null：v3/v2 零行为变化（v3 无 id: 帧，即使旧调用方传入
-  // 带 id 的帧也直通——fail-safe 归业务层）。
-  const replayDedup = wireVersion === 4 ? createSseReplayDedup('global') : null
+  // v4 id: 帧解析恒定激活（无 v3 分路）。
+  const replayDedup = createSseReplayDedup('global')
 
   function handleFrame(frame: SseFrame): void {
     // Backoff resets only when the connection has actually DELIVERED a frame
@@ -176,12 +166,10 @@ export function useControlSse(
     // onFrame，缺口帧照常投放（§5.2 恢复成本 O(缺口)）。meta/resync/heartbeat
     // 无 id 恒投放（meta epoch 在 admit 内观察——重连同 epoch 不重置世界，
     // 重放帧与断线前已投帧经 seq 自然去重）。
-    if (replayDedup !== null) {
-      if (!replayDedup.admit(frame)) return
-      // T2（v4-adoption R1）：epoch 解析单一所有权在 replay 层——admit 内观察
-      // meta epoch 后镜像到 SseState，MainShell 只消费不解析。
-      state.value.epoch = replayDedup.epoch
-    }
+    if (!replayDedup.admit(frame)) return
+    // T2（v4-adoption R1）：epoch 解析单一所有权在 replay 层——admit 内观察
+    // meta epoch 后镜像到 SseState，MainShell 只消费不解析。
+    state.value.epoch = replayDedup.epoch
     // B5b rev-2 F1（终止性）：接纳 continuity resync（v4 冻结值域 epoch_changed
     // /replay_expired/replay_gap/reconnect_no_replay，均无 id:）即同步清空跨连
     // 接恢复游标——且在业务恢复回调（onFrame → 全量 resync）之前完成。否则

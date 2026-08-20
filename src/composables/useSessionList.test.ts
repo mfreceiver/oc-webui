@@ -25,7 +25,6 @@ vi.mock('../api/endpoints', () => ({
   getSessions: vi.fn(),
   getSessionStatus: vi.fn(),
   getSessionSkeleton: vi.fn(),
-  isGlobalSessionsMode: vi.fn(() => false),
 }))
 
 const PAGE: Page<SessionSkeleton> = {
@@ -66,26 +65,25 @@ describe('useSessionList', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(getSessions).toHaveBeenCalledTimes(1)
     const q = vi.mocked(getSessions).mock.calls[0][0] as SessionsQuery
-    expect(q.directory).toBeUndefined()
-    expect(q.roots).toBe(true)
+    expect(q.parent).toBe('none')
     expect(q.search).toBeUndefined()
-    expect(q.limit).toBe(100)
+    expect(q.limit).toBe(500)
     expect(getSessionStatus).toHaveBeenCalledWith()
-    expect(list.sessions.value).toEqual(PAGE.items)
+    expect(list.sessions.value).toEqual([PAGE.items[1], PAGE.items[0]]) // v4 desc 排序
     expect(list.statuses.value).toEqual({ s1: { type: 'idle' } })
     expect(list.truncated.value).toBe(false)
     expect(list.loading.value).toBe(false)
     expect(list.error.value).toBeNull()
   })
 
-  it('selectDirectory(d) refetches with the new directory', async () => {
+  it('selectDirectory(d) refetches globally and filters client-side by directory', async () => {
     const list = setup()
     await vi.advanceTimersByTimeAsync(0)
     list.selectDirectory('/p2')
     await vi.advanceTimersByTimeAsync(0)
     expect(getSessions).toHaveBeenCalledTimes(2)
     const q = vi.mocked(getSessions).mock.calls[1][0] as SessionsQuery
-    expect(q.directory).toBe('/p2')
+    expect(q.parent).toBe('none') // v4 绝不携带 directory
     expect(list.directory.value).toBe('/p2')
     expect(getSessionStatus).toHaveBeenLastCalledWith()
   })
@@ -221,7 +219,7 @@ describe('useSessionList', () => {
     expect(getDirectories).toHaveBeenCalledTimes(2)
     expect(getSessions).toHaveBeenCalledTimes(2)
     expect(getSessionStatus).toHaveBeenCalledTimes(2)
-    expect(list.sessions.value).toEqual(PAGE.items) // 幂等恢复
+    expect(list.sessions.value).toEqual([PAGE.items[1], PAGE.items[0]]) // v4 desc 排序 // 幂等恢复
   })
 
   it('F3: resync upgrades a pending digest recovery to full within the same window (single execution)', async () => {
@@ -349,7 +347,7 @@ describe('useSessionList', () => {
 
     // 同目录列表刷新把 s2 纳入
     await list.load()
-    expect(list.sessions.value.map((s) => s.id)).toEqual(['s1', 's2'])
+    expect(list.sessions.value.map((s) => s.id)).toEqual(['s2', 's1']) // v4 desc 排序
 
     // 相同 digest 重放：s2 已是成员 → watermark 首次推进 → 乐观 busy + 节流刷新
     list.onDigest({ sessionID: 's2', directory: '/p1', updatedAt: 5, turn: 1 })
@@ -525,7 +523,7 @@ describe('useSessionList digest changed 定向发现', () => {
     list.onDigest({ sessionID: 'ghost', directory: '/p1', changed: ['ghost'], updatedAt: 5 })
     await vi.advanceTimersByTimeAsync(0)
 
-    expect(list.sessions.value).toEqual(PAGE.items)
+    expect(list.sessions.value).toEqual([PAGE.items[1], PAGE.items[0]]) // v4 desc 排序
   })
 
   it('skeleton 返回不同 directory 时移组', async () => {
@@ -685,9 +683,7 @@ describe('useSessionList digest changed 定向发现', () => {
   })
 })
 
-/* ---------------- B5b-1 v4 全局列表形态（parent=none + cursor + 客户端过滤） ---------------- */
-
-import { isGlobalSessionsMode } from '../api/endpoints'
+/* ---------------- B5b-1 v4 全局列表形态（parent=none + cursor + 客户端过滤；v4-only 唯一路径） ---------------- */
 
 function v4page(items: SessionSkeleton[], nextCursor: string | null, complete: boolean) {
   return { items, nextCursor, complete }
@@ -698,13 +694,6 @@ function s(id: string, dir: string, updated: string): SessionSkeleton {
 }
 
 describe('useSessionList v4 全局形态（B5b-1）', () => {
-  beforeEach(() => {
-    vi.mocked(isGlobalSessionsMode).mockReturnValue(true)
-  })
-  afterEach(() => {
-    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
-  })
-
   it('v4 模式：getSessions parent=none + limit=500（无 directory/roots）+ 客户端 directory 过滤', async () => {
     vi.mocked(getSessions).mockResolvedValue(
       v4page(
@@ -726,8 +715,6 @@ describe('useSessionList v4 全局形态（B5b-1）', () => {
     const q = vi.mocked(getSessions).mock.calls[0][0] as SessionsQuery
     expect(q.parent).toBe('none')
     expect(q.limit).toBe(500)
-    expect(q.directory).toBeUndefined() // v4 绝不携带 directory
-    expect(q.roots).toBeUndefined() // parent=none 承接 roots 语义
     expect(list.sessions.value.map((x) => x.id)).toEqual(['a1', 'a2'])
     expect(list.truncated.value).toBe(false)
   })
@@ -783,19 +770,6 @@ describe('useSessionList v4 全局形态（B5b-1）', () => {
     expect(q.parent).toBe('none')
   })
 
-  it('legacy 回退（isGlobalSessionsMode=false）→ directory 形态不变（§5.3 断言②互斥）', async () => {
-    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
-    const list = setup()
-    await vi.advanceTimersByTimeAsync(0) // 冷启动（legacy：directory=null）
-    vi.mocked(getSessions).mockClear()
-    list.selectDirectory('/p1')
-    await vi.advanceTimersByTimeAsync(0)
-    expect(getSessions).toHaveBeenCalledTimes(1)
-    const q = vi.mocked(getSessions).mock.calls[0][0] as SessionsQuery
-    expect(q.directory).toBe('/p1')
-    expect(q.roots).toBe(true)
-    expect(q.parent).toBeUndefined() // 零全局请求
-  })
 })
 
 describe('useSessionList F4（rev-sgpt B5b 终审：directoriesState 权威状态）', () => {

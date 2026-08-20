@@ -1,11 +1,9 @@
 /**
- * Thin fetch wrapper for the oc-slimapi v2 sidecar.
+ * Thin fetch wrapper for the oc-slimapi sidecar (v4-only).
  *
  * Wire contract notes (verified against oc-slimapi source):
- * - Every `/slimapi/**` request must carry the INTEGER wire-protocol version
- *   in `X-Slimapi-Version` (src/oc_slimapi/versioning.py: middleware compares
- *   it against `accepted_client_versions` [min, max]). Missing → 400
- *   `version_required`; out of range → 400 `version_incompatible`.
+ * - Wire-protocol version travels as the `?v=4` query parameter on every
+ *   `/slimapi/**` HTTP/SSE request (v2 头 `X-Slimapi-Version` 已随 v2 车道移除).
  * - Structured error bodies are FLAT: `{"code": "<string>", ...fields}` —
  *   see src/oc_slimapi/errors.py (CodedHTTPException handler) and
  *   gzip_util.py:error_response. There is NO nested `{"error": {...}}`
@@ -19,9 +17,6 @@
  */
 
 import { APP_VERSION } from '../version'
-
-/** Wire-protocol version sent in `X-Slimapi-Version` (integer, not semver). */
-export const SLIMAPI_PROTOCOL_VERSION = 2
 
 /** Access-log attribution headers (contract §7, additive). */
 export const CLIENT_NAME = 'oc-webui'
@@ -43,10 +38,8 @@ export const ERROR_CODE_SEMANTICS: Readonly<Record<string, ErrorCodeSemantics>> 
 })
 
 /** Header names the client always owns — callers cannot override them (F2),
- *  matched case-insensitively. `X-Opencode-Directory` is intentionally NOT
- *  reserved: it is caller-supplied scope, not protocol identity. */
+ *  matched case-insensitively. */
 const RESERVED_HEADER_NAMES: readonly string[] = [
-  'x-slimapi-version',
   'x-client-name',
   'x-client-version',
 ]
@@ -78,27 +71,23 @@ export class ApiError extends Error {
 }
 
 export interface ApiRequestOptions {
-  /** Value for the `X-Opencode-Directory` scope header (skipped when falsy). */
+  /** v4 `?directory=` query 语义（契约 §5 消费集端点的作用域参数）；
+   *  由 apiRequest 拼为 query（v2 的 X-Opencode-Directory 头已删除）。 */
   directory?: string
-  /** Additional headers. Reserved protocol/attribution headers
-   *  (X-Slimapi-Version / X-Client-Name / X-Client-Version) are stripped
+  /** Additional headers. Reserved attribution headers
+   *  (X-Client-Name / X-Client-Version) are stripped
    *  case-insensitively and always re-written by the client (F2). */
   headers?: Record<string, string>
   /** AbortSignal passthrough. */
   signal?: AbortSignal
 }
 
-/** Constant + optional-directory headers for every sidecar request. */
-export function buildApiHeaders(opts: ApiRequestOptions = {}): Record<string, string> {
-  const headers: Record<string, string> = {
-    'X-Slimapi-Version': String(SLIMAPI_PROTOCOL_VERSION),
+/** Constant attribution headers for every sidecar request. */
+export function buildApiHeaders(_opts: ApiRequestOptions = {}): Record<string, string> {
+  return {
     'X-Client-Name': CLIENT_NAME,
     'X-Client-Version': CLIENT_VERSION,
   }
-  if (opts.directory) {
-    headers['X-Opencode-Directory'] = opts.directory
-  }
-  return headers
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -120,17 +109,20 @@ export function mergeRequestHeaders(opts: ApiRequestOptions = {}): Record<string
   return headers
 }
 
-/**
- * GET a sidecar URL with the constant headers injected. Returns the raw
- * `Response` without throwing on HTTP error statuses (callers that need the
- * status — e.g. endpoint probing — use this; everyone else uses `apiGet`).
- * Only `fetch` rejections (network) throw, as `ApiError` `network_error`.
- */
+/** GET a sidecar URL with the constant headers injected, optionally scoped
+ *  via the v4 `?directory=` query (§5). Returns the raw `Response` without
+ *  throwing on HTTP error statuses (callers that need the status — e.g.
+ *  endpoint probing — use this; everyone else uses `apiGet`).
+ *  Only `fetch` rejections (network) throw, as `ApiError` `network_error`. */
 export async function apiRequest(path: string, opts: ApiRequestOptions = {}): Promise<Response> {
+  let url = path
+  if (opts.directory && !url.includes('directory=')) {
+    url += `${url.includes('?') ? '&' : '?'}directory=${encodeURIComponent(opts.directory)}`
+  }
   const headers = mergeRequestHeaders(opts)
   let response: Response
   try {
-    response = await fetch(path, { method: 'GET', headers, signal: opts.signal })
+    response = await fetch(url, { method: 'GET', headers, signal: opts.signal })
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') {
       throw cause

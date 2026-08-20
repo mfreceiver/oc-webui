@@ -1,7 +1,7 @@
 /**
- * wire 常量层（mvp-plan §6.2）——v3 契约草案字段名全部隔离于此。
- * 服务端 design-v3 评审微调字段名/机制时，只改本文件。
- * 依据：oc-slimapi docs/specs/v3-contract.md @ 35d017c（DRAFT）+ v2-contract.md。
+ * wire 常量层（v4-only）——契约字段名全部隔离于此。
+ * 服务端 design-v4 评审微调字段名/机制时，只改本文件。
+ * 依据：oc-slimapi docs/specs/v4-contract.md（v2/v3 车道已全部移除）。
  */
 
 /** 端点路径（v2/v3 共用同一路径族，无版本段）。 */
@@ -162,10 +162,9 @@ export interface VersionCapabilities {
   [key: string]: unknown
 }
 
-/** v3 请求级版本选取（契约 §1 [草案]：?v=3；§4 [稳定]：?directory=）。 */
+/** 请求级版本/directory query（v4 契约 §1：?v=4；§5：?directory= 消费集端点）。 */
 export const V3_QUERY = {
   version: 'v',
-  versionValue: '3',
   directory: 'directory',
 } as const
 
@@ -192,19 +191,18 @@ export const V4_ERROR_CODES = {
   directoryRetired: 'directory_retired_in_v4',
 } as const
 
-/** v3 wire 整数版本（checkVersionGate 按模式传参用；SLIMAPI_PROTOCOL_VERSION=2 不动）。 */
-export const V3_WIRE_VERSION = 3
+/** wire=4 整数版本（v4-only 单一事实源：所有 /slimapi HTTP 与 SSE 请求 ?v=4）。 */
+export const WIRE_VERSION = 4
 
 /* ---------------------------------------------------------------------------
  * B5a-1 版本协商常量（micro-PR，工单 §1.4/§2.1 B5a-1；单一改动点）：
  * ------------------------------------------------------------------------- */
 
-/** 客户端生产线支持的 wire 主版本为 **[3, 4]**（v4-adoption-plan Task 1）；
+/** 客户端生产线支持的 wire 主版本为 **[4]**（v4-only 终态，v4-adoption-plan）；
  *  选 4 的启动门闩（协商层一次性校验）：available 含 4 **且**
- *  capabilities["4"].globalSessions === true——不满足仍选 3（杜绝 UI 半激活）。
- *  selectedWireVersion = highest(CLIENT_SUPPORTED_WIRE ∩ available)；空交集 → legacy fail-closed。
- *  回退 v3 = 代码改动 + 重部署（非运行时降级）。 */
-export const CLIENT_SUPPORTED_WIRE: readonly number[] = [3, 4]
+ *  capabilities["4"].globalSessions === true——不满足即 fail-closed ApiError
+ *  （unsupported_version；旧 sidecar 放弃，不降级）。 */
+export const CLIENT_SUPPORTED_WIRE: readonly number[] = [4]
 
 /** v4 capabilities["4"] 能力键全集（v4-contract §3.1 四键；对齐工单 B5a-1 实现要点①）。
  *  B5a 阶段仅探测（selectedWireVersion 恒 3，不触发 V4 行为）。
@@ -233,10 +231,8 @@ export const V4_RESYNC_REASONS = [
 
 export type V4ResyncReason = (typeof V4_RESYNC_REASONS)[number]
 
-/** wire 版本 query 参数对（URL 收敛单一构造点，micro-PR）：所有 /slimapi HTTP 与
- *  SSE 请求的 `?v=` 统一经此产出，不再散落硬编码。B5a-1 起调用方传
- *  selectedWireVersion（B5a 期恒 V3_WIRE_VERSION=3；B5b-1 起可为 4——events/token
- *  stream 与 HTTP 端点同一来源，冻结「选 v4 后不得有端点仍 ?v=3」）。 */
+/** wire 版本 query 参数对（URL 收敛单一构造点）：所有 /slimapi HTTP 与
+ *  SSE 请求的 `?v=` 统一经此产出，恒 WIRE_VERSION=4（v4-only）。 */
 export function wireVersionParam(wireVersion: number): [string, string] {
   return [V3_QUERY.version, String(wireVersion)]
 }
@@ -246,14 +242,6 @@ export const V3_ENVELOPE = {
   items: 'items',
   nextCursor: 'nextCursor',
   complete: 'complete',
-} as const
-
-/** v2 自定义头（v3 下退役；v2 兼容模式继续使用）。 */
-export const V2_HEADERS = {
-  version: 'X-Slimapi-Version',
-  directory: 'X-Opencode-Directory',
-  nextCursor: 'X-Next-Cursor',
-  complete: 'X-Complete',
 } as const
 
 /** /slimapi/versions 响应字段（契约 §2 [草案]）。 */
@@ -281,9 +269,6 @@ export const SSE_EVENTS = {
 /* ---------------------------------------------------------------------------
  * 共享 wire 类型（两 lane 单一事实源；字段名对照 skeleton.py 投影 + v3 契约）。
  * ------------------------------------------------------------------------- */
-
-/** 运行时接入模式（启动单次判定，mvp-plan §6.2）。 */
-export type ApiMode = 'v3' | 'v2'
 
 /** GET /slimapi/versions 响应（契约 §2 [草案]）。 */
 export interface VersionsResponse {

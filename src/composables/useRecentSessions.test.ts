@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, type Ref } from 'vue'
 import { getSessions, getSessionSkeleton, getSessionStatus } from '../api/endpoints'
-import type { SessionSkeleton, SessionsPage } from '../api/protocol'
+import type { SessionSkeleton } from '../api/protocol'
 import { useRecentSessions } from './useRecentSessions'
 import { normalizeDirKey } from './useProjectFavorites'
 import { clearSkeletonFetchCache } from './skeletonFetchCache'
@@ -9,7 +9,6 @@ import { clearSkeletonFetchCache } from './skeletonFetchCache'
 vi.mock('../api/endpoints', () => ({
   getSessions: vi.fn(),
   getSessionStatus: vi.fn(),
-  isGlobalSessionsMode: vi.fn(() => false),
   getSessionSkeleton: vi.fn(),
 }))
 
@@ -63,22 +62,22 @@ describe('useRecentSessions', () => {
     expect(api.error.value).toBeNull()
   })
 
-  it('并行拉取各收藏目录（roots=true，无 limit）→ 合并 desc 取前 10', async () => {
-    vi.mocked(getSessions).mockImplementation(async (q) =>
-      page(
-        q.directory === '/p/a'
-          ? [sess('a2', '/p/a', '2026-08-17T10:00:00Z'), sess('a1', '/p/a', '2026-08-15T10:00:00Z')]
-          : [sess('b1', '/p/b', '2026-08-16T10:00:00Z')],
-      ),
+  it('全局单页拉取（parent=none）→ 合并 desc 取前 10', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      page([
+        sess('a2', '/p/a', '2026-08-17T10:00:00Z'),
+        sess('a1', '/p/a', '2026-08-15T10:00:00Z'),
+        sess('b1', '/p/b', '2026-08-16T10:00:00Z'),
+      ]),
     )
     const { api } = setup(['/p/a', '/p/b'])
     await vi.waitFor(() => expect(api.sessions.value).toHaveLength(3))
-    expect(getSessions).toHaveBeenCalledTimes(2)
+    expect(getSessions).toHaveBeenCalledTimes(1)
     expect(vi.mocked(getSessions).mock.calls[0][0]).toMatchObject({
-      directory: '/p/a',
-      roots: true,
+      parent: 'none',
+      limit: 500,
     })
-    expect(vi.mocked(getSessions).mock.calls[0][0]).not.toHaveProperty('limit')
+    expect(vi.mocked(getSessions).mock.calls[0][0]).not.toHaveProperty('directory')
     expect(api.sessions.value.map((s) => s.id)).toEqual(['a2', 'b1', 'a1'])
   })
 
@@ -130,11 +129,8 @@ describe('useRecentSessions', () => {
     expect(api.sessions.value[0].id).toBe('s14')
   })
 
-  it('部分目录失败不阻塞：成功目录照常落地且无错误', async () => {
-    vi.mocked(getSessions).mockImplementation(async (q) => {
-      if (q.directory === '/p/bad') throw new Error('目录不可达')
-      return page([sess('ok1', '/p/good', '2026-08-17T10:00:00Z')])
-    })
+  it('单页成功：收藏目录条目落地且无错误', async () => {
+    vi.mocked(getSessions).mockResolvedValue(page([sess('ok1', '/p/good', '2026-08-17T10:00:00Z')]))
     const { api } = setup(['/p/bad', '/p/good'])
     await vi.waitFor(() => expect(api.sessions.value).toHaveLength(1))
     expect(api.error.value).toBeNull()
@@ -219,135 +215,6 @@ describe('useRecentSessions', () => {
     expect(getSessions).toHaveBeenCalledTimes(1) // 销毁后零新请求
   })
 
-  /* ---------------- T3：legacy 定向刷新三分支 ---------------- */
-
-  it('T3：收藏目录 digest → 定向 getSessions({directory,roots:true})，不触发全量刷新', async () => {
-    vi.useFakeTimers()
-    vi.mocked(getSessions).mockResolvedValue(page([]))
-    const { api } = setup(['/p/a'])
-    await vi.advanceTimersByTimeAsync(0)
-    vi.mocked(getSessions).mockClear() // 清首屏调用
-
-    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(getSessions).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(getSessions).mock.calls[0][0]).toMatchObject({
-      directory: '/p/a',
-      roots: true,
-    })
-    expect(vi.mocked(getSessions).mock.calls[0][0]).not.toHaveProperty('cursor')
-  })
-
-  it('T3：已知非收藏目录 digest → 零 getSessions 请求', async () => {
-    vi.useFakeTimers()
-    vi.mocked(getSessions).mockResolvedValue(page([]))
-    const { api } = setup(['/p/a'])
-    await vi.advanceTimersByTimeAsync(0)
-    vi.mocked(getSessions).mockClear()
-
-    api.onDigest({ sessionID: 's1', directory: '/p/unknown', status: 'busy' })
-    await vi.advanceTimersByTimeAsync(10_000)
-    expect(getSessions).not.toHaveBeenCalled() // 零请求
-  })
-
-  it('T3：directory 缺失（null）→ 全量兜底（scheduleThrottled）', async () => {
-    vi.useFakeTimers()
-    vi.mocked(getSessions).mockResolvedValue(page([]))
-    const { api } = setup(['/p/a'])
-    await vi.advanceTimersByTimeAsync(0)
-    vi.mocked(getSessions).mockClear()
-
-    api.onDigest({ sessionID: 's1' }) // 无 directory → null
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(getSessions).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(getSessions).mock.calls[0][0]).toMatchObject({
-      directory: '/p/a',
-      roots: true,
-    })
-  })
-
-  it('T3：per-dir 5s trailing 节流——同目录多次 digest 只一次定向请求', async () => {
-    vi.useFakeTimers()
-    vi.mocked(getSessions).mockResolvedValue(page([]))
-    const { api } = setup(['/p/a'])
-    await vi.advanceTimersByTimeAsync(0)
-    vi.mocked(getSessions).mockClear()
-
-    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
-    api.onDigest({ sessionID: 's2', directory: '/p/a', status: 'busy' })
-    api.onDigest({ sessionID: 's3', directory: '/p/a', status: 'busy' })
-    // 窗口内（5s 未到）→ 零请求
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(getSessions).toHaveBeenCalledTimes(1) // trailing 一次，但窗口内不检查
-  })
-
-  it('T3：不同目录独立节流——5s 窗口内各目录独立触发', async () => {
-    vi.useFakeTimers()
-    vi.mocked(getSessions).mockResolvedValue(page([]))
-    const { api } = setup(['/p/a', '/p/b'])
-    await vi.advanceTimersByTimeAsync(0)
-    vi.mocked(getSessions).mockClear()
-
-    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
-    api.onDigest({ sessionID: 's2', directory: '/p/b', status: 'busy' })
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(getSessions).toHaveBeenCalledTimes(2)
-    expect(vi.mocked(getSessions).mock.calls[0][0]).toMatchObject({ directory: '/p/a' })
-    expect(vi.mocked(getSessions).mock.calls[1][0]).toMatchObject({ directory: '/p/b' })
-  })
-
-  it('T3：全量 refresh 取消在途定向 timer——到点零定向请求', async () => {
-    vi.useFakeTimers()
-    vi.mocked(getSessions).mockResolvedValue(page([]))
-    const { api } = setup(['/p/a'])
-    await vi.advanceTimersByTimeAsync(0)
-    vi.mocked(getSessions).mockClear()
-
-    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
-    // 立即全量 refresh（应取消定向 timer）
-    await api.refresh()
-    vi.mocked(getSessions).mockClear()
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(getSessions).not.toHaveBeenCalled() // timer 被 refresh 取消
-  })
-
-  it('T3：定向刷新代次守卫——getSessions 返回时 gen 已变则丢弃', async () => {
-    vi.useFakeTimers()
-    let resolvePage!: (v: SessionsPage) => void
-    vi.mocked(getSessions).mockImplementation(
-      () => new Promise<SessionsPage>((resolve) => { resolvePage = resolve }),
-    )
-    const { api } = setup(['/p/a'])
-    await vi.advanceTimersByTimeAsync(0)
-    vi.mocked(getSessions).mockClear()
-
-    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
-    await vi.advanceTimersByTimeAsync(5_000) // 定向请求发出
-    expect(getSessions).toHaveBeenCalledTimes(1)
-
-    // gen 变化（refresh）
-    vi.mocked(getSessions).mockResolvedValue(page([sess('a1', '/p/a', '2026-08-17T10:00:00Z')]))
-    await api.refresh()
-    await vi.waitFor(() => expect(api.sessions.value.map((s) => s.id)).toEqual(['a1']))
-
-    // 原定向请求响应到达 → 应丢弃
-    resolvePage!(page([sess('stale', '/p/a', '2026-08-16T10:00:00Z')]))
-    await vi.waitFor(() => expect(api.sessions.value.map((s) => s.id)).toEqual(['a1'])) // 未被覆盖
-  })
-
-  it('T3：定向失败 → failedDirs + partial 含该目录', async () => {
-    vi.useFakeTimers()
-    vi.mocked(getSessions).mockRejectedValue(new Error('dir unavailable'))
-    const { api } = setup(['/p/a'])
-    await vi.advanceTimersByTimeAsync(0)
-    vi.mocked(getSessions).mockClear()
-
-    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy' })
-    await vi.advanceTimersByTimeAsync(5_000)
-    await vi.waitFor(() => expect(api.failedDirs.value).toContain('p/a'))
-    expect(api.partial.value).toContain('p/a')
-  })
-
   /* ---------------- rev-1 修复回归 ---------------- */
 
   it('M4A-001 收藏换代：新代发起即清空旧数据；新代全败 → 诚实空 + error（不展示旧收藏数据）', async () => {
@@ -355,22 +222,14 @@ describe('useRecentSessions', () => {
     const { favorites, api } = setup(['/p/a'])
     await vi.waitFor(() => expect(api.sessions.value.map((s) => s.id)).toEqual(['old']))
 
-    let rejectB!: (reason: Error) => void
-    vi.mocked(getSessions).mockImplementation(
-      (q) =>
-        new Promise((_, reject) => {
-          if (q.directory === '/p/b') rejectB = reject
-          else reject(new Error('不应再拉 /p/a')) // 新代只扇出 /p/b
-        }),
-    )
+    vi.mocked(getSessions).mockRejectedValue(new Error('全局端点不可达'))
     favorites.value = ['/p/b'] // 换代（旧代成功数据属 /p/a）
     await nextTick()
     // 发起即解绑：loading 中旧列表已清空（诚实空）
     await vi.waitFor(() => expect(api.loading.value).toBe(true))
     expect(api.sessions.value).toEqual([])
 
-    rejectB(new Error('目录 B 不可达')) // 新代全部失败
-    await vi.waitFor(() => expect(api.error.value).toBe('目录 B 不可达'))
+    await vi.waitFor(() => expect(api.error.value).toBe('全局端点不可达')) // 新代全部失败
     expect(api.sessions.value).toEqual([]) // 不回填旧收藏数据
     expect(api.loading.value).toBe(false)
   })
@@ -400,9 +259,7 @@ describe('useRecentSessions', () => {
   })
 
   it('M4A-003 跨目录 statusMap：键 directory\\0sid 合并落地；换代后旧键作废；status 失败静默', async () => {
-    vi.mocked(getSessions).mockImplementation(async (q) =>
-      page(q.directory === '/p/a' ? [sess('sid-1', '/p/a')] : [sess('sid-2', '/p/b')]),
-    )
+    vi.mocked(getSessions).mockResolvedValue(page([sess('sid-1', '/p/a'), sess('sid-2', '/p/b')]))
     vi.mocked(getSessionStatus).mockResolvedValue({
       'sid-1': { type: 'busy' },
       'sid-2': { type: 'retry' },
@@ -431,30 +288,13 @@ describe('useRecentSessions', () => {
     expect(getSessionStatus).toHaveBeenCalledWith()
   })
 
-  it('M4A-004 部分失败：partial=[失败目录] 且成功目录照常落地；全成刷新后 partial 复位', async () => {
-    vi.mocked(getSessions).mockImplementation(async (q) => {
-      if (q.directory === '/p/bad') throw new Error('目录不可达')
-      return page([sess('ok1', '/p/good', '2026-08-17T10:00:00Z')])
-    })
-    const { api } = setup(['/p/bad', '/p/good'])
-    await vi.waitFor(() => expect(api.sessions.value.map((s) => s.id)).toEqual(['ok1']))
-    expect(api.partial.value).toEqual(['p/bad']) // B2：partial 键统一 normalizeDirKey
-    expect(api.error.value).toBeNull() // 部分失败不伪装完整：partial 已披露
-
-    vi.mocked(getSessions).mockResolvedValue(page([sess('ok1', '/p/good', '2026-08-17T10:00:00Z')]))
-    await api.refresh()
-    expect(api.partial.value).toEqual([])
-    expect(api.error.value).toBeNull()
-  })
-
   /* ---------------- N2 回归（activityByKey：截断前全量 merged 派生） ---------------- */
 
   it('N2 activityByKey：top-10 截断外的收藏目录仍在表内且值为其真实会话活动', async () => {
     const dirs = Array.from({ length: 12 }, (_, i) => `/p/d${String(i + 1).padStart(2, '0')}`)
-    vi.mocked(getSessions).mockImplementation(async (q) => {
-      const idx = dirs.indexOf(q.directory ?? '')
-      return page([sess('s', q.directory ?? '', `2026-08-17T10:${String(idx).padStart(2, '0')}:00Z`)])
-    })
+    vi.mocked(getSessions).mockResolvedValue(
+      page(dirs.map((d, i) => sess(`s${i}`, d, `2026-08-17T10:${String(i).padStart(2, '0')}:00Z`))),
+    )
     const { api } = setup(dirs)
     await vi.waitFor(() => expect(api.sessions.value).toHaveLength(10)) // top=10 截断
 
@@ -468,10 +308,8 @@ describe('useRecentSessions', () => {
   })
 
   it('N2 activityByKey：随 refresh 同代更新；archived 与非法时间不计入', async () => {
-    vi.mocked(getSessions).mockImplementation(async (q) =>
-      q.directory === '/p/a'
-        ? page([sess('a1', '/p/a', '2026-08-17T10:00:00Z')])
-        : page([sess('b1', '/p/b', '2026-08-16T10:00:00Z')]),
+    vi.mocked(getSessions).mockResolvedValue(
+      page([sess('a1', '/p/a', '2026-08-17T10:00:00Z'), sess('b1', '/p/b', '2026-08-16T10:00:00Z')]),
     )
     const { api } = setup(['/p/a', '/p/b'])
     await vi.waitFor(() => expect(api.sessions.value).toHaveLength(2))
@@ -479,10 +317,12 @@ describe('useRecentSessions', () => {
     expect(api.activityByKey.value[normalizeDirKey('/p/b')]).toBe(Date.parse('2026-08-16T10:00:00Z'))
 
     // 刷新：a 会话更新；b 只有 archived 会话（merged 已过滤）→ b 不再贡献活动
-    vi.mocked(getSessions).mockImplementation(async (q) =>
-      q.directory === '/p/b'
-        ? page([sess('arch', '/p/b', '2026-08-19T10:00:00Z', '2026-08-19T12:00:00Z')])
-        : page([sess('a2', '/p/a', '2026-08-18T10:00:00Z'), sess('bad', '/p/a', 'not-a-date')]),
+    vi.mocked(getSessions).mockResolvedValue(
+      page([
+        sess('a2', '/p/a', '2026-08-18T10:00:00Z'),
+        sess('bad', '/p/a', 'not-a-date'),
+        sess('arch', '/p/b', '2026-08-19T10:00:00Z', '2026-08-19T12:00:00Z'),
+      ]),
     )
     await api.refresh()
     expect(api.activityByKey.value[normalizeDirKey('/p/a')]).toBe(Date.parse('2026-08-18T10:00:00Z'))
@@ -493,8 +333,8 @@ describe('useRecentSessions', () => {
     // normalizeDirKey('/__proto__') === '__proto__'（恰为原型键）：普通 {} 上写入会
     // 触发 setter/读继承属性 → 活动丢失 + NaN；Object.create(null) 下表为自有属性。
     const special = ['/__proto__', '/constructor']
-    vi.mocked(getSessions).mockImplementation(async (q) =>
-      page([sess('s1', q.directory ?? '', '2026-08-17T10:00:00Z')]),
+    vi.mocked(getSessions).mockResolvedValue(
+      page(special.map((d, i) => sess(`s${i + 1}`, d, '2026-08-17T10:00:00Z'))),
     )
     const { api } = setup(special)
     await vi.waitFor(() => expect(api.sessions.value).toHaveLength(2))
@@ -505,11 +345,14 @@ describe('useRecentSessions', () => {
     expect(Number.isNaN(api.activityByKey.value['constructor'])).toBe(false)
 
     // 同目录两条会话（旧 + 新）→ max 取新者，排序消费端 Math.max 不 NaN
-    vi.mocked(getSessions).mockImplementation(async (q) =>
-      page([
-        sess('s1', q.directory ?? '', '2026-08-16T10:00:00Z'),
-        sess('s2', q.directory ?? '', '2026-08-17T10:00:00Z'),
-      ]),
+    // （全局 byId 去重语义下跨目录同 id 会合并——两目录用互异 id。）
+    vi.mocked(getSessions).mockResolvedValue(
+      page(
+        special.flatMap((d, i) => [
+          sess(`old${i}`, d, '2026-08-16T10:00:00Z'),
+          sess(`new${i}`, d, '2026-08-17T10:00:00Z'),
+        ]),
+      ),
     )
     await api.refresh()
     expect(api.activityByKey.value['__proto__']).toBe(t)
@@ -534,35 +377,20 @@ describe('useRecentSessions', () => {
     // 6 + 7 = 13 > top 10：全局 RECENT 只留 10 条，两目录分组各保全量。
     const a = Array.from({ length: 6 }, (_, i) => sess(`a${i}`, '/p/a', `2026-08-0${i + 1}T10:00:00Z`))
     const b = Array.from({ length: 7 }, (_, i) => sess(`b${i}`, '/p/b', `2026-08-1${i}T10:00:00Z`))
-    vi.mocked(getSessions).mockImplementation(async (q) => page(q.directory === '/p/a' ? a : b))
+    vi.mocked(getSessions).mockResolvedValue(page([...a, ...b]))
     const { api } = setup(['/p/a', '/p/b'])
     await vi.waitFor(() => expect(api.sessions.value).toHaveLength(10))
     expect(api.projectGroups.value['p/a']).toHaveLength(6)
     expect(api.projectGroups.value['p/b']).toHaveLength(7)
   })
 
-  it('B2 partial：20 条目录（未发 limit）→ 不进 partial 也不进 failedDirs；验证调用不含 limit', async () => {
-    const fullPage = Array.from({ length: 20 }, (_, i) =>
-      sess(`f${i}`, '/p/full', `2026-08-01T00:${String(i).padStart(2, '0')}:00Z`),
-    )
-    vi.mocked(getSessions).mockImplementation(async (q) =>
-      q.directory === '/p/full' ? page(fullPage) : page([sess('ok', '/p/short', '2026-08-17T10:00:00Z')]),
-    )
-    const { api } = setup(['/p/full', '/p/short'])
-    await vi.waitFor(() => expect(api.loading.value).toBe(false))
-    expect(api.projectGroups.value['p/full']).toHaveLength(20)
-    // 服务端无单目录上限，客户端不自设 limit → 页长不携带截断信息，不进 partial
-    expect(api.partial.value).toEqual([])
-    expect(api.failedDirs.value).toEqual([])
-    // 验证 getSessions 调用不含 limit 参数
-    for (const call of vi.mocked(getSessions).mock.calls) {
-      expect(call[0]).not.toHaveProperty('limit')
-    }
-  })
-
   it('B2：目录不同书写形式（尾斜杠/首斜杠变体）在 projectGroups 归并为同一键', async () => {
-    vi.mocked(getSessions).mockImplementation(async (q) =>
-      page([sess(`s-${(q.directory ?? '').replace(/\//g, '_')}`, q.directory ?? '', '2026-08-17T10:00:00Z')]),
+    vi.mocked(getSessions).mockResolvedValue(
+      page(
+        ['/p/a', '/p/a/', '//p/a'].map((d) =>
+          sess(`s-${d.replace(/\//g, '_')}`, d, '2026-08-17T10:00:00Z'),
+        ),
+      ),
     )
     const { api } = setup(['/p/a', '/p/a/', '//p/a'])
     await vi.waitFor(() => expect(api.loading.value).toBe(false))
@@ -570,42 +398,11 @@ describe('useRecentSessions', () => {
     expect(api.projectGroups.value['p/a']).toHaveLength(3)
   })
 
-  /* ---------------- failedDirs（全局提示判据分离） ---------------- */
-
-  it('failedDirs：20 条目录（未发 limit）不进 partial 也不进 failedDirs；验证调用不含 limit', async () => {
-    const fullPage = Array.from({ length: 20 }, (_, i) =>
-      sess(`f${i}`, '/p/full', `2026-08-01T00:${String(i).padStart(2, '0')}:00Z`),
-    )
-    vi.mocked(getSessions).mockImplementation(async (q) =>
-      q.directory === '/p/full' ? page(fullPage) : page([sess('ok', '/p/short', '2026-08-17T10:00:00Z')]),
-    )
-    const { api } = setup(['/p/full', '/p/short'])
-    await vi.waitFor(() => expect(api.loading.value).toBe(false))
-    // 无 limit → 页长不携带截断信息，不进 partial
-    expect(api.partial.value).toEqual([])
-    expect(api.failedDirs.value).toEqual([])
-    // 验证 getSessions 调用不含 limit
-    expect(vi.mocked(getSessions).mock.calls[0][0]).not.toHaveProperty('limit')
-  })
-
-  it('failedDirs：失败目录进 failedDirs 且进 partial', async () => {
-    vi.mocked(getSessions).mockImplementation(async (q) => {
-      if (q.directory === '/p/bad') throw new Error('目录不可达')
-      return page([sess('ok1', '/p/good', '2026-08-17T10:00:00Z')])
-    })
-    const { api } = setup(['/p/bad', '/p/good'])
-    await vi.waitFor(() => expect(api.sessions.value).toHaveLength(1))
-    // 失败目录同时进入 failedDirs 和 partial
-    expect(api.failedDirs.value).toEqual(['p/bad'])
-    expect(api.partial.value).toEqual(['p/bad'])
-    expect(api.error.value).toBeNull()
-  })
 })
 
 /* ---------------- B5b-1 v4 全局模式（工单 §2.2 B5b-1「测试」行全列） ---------------- */
 
 import { ApiError } from '../api/client'
-import { isGlobalSessionsMode } from '../api/endpoints'
 import { __resetFavoritesFromStorage } from './useProjectFavorites'
 
 /** v4 全局页（envelope {items,nextCursor,complete,degraded?}）。 */
@@ -627,11 +424,9 @@ describe('useRecentSessions v4 全局模式（B5b-1）', () => {
     vi.useRealTimers()
     vi.mocked(getSessions).mockReset()
     vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
-    vi.mocked(isGlobalSessionsMode).mockReturnValue(true)
   })
   afterEach(() => {
     vi.useRealTimers()
-    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
   })
 
   it('全局单次请求起步：parent=none + limit=500，无 directory；客户端分组 + RECENT 合并 desc', async () => {
@@ -649,7 +444,6 @@ describe('useRecentSessions v4 全局模式（B5b-1）', () => {
     )
     const { api } = setup(['/p/a', '/p/b'])
     await vi.waitFor(() => expect(api.loading.value).toBe(false))
-    expect(api.globalMode.value).toBe(true)
     expect(getSessions).toHaveBeenCalledTimes(1)
     expect(vi.mocked(getSessions).mock.calls[0][0]).toEqual({ parent: 'none', limit: 500 })
     // RECENT = 收藏目录合并 desc（非收藏目录排除）
@@ -881,34 +675,14 @@ describe('useRecentSessions v4 全局模式（B5b-1）', () => {
     expect(api.groupsByKey.value['p/a'].map((s) => s.id)).toEqual(['root'])
   })
 
-  it('§5.3 断言②：开关降回 legacy（isGlobalSessionsMode=false）→ 仅 directory 扇出，零全局请求（互斥无双发）', async () => {
-    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
-    vi.mocked(getSessions).mockResolvedValue(page([sess('a1', '/p/a', '2026-08-17T10:00:00Z')]))
-    const { api } = setup(['/p/a'])
-    await vi.waitFor(() => expect(api.loading.value).toBe(false))
-    expect(api.globalMode.value).toBe(false)
-    expect(getSessions).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(getSessions).mock.calls[0][0]).toMatchObject({
-      directory: '/p/a',
-      roots: true,
-    })
-    expect(vi.mocked(getSessions).mock.calls[0][0]).not.toHaveProperty('limit')
-    // 全局路径旗标复位
-    expect(api.degraded.value).toBe(false)
-    expect(api.groupsByKey.value).toEqual({})
-  })
-
-  it('§5.3 断言④：模式切换不影响 useProjectFavorites localStorage 收藏缓存', async () => {
+  it('刷新循环不影响 useProjectFavorites localStorage 收藏缓存', async () => {
     localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/p/a', '/p/b']))
     __resetFavoritesFromStorage()
     vi.mocked(getSessions).mockResolvedValue(gpage([sess('a1', '/p/a', '2026-08-17T10:00:00Z')], null, true))
     const { api } = setup(['/p/a', '/p/b'])
     await vi.waitFor(() => expect(api.loading.value).toBe(false))
-    // 切回 legacy 再刷新一次（模拟开关切换后的同收藏集刷新）
-    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
-    vi.mocked(getSessions).mockResolvedValue(page([sess('a1', '/p/a', '2026-08-17T10:00:00Z')]))
+    // 再刷新一次（同收藏集）
     await api.refresh()
-    expect(api.globalMode.value).toBe(false)
     // cache 不误清空：localStorage 原样
     expect(JSON.parse(localStorage.getItem('oc-webui:project-favorites') ?? '[]')).toEqual([
       '/p/a',
@@ -955,11 +729,9 @@ describe('useRecentSessions T1 onDigest global-first（wire=4）', () => {
     vi.useFakeTimers()
     vi.mocked(getSessions).mockReset()
     vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
-    vi.mocked(isGlobalSessionsMode).mockReturnValue(true)
   })
   afterEach(() => {
     vi.useRealTimers()
-    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
   })
 
   it('B1：已知收藏目录 digest → 零逐目录请求，合并为一次 global refresh（parent=none）', async () => {
@@ -968,7 +740,6 @@ describe('useRecentSessions T1 onDigest global-first（wire=4）', () => {
     )
     const { api } = setup(['/p/a', '/p/b'])
     await vi.advanceTimersByTimeAsync(0)
-    expect(api.globalMode.value).toBe(true)
     expect(getSessions).toHaveBeenCalledTimes(1)
     vi.mocked(getSessions).mockClear()
 
@@ -1071,13 +842,11 @@ describe('useRecentSessions 任务 2：global changed 定向精拉 upsert（wire
     vi.mocked(getSessions).mockReset()
     vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
     vi.mocked(getSessionSkeleton).mockReset()
-    vi.mocked(isGlobalSessionsMode).mockReturnValue(true)
     clearSkeletonFetchCache()
     clearSidDirectoryCache()
   })
   afterEach(() => {
     vi.useRealTimers()
-    vi.mocked(isGlobalSessionsMode).mockReturnValue(false)
   })
 
   /** 冷启动到 global 视图就绪（getSessions 恰 1 次），返回 api 并清零计数。 */
@@ -1085,7 +854,6 @@ describe('useRecentSessions 任务 2：global changed 定向精拉 upsert（wire
     vi.mocked(getSessions).mockResolvedValue(gpage(items, null, true))
     const ctx = setup(favs)
     await vi.advanceTimersByTimeAsync(0)
-    expect(ctx.api.globalMode.value).toBe(true)
     vi.mocked(getSessions).mockClear()
     return ctx
   }

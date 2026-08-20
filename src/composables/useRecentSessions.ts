@@ -1,15 +1,11 @@
 /**
  * 「近期任务」聚合（m4-plan §2 M4A + **B5b-1 v4 全局列表 + consumer 状态机**）：
  *
- * 双模式（模式判定 detectApiMode() + v4FeatureEnabled('globalSessions')，模块级缓存）：
- * - **v4 全局模式**（selectedWireVersion===4 且能力键 true）：单次全局
- *   `getSessions({parent:'none', limit:500})` 起步 + cursor 续页；客户端按
- *   normalizeDirKey(item.directory) 分组 → 各收藏组 top-N + 全局 RECENT 合并
- *   （desc(time.updated),desc(id) 平局规则不变）；getSessionStatus() 全局一次
- *   （B5a-4）。**绝不携带 directory 参数**（v4 → 400 directory_retired_in_v4）。
- * - **legacy 扇出模式**（v2 / v3——含 §5.3 回滚开关降回 v3）：并收藏目录
- *   getSessions(directory=)（服务端 v3 无单目录上限，2026-08-19 实测；客户端
- *   不自设 limit），行为与 B5a 现状逐字节一致。
+ * v4-only（协商层 detectApiMode 门闿保证 globalSessions）：单次全局
+ * `getSessions({parent:'none', limit:500})` 起步 + cursor 续页；客户端按
+ * normalizeDirKey(item.directory) 分组 → 各收藏组 top-N + 全局 RECENT 合并
+ * （desc(time.updated),desc(id) 平局规则不变）；getSessionStatus() 全局一次
+ * （B5a-4）。**绝不携带 directory 参数**（v4 → 400 directory_retired_in_v4）。
  *
  * ## v4 consumer 状态机（工单 §2.2 B5b-1 ③ 冻结判据，逐条实现）
  * ① **精确判据**：精确 count/空组判定仅 `complete===true && degraded!==true`
@@ -31,10 +27,10 @@
  *   继续加载（未 complete）/ 不可用未知（/directories 缺失或请求失败——统一
  *   状态，无逐目录授权数据源，§5.3）。
  *
- * 数据所有权（M4A-001，F4 跨目录模式；B5b-1 失败面从「目录扇出」改为
- * 「全局请求」语义）：sessions/statuses/partial 只属于最近一次**成功落地**的
- * 收藏集（normalize 键集合签名）。收藏集变化的新代拉取发起时立即清空旧代
- * 数据（诚实空 + loading）；新代全部失败 → 保留清空态并置 error；同一收藏集
+ * 数据所有权（M4A-001，F4 跨目录模式；B5b-1 失败面 = 「全局请求」语义）：
+ * sessions/statuses/partial 只属于最近一次**成功落地**的收藏集
+ * （normalize 键集合签名）。收藏集变化的新代拉取发起时立即清空旧代数据
+ * （诚实空 + loading）；新代全部失败 → 保留清空态并置 error；同一收藏集
  * 的刷新失败 → 保留旧列表 + error（面板不空白）。
  *
  * 刷新触发：收藏集变化 → 立刻重拉（取消在途 trailing timer，M4A-002）；
@@ -48,7 +44,7 @@
  */
 import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { ApiError } from '../api/client'
-import { getSessions, getSessionStatus, isGlobalSessionsMode } from '../api/endpoints'
+import { getSessions, getSessionStatus } from '../api/endpoints'
 import type { DigestPayload, SessionSkeleton, SessionStatusEntry, SessionsPage } from '../api/protocol'
 import { normalizeDirKey } from './useProjectFavorites'
 import { lookupSidDirectory, recordSidDirectory } from './sidDirectoryCache'
@@ -87,53 +83,42 @@ export interface UseRecentSessionsOptions {
 
 export interface UseRecentSessionsReturn {
   sessions: Ref<SessionSkeleton[]>
-  /** 跨目录状态表：键 `directory\0sid`（M4A-003；v4 全局模式用 item 自身 directory）。 */
+  /** 跨目录状态表：键 `directory\0sid`（M4A-003；用 item 自身 directory）。 */
   statuses: Ref<Record<string, SessionStatusEntry>>
   loading: Ref<boolean>
   error: Ref<string | null>
   /**
-   * 未完整覆盖目录（B2 后统一 **normalizeDirKey 键**）：
-   * - legacy = 请求失败目录（服务端 v3 无单目录上限，2026-08-19 实测；客户端不自设
-   *   limit，页长不携带截断信息。若未来服务端引入上限，需恢复 limit 参数 + 截断披露）；
-   * - v4 = 非精确态（!complete || degraded）下未满 top-N 的收藏组 + 触达全局翻页
-   *   硬上限（capped，全局合并限制）时全部收藏组。
+   * 未完整覆盖目录（B2 后统一 **normalizeDirKey 键**）：非精确态
+   * （!complete || degraded）下未满 top-N 的收藏组 + 触达全局翻页硬上限
+   * （capped，全局合并限制）时全部收藏组。
    */
   partial: Ref<string[]>
   /**
-   * 请求失败目录的 normalizeDirKey 集合（仅 legacy 路径使用）。
-   * v4 全局模式下恒为空——v4 全局模式生产禁用，列表完整性由 degraded/capped 表达。
-   * 用于全局提示「列表可能不完整」的判据：degraded || failedDirs.length > 0。
-   */
-  failedDirs: Ref<string[]>
-  /**
    * B2：项目展开数据源——按 normalizeDirKey 索引的**完整已加载**分组（不随全局
-   * RECENT top-N 截断；v4 = 全局快照全量目录分组，legacy = 收藏扇出合并全量分组）。
-   * 展开「已加载 N / 服务器有效 M」语义的 N 即分组长度（N<M → 可能不完整）。
+   * RECENT top-N 截断；= 全局快照全量目录分组）。「已加载 N / 服务器有效 M」
+   * 语义的 N 即分组长度（N<M → 可能不完整）。
    */
   projectGroups: ComputedRef<Record<string, SessionSkeleton[]>>
   /**
    * N2（rev-sgpt stage 复审)：收藏目录最近活动表（normalizeDirKey → max(time.updated)），
-   * 从**截断前**的全量数据派生（v4 全局模式 = 全局累积快照；legacy = 收藏 merged）。
+   * 从**截断前**的全局累积快照派生。
    */
   activityByKey: ComputedRef<Record<string, number>>
-  /** v4 全局模式当前是否启用（false = legacy 扇出路径，行为与现状一致）。 */
-  globalMode: Ref<boolean>
-  /** v4：数据源降级（首屏 degraded / 503 降级页）→ 视图层「数据可能不完整」。 */
+  /** 数据源降级（首屏 degraded / 503 降级页）→ 视图层「数据可能不完整」。 */
   degraded: Ref<boolean>
   /** T1（v4-adoption）：页级降级旗标（envelope degraded 透出；ContextTab sessionPageDegraded 数据源）。 */
   pageDegraded: Ref<boolean>
-  /** v4：已到精确终点（最后一次续页 complete && !degraded；空组/精确计数判据）。 */
+  /** 已到精确终点（最后一次续页 complete && !degraded；空组/精确计数判据）。 */
   precise: Ref<boolean>
-  /** v4：触达页数硬上限（partial +「加载更多」入口；loadMore() 手动续拉）。 */
+  /** 触达页数硬上限（partial +「加载更多」入口；loadMore() 手动续拉）。 */
   hasMore: Ref<boolean>
-  /** v4：收藏组数据（normalize 目录键 → 该目录非 archived 根会话 desc；Sidebar 收藏行数据源）。 */
+  /** 收藏组数据（normalize 目录键 → 该目录非 archived 根会话 desc；Sidebar 收藏行数据源）。 */
   groupsByKey: Ref<Record<string, SessionSkeleton[]>>
   /** 立刻重拉（代次守卫内；收藏集空 → 清空状态）。取消在途节流 timer。 */
   refresh(): Promise<void>
-  /** v4：手动续拉（「加载更多」；从已存 cursor 继续，累积去重；不复用自动循环）。 */
+  /** 手动续拉（「加载更多」；从已存 cursor 继续，累积去重；不复用自动循环）。 */
   loadMore(): Promise<void>
-  /** digest 帧入口：消费 payload 内嵌 status + deleted 帧；directory 不可解析
-   *  时跳过 status 写（不触发全量兜底）。三分支定向刷新见 T3。 */
+  /** digest 帧入口：消费 payload 内嵌 status + deleted 帧 + changed 定向精拉。 */
   onDigest(payload: DigestPayload): void
   /** server.connected / resync 帧入口：与 digest 共用同一节流窗口。 */
   onResync(): void
@@ -184,16 +169,13 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   const loading = ref(false)
   const error = ref<string | null>(null)
   const partial = ref<string[]>([])
-  /** 请求失败目录的 normalizeDirKey 集合（仅 legacy 路径使用；v4 恒空）。 */
-  const failedDirs = ref<string[]>([])
-  const globalMode = ref(false)
   const degraded = ref(false)
   /** T1（v4-adoption）：页级降级旗标——global 加载器解析 envelope degraded 透出，
    *  与 degraded 同源；独立暴露供 ContextTab 的 sessionPageDegraded prop 消费。 */
   const pageDegraded = ref(false)
   const precise = ref(false)
   const hasMore = ref(false)
-  /** v4 收藏组（normalize 键 → desc 会话数组）。 */
+  /** 收藏组（normalize 键 → desc 会话数组）。 */
   const groupsByKey = ref<Record<string, SessionSkeleton[]>>({})
 
   /** 代次守卫：每次 refresh/loadMore 自增；收藏集变化在途的旧响应按代次丢弃。 */
@@ -203,12 +185,9 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   let lastFetchAt = 0
   /** 最近一次成功落地的收藏集签名（数据所有权判据，M4A-001）。 */
   let lastSuccessKey: string | null = null
-  /** v4 续拉状态（跨 loadMore 保留；refresh 重置）。 */
+  /** 续拉状态（跨 loadMore 保留；refresh 重置）。 */
   let globalCursor: string | null = null
   let globalItems: SessionSkeleton[] = []
-  /** T3：per-dir trailing 节流状态（收藏目录定向刷新）。 */
-  const dirTimers: Record<string, ReturnType<typeof setTimeout>> = {}
-  const dirLastFetch: Record<string, number> = {}
 
   /** 取消在途 trailing timer（强制 refresh 前置，M4A-002）。 */
   function cancelScheduled(): void {
@@ -219,21 +198,12 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     pendingRefresh = false
   }
 
-  /** T3：取消全部定向刷新 timer（full refresh / dispose 前置）。 */
-  function cancelAllDirTimers(): void {
-    for (const k of Object.keys(dirTimers)) {
-      clearTimeout(dirTimers[k])
-      delete dirTimers[k]
-    }
-  }
-
-  /** 清空全部落地状态（收藏集空 / 新代解绑，M4A-001；含 v4 旗标）。 */
+  /** 清空全部落地状态（收藏集空 / 新代解绑，M4A-001；含降级旗标）。 */
   function clearData(): void {
     sessions.value = []
     fullMerged.value = []
     statuses.value = {}
     partial.value = []
-    failedDirs.value = []
     groupsByKey.value = {}
     degraded.value = false
     precise.value = false
@@ -375,14 +345,16 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     // archived / subagent（parentID 非空）——「只有未归档的 primary 会话才称为会话」。
     const nonArchived = run.items.filter((s) => !s.time?.archived && !s.parentID)
     // 客户端分组：normalize 目录键（工单 §2.2 B5b-1 ②）。
-    const groups: Record<string, SessionSkeleton[]> = {}
+    // N6：原型键目录名（__proto__/constructor）下普通 {} 的赋值会改写原型而非
+    // 落自有键——分组表必须用 null 原型对象（与 projectGroups/activityByKey 同规）。
+    const groups = Object.create(null) as Record<string, SessionSkeleton[]>
     for (const s of nonArchived) {
       const k = normalizeDirKey(s.directory)
       ;(groups[k] ??= []).push(s)
     }
     for (const k of Object.keys(groups)) groups[k].sort(compareDesc)
     const favKeys = new Set(dirs.map(normalizeDirKey))
-    const favGroups: Record<string, SessionSkeleton[]> = {}
+    const favGroups = Object.create(null) as Record<string, SessionSkeleton[]>
     for (const k of favKeys) {
       if (groups[k] !== undefined) favGroups[k] = groups[k]
     }
@@ -408,8 +380,6 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       }
     }
     partial.value = partialDirs
-    // v4 全局模式：failedDirs 恒空（列表完整性由 degraded/capped 表达）。
-    failedDirs.value = []
     // statuses：全局单次 status（B5a-4）映射收藏组条目；失败静默降级（{}）。
     const statusOut: Record<string, SessionStatusEntry> = {}
     if (statusMap !== null) {
@@ -443,7 +413,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     settleGlobal(run, statusMap, dirs, myKey)
   }
 
-  /** v4 手动续拉（loadMore：从已存 cursor 续读，累积去重；不复用自动循环触发）。 */
+  /** 手动续拉（loadMore：从已存 cursor 续读，累积去重；不复用自动循环触发）。 */
   async function loadMoreGlobal(myGen: number, myKey: string, dirs: string[]): Promise<void> {
     const [run, statusMap] = await Promise.all([
       runGlobalLoop(myGen, { items: globalItems, cursor: globalCursor ?? undefined }),
@@ -453,145 +423,9 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     settleGlobal(run, statusMap, dirs, myKey)
   }
 
-  /** legacy 扇出路径（v2/v3——含 §5.3 开关降回 v3；行为与 B5a 现状一致）。 */
-  async function refreshLegacy(myGen: number, myKey: string, dirs: string[]): Promise<void> {
-    // v4 旗标复位（模式互斥；legacy 落地不含全局分组数据）。
-    degraded.value = false
-    precise.value = false
-    hasMore.value = false
-    groupsByKey.value = {}
-    // 逐目录隔离失败：sessions 失败进 partial/error；全局 status 失败仅静默降级。
-    const statusP = fetchStatus()
-    const pagesP = Promise.all(
-      dirs.map(async (d) => {
-        try {
-          const page = await getSessions({
-            directory: d,
-            roots: true, // 排除 subagent/task（v2 契约 §2）
-            // 服务端 v3 无单目录上限（2026-08-19 实测），客户端不自设 limit；
-            // 若未来服务端引入上限，需恢复 limit 参数 + 截断披露。
-          })
-          return { dir: d, page: { ok: true as const, items: page.items } }
-        } catch (err) {
-          return {
-            dir: d,
-            page: { ok: false as const, message: err instanceof Error ? err.message : String(err) },
-          }
-        }
-      }),
-    )
-    const [results, status] = await Promise.all([pagesP, statusP])
-    if (myGen !== gen) return // 收藏集已变（或新 refresh 已发）→ 在途作废
-    const rawFailedDirs = results.filter((r) => !r.page.ok).map((r) => r.dir)
-    const anyOk = rawFailedDirs.length < results.length
-    if (!anyOk) {
-      // 全部失败（M4A-001/M4A-004）：新收藏集 → 诚实空；同集刷新 → 保留旧列表。
-      if (myKey !== lastSuccessKey) {
-        sessions.value = []
-        fullMerged.value = []
-        statuses.value = {}
-      }
-      partial.value = []
-      failedDirs.value = []
-      const first = results.find((r) => !r.page.ok)
-      error.value = first && !first.page.ok ? first.page.message : '近期任务拉取失败'
-    } else {
-      // 部分失败（M4A-004）：成功目录照常落地，失败目录进 partial 细提示。
-      // B2 partial 语义（legacy）：仅含请求失败目录（服务端 v3 无单目录上限，
-      // 2026-08-19 实测；客户端不自设 limit，页长不携带截断信息）。若未来服务端
-      // 引入单目录上限，需恢复 limit 参数 + 截断启发式（items.length >= limit）。
-      // failedDirs：仅记录请求失败目录（normalize 键），供全局提示「列表可能不完整」。
-      const failedKeys = rawFailedDirs.map(normalizeDirKey)
-      failedDirs.value = [...new Set(failedKeys)]
-      partial.value = [...new Set(failedKeys)]
-      error.value = null
-      // 客户端收藏过滤（与 v4 路径同款不变量）：legacy 扇出按目录逐收藏拉取，
-      // 服务端 directory 过滤仅是约定——非收藏/缺 directory 的会话在渲染前
-      // 即被排除（新左栏按收藏目录分组落地，不存在「行渲染但目录无主」态）。
-      // F2 会话定义收紧（防御纵深）：roots=true 为主过滤，客户端再剔除
-      // archived / subagent（parentID 非空），与服务端参数失效时兜底。
-      const favKeys = new Set(dirs.map(normalizeDirKey))
-      const merged = results
-        .flatMap((r) => (r.page.ok ? r.page.items : []))
-        .filter((s) => !s.time?.archived && !s.parentID)
-        .filter((s) => favKeys.has(normalizeDirKey(s.directory)))
-      merged.sort(compareDesc)
-      fullMerged.value = merged // N2：截断前快照（activityByKey 不随 top 截断丢失）
-      sessions.value = merged.slice(0, top)
-      const statusMap: Record<string, SessionStatusEntry> = {}
-      for (const r of results) {
-        if (status === null) continue
-        for (const session of r.page.ok ? r.page.items : []) {
-          const entry = status[session.id]
-          if (entry !== undefined) {
-            statusMap[`${r.dir}\u0000${session.id}`] = entry // 目录隔离键（M4A-003）
-          }
-        }
-      }
-      statuses.value = statusMap
-      lastSuccessKey = myKey
-    }
-  }
-
-  /**
-   * T3：定向刷新单个收藏目录（legacy 模式用）。per-dir 5s trailing 节流由
-   * scheduleDirectionalRefresh 控制。代次守卫：捕获 gen + 收藏集签名，任一变则丢弃。
-   * failedDirs 仅增删目标目录。
-   */
-  async function directionalRefreshLegacy(dir: string): Promise<void> {
-    const myGen = gen
-    const myDirs = opts.favorites.value
-    const myKey = dirsSignature(myDirs)
-    const norm = normalizeDirKey(dir)
-    dirLastFetch[norm] = Date.now()
-    try {
-      const page = await getSessions({ directory: dir, roots: true })
-      if (myGen !== gen || myKey !== dirsSignature(opts.favorites.value)) return
-      // 收藏过滤：仅保留属于当前收藏集的条目
-      const favKeys = new Set(myDirs.map(normalizeDirKey))
-      const newItems = page.items
-        .filter((s) => !s.time?.archived && !s.parentID)
-        .filter((s) => favKeys.has(normalizeDirKey(s.directory)))
-      // 替换该目录在 fullMerged 中的条目 + 重派生 sessions top-N
-      const merged = fullMerged.value.filter((s) => normalizeDirKey(s.directory) !== norm)
-      merged.push(...newItems)
-      merged.sort(compareDesc)
-      fullMerged.value = merged
-      sessions.value = merged.slice(0, top)
-      // 从 failedDirs 清除该目录
-      const fd = new Set(failedDirs.value)
-      fd.delete(norm)
-      failedDirs.value = [...fd]
-      // 从 partial 清除该目录
-      const pd = new Set(partial.value)
-      pd.delete(norm)
-      partial.value = [...pd]
-    } catch {
-      if (myGen !== gen || myKey !== dirsSignature(opts.favorites.value)) return
-      // 加入 failedDirs + partial
-      failedDirs.value = [...new Set([...failedDirs.value, norm])]
-      partial.value = [...new Set([...partial.value, norm])]
-    }
-  }
-
-  /** T3：安排定向刷新（per-dir 5s trailing 节流）。 */
-  function scheduleDirectionalRefresh(dir: string): void {
-    const norm = normalizeDirKey(dir)
-    // 取消旧 timer → 扩展窗口
-    const prev = dirTimers[norm]
-    if (prev !== undefined) clearTimeout(prev)
-    const last = dirLastFetch[norm] ?? 0
-    const wait = Math.max(0, THROTTLE_MS - (Date.now() - last))
-    dirTimers[norm] = setTimeout(() => {
-      delete dirTimers[norm]
-      void directionalRefreshLegacy(dir)
-    }, wait)
-  }
-
   async function refresh(): Promise<void> {
     const myGen = ++gen
     cancelScheduled() // M4A-002：强制刷新作废已排定的节流触发
-    cancelAllDirTimers() // T3：全量刷新作废全部定向 timer
     const dirs = opts.favorites.value
     const myKey = dirsSignature(dirs)
     if (dirs.length === 0) {
@@ -600,10 +434,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       error.value = null
       return
     }
-    // 模式判定（协商缓存同步读取；§5.3 开关在协商层已降回 v3 → legacy）。
-    const isGlobal = isGlobalSessionsMode()
     if (myGen !== gen) return
-    globalMode.value = isGlobal
     if (myKey !== lastSuccessKey) {
       // M4A-001：新收藏集与旧数据解绑——发起即清空（诚实空 + loading）。
       clearData()
@@ -612,19 +443,14 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     loading.value = true
     lastFetchAt = Date.now()
     try {
-      if (isGlobal) {
-        await refreshGlobal(myGen, myKey, dirs)
-      } else {
-        await refreshLegacy(myGen, myKey, dirs)
-      }
+      await refreshGlobal(myGen, myKey, dirs)
     } catch (err) {
       if (myGen !== gen) return
-      // 全局请求/目录扇出整体失败（失败面语义按模式，框架沿用 M4A-001/004）。
+      // 全局请求整体失败（失败面语义，框架沿用 M4A-001/004）。
       if (myKey !== lastSuccessKey) {
         clearData()
       }
       partial.value = []
-      failedDirs.value = []
       error.value = err instanceof Error ? err.message : String(err)
     } finally {
       if (myGen === gen) loading.value = false
@@ -632,7 +458,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   }
 
   async function loadMore(): Promise<void> {
-    if (!globalMode.value || !hasMore.value || loading.value) return
+    if (!hasMore.value || loading.value) return
     const myGen = ++gen // 与 refresh 同规代次守卫（作废在途代次）
     cancelScheduled()
     const dirs = opts.favorites.value
@@ -716,7 +542,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     fullMerged.value = merged
     sessions.value = merged.slice(0, top)
     // groupsByKey 定点更新（deleted 移除同款展开方式：旧键移除 + 新键插入）
-    const nextGroups = { ...groupsByKey.value }
+    const nextGroups = Object.assign(Object.create(null) as Record<string, SessionSkeleton[]>, groupsByKey.value)
     if (prev !== undefined) {
       const oldNorm = normalizeDirKey(prev.directory)
       const oldGroup = nextGroups[oldNorm]
@@ -782,21 +608,18 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   }
 
   /**
-   * T2/T3：digest 帧消费 status + deleted + 定向刷新。
+   * digest 帧消费 status + deleted + changed 定向精拉。
    *
    * directory 解析链：payload.directory → sidDirectoryCache → 不可解析（跳过 status 写）。
-   * deleted 帧 → 双 store 清 key + 列表移除。
-   *
-   * T3 三分支（legacy 模式定向刷新）：
-   * 1. 收藏目录 → per-dir 5s trailing 定向 getSessions({directory,roots:true})
-   *    + 替换 fullMerged 该键 + 原子重派生 sessions/projectGroups/activityByKey。
-   * 2. 已知非收藏目录 → 零请求忽略。
-   * 3. directory 缺失且不可解析 → 节流全量刷新（现状兜底）。
+   * deleted 帧 → 清 statuses key + 列表/groupsByKey 定点移除。
+   * changed 命中 → per-sid 定向精拉 upsert；否则（缺省 changed / 各类 fallback）
+   * 连续 digest 经 5s trailing 合并为一次 global refresh（复用既有 refresh 的
+   * ETag 条件请求）。
    */
   function handleDigest(payload: DigestPayload): void {
     const dir = payload.directory ?? lookupSidDirectory(payload.sessionID)
 
-    // deleted 帧：从 fullMerged 移除 + 清 statuses（v3/v4 通用定点移除，零网络）
+    // deleted 帧：从 fullMerged 移除 + 清 statuses（定点移除，零网络）
     if (payload.deleted === true) {
       fullMerged.value = fullMerged.value.filter((s) => s.id !== payload.sessionID)
       if (dir !== null) {
@@ -804,56 +627,19 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
         const next = { ...statuses.value }
         delete next[key]
         statuses.value = next
-        // T1 global-first：global 列表下 groupsByKey 亦为全量派生视图 → 同步定点移除
+        // global 列表下 groupsByKey 亦为全量派生视图 → 同步定点移除
         const norm = normalizeDirKey(dir)
         const group = groupsByKey.value[norm]
         if (group !== undefined) {
-          groupsByKey.value = {
-            ...groupsByKey.value,
-            [norm]: group.filter((s) => s.id !== payload.sessionID),
-          }
+          groupsByKey.value = Object.assign(
+            Object.create(null) as Record<string, SessionSkeleton[]>,
+            groupsByKey.value,
+            { [norm]: group.filter((s) => s.id !== payload.sessionID) },
+          )
         }
       }
       // 重派生 sessions top-N
       sessions.value = fullMerged.value.slice(0, top)
-      return
-    }
-
-    // T1 global-first（v4-adoption B1）+ 任务 2（changed-refinement）：wire=4 下
-    // digest 绝不进 legacy 定向刷新——changed 命中时 per-sid 定向精拉 upsert，
-    // 否则（缺省 changed / 各类 fallback）连续 digest 经 5s trailing 合并为一次
-    // global refresh（复用既有 refresh 的 ETag 条件请求）；deleted 已在上面提前
-    // 返回（定点移除）。
-    if (globalMode.value) {
-      if (dir !== null && isAuthoritativeStatus(payload.status)) {
-        const key = `${dir}\u0000${payload.sessionID}`
-        const entry: SessionStatusEntry = {
-          type: payload.status as 'busy' | 'idle',
-          turnIncarnation: payload.turnIncarnation,
-          turn: payload.turn,
-        }
-        if (Object.hasOwn(payload, 'lastError')) {
-          if (!(payload.status === 'busy' && payload.lastError === null)) {
-            entry.lastError = payload.lastError
-          }
-        }
-        statuses.value = { ...statuses.value, [key]: entry }
-      }
-      // 任务 2（changed-refinement）：wire=4 契约 §7.2——digest 帧出现即该 sid
-      // 变更，changed 恒单元素 [帧sid]（数组形状为聚合预留）。命中时走 per-sid
-      // 定向精拉 upsert（经任务 1 共享层，与 useSessionList 同帧合并）；超限/
-      // 在途/解析失败/精拉失败一律一次性回退全量节流。缺省 changed = 旧
-      // sidecar → 保留现行 scheduleThrottled() 全量 fallback。
-      if (Array.isArray(payload.changed)) {
-        const targets = [
-          ...new Set(payload.changed.filter((c): c is string => typeof c === 'string' && c !== '')),
-        ]
-        if (targets.length > 0) {
-          void discoverChangedGlobal(targets, payload.directory)
-          return
-        }
-      }
-      scheduleThrottled()
       return
     }
 
@@ -871,24 +657,23 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
         }
       }
       statuses.value = { ...statuses.value, [key]: entry }
-      // fall through to T3 directional refresh (不 return)
     }
 
-    // T3 三分支：directory 不可解析 → 全量兜底
-    if (dir === null) {
-      scheduleThrottled()
-      return
+    // 任务 2（changed-refinement）：wire=4 契约 §7.2——digest 帧出现即该 sid
+    // 变更，changed 恒单元素 [帧sid]（数组形状为聚合预留）。命中时走 per-sid
+    // 定向精拉 upsert（经任务 1 共享层，与 useSessionList 同帧合并）；超限/
+    // 在途/解析失败/精拉失败一律一次性回退全量节流。缺省 changed = 旧
+    // sidecar → 保留现行 scheduleThrottled() 全量 fallback。
+    if (Array.isArray(payload.changed)) {
+      const targets = [
+        ...new Set(payload.changed.filter((c): c is string => typeof c === 'string' && c !== '')),
+      ]
+      if (targets.length > 0) {
+        void discoverChangedGlobal(targets, payload.directory)
+        return
+      }
     }
-
-    // T3 分支 1/2：directory 可解析 → 收藏定向 / 非收藏忽略
-    const norm = normalizeDirKey(dir)
-    const dirs = opts.favorites.value
-    const favKeys = new Set(dirs.map(normalizeDirKey))
-    if (favKeys.has(norm)) {
-      // 分支 1：收藏目录 → per-dir 5s trailing 定向刷新（重取该目录完整列表 + 替换 fullMerged 键）
-      scheduleDirectionalRefresh(dir)
-    }
-    // 分支 2：已知非收藏目录 → 零请求忽略（不做任何事）
+    scheduleThrottled()
   }
 
   // 收藏集变化（数组整体替换，useProjectFavorites toggle 语义）→ 立刻重拉。
@@ -904,7 +689,6 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       clearTimeout(timer)
       timer = null
     }
-    cancelAllDirTimers()
   })
 
   return {
@@ -913,10 +697,8 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     loading,
     error,
     partial,
-    failedDirs,
     activityByKey,
     projectGroups,
-    globalMode,
     degraded,
     pageDegraded,
     precise,

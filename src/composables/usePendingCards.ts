@@ -24,12 +24,10 @@
  * F2 刷新代次：refresh() 自增 seq，响应提交前校验仍是最新代次才写状态/清
  * loading（旧代次丢弃）；onScopeDispose 清 timer + 失活（晚到响应不写状态）；
  * 手动刷新与 SSE 节流刷新共用同一 refresh 路径（天然合并）。
- * F3 mode 注入：mode: Ref<ApiMode> 每次调用读取当前值，不依赖 'v2' 默认。
  */
 import { onScopeDispose, ref, type Ref } from 'vue'
 import { getPermissions, getQuestions } from '../api/endpoints'
 import { lookupSidDirectory, recordSidDirectory } from './sidDirectoryCache'
-import type { ApiMode } from '../api/protocol'
 import type {
   PermissionEntry,
   PermissionAskedProperties,
@@ -76,7 +74,7 @@ export interface PendingCardsState {
   onEvent: (frame: QpControlFrame) => void
 }
 
-export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
+export function usePendingCards(): PendingCardsState {
   const questions = ref<QuestionEntry[]>([])
   const permissions = ref<PermissionEntry[]>([])
   const loading = ref(false)
@@ -169,10 +167,7 @@ export function usePendingCards(mode: Ref<ApiMode>): PendingCardsState {
     const mySeq = ++seq
     const mutationSeqAtStart = mutationSeq
     loading.value = true
-    const [q, p] = await Promise.allSettled([
-      getQuestions(mode.value),
-      getPermissions(mode.value),
-    ])
+    const [q, p] = await Promise.allSettled([getQuestions(), getPermissions()])
     if (disposed || mySeq !== seq) return // 旧代次/已销毁 → 丢弃
     if (q.status === 'fulfilled') {
       rememberDirectories(q.value.items)

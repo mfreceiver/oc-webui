@@ -10,8 +10,6 @@
 // ChatComposer；滚动锚定与自动分页下沉 ChatMessageList；流式渲染走 useStreamPacer。
 import { computed, onMounted, onUnmounted, provide, ref, toRef, watch } from 'vue'
 import {
-  V3_WIRE_VERSION,
-  type ApiMode,
   type ExpandCategory,
   type ExpandFragmentResponse,
   type ExpandRef,
@@ -53,10 +51,6 @@ import type { ContextUsage } from '../panes/UsageRing.vue'
 const props = withDefaults(defineProps<{
   sessionId: string
   directory: string
-  /** 双模（v2/v3）：写端点与 token 流 URL/头分叉，由 MainShell 检测后下传。 */
-  mode: ApiMode
-  /** Request-level selected wire version shared by token stream and expand requests. */
-  selectedWireVersion?: number
   /** serverMerge 能力探测结果（health.features.serverMerge === true）。 */
   serverMerge?: boolean
   /** 顶栏标题（会话 title；缺省回退 id 前 8 位）。 */
@@ -81,7 +75,7 @@ const props = withDefaults(defineProps<{
   /** one 档：顶栏显示左抽屉按钮；two/one 档：显示右抽屉按钮。 */
   showLeftToggle?: boolean
   showRightToggle?: boolean
-}>(), { selectedWireVersion: V3_WIRE_VERSION })
+}>(), {  })
 
 const emit = defineEmits<{
   toggleLeft: []
@@ -197,9 +191,8 @@ const {
 
 // Token 流（M2）：挂载开流、卸载/切换关闭（composable 内 watch sid + scope dispose）。
 // resync 帧上抛 → useMessages.onResync；session_idle 走 onSessionIdle 交接门。
-const token = useTokenStream(toRef(props, 'sessionId'), toRef(props, 'mode'), {
+const token = useTokenStream(toRef(props, 'sessionId'), {
   onResync: () => onResync(),
-  wireVersion: props.selectedWireVersion,
   onSessionIdle: () => onSessionIdle(),
 })
 const highlighterReady = ref(false)
@@ -644,7 +637,6 @@ async function send(text: string): Promise<void> {
               },
       },
       props.directory,
-      props.mode,
     )
     // 终态不在此处落地：流式渲染由 token 流驱动，权威列表由 digest → refresh 覆盖。
   } catch (err) {
@@ -682,7 +674,7 @@ async function abort(): Promise<void> {
   }
   aborting.value = true
   try {
-    await abortSession(props.sessionId, props.directory, props.mode)
+    await abortSession(props.sessionId, props.directory)
     if (token.liveMessageID.value === generationID) abortError.value = null
   } catch (err) {
     if (token.liveMessageID.value === generationID) {
@@ -992,8 +984,6 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         :expanded-fold-signature="expandedFoldSignature"
         :session-id="sessionId"
         :directory="directory"
-        :mode="mode"
-        :selected-wire-version="selectedWireVersion"
         :token-streaming="tokenStreaming"
         :authority-busy="authorityBusy"
         :has-more="hasMore"

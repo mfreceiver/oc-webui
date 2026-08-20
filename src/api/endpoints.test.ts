@@ -1,7 +1,7 @@
 /**
- * endpoints.test.ts —— M1 只读端点层全矩阵（mvp-plan §6.2 双模）。
+ * endpoints.test.ts —— API 端点层全矩阵（v4-only）。
  *
- * 模式判定缓存在模块级，故每个用例 vi.resetModules() + 动态 import 取新实例；
+ * 版本协商缓存在模块级，故每个用例 vi.resetModules() + 动态 import 取新实例；
  * fetch 用 vi.stubGlobal 全局替换（requests 记录 url+headers 供形状断言）。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -82,10 +82,6 @@ const VERSIONS_V3 = {
   sidecarVersion: '1.7.0',
 }
 const versionsV3 = () => jsonResponse(VERSIONS_V3)
-const versions404Thin = () => jsonResponse({ code: 'thin_route_not_found' }, { status: 404 })
-const versions404Fastapi = () => jsonResponse({ detail: 'Not Found' }, { status: 404 })
-const versions400Required = () =>
-  jsonResponse({ code: 'version_required', accepted: [2, 2] }, { status: 400 })
 
 describe('wire version helpers', () => {
   it.each([
@@ -111,54 +107,11 @@ describe('wire version helpers', () => {
     expect(v4FeatureEnabled(4, capabilities, 'sseReplay')).toBe(false)
     expect(v4FeatureEnabled(4, capabilities, 'qpImmediateFull')).toBe(false)
   })
-
-  it('isGlobalSessionsMode：未协商（cachedMode=null）→ false（legacy 语义）', async () => {
-    const { isGlobalSessionsMode } = await loadEndpoints()
-    expect(isGlobalSessionsMode()).toBe(false)
-  })
-
-  it('isGlobalSessionsMode 双保险：selectedWireVersion=4 且 capabilities["4"].globalSessions===true 才 true', async () => {
-    // 门闩满足 → true
-    installFetch(route(versionsV4, () => jsonResponse({})))
-    {
-      const { detectApiMode, isGlobalSessionsMode } = await loadEndpoints()
-      await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 4 })
-      expect(isGlobalSessionsMode()).toBe(true)
-    }
-    // selectedWireVersion=4 但 globalSessions 缺失 → 协商层已降回 3 → false
-    installFetch(
-      route(
-        () =>
-          jsonResponse({
-            ...VERSIONS_V4,
-            capabilities: { '4': { auxiliaryFilters: true, sseReplay: true, qpImmediateFull: true } },
-          }),
-        () => jsonResponse({}),
-      ),
-    )
-    {
-      const { detectApiMode, isGlobalSessionsMode } = await loadEndpoints()
-      await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 3 })
-      expect(isGlobalSessionsMode()).toBe(false)
-    }
-  })
 })
 
 /* ------------------------------ detectApiMode ------------------------------ */
 
 describe('detectApiMode', () => {
-  it('v3：200 + available 含 3 → mode=v3 且携带 versions 体；探测请求不带任何头', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({})))
-    const { detectApiMode } = await loadEndpoints()
-    const info = await detectApiMode()
-    expect(info.mode).toBe('v3')
-    expect(info.selectedWireVersion).toBe(3)
-    expect(info.versions).toEqual(VERSIONS_V3)
-    expect(calls.length).toBe(1)
-    expect(calls[0].url).toBe('/slimapi/versions')
-    expect(Object.keys(calls[0].headers).length).toBe(0)
-  })
-
   it('fail-closed：available 含字符串 "3" → reject（元素须为 number 整数，禁止宽容转换）', async () => {
     installFetch(route(() => jsonResponse({ current: 3, available: ['3'] }), () => jsonResponse({})))
     const { detectApiMode } = await loadEndpoints()
@@ -213,61 +166,27 @@ describe('detectApiMode', () => {
     await expect(detectApiMode()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
-  it('v2：404 thin_route_not_found → v2（versions 未上线）', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse([])))
-    const { detectApiMode } = await loadEndpoints()
-    const info = await detectApiMode()
-    expect(info.mode).toBe('v2')
-    expect(info.selectedWireVersion).toBe(2)
-    expect(info.versions).toBeUndefined()
-  })
-
-  it('v2：404 FastAPI 默认体 → v2', async () => {
-    installFetch(route(versions404Fastapi, () => jsonResponse([])))
-    const { detectApiMode } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v2' })
-  })
-
-  it('v2：400 version_required → v2（v1.6.0 门禁中间件先于路由拒裸请求）', async () => {
-    installFetch(route(versions400Required, () => jsonResponse([])))
-    const { detectApiMode } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v2' })
-  })
-
-  it('v2：200 + available 仅 [2] → v2（v3-aware sidecar 明示未公告 v3）', async () => {
-    installFetch(
-      route(() => jsonResponse({ current: 2, available: [2] }), () => jsonResponse([])),
-    )
-    const { detectApiMode } = await loadEndpoints()
-    const info = await detectApiMode()
-    expect(info.mode).toBe('v2')
-    expect(info.selectedWireVersion).toBe(2)
-    expect(info.versions).toBeUndefined()
-  })
-
-  it('V3-only：available 仅 [4] 时 fail-closed', async () => {
+  it('available 仅 [4] 无 capabilities → fail-closed（无降级车道）', async () => {
     installFetch(route(() => jsonResponse({ current: 4, available: [4] }), () => jsonResponse({})))
     const { detectApiMode } = await loadEndpoints()
     await expect(detectApiMode()).rejects.toMatchObject({ code: 'unsupported_version' })
   })
 
-  it('V3-only：available [3,4] 无 capabilities → 门闩不满足仍选 3', async () => {
+  it('available [3,4] 无 capabilities → fail-closed（不再降级 v3）', async () => {
     installFetch(route(() => jsonResponse({ current: 4, available: [3, 4] }), () => jsonResponse({})))
     const { detectApiMode } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 3 })
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'unsupported_version' })
   })
 
   /*
-   * T1 协商门闩矩阵（v4-adoption-plan Task 1）：
-   *   404→v2（上文 versions404 例）｜400 version_required→v2（上文例）｜[3]→3（上文 [2,3] 例）
-   *   [3,4]+cap→4｜[4]+cap→4（下方）｜[3,4]无cap→3（上方例）｜[4]无cap→fail-closed（上方例）
-   *   无交集→错误｜畸形→错误（下方/上文 malformed 例）
+   * v4-only 协商矩阵：
+   *   [3,4]+cap→4｜[4]+cap→4（下方）｜[3,4]无cap→fail-closed｜[4]无cap→fail-closed（上方例）
+   *   无 4（[2,3]）→fail-closed｜无交集→错误｜畸形→错误（下方/上文 malformed 例）
    */
   it('T1 门闩：[3,4] + capabilities["4"].globalSessions=true → selectedWireVersion=4', async () => {
     installFetch(route(versionsV4, () => jsonResponse({})))
     const { detectApiMode } = await loadEndpoints()
     await expect(detectApiMode()).resolves.toMatchObject({
-      mode: 'v3',
       selectedWireVersion: 4,
       versions: { current: 4, available: [3, 4] },
     })
@@ -281,7 +200,7 @@ describe('detectApiMode', () => {
       ),
     )
     const { detectApiMode } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 4 })
+    await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 4 })
   })
 
   it('T1 门闩：[4] 但 globalSessions=false → fail-closed（无 3 可降级）', async () => {
@@ -308,10 +227,10 @@ describe('detectApiMode', () => {
     await expect(detectApiMode()).rejects.toMatchObject({ code: 'unsupported_version' })
   })
 
-  it('available [2,3]（无 4）→ selectedWireVersion=3（clientSupported 含 4 但服务端未公告）', async () => {
+  it('available [2,3]（无 4）→ fail-closed unsupported_version（sidecar 未公告 wire=4）', async () => {
     installFetch(route(versionsV3, () => jsonResponse({})))
     const { detectApiMode } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 3 })
+    await expect(detectApiMode()).rejects.toMatchObject({ code: 'unsupported_version' })
   })
 
   it('fail-closed：500 → reject ApiError', async () => {
@@ -378,7 +297,7 @@ describe('detectApiMode', () => {
       route(
         () => {
           versionsFetches += 1
-          return versionsV3()
+          return versionsV4()
         },
         () => jsonResponse({}),
       ),
@@ -391,33 +310,32 @@ describe('detectApiMode', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(second).toBe(first)
     expect(third).toBe(first)
-    expect(fourth.mode).toBe('v3')
+    expect(fourth.selectedWireVersion).toBe(4)
   })
 
   it('失败不缓存：reject 后下次调用重新探测', async () => {
     installFetch(() => Promise.reject(new TypeError('down')))
     const { detectApiMode } = await loadEndpoints()
     await expect(detectApiMode()).rejects.toMatchObject({ code: 'network_error' })
-    installFetch(route(versionsV3, () => jsonResponse({})))
+    installFetch(route(versionsV4, () => jsonResponse({})))
     const info = await detectApiMode()
-    expect(info.mode).toBe('v3')
+    expect(info.selectedWireVersion).toBe(4)
   })
 })
 
-/* ------------------------------ v3 模式请求 ------------------------------ */
+/* ------------------------------ v4 模式请求 ------------------------------ */
 
-describe('v3 模式', () => {
-  it('getSessions：URL 带 v=3&directory= 与业务参数；头仅 X-Client-*；envelope {items,complete} 归一', async () => {
+describe('v4 模式请求', () => {
+  it('getSessions：URL 带 v=4 与业务参数；头仅 X-Client-*；envelope {items,nextCursor,complete} 归一', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ items: [{ id: 's1', directory: '/w' }], complete: true })),
+      route(versionsV4, () =>
+        jsonResponse({ items: [{ id: 's1', directory: '/w' }], nextCursor: null, complete: true }),
+      ),
     )
     const { getSessions } = await loadEndpoints()
     const page = await getSessions({
-      directory: '/work dir',
       search: 'hello world',
-      roots: true,
       limit: 50,
-      start: 1750000000000,
     })
     expect(page).toEqual({
       items: [{ id: 's1', directory: '/w' }],
@@ -426,12 +344,12 @@ describe('v3 模式', () => {
     })
     expect(pathOf(calls[1].url)).toBe('/slimapi/sessions')
     const q = queryOf(calls[1].url)
-    expect(q.get('v')).toBe('3')
-    expect(q.get('directory')).toBe('/work dir')
+    expect(q.get('v')).toBe('4')
     expect(q.get('search')).toBe('hello world')
-    expect(q.get('roots')).toBe('true')
     expect(q.get('limit')).toBe('50')
-    expect(q.get('start')).toBe('1750000000000')
+    expect(q.get('directory')).toBeNull()
+    expect(q.get('roots')).toBeNull()
+    expect(q.get('start')).toBeNull()
     const h = calls[1].headers
     expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
@@ -439,17 +357,16 @@ describe('v3 模式', () => {
     expect(headerGet(h, 'x-client-version')).toBe(APP_VERSION)
   })
 
-  it('getSessions：complete=false 透传；roots 显式 true 缺省不发', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [], complete: false })))
+  it('getSessions：complete=false 透传', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ items: [], nextCursor: null, complete: false })))
     const { getSessions } = await loadEndpoints()
     const page = await getSessions({})
     expect(page.complete).toBe(false)
-    expect(queryOf(calls[1].url).get('roots')).toBeNull()
   })
 
   it('getMessages：envelope {items,nextCursor:null} → complete=true', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ items: [{ info: {}, parts: [] }], nextCursor: null })),
+      route(versionsV4, () => jsonResponse({ items: [{ info: {}, parts: [] }], nextCursor: null })),
     )
     const { getMessages } = await loadEndpoints()
     const page = await getMessages('ses_1', { before: 'cur_9', limit: 30, directory: '/d' })
@@ -458,17 +375,17 @@ describe('v3 模式', () => {
       nextCursor: null,
       complete: true,
     })
-    expect(pathOf(calls[1].url)).toBe('/slimapi/messages/ses_1')
-    const q = queryOf(calls[1].url)
+    expect(pathOf(calls[0].url)).toBe('/slimapi/messages/ses_1')
+    const q = queryOf(calls[0].url)
     expect(q.get('before')).toBe('cur_9')
     expect(q.get('limit')).toBe('30')
-    expect(q.get('v')).toBe('3')
+    expect(q.get('v')).toBe('4')
     expect(q.get('directory')).toBe('/d')
   })
 
   it('getMessages：nextCursor 非空 → complete=false', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ items: [{ info: {}, parts: [] }], nextCursor: 'cur_1' })),
+      route(versionsV4, () => jsonResponse({ items: [{ info: {}, parts: [] }], nextCursor: 'cur_1' })),
     )
     const { getMessages } = await loadEndpoints()
     const page = await getMessages('ses_1')
@@ -477,44 +394,44 @@ describe('v3 模式', () => {
   })
 
   it('getMessages：sid 编码进路径', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [], nextCursor: null })))
+    installFetch(route(versionsV4, () => jsonResponse({ items: [], nextCursor: null })))
     const { getMessages } = await loadEndpoints()
     await getMessages('ses/needs encoding')
-    expect(pathOf(calls[1].url)).toBe('/slimapi/messages/ses%2Fneeds%20encoding')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/messages/ses%2Fneeds%20encoding')
   })
 
-  it('getMessageFull：路径 /full/{mid} + v=3&directory=；返回裸 MessageSkeleton', async () => {
+  it('getMessageFull：路径 /full/{mid} + v=4&directory=；返回裸 MessageSkeleton', async () => {
     const full = { info: { id: 'msg_1', role: 'user' }, parts: [{ id: 'p1' }] }
-    installFetch(route(versionsV3, () => jsonResponse(full)))
+    installFetch(route(versionsV4, () => jsonResponse(full)))
     const { getMessageFull } = await loadEndpoints()
     const body = await getMessageFull('ses_1', 'msg_1', '/w')
     expect(body).toEqual(full)
-    expect(pathOf(calls[1].url)).toBe('/slimapi/messages/ses_1/full/msg_1')
-    const q = queryOf(calls[1].url)
-    expect(q.get('v')).toBe('3')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/messages/ses_1/full/msg_1')
+    const q = queryOf(calls[0].url)
+    expect(q.get('v')).toBe('4')
     expect(q.get('directory')).toBe('/w')
-    expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBeUndefined()
+    expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBeUndefined()
   })
 
   it('getSessionStatus：rev3 裸 Record 直通且不消费 directory', async () => {
     const record = { ses_1: { type: 'busy', turn: 2 }, ses_2: { type: 'idle' } }
-    installFetch(route(versionsV3, () => jsonResponse(record)))
+    installFetch(route(versionsV4, () => jsonResponse(record)))
     const { getSessionStatus } = await loadEndpoints()
     await expect(getSessionStatus()).resolves.toEqual(record)
-    expect(pathOf(calls[1].url)).toBe('/slimapi/sessions/status')
-    expect(queryOf(calls[1].url).get('v')).toBe('3')
-    expect(queryOf(calls[1].url).get('directory')).toBeNull()
+    expect(pathOf(calls[0].url)).toBe('/slimapi/sessions/status')
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
+    expect(queryOf(calls[0].url).get('directory')).toBeNull()
   })
 
   it('getSessionStatus：旧草案 envelope items=Record 归一', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: { ses_1: { type: 'idle' } } })))
+    installFetch(route(versionsV4, () => jsonResponse({ items: { ses_1: { type: 'idle' } } })))
     const { getSessionStatus } = await loadEndpoints()
     await expect(getSessionStatus()).resolves.toEqual({ ses_1: { type: 'idle' } })
   })
 
   it('getSessionStatus：旧草案 envelope items=[{sid,…}] 折叠为 Record（剥 id 键）', async () => {
     installFetch(
-      route(versionsV3, () =>
+      route(versionsV4, () =>
         jsonResponse({ items: [{ sid: 'ses_1', type: 'busy', turnIncarnation: 3 }] }),
       ),
     )
@@ -526,58 +443,37 @@ describe('v3 模式', () => {
 
   it('getSessionStatus：旧草案 envelope items=[{sessionID,…}] 折叠', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ items: [{ sessionID: 'ses_2', type: 'retry', turn: 5 }] })),
+      route(versionsV4, () => jsonResponse({ items: [{ sessionID: 'ses_2', type: 'retry', turn: 5 }] })),
     )
     const { getSessionStatus } = await loadEndpoints()
     await expect(getSessionStatus()).resolves.toEqual({ ses_2: { type: 'retry', turn: 5 } })
   })
 
-  it('getDirectories：两模式同形 envelope，返回 items', async () => {
+  it('getDirectories：envelope 返回 items', async () => {
     const items = [{ directory: '/w', title: 'w' }]
     installFetch(
-      route(versionsV3, () => jsonResponse({ items, discoveryComplete: true })),
+      route(versionsV4, () => jsonResponse({ items, discoveryComplete: true })),
     )
     const { getDirectories } = await loadEndpoints()
     await expect(getDirectories()).resolves.toEqual(items)
-    expect(queryOf(calls[1].url).get('v')).toBe('3')
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
   })
 })
 
 /* --------------------------- slimapi 3.1.0 expand --------------------------- */
 
 describe('getExpand', () => {
-  it('text fragment：返回 message/part envelope，并使用 v3 query + directory', async () => {
+  it('text fragment：返回 message/part envelope，并使用 v4 query + directory', async () => {
     const fragment = {
       category: 'part_text',
       messageID: 'msg_1',
       partID: 'part_1',
       data: { text: 'expanded text' },
     }
-    installFetch(route(versionsV3, () => jsonResponse(fragment)))
+    installFetch(route(versionsV4, () => jsonResponse(fragment)))
     const { getExpand } = await loadEndpoints()
     await expect(getExpand('ses_1', 'part_text', 'msg_1', 'part_1', { directory: '/work' }))
       .resolves.toEqual(fragment)
-    expect(pathOf(calls[1].url)).toBe('/slimapi/messages/ses_1/expand/part_text/msg_1/part_1')
-    expect(queryOf(calls[1].url).get('v')).toBe('3')
-    expect(queryOf(calls[1].url).get('directory')).toBe('/work')
-  })
-
-  it('v3 注入 wireVersion=4：expand URL 跟随 selectedWireVersion', async () => {
-    const fragment = {
-      category: 'part_text',
-      messageID: 'msg_1',
-      partID: 'part_1',
-      data: { text: 'expanded text' },
-    }
-    installFetch(route(versionsV3, () => jsonResponse(fragment)))
-    const { getExpand } = await loadEndpoints()
-    await expect(
-      getExpand('ses_1', 'part_text', 'msg_1', 'part_1', {
-        directory: '/work',
-        mode: 'v3',
-        wireVersion: 4,
-      }),
-    ).resolves.toEqual(fragment)
     expect(pathOf(calls[0].url)).toBe('/slimapi/messages/ses_1/expand/part_text/msg_1/part_1')
     expect(queryOf(calls[0].url).get('v')).toBe('4')
     expect(queryOf(calls[0].url).get('directory')).toBe('/work')
@@ -590,7 +486,7 @@ describe('getExpand', () => {
       partID: 'tool_1',
       data: { input: { command: 'pwd' } },
     }
-    installFetch(route(versionsV3, () => jsonResponse(fragment)))
+    installFetch(route(versionsV4, () => jsonResponse(fragment)))
     const { getExpand } = await loadEndpoints()
     await expect(getExpand('ses_1', 'part_state_input_full', 'msg_1', 'tool_1')).resolves.toEqual(fragment)
   })
@@ -601,7 +497,7 @@ describe('getExpand', () => {
     [413, 'expand_fragment_too_large'],
     [502, 'upstream_invalid_shape'],
   ])('maps %s expand error without changing its code', async (status, code) => {
-    installFetch(route(versionsV3, () => jsonResponse({ code }, { status })))
+    installFetch(route(versionsV4, () => jsonResponse({ code }, { status })))
     const { getExpand } = await loadEndpoints()
     await expect(getExpand('ses_1', 'part_text', 'msg_1', 'part_1')).rejects.toMatchObject({
       code,
@@ -611,7 +507,7 @@ describe('getExpand', () => {
 
   it('fail-closed：fragment envelope/data 形态非法 → malformed_response', async () => {
     installFetch(
-      route(versionsV3, () =>
+      route(versionsV4, () =>
         jsonResponse({ category: 'part_text', messageID: 'msg_1', partID: 'part_1', data: { text: 42 } }),
       ),
     )
@@ -621,146 +517,32 @@ describe('getExpand', () => {
     })
   })
 
-  it('v2 显式调用拒绝，不发起请求', async () => {
-    installFetch(() => jsonResponse({}))
-    const { getExpand } = await loadEndpoints()
-    await expect(getExpand('ses_1', 'part_text', 'msg_1', 'part_1', { mode: 'v2' })).rejects.toMatchObject({
-      code: 'unsupported_version',
-      httpStatus: 400,
-    })
-    expect(calls).toHaveLength(0)
-  })
-})
-
-/* ------------------------------ v2 模式请求 ------------------------------ */
-
-describe('v2 模式', () => {
-  it('getSessions：版本头+目录头注入，URL 无 v/directory；X-Complete=true', async () => {
-    installFetch(
-      route(
-        versions404Thin,
-        () => jsonResponse([{ id: 's1', directory: '/d' }], { headers: { 'X-Complete': 'true' } }),
-      ),
-    )
-    const { getSessions } = await loadEndpoints()
-    const page = await getSessions({ directory: '/d', roots: true })
-    expect(page).toEqual({ items: [{ id: 's1', directory: '/d' }], nextCursor: null, complete: true })
-    expect(pathOf(calls[1].url)).toBe('/slimapi/sessions')
-    expect(queryOf(calls[1].url).get('v')).toBeNull()
-    expect(queryOf(calls[1].url).get('directory')).toBeNull()
-    expect(queryOf(calls[1].url).get('roots')).toBe('true')
-    const h = calls[1].headers
-    expect(headerGet(h, 'x-slimapi-version')).toBe('2')
-    expect(headerGet(h, 'x-opencode-directory')).toBe('/d')
-    expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe(APP_VERSION)
-  })
-
-  it('getSessions：X-Complete=false → complete=false', async () => {
-    installFetch(
-      route(versions404Thin, () => jsonResponse([], { headers: { 'X-Complete': 'false' } })),
-    )
-    const { getSessions } = await loadEndpoints()
-    const page = await getSessions({})
-    expect(page.complete).toBe(false)
-  })
-
-  it('getSessions：X-Complete 头缺失 → 保守缺省 complete=false', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse([])))
-    const { getSessions } = await loadEndpoints()
-    const page = await getSessions({})
-    expect(page.complete).toBe(false)
-  })
-
-  it('getSessions：业务参数 search/limit/start 透传（start=epoch-ms 水位）', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse([], { headers: { 'X-Complete': 'true' } })))
-    const { getSessions } = await loadEndpoints()
-    await getSessions({ search: 'refactor', limit: 25, start: 1750000000123 })
-    const q = queryOf(calls[1].url)
-    expect(q.get('search')).toBe('refactor')
-    expect(q.get('limit')).toBe('25')
-    expect(q.get('start')).toBe('1750000000123')
-  })
-
-  it('getMessages：X-Next-Cursor 有值 → nextCursor 透传 + complete=false', async () => {
-    installFetch(
-      route(versions404Thin, () =>
-        jsonResponse([{ info: {}, parts: [] }], { headers: { 'X-Next-Cursor': 'cur_7' } }),
-      ),
-    )
-    const { getMessages } = await loadEndpoints()
-    const page = await getMessages('ses_1', { limit: 100 })
-    expect(page).toEqual({ items: [{ info: {}, parts: [] }], nextCursor: 'cur_7', complete: false })
-    const h = calls[1].headers
-    expect(headerGet(h, 'x-slimapi-version')).toBe('2')
-    expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
-  })
-
-  it('getMessages：X-Next-Cursor 无头 → nextCursor=null + complete=true', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse([{ info: {}, parts: [] }])))
-    const { getMessages } = await loadEndpoints()
-    const page = await getMessages('ses_1')
-    expect(page.nextCursor).toBeNull()
-    expect(page.complete).toBe(true)
-  })
-
-  it('getMessages：before 游标透传', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse([])))
-    const { getMessages } = await loadEndpoints()
-    await getMessages('ses_1', { before: 'cur_7' })
-    expect(queryOf(calls[1].url).get('before')).toBe('cur_7')
-  })
-
-  it('getSessionStatus：裸 Record 直通（v2 形态）且无目录头', async () => {
-    const record = { ses_1: { type: 'retry', turn: 1 } }
-    installFetch(route(versions404Thin, () => jsonResponse(record)))
-    const { getSessionStatus } = await loadEndpoints()
-    await expect(getSessionStatus()).resolves.toEqual(record)
-    expect(headerGet(calls[1].headers, 'x-opencode-directory')).toBeUndefined()
-  })
-
-  it('getMessageFull：directory 走头；返回裸对象', async () => {
-    const full = { info: { id: 'm1' }, parts: [] }
-    installFetch(route(versions404Thin, () => jsonResponse(full)))
-    const { getMessageFull } = await loadEndpoints()
-    await expect(getMessageFull('ses_1', 'm1', '/w')).resolves.toEqual(full)
-    expect(pathOf(calls[1].url)).toBe('/slimapi/messages/ses_1/full/m1')
-    expect(headerGet(calls[1].headers, 'x-opencode-directory')).toBe('/w')
-  })
-
-  it('getDirectories：v2 同形 envelope {items,discoveryComplete}', async () => {
-    const items = [{ directory: '/a' }, { directory: '/b' }]
-    installFetch(route(versions404Thin, () => jsonResponse({ items, discoveryComplete: false })))
-    const { getDirectories } = await loadEndpoints()
-    await expect(getDirectories()).resolves.toEqual(items)
-    expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBe('2')
-  })
 })
 
 /* --------------------------- v3 envelope 严格校验（F2） --------------------------- */
 
 describe('v3 envelope 严格校验', () => {
   it('messages：nextCursor=123 → reject', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [], nextCursor: 123 })))
+    installFetch(route(versionsV4, () => jsonResponse({ items: [], nextCursor: 123 })))
     const { getMessages } = await loadEndpoints()
     await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('messages：缺 nextCursor → reject', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [] })))
+    installFetch(route(versionsV4, () => jsonResponse({ items: [] })))
     const { getMessages } = await loadEndpoints()
     await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('messages：nextCursor 空串 → reject（退化游标 fail-closed，防 before= 空翻页死循环）', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [], nextCursor: '' })))
+    installFetch(route(versionsV4, () => jsonResponse({ items: [], nextCursor: '' })))
     const { getMessages } = await loadEndpoints()
     await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('messages：complete 非布尔 → reject', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ items: [], nextCursor: null, complete: 'yes' })),
+      route(versionsV4, () => jsonResponse({ items: [], nextCursor: null, complete: 'yes' })),
     )
     const { getMessages } = await loadEndpoints()
     await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
@@ -768,7 +550,7 @@ describe('v3 envelope 严格校验', () => {
 
   it('messages：complete=true 与 nextCursor 非 null 矛盾 → 推导为准 complete=false，不报错', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ items: [], nextCursor: 'c1', complete: true })),
+      route(versionsV4, () => jsonResponse({ items: [], nextCursor: 'c1', complete: true })),
     )
     const { getMessages } = await loadEndpoints()
     const page = await getMessages('ses_1')
@@ -778,7 +560,7 @@ describe('v3 envelope 严格校验', () => {
 
   it('messages：complete=false 且 nextCursor=null → complete=true（推导）', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ items: [], nextCursor: null, complete: false })),
+      route(versionsV4, () => jsonResponse({ items: [], nextCursor: null, complete: false })),
     )
     const { getMessages } = await loadEndpoints()
     const page = await getMessages('ses_1')
@@ -786,30 +568,30 @@ describe('v3 envelope 严格校验', () => {
   })
 
   it('sessions：缺 complete → reject（不再静默 false）', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [] })))
+    installFetch(route(versionsV4, () => jsonResponse({ items: [] })))
     const { getSessions } = await loadEndpoints()
     await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('sessions：complete 非布尔 → reject', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [], complete: 'true' })))
+    installFetch(route(versionsV4, () => jsonResponse({ items: [], complete: 'true' })))
     const { getSessions } = await loadEndpoints()
     await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
-  it('sessions：旧草案 nextCursor 显式 string → 宽容通过，nextCursor 归 null', async () => {
+  it('sessions：nextCursor 显式 string → 正常透传（v4 正式字段）', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ items: [], complete: true, nextCursor: 'c1' })),
+      route(versionsV4, () => jsonResponse({ items: [], complete: true, nextCursor: 'c1' })),
     )
     const { getSessions } = await loadEndpoints()
     const page = await getSessions({})
-    expect(page.nextCursor).toBeNull()
+    expect(page.nextCursor).toBe('c1')
     expect(page.complete).toBe(true)
   })
 
-  it('sessions：旧草案 nextCursor=123 → reject（类型非法）', async () => {
+  it('sessions：nextCursor=123 → reject（类型非法）', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ items: [], complete: true, nextCursor: 123 })),
+      route(versionsV4, () => jsonResponse({ items: [], complete: true, nextCursor: 123 })),
     )
     const { getSessions } = await loadEndpoints()
     await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
@@ -820,31 +602,31 @@ describe('v3 envelope 严格校验', () => {
 
 describe('sessions/status entry 校验', () => {
   it('数组折叠条目缺 type → reject', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [{ sid: 'ses_1', turn: 2 }] })))
+    installFetch(route(versionsV4, () => jsonResponse({ items: [{ sid: 'ses_1', turn: 2 }] })))
     const { getSessionStatus } = await loadEndpoints()
     await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('数组折叠条目 type 非法 → reject', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [{ sid: 'ses_1', type: 'x' }] })))
+    installFetch(route(versionsV4, () => jsonResponse({ items: [{ sid: 'ses_1', type: 'x' }] })))
     const { getSessionStatus } = await loadEndpoints()
     await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('裸 Record 条目 type 非法 → reject（v3）', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ ses_1: { type: 'zombie' } })))
+    installFetch(route(versionsV4, () => jsonResponse({ ses_1: { type: 'zombie' } })))
     const { getSessionStatus } = await loadEndpoints()
     await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
-  it('裸 Record 条目非对象 → reject（v2）', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse({ ses_1: 'busy' })))
+  it('裸 Record 条目非对象 → reject', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ ses_1: 'busy' })))
     const { getSessionStatus } = await loadEndpoints()
     await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
-  it('v2 裸 Record 条目缺 type → reject', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse({ ses_1: { turnIncarnation: 2 } })))
+  it('裸 Record 条目缺 type → reject', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ ses_1: { turnIncarnation: 2 } })))
     const { getSessionStatus } = await loadEndpoints()
     await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
   })
@@ -853,122 +635,70 @@ describe('sessions/status entry 校验', () => {
 /* --------------------------- items 元素级校验（F4） --------------------------- */
 
 describe('items 元素级结构校验（F4，v2/v3 同规 fail-closed）', () => {
-  it('sessions（v2）items 含 null → reject', async () => {
+  it('sessions（envelope）envelope items 含 null → reject', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ items: [null], complete: true })))
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('sessions（envelope）items 元素 id 空串 → reject', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ items: [{ id: '' }], complete: true })))
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('sessions（envelope）items 元素缺 directory → reject', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ items: [{ id: 's1' }], complete: true })))
+    const { getSessions } = await loadEndpoints()
+    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('sessions（envelope）directory 空串 → reject', async () => {
     installFetch(
-      route(versions404Thin, () => jsonResponse([null], { headers: { 'X-Complete': 'true' } })),
+      route(versionsV4, () => jsonResponse({ items: [{ id: 's1', directory: '' }], complete: true })),
     )
     const { getSessions } = await loadEndpoints()
     await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
-  it('sessions（v2）items 元素缺非空 id → reject', async () => {
+  it('messages：元素缺 parts → reject', async () => {
     installFetch(
-      route(versions404Thin, () => jsonResponse([{ title: 'x' }], { headers: { 'X-Complete': 'true' } })),
-    )
-    const { getSessions } = await loadEndpoints()
-    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('sessions（v3）envelope items 含 null → reject', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [null], complete: true })))
-    const { getSessions } = await loadEndpoints()
-    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('sessions（v3）items 元素 id 空串 → reject', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [{ id: '' }], complete: true })))
-    const { getSessions } = await loadEndpoints()
-    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('sessions（v2）items 元素缺 directory → reject（§6.1 不变量锚点）', async () => {
-    installFetch(
-      route(versions404Thin, () => jsonResponse([{ id: 's1' }], { headers: { 'X-Complete': 'true' } })),
-    )
-    const { getSessions } = await loadEndpoints()
-    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('sessions（v2）directory 空串 → reject', async () => {
-    installFetch(
-      route(versions404Thin, () =>
-        jsonResponse([{ id: 's1', directory: '' }], { headers: { 'X-Complete': 'true' } }),
-      ),
-    )
-    const { getSessions } = await loadEndpoints()
-    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('sessions（v3）items 元素缺 directory → reject', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [{ id: 's1' }], complete: true })))
-    const { getSessions } = await loadEndpoints()
-    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('sessions（v3）directory 空串 → reject', async () => {
-    installFetch(
-      route(versionsV3, () => jsonResponse({ items: [{ id: 's1', directory: '' }], complete: true })),
-    )
-    const { getSessions } = await loadEndpoints()
-    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('messages（v2）裸数组含 null → reject', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse([null])))
-    const { getMessages } = await loadEndpoints()
-    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('messages（v2）元素缺 parts → reject', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse([{ info: { id: 'm1' } }])))
-    const { getMessages } = await loadEndpoints()
-    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('messages（v3）items 含 null → reject', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [null], nextCursor: null })))
-    const { getMessages } = await loadEndpoints()
-    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('messages（v3）元素缺 info → reject', async () => {
-    installFetch(
-      route(versionsV3, () => jsonResponse({ items: [{ parts: [] }], nextCursor: null })),
+      route(versionsV4, () => jsonResponse({ items: [{ info: { id: 'm1' } }], nextCursor: null })),
     )
     const { getMessages } = await loadEndpoints()
     await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
-  it('directories（v2）items 含 null → reject', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse({ items: [null], discoveryComplete: true })))
+  it('messages（envelope）items 含 null → reject', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ items: [null], nextCursor: null })))
+    const { getMessages } = await loadEndpoints()
+    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('messages（envelope）元素缺 info → reject', async () => {
+    installFetch(
+      route(versionsV4, () => jsonResponse({ items: [{ parts: [] }], nextCursor: null })),
+    )
+    const { getMessages } = await loadEndpoints()
+    await expect(getMessages('ses_1')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('directories（envelope）items 含 null → reject', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ items: [null], discoveryComplete: true })))
     const { getDirectories } = await loadEndpoints()
     await expect(getDirectories()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
-  it('directories（v2）元素缺 directory 字段 → reject', async () => {
+  it('directories（envelope）元素 directory 空串 → reject', async () => {
     installFetch(
-      route(versions404Thin, () => jsonResponse({ items: [{ title: 'a' }], discoveryComplete: true })),
-    )
-    const { getDirectories } = await loadEndpoints()
-    await expect(getDirectories()).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('directories（v3）items 含 null → reject', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [null], discoveryComplete: true })))
-    const { getDirectories } = await loadEndpoints()
-    await expect(getDirectories()).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('directories（v3）元素 directory 空串 → reject', async () => {
-    installFetch(
-      route(versionsV3, () => jsonResponse({ items: [{ directory: '' }], discoveryComplete: true })),
+      route(versionsV4, () => jsonResponse({ items: [{ directory: '' }], discoveryComplete: true })),
     )
     const { getDirectories } = await loadEndpoints()
     await expect(getDirectories()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('getMessageFull：缺 parts → reject', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ info: { id: 'm1' } })))
+    installFetch(route(versionsV4, () => jsonResponse({ info: { id: 'm1' } })))
     const { getMessageFull } = await loadEndpoints()
     await expect(getMessageFull('ses_1', 'm1')).rejects.toMatchObject({ code: 'malformed_response' })
   })
@@ -979,7 +709,7 @@ describe('items 元素级结构校验（F4，v2/v3 同规 fail-closed）', () =>
 describe('错误传播与 fail-closed', () => {
   it('404 session_not_found → reject ApiError{code,httpStatus}', async () => {
     installFetch(
-      route(versions404Thin, () =>
+      route(versionsV4, () =>
         jsonResponse({ code: 'session_not_found', sessionID: 'ses_x' }, { status: 404 }),
       ),
     )
@@ -991,9 +721,9 @@ describe('错误传播与 fail-closed', () => {
     })
   })
 
-  it('v3 模式业务 4xx 同样经 apiErrorFromResponse 抛 ApiError', async () => {
+  it('业务 4xx 同样经 apiErrorFromResponse 抛 ApiError', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ code: 'transform_busy', retry_after: 2 }, { status: 503 })),
+      route(versionsV4, () => jsonResponse({ code: 'transform_busy', retry_after: 2 }, { status: 503 })),
     )
     const { getSessions } = await loadEndpoints()
     await expect(getSessions({})).rejects.toMatchObject({
@@ -1004,25 +734,19 @@ describe('错误传播与 fail-closed', () => {
   })
 
   it('getDirectories 畸形 body（缺 items）→ fail-closed', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ discoveryComplete: true })))
+    installFetch(route(versionsV4, () => jsonResponse({ discoveryComplete: true })))
     const { getDirectories } = await loadEndpoints()
     await expect(getDirectories()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
-  it('getDirectories 畸形 body（items 非数组）→ fail-closed（v2）', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse({ items: {} })))
+  it('getDirectories 畸形 body（items 非数组）→ fail-closed', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ items: {} })))
     const { getDirectories } = await loadEndpoints()
     await expect(getDirectories()).rejects.toMatchObject({ code: 'malformed_response' })
-  })
-
-  it('getSessions（v2）响应非裸数组 → fail-closed', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse({ items: [] })))
-    const { getSessions } = await loadEndpoints()
-    await expect(getSessions({})).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('getSessionStatus items[] 元素缺 id 键 → fail-closed', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ items: [{ type: 'busy' }] })))
+    installFetch(route(versionsV4, () => jsonResponse({ items: [{ type: 'busy' }] })))
     const { getSessionStatus } = await loadEndpoints()
     await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
   })
@@ -1030,7 +754,7 @@ describe('错误传播与 fail-closed', () => {
   it('业务请求网络错误 → reject network_error', async () => {
     installFetch((url: string) =>
       pathOf(url) === '/slimapi/versions'
-        ? versions404Thin()
+        ? versionsV4()
         : Promise.reject(new TypeError('conn reset')),
     )
     const { getSessions } = await loadEndpoints()
@@ -1039,96 +763,18 @@ describe('错误传播与 fail-closed', () => {
 })
 
 /* ---------------------------------------------------------------------------
- * M2 写路径（v2 catch-all / v3 §10.b 收编路由）
+ * M2 写路径（v4 §10.b 收编路由）
  * ------------------------------------------------------------------------- */
 
-describe('写路径 v2 模式（catch-all：legacy 路径 + directory 头）', () => {
-  it('sendPrompt：POST /session/{sid}/prompt_async + 头 + body 透传', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse({ messageID: 'msg_1', sequence: 7 })))
+describe('写路径（§10.b 收编路由：/slimapi 前缀 + ?v=4&directory=，零目录/版本头）', () => {
+  it('sendPrompt：POST /slimapi/session/{sid}/prompt_async?v=4&directory=；头仅 X-Client-*+JSON', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ messageID: 'm1' })))
     const { sendPrompt } = await loadEndpoints()
-    const ack = await sendPrompt(
-      'ses_1',
-      { parts: [{ type: 'text', text: 'hello' }], agent: 'build' },
-      '/work/dir',
-    )
-    expect(ack).toEqual({ messageID: 'msg_1', sequence: 7 })
-    expect(calls).toHaveLength(1) // 写端点不依赖 detectApiMode（mode 显式传参）
-    expect(calls[0].method).toBe('POST')
-    expect(calls[0].url).toBe('/session/ses_1/prompt_async')
-    const h = calls[0].headers
-    expect(headerGet(h, 'x-opencode-directory')).toBe('/work/dir')
-    expect(headerGet(h, 'x-slimapi-version')).toBe('2')
-    expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'content-type')).toBe('application/json')
-    expect(JSON.parse(calls[0].body ?? '')).toEqual({
-      parts: [{ type: 'text', text: 'hello' }],
-      agent: 'build',
-    })
-  })
-
-  it('abortSession：POST /session/{sid}/abort + directory 头，无 body 无 Content-Type', async () => {
-    installFetch(route(versions404Thin, () => new Response(null, { status: 200 })))
-    const { abortSession } = await loadEndpoints()
-    await expect(abortSession('ses_1', '/d')).resolves.toEqual({})
-    expect(calls[0].method).toBe('POST')
-    expect(calls[0].url).toBe('/session/ses_1/abort')
-    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe('/d')
-    expect(headerGet(calls[0].headers, 'content-type')).toBeUndefined()
-    expect(calls[0].body).toBeUndefined()
-  })
-
-  it('questionReply：POST /question/{qid}/reply 带目录头（v2-contract :60 per-Location）；body {answers}', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse(true)))
-    const { questionReply } = await loadEndpoints()
-    await questionReply('q_1', [['optA'], ['b1', 'b2']], '/卡片目录')
-    expect(calls[0].method).toBe('POST')
-    expect(calls[0].url).toBe('/question/q_1/reply')
-    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe('/卡片目录')
-    expect(JSON.parse(calls[0].body ?? '')).toEqual({ answers: [['optA'], ['b1', 'b2']] })
-  })
-
-  it('questionReject：POST /question/{qid}/reject 无 body', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse(true)))
-    const { questionReject } = await loadEndpoints()
-    await questionReject('q_1', '/d')
-    expect(calls[0].url).toBe('/question/q_1/reject')
-    expect(calls[0].body).toBeUndefined()
-    expect(headerGet(calls[0].headers, 'content-type')).toBeUndefined()
-  })
-
-  it('permissionReply：POST /permission/{pid}/reply（legacy，无 sid 进路径）；body {reply,message?}', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse(true)))
-    const { permissionReply } = await loadEndpoints()
-    await permissionReply('ses_1', 'perm_9', 'once', '/d', '可以')
-    expect(calls[0].url).toBe('/permission/perm_9/reply')
-    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe('/d')
-    expect(JSON.parse(calls[0].body ?? '')).toEqual({ reply: 'once', message: '可以' })
-  })
-
-  it('permissionReply：message 缺省 → body 仅 {reply}', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse(true)))
-    const { permissionReply } = await loadEndpoints()
-    await permissionReply('ses_1', 'perm_9', 'reject', '/d')
-    expect(JSON.parse(calls[0].body ?? '')).toEqual({ reply: 'reject' })
-  })
-
-  it('sid 含路径字符 → URL 编码', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse({})))
-    const { sendPrompt } = await loadEndpoints()
-    await sendPrompt('ses/needing enc', { parts: [{ type: 'text', text: 'x' }] }, '/d')
-    expect(calls[0].url).toBe('/session/ses%2Fneeding%20enc/prompt_async')
-  })
-})
-
-describe('写路径 v3 模式（§10.b 收编路由：/slimapi 前缀 + ?v=3&directory=，零目录/版本头）', () => {
-  it('sendPrompt：POST /slimapi/session/{sid}/prompt_async?v=3&directory=；头仅 X-Client-*+JSON', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ messageID: 'm1' })))
-    const { sendPrompt } = await loadEndpoints()
-    await sendPrompt('ses_1', { parts: [{ type: 'text', text: 'hi' }] }, '/work dir', 'v3')
+    await sendPrompt('ses_1', { parts: [{ type: 'text', text: 'hi' }] }, '/work dir')
     expect(calls[0].method).toBe('POST')
     expect(pathOf(calls[0].url)).toBe('/slimapi/session/ses_1/prompt_async')
     const q = queryOf(calls[0].url)
-    expect(q.get('v')).toBe('3')
+    expect(q.get('v')).toBe('4')
     expect(q.get('directory')).toBe('/work dir')
     const h = calls[0].headers
     expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
@@ -1139,47 +785,47 @@ describe('写路径 v3 模式（§10.b 收编路由：/slimapi 前缀 + ?v=3&dir
     expect(JSON.parse(calls[0].body ?? '')).toEqual({ parts: [{ type: 'text', text: 'hi' }] })
   })
 
-  it('abortSession：POST /slimapi/session/{sid}/abort?v=3&directory=，无 body', async () => {
-    installFetch(route(versionsV3, () => new Response(null, { status: 200 })))
+  it('abortSession：POST /slimapi/session/{sid}/abort?v=4&directory=，无 body', async () => {
+    installFetch(route(versionsV4, () => new Response(null, { status: 200 })))
     const { abortSession } = await loadEndpoints()
-    await abortSession('ses_1', '/d', 'v3')
+    await abortSession('ses_1', '/d')
     expect(pathOf(calls[0].url)).toBe('/slimapi/session/ses_1/abort')
-    expect(queryOf(calls[0].url).get('v')).toBe('3')
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
     expect(queryOf(calls[0].url).get('directory')).toBe('/d')
     expect(calls[0].body).toBeUndefined()
   })
 
-  it('questionReply：POST /slimapi/question/{qid}/reply?v=3&directory=（§10.b #10 全消费）', async () => {
-    installFetch(route(versionsV3, () => jsonResponse(true)))
+  it('questionReply：POST /slimapi/question/{qid}/reply?v=4&directory=（§10.b #10 全消费）', async () => {
+    installFetch(route(versionsV4, () => jsonResponse(true)))
     const { questionReply } = await loadEndpoints()
-    await questionReply('q_1', [['a']], '/d', 'v3')
+    await questionReply('q_1', [['a']], '/d')
     expect(pathOf(calls[0].url)).toBe('/slimapi/question/q_1/reply')
     expect(queryOf(calls[0].url).get('directory')).toBe('/d')
     expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBeUndefined()
   })
 
-  it('questionReject：POST /slimapi/question/{qid}/reject?v=3&directory=', async () => {
-    installFetch(route(versionsV3, () => jsonResponse(true)))
+  it('questionReject：POST /slimapi/question/{qid}/reject?v=4&directory=', async () => {
+    installFetch(route(versionsV4, () => jsonResponse(true)))
     const { questionReject } = await loadEndpoints()
-    await questionReject('q_1', '/d', 'v3')
+    await questionReject('q_1', '/d')
     expect(pathOf(calls[0].url)).toBe('/slimapi/question/q_1/reject')
-    expect(queryOf(calls[0].url).get('v')).toBe('3')
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
   })
 
-  it('permissionReply：POST /slimapi/session/{sid}/permissions/{pid}?v=3&directory=（§10.b #9 路径含 sid）', async () => {
-    installFetch(route(versionsV3, () => jsonResponse(true)))
+  it('permissionReply：POST /slimapi/session/{sid}/permissions/{pid}?v=4&directory=（§10.b #9 路径含 sid）', async () => {
+    installFetch(route(versionsV4, () => jsonResponse(true)))
     const { permissionReply } = await loadEndpoints()
-    await permissionReply('ses_7', 'perm_9', 'always', '/d', undefined, 'v3')
+    await permissionReply('ses_7', 'perm_9', 'always', '/d')
     expect(pathOf(calls[0].url)).toBe('/slimapi/session/ses_7/permissions/perm_9')
-    expect(queryOf(calls[0].url).get('v')).toBe('3')
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
     expect(queryOf(calls[0].url).get('directory')).toBe('/d')
     expect(JSON.parse(calls[0].body ?? '')).toEqual({ reply: 'always' })
   })
 
   it('sendPrompt：directory 特殊字符（空格/中文/&）URL 编码正确', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({})))
+    installFetch(route(versionsV4, () => jsonResponse({})))
     const { sendPrompt } = await loadEndpoints()
-    await sendPrompt('s', { parts: [{ type: 'text', text: 'x' }] }, '/my 目录/a&b=c', 'v3')
+    await sendPrompt('s', { parts: [{ type: 'text', text: 'x' }] }, '/my 目录/a&b=c')
     const q = queryOf(calls[0].url)
     expect(q.get('directory')).toBe('/my 目录/a&b=c')
     expect(calls[0].url).not.toContain('a&b=c&') // & 已被编码，不破坏 query 结构
@@ -1189,7 +835,7 @@ describe('写路径 v3 模式（§10.b 收编路由：/slimapi 前缀 + ?v=3&dir
 describe('写路径错误语义（两级制：4xx body 逐字透传 / 5xx→503 / 网络错）', () => {
   it('400 上游校验错（平坦 code body）→ ApiError{code,httpStatus}', async () => {
     installFetch(
-      route(versions404Thin, () => jsonResponse({ code: 'BadRequest' }, { status: 400 })),
+      route(versionsV4, () => jsonResponse({ code: 'BadRequest' }, { status: 400 })),
     )
     const { sendPrompt } = await loadEndpoints()
     await expect(sendPrompt('s', { parts: [] }, '/d')).rejects.toMatchObject({
@@ -1201,7 +847,7 @@ describe('写路径错误语义（两级制：4xx body 逐字透传 / 5xx→503 
 
   it('422（上游 schema 校验错）→ ApiError', async () => {
     installFetch(
-      route(versions404Thin, () => jsonResponse({ code: 'validation_error' }, { status: 422 })),
+      route(versionsV4, () => jsonResponse({ code: 'validation_error' }, { status: 422 })),
     )
     const { questionReply } = await loadEndpoints()
     await expect(questionReply('q', [['a']], '/d')).rejects.toMatchObject({
@@ -1213,7 +859,7 @@ describe('写路径错误语义（两级制：4xx body 逐字透传 / 5xx→503 
   it('503 upstream_unavailable + Retry-After 头透传 → retryAfterSeconds 解析', async () => {
     installFetch(
       route(
-        versions404Thin,
+        versionsV4,
         () => jsonResponse({ code: 'upstream_unavailable' }, { status: 503, headers: { 'Retry-After': '7' } }),
       ),
     )
@@ -1227,7 +873,7 @@ describe('写路径错误语义（两级制：4xx body 逐字透传 / 5xx→503 
 
   it('404 QuestionNotFoundError 形（per-Location miss）→ ApiError 404', async () => {
     installFetch(
-      route(versions404Thin, () => jsonResponse({ code: 'question_not_found' }, { status: 404 })),
+      route(versionsV4, () => jsonResponse({ code: 'question_not_found' }, { status: 404 })),
     )
     const { questionReject } = await loadEndpoints()
     await expect(questionReject('q_x', '/d')).rejects.toMatchObject({
@@ -1246,10 +892,10 @@ describe('写路径错误语义（两级制：4xx body 逐字透传 / 5xx→503 
   })
 
   it('2xx 空 body → 宽松 {}；2xx 非 JSON 对象 body → malformed_response', async () => {
-    installFetch(route(versions404Thin, () => new Response(null, { status: 200 })))
+    installFetch(route(versionsV4, () => new Response(null, { status: 200 })))
     const { sendPrompt } = await loadEndpoints()
     await expect(sendPrompt('s', { parts: [{ type: 'text', text: 'x' }] }, '/d')).resolves.toEqual({})
-    installFetch(route(versions404Thin, () => new Response('plain text', { status: 200 })))
+    installFetch(route(versionsV4, () => new Response('plain text', { status: 200 })))
     await expect(sendPrompt('s', { parts: [{ type: 'text', text: 'x' }] }, '/d')).rejects.toMatchObject({
       code: 'malformed_response',
     })
@@ -1258,31 +904,25 @@ describe('写路径错误语义（两级制：4xx body 逐字透传 / 5xx→503 
 
 describe('写路径 rev-3 findings 回归（F1 空串 message / F2 空目录 fail-closed）', () => {
   it('F1：permissionReply 合法空串 message="" 不被丢弃（body 含 message:""）', async () => {
-    installFetch(route(versionsV3, () => jsonResponse(true)))
+    installFetch(route(versionsV4, () => jsonResponse(true)))
     const { permissionReply } = await loadEndpoints()
-    await permissionReply('ses_1', 'perm_1', 'once', '/d', '', 'v3')
-    const postV3 = calls.find((c) => c.body !== undefined)
-    expect(JSON.parse(postV3!.body ?? '')).toEqual({ reply: 'once', message: '' })
-    // v2 同规（重新装载模块，v2 探测 404→v2 后走 catch-all）
-    installFetch(route(versions404Thin, () => jsonResponse(true)))
-    const { permissionReply: pr2 } = await loadEndpoints()
-    await pr2('ses_1', 'perm_1', 'once', '/d', '')
-    const postV2 = calls.find((c) => c.body !== undefined)
-    expect(JSON.parse(postV2!.body ?? '')).toEqual({ reply: 'once', message: '' })
+    await permissionReply('ses_1', 'perm_1', 'once', '/d', '')
+    const post = calls.find((c) => c.body !== undefined)
+    expect(JSON.parse(post!.body ?? '')).toEqual({ reply: 'once', message: '' })
   })
 
   it('F1：message=undefined 仍不发 message 字段', async () => {
-    installFetch(route(versionsV3, () => jsonResponse(true)))
+    installFetch(route(versionsV4, () => jsonResponse(true)))
     const { permissionReply } = await loadEndpoints()
-    await permissionReply('ses_1', 'perm_1', 'always', '/d', undefined, 'v3')
+    await permissionReply('ses_1', 'perm_1', 'always', '/d')
     expect(JSON.parse(calls[0].body ?? '')).toEqual({ reply: 'always' })
   })
 
-  it('F2：空目录双模一律 fail-closed（TypeError，零 fetch）', async () => {
-    installFetch(route(versionsV3, () => jsonResponse(true)))
+  it('F2：空目录一律 fail-closed（TypeError，零 fetch）', async () => {
+    installFetch(route(versionsV4, () => jsonResponse(true)))
     const { sendPrompt, abortSession, questionReply, permissionReply } = await loadEndpoints()
     await expect(sendPrompt('s', { parts: [{ type: 'text', text: 'x' }] }, '')).rejects.toThrow(TypeError)
-    await expect(abortSession('s', '', 'v3')).rejects.toThrow(TypeError)
+    await expect(abortSession('s', '')).rejects.toThrow(TypeError)
     await expect(questionReply('q', [['a']], '')).rejects.toThrow(TypeError)
     await expect(permissionReply('s', 'p', 'once', '')).rejects.toThrow(TypeError)
     expect(calls.length).toBe(0) // 探测也未发生——fail 在 modePost 入口
@@ -1294,7 +934,7 @@ describe('写路径 rev-3 findings 回归（F1 空串 message / F2 空目录 fai
  * ------------------------------------------------------------------------- */
 
 describe('q/p 聚合读端点', () => {
-  it('getQuestions（v2）：GET /slimapi/questions 零 query；版本头注入、无目录头；envelope 原样', async () => {
+  it('getQuestions：GET /slimapi/questions?v=4；头仅 X-Client-*；envelope 原样', async () => {
     const envelope = {
       items: [
         {
@@ -1313,15 +953,15 @@ describe('q/p 聚合读端点', () => {
       return jsonResponse(envelope)
     })
     const { getQuestions } = await loadEndpoints()
-    await expect(getQuestions('v2')).resolves.toEqual(envelope)
-    expect(queryOf(calls[0].url).toString()).toBe('') // 无任何 query
+    await expect(getQuestions()).resolves.toEqual(envelope)
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
     const h = calls[0].headers
-    expect(headerGet(h, 'x-slimapi-version')).toBe('2')
+    expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
   })
 
-  it('getPermissions（v2）：GET /slimapi/permissions；白名单 7 字段 + directory stamp 条目透传', async () => {
+  it('getPermissions：GET /slimapi/permissions?v=4；白名单 7 字段 + directory stamp 条目透传', async () => {
     const envelope = {
       items: [
         {
@@ -1343,36 +983,14 @@ describe('q/p 聚合读端点', () => {
       return jsonResponse(envelope)
     })
     const { getPermissions } = await loadEndpoints()
-    await expect(getPermissions('v2')).resolves.toEqual(envelope)
-    expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBe('2')
-  })
-
-  it('getQuestions（v3）：?v=3 零版本头（头仅 X-Client-*）', async () => {
-    installFetch(() => jsonResponse({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true }))
-    const { getQuestions } = await loadEndpoints()
-    await expect(getQuestions('v3')).resolves.toMatchObject({ items: [] })
-    expect(pathOf(calls[0].url)).toBe('/slimapi/questions')
-    expect(queryOf(calls[0].url).get('v')).toBe('3')
-    const h = calls[0].headers
-    expect(headerGet(h, 'x-slimapi-version')).toBeUndefined()
-    expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
-    expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
-    expect(headerGet(h, 'x-client-version')).toBe(APP_VERSION)
-  })
-
-  it('getPermissions（v3）：?v=3 零版本头', async () => {
-    installFetch(() => jsonResponse({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true }))
-    const { getPermissions } = await loadEndpoints()
-    await expect(getPermissions('v3')).resolves.toMatchObject({ items: [] })
-    expect(pathOf(calls[0].url)).toBe('/slimapi/permissions')
-    expect(queryOf(calls[0].url).get('v')).toBe('3')
-    expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBeUndefined()
+    await expect(getPermissions()).resolves.toEqual(envelope)
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
   })
 
   it('getQuestions：envelope items 含 null → reject malformed_response', async () => {
     installFetch(() => jsonResponse({ items: [null], errors: [], authoritativeDirectories: null, discoveryComplete: true }))
     const { getQuestions } = await loadEndpoints()
-    await expect(getQuestions('v2')).rejects.toMatchObject({ code: 'malformed_response' })
+    await expect(getQuestions()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('getQuestions：条目缺 questions 数组 → reject', async () => {
@@ -1380,13 +998,13 @@ describe('q/p 聚合读端点', () => {
       jsonResponse({ items: [{ id: 'q_1', sessionID: 's', directory: '/w' }], errors: [], authoritativeDirectories: null, discoveryComplete: true }),
     )
     const { getQuestions } = await loadEndpoints()
-    await expect(getQuestions('v2')).rejects.toMatchObject({ code: 'malformed_response' })
+    await expect(getQuestions()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('getPermissions：envelope items 含 null → reject malformed_response', async () => {
     installFetch(() => jsonResponse({ items: [null], errors: [], authoritativeDirectories: null, discoveryComplete: true }))
     const { getPermissions } = await loadEndpoints()
-    await expect(getPermissions('v3')).rejects.toMatchObject({ code: 'malformed_response' })
+    await expect(getPermissions()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('getPermissions：条目缺 sessionID → reject（白名单 7 字段面）', async () => {
@@ -1394,13 +1012,13 @@ describe('q/p 聚合读端点', () => {
       jsonResponse({ items: [{ id: 'perm_1', directory: '/w', permission: 'bash' }], errors: [], authoritativeDirectories: null, discoveryComplete: true }),
     )
     const { getPermissions } = await loadEndpoints()
-    await expect(getPermissions('v2')).rejects.toMatchObject({ code: 'malformed_response' })
+    await expect(getPermissions()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('getQuestions：envelope 缺 items → reject；errors 非空不视为整体失败（isolated 语义）', async () => {
     installFetch(() => jsonResponse({ errors: [], authoritativeDirectories: null, discoveryComplete: true }))
     const { getQuestions } = await loadEndpoints()
-    await expect(getQuestions('v2')).rejects.toMatchObject({ code: 'malformed_response' })
+    await expect(getQuestions()).rejects.toMatchObject({ code: 'malformed_response' })
     const partial = {
       items: [],
       errors: [{ directory: '/d', code: 'upstream_unavailable' }],
@@ -1408,13 +1026,13 @@ describe('q/p 聚合读端点', () => {
       discoveryComplete: false,
     }
     installFetch(() => jsonResponse(partial))
-    await expect(getQuestions('v2')).resolves.toEqual(partial)
+    await expect(getQuestions()).resolves.toEqual(partial)
   })
 
   it('getPermissions：业务 4xx → ApiError 透传（code/httpStatus）', async () => {
     installFetch(() => jsonResponse({ code: 'version_required', accepted: [2, 2] }, { status: 400 }))
     const { getPermissions } = await loadEndpoints()
-    await expect(getPermissions('v2')).rejects.toMatchObject({
+    await expect(getPermissions()).rejects.toMatchObject({
       name: 'ApiError',
       code: 'version_required',
       httpStatus: 400,
@@ -1462,10 +1080,10 @@ describe('q/p envelope 字段级校验（F4）', () => {
   it('全字段合法样本（含 custom/multiple/header/description/tool）双端点通过', async () => {
     installFetch(() => jsonResponse(qEnvelopeWith([VALID_QUESTION_ENTRY])))
     const { getQuestions } = await loadEndpoints()
-    await expect(getQuestions('v2')).resolves.toMatchObject({ items: [VALID_QUESTION_ENTRY] })
+    await expect(getQuestions()).resolves.toMatchObject({ items: [VALID_QUESTION_ENTRY] })
     installFetch(() => jsonResponse(qEnvelopeWith([VALID_PERMISSION_ENTRY])))
     const { getPermissions } = await loadEndpoints()
-    await expect(getPermissions('v2')).resolves.toMatchObject({ items: [VALID_PERMISSION_ENTRY] })
+    await expect(getPermissions()).resolves.toMatchObject({ items: [VALID_PERMISSION_ENTRY] })
   })
 
   describe('envelope 元字段', () => {
@@ -1487,7 +1105,7 @@ describe('q/p envelope 字段级校验（F4）', () => {
       it(`getQuestions：${name} → malformed_response`, async () => {
         installFetch(() => jsonResponse(qEnvelopeWith([], overrides)))
         const { getQuestions } = await loadEndpoints()
-        await expect(getQuestions('v2')).rejects.toMatchObject({
+        await expect(getQuestions()).rejects.toMatchObject({
           name: 'ApiError',
           code: 'malformed_response',
         })
@@ -1497,7 +1115,7 @@ describe('q/p envelope 字段级校验（F4）', () => {
     it('authoritativeDirectories 合法 partial（string[]）通过', async () => {
       installFetch(() => jsonResponse(qEnvelopeWith([], { authoritativeDirectories: ['/w', '/x'], discoveryComplete: false })))
       const { getQuestions } = await loadEndpoints()
-      await expect(getQuestions('v2')).resolves.toMatchObject({ authoritativeDirectories: ['/w', '/x'] })
+      await expect(getQuestions()).resolves.toMatchObject({ authoritativeDirectories: ['/w', '/x'] })
     })
   })
 
@@ -1524,7 +1142,7 @@ describe('q/p envelope 字段级校验（F4）', () => {
       it(`getQuestions：${name} → malformed_response`, async () => {
         installFetch(() => jsonResponse(qEnvelopeWith([item])))
         const { getQuestions } = await loadEndpoints()
-        await expect(getQuestions('v2')).rejects.toMatchObject({
+        await expect(getQuestions()).rejects.toMatchObject({
           name: 'ApiError',
           code: 'malformed_response',
         })
@@ -1547,7 +1165,7 @@ describe('q/p envelope 字段级校验（F4）', () => {
       it(`getPermissions：${name} → malformed_response`, async () => {
         installFetch(() => jsonResponse(qEnvelopeWith([item])))
         const { getPermissions } = await loadEndpoints()
-        await expect(getPermissions('v2')).rejects.toMatchObject({
+        await expect(getPermissions()).rejects.toMatchObject({
           name: 'ApiError',
           code: 'malformed_response',
         })
@@ -1576,9 +1194,9 @@ const VALID_COMMAND_ENTRY = {
 }
 
 describe('M3 catalog endpoints', () => {
-  it('getAgents/getCommands：v2 使用裸数组、路径与 directory 头', async () => {
+  it('getAgents/getCommands：?v=4 + directory query，响应裸数组', async () => {
     installFetch(
-      route(versions404Thin, (url) =>
+      route(versionsV4, (url) =>
         pathOf(url) === '/slimapi/agent'
           ? jsonResponse([VALID_AGENT_ENTRY])
           : jsonResponse([VALID_COMMAND_ENTRY]),
@@ -1587,42 +1205,21 @@ describe('M3 catalog endpoints', () => {
     const { getAgents, getCommands } = await loadEndpoints()
 
     await expect(getAgents('/workspace')).resolves.toEqual([VALID_AGENT_ENTRY])
-    expect(pathOf(calls[1].url)).toBe('/slimapi/agent')
-    expect(queryOf(calls[1].url).toString()).toBe('')
-    expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBe('2')
-    expect(headerGet(calls[1].headers, 'x-opencode-directory')).toBe('/workspace')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/agent')
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/workspace')
+    expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBeUndefined()
+    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBeUndefined()
 
     await expect(getCommands('/workspace')).resolves.toEqual([VALID_COMMAND_ENTRY])
-    expect(pathOf(calls[2].url)).toBe('/slimapi/command')
-    expect(headerGet(calls[2].headers, 'x-slimapi-version')).toBe('2')
-    expect(headerGet(calls[2].headers, 'x-opencode-directory')).toBe('/workspace')
-  })
-
-  it('getAgents/getCommands：v3 使用 ?v=3 + directory，且响应仍为裸数组', async () => {
-    installFetch(
-      route(versionsV3, (url) =>
-        pathOf(url) === '/slimapi/agent'
-          ? jsonResponse([VALID_AGENT_ENTRY])
-          : jsonResponse([VALID_COMMAND_ENTRY]),
-      ),
-    )
-    const { getAgents, getCommands } = await loadEndpoints()
-
-    await expect(getAgents('/workspace')).resolves.toEqual([VALID_AGENT_ENTRY])
-    expect(pathOf(calls[1].url)).toBe('/slimapi/agent')
-    expect(queryOf(calls[1].url).get('v')).toBe('3')
+    expect(pathOf(calls[1].url)).toBe('/slimapi/command')
+    expect(queryOf(calls[1].url).get('v')).toBe('4')
     expect(queryOf(calls[1].url).get('directory')).toBe('/workspace')
-    expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBeUndefined()
-
-    await expect(getCommands('/workspace')).resolves.toEqual([VALID_COMMAND_ENTRY])
-    expect(pathOf(calls[2].url)).toBe('/slimapi/command')
-    expect(queryOf(calls[2].url).get('v')).toBe('3')
-    expect(queryOf(calls[2].url).get('directory')).toBe('/workspace')
   })
 
   it.each([
-    ['agent', () => import('./endpoints').then(({ getAgents }) => getAgents(undefined, { mode: 'v2', selectedWireVersion: 2 }))],
-    ['command', () => import('./endpoints').then(({ getCommands }) => getCommands(undefined, { mode: 'v2', selectedWireVersion: 2 }))],
+    ['agent', () => import('./endpoints').then(({ getAgents }) => getAgents())],
+    ['command', () => import('./endpoints').then(({ getCommands }) => getCommands())],
   ])('%s：非数组响应 reject malformed_response', async (_name, call) => {
     installFetch(() => jsonResponse({ items: [] }))
     await expect(call()).rejects.toMatchObject({ code: 'malformed_response' })
@@ -1631,91 +1228,67 @@ describe('M3 catalog endpoints', () => {
   it('catalog：元素非对象或 name 为空均 reject malformed_response', async () => {
     installFetch(() => jsonResponse([null]))
     const { getAgents } = await loadEndpoints()
-    await expect(getAgents(undefined, { mode: 'v2', selectedWireVersion: 2 })).rejects.toMatchObject({ code: 'malformed_response' })
+    await expect(getAgents()).rejects.toMatchObject({ code: 'malformed_response' })
 
     installFetch(() => jsonResponse([{ ...VALID_AGENT_ENTRY, name: '' }]))
-    await expect(getAgents(undefined, { mode: 'v2', selectedWireVersion: 2 })).rejects.toMatchObject({ code: 'malformed_response' })
+    await expect(getAgents()).rejects.toMatchObject({ code: 'malformed_response' })
 
     installFetch(() => jsonResponse([{ ...VALID_COMMAND_ENTRY, name: 42 }]))
     const { getCommands } = await loadEndpoints()
-    await expect(getCommands(undefined, { mode: 'v2', selectedWireVersion: 2 })).rejects.toMatchObject({ code: 'malformed_response' })
+    await expect(getCommands()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('catalog：空数组合法，hints 作为 opaque 对象透传', async () => {
     installFetch(() => jsonResponse([]))
     const { getCommands } = await loadEndpoints()
-    await expect(getCommands(undefined, { mode: 'v2', selectedWireVersion: 2 })).resolves.toEqual([])
+    await expect(getCommands()).resolves.toEqual([])
 
     installFetch(() => jsonResponse([{ ...VALID_COMMAND_ENTRY, hints: { nested: ['opaque'] } }]))
-    await expect(getCommands(undefined, { mode: 'v2', selectedWireVersion: 2 })).resolves.toMatchObject([{ hints: { nested: ['opaque'] } }])
+    await expect(getCommands()).resolves.toMatchObject([{ hints: { nested: ['opaque'] } }])
   })
 })
 
 describe('M3 messages mode=merged', () => {
   const VALID_MESSAGE = { info: { id: 'm_1' }, parts: [] }
 
-  it('v2：mode=merged 追加到裸数组请求', async () => {
-    installFetch(route(versions404Thin, () => jsonResponse([VALID_MESSAGE])))
-    const { getMessages } = await loadEndpoints()
-    await expect(getMessages('s_1', { mode: 'merged', directory: '/workspace' })).resolves.toMatchObject({
-      items: [VALID_MESSAGE],
-    })
-    expect(queryOf(calls[1].url).get('mode')).toBe('merged')
-    expect(headerGet(calls[1].headers, 'x-opencode-directory')).toBe('/workspace')
-  })
-
-  it('v3：mode=merged 追加到 envelope 请求', async () => {
+  it('mode=merged 追加到 envelope 请求', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ items: [VALID_MESSAGE], nextCursor: null })),
+      route(versionsV4, () => jsonResponse({ items: [VALID_MESSAGE], nextCursor: null })),
     )
     const { getMessages } = await loadEndpoints()
     await expect(getMessages('s_1', { mode: 'merged' })).resolves.toMatchObject({
       items: [VALID_MESSAGE],
     })
-    expect(queryOf(calls[1].url).get('mode')).toBe('merged')
-    expect(queryOf(calls[1].url).get('v')).toBe('3')
+    expect(queryOf(calls[0].url).get('mode')).toBe('merged')
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
   })
 })
 
 /* ------------------- getSessionSkeleton（micro-PR，B5a-5 消费） ------------------- */
 
 describe('getSessionSkeleton', () => {
-  it('v3：路径 /slimapi/session/{sid}?v=3&directory=，头仅 X-Client-*；返回 skeleton', async () => {
+  it('路径 /slimapi/session/{sid}?v=4&directory=，头仅 X-Client-*；返回 skeleton', async () => {
     const skel = { id: 'ses_1', directory: '/w', title: 't' }
-    installFetch(route(versionsV3, () => jsonResponse(skel)))
+    installFetch(route(versionsV4, () => jsonResponse(skel)))
     const { getSessionSkeleton } = await loadEndpoints()
     await expect(getSessionSkeleton('ses_1', { directory: '/w' })).resolves.toEqual(skel)
-    expect(pathOf(calls[1].url)).toBe('/slimapi/session/ses_1')
-    expect(queryOf(calls[1].url).get('v')).toBe('3')
-    expect(queryOf(calls[1].url).get('directory')).toBe('/w')
-    expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBeUndefined()
+    expect(pathOf(calls[0].url)).toBe('/slimapi/session/ses_1')
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/w')
+    expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBeUndefined()
   })
 
-  it('v3：sid 编码进路径', async () => {
+  it('sid 编码进路径', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ id: 's/x', directory: '/w' })),
+      route(versionsV4, () => jsonResponse({ id: 's/x', directory: '/w' })),
     )
     const { getSessionSkeleton } = await loadEndpoints()
     await getSessionSkeleton('s/x')
-    expect(pathOf(calls[1].url)).toBe('/slimapi/session/s%2Fx')
-  })
-
-  it('v2：catch-all legacy 路径 /session/{sid} 无 query + 版本头/目录头', async () => {
-    installFetch(
-      route(versions404Thin, () => jsonResponse({ id: 'ses_1', directory: '/w' })),
-    )
-    const { getSessionSkeleton } = await loadEndpoints()
-    await expect(getSessionSkeleton('ses_1', { directory: '/w' })).resolves.toMatchObject({
-      id: 'ses_1',
-    })
-    expect(pathOf(calls[1].url)).toBe('/session/ses_1')
-    expect(queryOf(calls[1].url).get('v')).toBeNull()
-    expect(headerGet(calls[1].headers, 'x-slimapi-version')).toBe('2')
-    expect(headerGet(calls[1].headers, 'x-opencode-directory')).toBe('/w')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/session/s%2Fx')
   })
 
   it('fail-closed：200 缺 directory → malformed_response（移组判定依赖该字段）', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ id: 'ses_1' })))
+    installFetch(route(versionsV4, () => jsonResponse({ id: 'ses_1' })))
     const { getSessionSkeleton } = await loadEndpoints()
     await expect(getSessionSkeleton('ses_1')).rejects.toMatchObject({
       code: 'malformed_response',
@@ -1725,7 +1298,7 @@ describe('getSessionSkeleton', () => {
   it('404 → ApiError 抛出（调用方按 remove 语义处理）', async () => {
     installFetch(
       route(
-        versionsV3,
+        versionsV4,
         () => jsonResponse({ code: 'thin_route_not_found', message: 'gone' }, { status: 404 }),
       ),
     )
@@ -1802,25 +1375,25 @@ describe('B5b-3 F2：parseFileContentHref（点击拦截反解）', () => {
 })
 
 describe('B5b-3：getFileContent', () => {
-  it('v3：GET /slimapi/file/content?v=3&directory=&path=（directory 消费集路由）', async () => {
+  it('GET /slimapi/file/content?v=4&directory=&path=（directory 消费集路由）', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ type: 'text', content: 'hello 文件' })),
+      route(versionsV4, () => jsonResponse({ type: 'text', content: 'hello 文件' })),
     )
     const { getFileContent } = await loadEndpoints()
     const body = await getFileContent('/work', 'src/a.ts')
     expect(body).toEqual({ type: 'text', content: 'hello 文件' })
-    expect(calls.length).toBe(2) // versions 探测 + 内容请求
-    const req = calls[1]!
+    expect(calls.length).toBe(1) // 无 versions 探测（协商仅 getSessions/启动链触发）
+    const req = calls[0]!
     expect(pathOf(req.url)).toBe('/slimapi/file/content')
     expect(queryOf(req.url).get('path')).toBe('src/a.ts')
-    expect(queryOf(req.url).get('v')).toBe('3')
+    expect(queryOf(req.url).get('v')).toBe('4')
     expect(queryOf(req.url).get('directory')).toBe('/work')
   })
 
-  it('v3：binary 载荷（真 base64 + encoding/mimeType）原样透传', async () => {
+  it('binary 载荷（真 base64 + encoding/mimeType）原样透传', async () => {
     installFetch(
       route(
-        versionsV3,
+        versionsV4,
         () =>
           jsonResponse({ type: 'binary', content: 'iVBORw0KGgo=', encoding: 'base64', mimeType: 'image/png' }),
       ),
@@ -1834,23 +1407,10 @@ describe('B5b-3：getFileContent', () => {
     })
   })
 
-  it('v2：legacy /file/content + directory 头（catch-all 分叉）', async () => {
-    installFetch(
-      route(versions404Thin, () => jsonResponse({ type: 'text', content: 'legacy' })),
-    )
-    const { getFileContent } = await loadEndpoints()
-    const body = await getFileContent('/old', 'a.txt')
-    expect(body).toEqual({ type: 'text', content: 'legacy' })
-    const req = calls[1]!
-    expect(req.url).toBe('/file/content?path=a.txt')
-    expect(headerGet(req.headers, 'x-opencode-directory')).toBe('/old')
-    expect(headerGet(req.headers, 'x-slimapi-version')).toBe('2')
-  })
-
   it('413 response_too_large 透传为 ApiError（4xx 逐字透传）', async () => {
     installFetch(
       route(
-        versionsV3,
+        versionsV4,
         () => jsonResponse({ code: 'response_too_large', message: 'too big' }, { status: 413 }),
       ),
     )
@@ -1865,7 +1425,7 @@ describe('B5b-3：getFileContent', () => {
   it('403 directory_not_allowed 透传为 ApiError', async () => {
     installFetch(
       route(
-        versionsV3,
+        versionsV4,
         () => jsonResponse({ code: 'directory_not_allowed' }, { status: 403 }),
       ),
     )
@@ -1878,18 +1438,18 @@ describe('B5b-3：getFileContent', () => {
 
   it('结构校验 fail-closed：未知 type / 缺 content / 非法 encoding → malformed_response', async () => {
     installFetch(
-      route(versionsV3, () => jsonResponse({ type: 'image', content: 'x' })),
+      route(versionsV4, () => jsonResponse({ type: 'image', content: 'x' })),
     )
     const { getFileContent } = await loadEndpoints()
     await expect(getFileContent('/w', 'a')).rejects.toMatchObject({ code: 'malformed_response' })
 
-    installFetch(route(versionsV3, () => jsonResponse({ type: 'text' })))
+    installFetch(route(versionsV4, () => jsonResponse({ type: 'text' })))
     const { getFileContent: g2 } = await loadEndpoints()
     await expect(g2('/w', 'a')).rejects.toMatchObject({ code: 'malformed_response' })
 
     installFetch(
       route(
-        versionsV3,
+        versionsV4,
         () => jsonResponse({ type: 'binary', content: 'x', encoding: 42, mimeType: 'image/png' }),
       ),
     )
@@ -1898,7 +1458,7 @@ describe('B5b-3：getFileContent', () => {
   })
 
   it('入参 fail-closed（零 fetch）：空目录 TypeError / dot-segment / 绝对路径 / 反斜杠 → invalid_file_path', async () => {
-    installFetch(route(versionsV3, () => jsonResponse({ type: 'text', content: 'x' })))
+    installFetch(route(versionsV4, () => jsonResponse({ type: 'text', content: 'x' })))
     const { getFileContent } = await loadEndpoints()
     await expect(getFileContent('', 'a.ts')).rejects.toThrow(TypeError)
     await expect(getFileContent('/w', '')).rejects.toThrow(TypeError)
@@ -2178,7 +1738,7 @@ describe('§5.3 回滚开关（v2 方案：回退=代码改动+重部署，无�
       ),
     )
     const { detectApiMode, getSessions, getMessages, getSessionStatus } = await loadEndpoints()
-    await expect(detectApiMode()).resolves.toMatchObject({ mode: 'v3', selectedWireVersion: 4 })
+    await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 4 })
     await getSessions({ parent: 'none' })
     const q = queryOf(calls[1].url)
     expect(q.get('v')).toBe('4')
@@ -2221,43 +1781,22 @@ describe('Wave 2 modeWrite 方法与双模语义', () => {
   const cases = [
     {
       method: 'PATCH',
-      mode: 'v2',
-      path: '/session/ses_1',
-      invoke: async () => (await loadEndpoints()).archiveSession('ses_1', '/work', 'v2', 123),
-    },
-    {
-      method: 'PATCH',
-      mode: 'v3',
       path: '/slimapi/session/ses_1',
-      invoke: async () => (await loadEndpoints()).archiveSession('ses_1', '/work', 'v3', 123),
+      invoke: async () => (await loadEndpoints()).archiveSession('ses_1', '/work', 123),
     },
     {
       method: 'DELETE',
-      mode: 'v2',
-      path: '/session/ses_1',
-      invoke: async () => (await loadEndpoints()).deleteSession('ses_1', '/work', 'v2'),
-    },
-    {
-      method: 'DELETE',
-      mode: 'v3',
       path: '/slimapi/session/ses_1',
-      invoke: async () => (await loadEndpoints()).deleteSession('ses_1', '/work', 'v3'),
+      invoke: async () => (await loadEndpoints()).deleteSession('ses_1', '/work'),
     },
     {
       method: 'POST',
-      mode: 'v2',
-      path: '/session',
-      invoke: async () => (await loadEndpoints()).createSession('/work', 'v2'),
-    },
-    {
-      method: 'POST',
-      mode: 'v3',
       path: '/slimapi/session',
-      invoke: async () => (await loadEndpoints()).createSession('/work', 'v3'),
+      invoke: async () => (await loadEndpoints()).createSession('/work'),
     },
   ] as const
 
-  it.each(cases)('$method $mode 成功：保留路径、目录绑定与方法', async ({ method, mode, path, invoke }) => {
+  it.each(cases)('$method 成功：保留路径、目录绑定与方法', async ({ method, path, invoke }) => {
     installFetch(() => (method === 'DELETE' ? new Response(null, { status: 204 }) : jsonResponse({ id: 'ses_new' })))
 
     await invoke()
@@ -2268,19 +1807,13 @@ describe('Wave 2 modeWrite 方法与双模语义', () => {
       expect(calls[0].body).toBeUndefined()
       expect(headerGet(calls[0].headers, 'content-type')).toBeUndefined()
     }
-    if (mode === 'v2') {
-      expect(queryOf(calls[0].url).toString()).toBe('')
-      expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe('/work')
-      expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBe('2')
-    } else {
-      expect(queryOf(calls[0].url).get('v')).toBe('3')
-      expect(queryOf(calls[0].url).get('directory')).toBe('/work')
-      expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBeUndefined()
-      expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBeUndefined()
-    }
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/work')
+    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBeUndefined()
+    expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBeUndefined()
   })
 
-  it.each(cases)('$method $mode 失败：统一解析 ApiError', async ({ invoke }) => {
+  it.each(cases)('$method 失败：统一解析 ApiError', async ({ invoke }) => {
     installFetch(() => jsonResponse({ code: 'write_rejected' }, { status: 409 }))
     await expect(invoke()).rejects.toMatchObject({
       name: 'ApiError',
@@ -2294,21 +1827,21 @@ describe('Wave 2 modeWrite 方法与双模语义', () => {
     installFetch(() => jsonResponse({ id: 'ses_1' }))
     const { archiveSession } = await loadEndpoints()
 
-    await archiveSession('ses_1', '/work', 'v2', 1_726_000_000_000)
+    await archiveSession('ses_1', '/work', 1_726_000_000_000)
     expect(JSON.parse(calls[0].body ?? '')).toEqual({ time: { archived: 1_726_000_000_000 } })
 
-    await archiveSession('ses_1', '/work', 'v2', null)
+    await archiveSession('ses_1', '/work', null)
     expect(JSON.parse(calls[1].body ?? '')).toEqual({ time: { archived: null } })
   })
 
   it('POST createSession 发送最小 body {directory}', async () => {
     installFetch(() => jsonResponse({ id: 'ses_new', title: 'New session' }))
     const { createSession } = await loadEndpoints()
-    await expect(createSession('/work', 'v2')).resolves.toMatchObject({ id: 'ses_new' })
+    await expect(createSession('/work')).resolves.toMatchObject({ id: 'ses_new' })
     expect(JSON.parse(calls[0].body ?? '')).toEqual({ directory: '/work' })
   })
 
-  it('PATCH v3 跟随已协商 selectedWireVersion，不硬编码 v=3（T1 后 VERSIONS_V4 协商出 4）', async () => {
+  it('PATCH 恒 ?v=4（协商层已锁定 wire=4）', async () => {
     installFetch(
       route(
         () => jsonResponse(VERSIONS_V4),
@@ -2317,14 +1850,14 @@ describe('Wave 2 modeWrite 方法与双模语义', () => {
     )
     const { archiveSession, detectApiMode } = await loadEndpoints()
     await detectApiMode()
-    await archiveSession('ses_1', '/work', 'v3', 123)
+    await archiveSession('ses_1', '/work', 123)
     expect(queryOf(calls[1].url).get('v')).toBe('4')
   })
 
   it.each([
-    ['archiveSession', async () => (await loadEndpoints()).archiveSession('s', '', 'v2', 1)],
-    ['deleteSession', async () => (await loadEndpoints()).deleteSession('s', '', 'v3')],
-    ['createSession', async () => (await loadEndpoints()).createSession('', 'v2')],
+    ['archiveSession', async () => (await loadEndpoints()).archiveSession('s', '', 1)],
+    ['deleteSession', async () => (await loadEndpoints()).deleteSession('s', '')],
+    ['createSession', async () => (await loadEndpoints()).createSession('')],
   ])('%s 空目录 fail-closed 且不发 fetch', async (_name, invoke) => {
     installFetch(() => jsonResponse({}))
     await expect(invoke()).rejects.toThrow(TypeError)
@@ -2332,14 +1865,8 @@ describe('Wave 2 modeWrite 方法与双模语义', () => {
   })
 })
 
-describe('Wave 2 只读端点双模与闭合投影', () => {
-  const modeV2 = { mode: 'v2', selectedWireVersion: 2 } as const
-  const modeV3 = { mode: 'v3', selectedWireVersion: 3 } as const
-
-  it.each([
-    [modeV2, '/file', false],
-    [modeV3, '/slimapi/file', true],
-  ] as const)('listDir：$mode 双模路径与 LegacyEntry 闭合字段', async (mode, expectedPath, usesQuery) => {
+describe('Wave 2 只读端点与闭合投影', () => {
+  it('listDir：/slimapi/file 路径 + ?v=4&directory= 与 LegacyEntry 闭合字段', async () => {
     const raw = [
       {
         name: 'src',
@@ -2353,13 +1880,13 @@ describe('Wave 2 只读端点双模与闭合投影', () => {
     installFetch(() => jsonResponse(raw))
     const { listDir } = await loadEndpoints()
 
-    await expect(listDir('/work', '/work', mode)).resolves.toEqual([
+    await expect(listDir('/work', '/work')).resolves.toEqual([
       { name: 'src', path: 'src', absolute: '/work/src', type: 'directory', ignored: false },
     ])
-    expect(pathOf(calls[0].url)).toBe(expectedPath)
+    expect(pathOf(calls[0].url)).toBe('/slimapi/file')
     expect(queryOf(calls[0].url).get('path')).toBe('/work')
-    expect(queryOf(calls[0].url).get('directory')).toBe(usesQuery ? '/work' : null)
-    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe(usesQuery ? undefined : '/work')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/work')
+    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBeUndefined()
   })
 
   it('getProviders：仅返回闭合 DTO，明文 key/env/options 与其它字段不外泄', async () => {
@@ -2390,7 +1917,7 @@ describe('Wave 2 只读端点双模与闭合投影', () => {
     )
     const { getProviders } = await loadEndpoints()
 
-    const result = await getProviders('/work', modeV3)
+    const result = await getProviders('/work')
     expect(result).toEqual([
       {
         id: 'provider-a',
@@ -2421,7 +1948,7 @@ describe('Wave 2 只读端点双模与闭合投影', () => {
       }),
     )
     const { getProviders } = await loadEndpoints()
-    const result = await getProviders('/work', modeV3)
+    const result = await getProviders('/work')
     expect(result).toEqual([
       {
         id: 'provider-v4',
@@ -2438,11 +1965,11 @@ describe('Wave 2 只读端点双模与闭合投影', () => {
   it('getProviders：畸形响应错误不携带原始敏感字段', async () => {
     installFetch(() => jsonResponse({ providers: [{ key: 'must-not-leak' }] }))
     const { getProviders } = await loadEndpoints()
-    const error = await getProviders('/work', modeV2).catch((caught) => caught)
+    const error = await getProviders('/work').catch((caught) => caught)
     expect(error).toMatchObject({ code: 'malformed_response', fields: {} })
     expect(String(error)).not.toContain('must-not-leak')
-    expect(pathOf(calls[0].url)).toBe('/config/providers')
-    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe('/work')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/config/providers')
+    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBeUndefined()
   })
 
   it('getProviders：HTTP 错误也不把原始响应敏感字段带入 ApiError', async () => {
@@ -2457,7 +1984,7 @@ describe('Wave 2 只读端点双模与闭合投影', () => {
       ),
     )
     const { getProviders } = await loadEndpoints()
-    const error = await getProviders('/work', modeV3).catch((caught: unknown) => caught)
+    const error = await getProviders('/work').catch((caught: unknown) => caught)
     expect(error).toMatchObject({ code: 'provider_error', fields: {} })
     expect(
       typeof error === 'object' && error !== null && 'fields' in error ? error.fields : null,
@@ -2465,18 +1992,15 @@ describe('Wave 2 只读端点双模与闭合投影', () => {
     expect(String(error)).not.toContain('must-not-leak')
   })
 
-  it.each([
-    [modeV2, '/session/ses%2Fchild/children', false],
-    [modeV3, '/slimapi/sessions/ses%2Fchild/children', true],
-  ] as const)('getChildren：$mode 使用实际 sid 路径并返回 skeleton 数组', async (mode, expectedPath, usesQuery) => {
+  it('getChildren：使用实际 sid 路径 + ?v=4&directory= 并返回 skeleton 数组', async () => {
     const child = { id: 'child_1', directory: '/work', parentID: 'ses/child', title: 'Child' }
     installFetch(() => jsonResponse([child]))
     const { getChildren } = await loadEndpoints()
 
-    await expect(getChildren('ses/child', '/work', mode)).resolves.toEqual([child])
-    expect(pathOf(calls[0].url)).toBe(expectedPath)
-    expect(queryOf(calls[0].url).get('directory')).toBe(usesQuery ? '/work' : null)
-    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBe(usesQuery ? undefined : '/work')
+    await expect(getChildren('ses/child', '/work')).resolves.toEqual([child])
+    expect(pathOf(calls[0].url)).toBe('/slimapi/sessions/ses%2Fchild/children')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/work')
+    expect(headerGet(calls[0].headers, 'x-opencode-directory')).toBeUndefined()
   })
 })
 
@@ -2488,8 +2012,8 @@ describe('T1-C2 modeGet 条件通道（经端点驱动，fetch mock 断言）', 
   it('缓存命中 → 请求注入 If-None-Match；首次（miss）不带', async () => {
     installFetch(
       route(
-        versionsV3,
-        () => jsonResponse({ items: [{ id: 's1', directory: '/w' }], complete: true }, { headers: { ETag: 'e1' } }),
+        versionsV4,
+        () => jsonResponse({ items: [{ id: 's1', directory: '/w' }], nextCursor: null, complete: true }, { headers: { ETag: 'e1' } }),
       ),
     )
     const { getSessions } = await loadEndpoints()
@@ -2503,10 +2027,10 @@ describe('T1-C2 modeGet 条件通道（经端点驱动，fetch mock 断言）', 
   it('304 → 不抛错，上层拿该次 lookup 捕获的 matched 快照（无重发）', async () => {
     let n = 0
     installFetch(
-      route(versionsV3, () => {
+      route(versionsV4, () => {
         n += 1
         return n === 1
-          ? jsonResponse({ items: [{ id: 's1', directory: '/w' }], complete: true }, { headers: { ETag: 'e1' } })
+          ? jsonResponse({ items: [{ id: 's1', directory: '/w' }], nextCursor: null, complete: true }, { headers: { ETag: 'e1' } })
           : new Response(null, { status: 304, headers: { ETag: 'e1' } })
       }),
     )
@@ -2521,15 +2045,15 @@ describe('T1-C2 modeGet 条件通道（经端点驱动，fetch mock 断言）', 
   it('304 且缓存已失效（无 matched）→ 无 INM 防御重发一次；重发 200 → 正常返回', async () => {
     let n = 0
     installFetch(
-      route(versionsV3, () => {
+      route(versionsV4, () => {
         n += 1
         if (n === 1) {
-          return jsonResponse({ items: [{ id: 's1', directory: '/w' }], complete: true }, { headers: { ETag: 'e1' } })
+          return jsonResponse({ items: [{ id: 's1', directory: '/w' }], nextCursor: null, complete: true }, { headers: { ETag: 'e1' } })
         }
         if (n === 2) {
           return new Response(null, { status: 304 }) // 缓存被清后仍 304（防御通道）
         }
-        return jsonResponse({ items: [{ id: 's2', directory: '/w' }], complete: true }) // 重发 200（无 ETag）
+        return jsonResponse({ items: [{ id: 's2', directory: '/w' }], nextCursor: null, complete: true }) // 重发 200（无 ETag）
       }),
     )
     const { getSessions } = await loadEndpoints()
@@ -2546,7 +2070,7 @@ describe('T1-C2 modeGet 条件通道（经端点驱动，fetch mock 断言）', 
   it('防御重发仍 304 → 抛 ApiError（http_304），不再重试', async () => {
     let n = 0
     installFetch(
-      route(versionsV3, () => {
+      route(versionsV4, () => {
         n += 1
         return new Response(null, { status: 304 })
       }),
@@ -2559,11 +2083,11 @@ describe('T1-C2 modeGet 条件通道（经端点驱动，fetch mock 断言）', 
   it('200 无 ETag → invalidate：后续请求不再携带 INM', async () => {
     let n = 0
     installFetch(
-      route(versionsV3, () => {
+      route(versionsV4, () => {
         n += 1
         return n === 1
-          ? jsonResponse({ items: [], complete: true }, { headers: { ETag: 'e1' } })
-          : jsonResponse({ items: [], complete: true }) // 无 ETag
+          ? jsonResponse({ items: [], nextCursor: null, complete: true }, { headers: { ETag: 'e1' } })
+          : jsonResponse({ items: [], nextCursor: null, complete: true }) // 无 ETag
       }),
     )
     const { getSessions } = await loadEndpoints()
@@ -2576,23 +2100,22 @@ describe('T1-C2 modeGet 条件通道（经端点驱动，fetch mock 断言）', 
 })
 
 describe('T1-C3 端点集成（缓存时机=版本归一+envelope 校验之后）', () => {
-  it('getSessions（v2）：二次带 INM（与目录头共存）；304 上层拿同形 SessionsPage（X-Complete 投影保持）', async () => {
+  it('getSessions：二次带 INM；304 上层拿同形 SessionsPage', async () => {
     let n = 0
     installFetch(
-      route(versions404Thin, () => {
+      route(versionsV4, () => {
         n += 1
         return n === 1
-          ? jsonResponse([{ id: 's1', directory: '/d' }], {
-              headers: { 'X-Complete': 'true', ETag: 'e1' },
+          ? jsonResponse({ items: [{ id: 's1', directory: '/d' }], nextCursor: null, complete: true }, {
+              headers: { ETag: 'e1' },
             })
           : new Response(null, { status: 304, headers: { ETag: 'e1' } })
       }),
     )
     const { getSessions } = await loadEndpoints()
-    const first = await getSessions({ directory: '/d', roots: true })
-    const second = await getSessions({ directory: '/d', roots: true })
+    const first = await getSessions({})
+    const second = await getSessions({})
     expect(headerGet(calls[2].headers, 'if-none-match')).toBe('e1')
-    expect(headerGet(calls[2].headers, 'x-opencode-directory')).toBe('/d')
     expect(second).toEqual(first)
     expect(second).toEqual({ items: [{ id: 's1', directory: '/d' }], nextCursor: null, complete: true })
   })
@@ -2601,7 +2124,7 @@ describe('T1-C3 端点集成（缓存时机=版本归一+envelope 校验之后�
     const record = { ses_1: { type: 'busy', turn: 2 } }
     let n = 0
     installFetch(
-      route(versionsV3, (url) => {
+      route(versionsV4, (url) => {
         if (pathOf(url) !== '/slimapi/sessions/status') return jsonResponse({})
         n += 1
         return n === 1 ? jsonResponse(record, { headers: { ETag: 'e1' } }) : new Response(null, { status: 304 })
@@ -2610,14 +2133,14 @@ describe('T1-C3 端点集成（缓存时机=版本归一+envelope 校验之后�
     const { getSessionStatus } = await loadEndpoints()
     await expect(getSessionStatus()).resolves.toEqual(record)
     await expect(getSessionStatus()).resolves.toEqual(record)
-    expect(headerGet(calls[2].headers, 'if-none-match')).toBe('e1')
+    expect(headerGet(calls[1].headers, 'if-none-match')).toBe('e1')
     expect(n).toBe(2)
   })
 
   it('getMessages：二次带 INM；304 返回同形 Page（v3 envelope 归一结果）', async () => {
     let n = 0
     installFetch(
-      route(versionsV3, (url) => {
+      route(versionsV4, (url) => {
         if (!pathOf(url).startsWith('/slimapi/messages/')) return jsonResponse({})
         n += 1
         return n === 1
@@ -2629,7 +2152,7 @@ describe('T1-C3 端点集成（缓存时机=版本归一+envelope 校验之后�
     await getMessages('ses_1', { directory: '/w' })
     const page = await getMessages('ses_1', { directory: '/w' })
     expect(page).toEqual({ items: [{ info: {}, parts: [] }], nextCursor: 'cur_1', complete: false })
-    expect(headerGet(calls[2].headers, 'if-none-match')).toBe('e1')
+    expect(headerGet(calls[1].headers, 'if-none-match')).toBe('e1')
     expect(n).toBe(2)
   })
 })

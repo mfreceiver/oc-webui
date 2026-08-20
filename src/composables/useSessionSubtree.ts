@@ -1,5 +1,5 @@
 import { getChildren } from '../api/endpoints'
-import type { ModeInfo } from '../api/endpoints'
+
 
 export interface SessionSubtreeResult {
   ids: string[]
@@ -12,7 +12,7 @@ export interface SessionSubtreeOptions {
 }
 
 export interface UseSessionSubtreeReturn {
-  collect(rootId: string, directory: string, mode?: ModeInfo): Promise<SessionSubtreeResult>
+  collect(rootId: string, directory: string): Promise<SessionSubtreeResult>
 }
 
 /**
@@ -25,7 +25,6 @@ export function useSessionSubtree(options: SessionSubtreeOptions = {}): UseSessi
   async function collect(
     rootId: string,
     directory: string,
-    mode?: ModeInfo,
   ): Promise<SessionSubtreeResult> {
     if (rootId === '') throw new TypeError('useSessionSubtree.collect: rootId 不得为空')
     if (directory === '') throw new TypeError('useSessionSubtree.collect: directory 不得为空')
@@ -40,7 +39,7 @@ export function useSessionSubtree(options: SessionSubtreeOptions = {}): UseSessi
       for (let offset = 0; offset < level.length; offset += concurrency) {
         const parents = level.slice(offset, offset + concurrency)
         const results = await Promise.allSettled(
-          parents.map((sid) => getChildren(sid, directory, mode)),
+          parents.map((sid) => getChildren(sid, directory)),
         )
         results.forEach((result, index) => {
           if (result.status === 'rejected') {

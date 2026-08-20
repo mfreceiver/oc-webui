@@ -5,7 +5,7 @@
 // useRightPane.ts）。two/one 档抽屉骨架在 MainShell，本组件只负责内容。
 //
 // 数据源全部经 props 下传（MainShell 统一装配）；FilesTab 自行加载目录/文件。
-import type { ApiMode, MessageSkeleton, ProviderEntry, SessionSkeleton } from '../../api/protocol'
+import type { MessageSkeleton, ProviderEntry, SessionSkeleton } from '../../api/protocol'
 import type { MessageRow } from '../chat/ChatMessageList.vue'
 import { useRightPane, type RightPaneTab } from '../../composables/useRightPane'
 import FilesTab from './FilesTab.vue'
@@ -18,8 +18,6 @@ const props = defineProps<{
   sessionId: string | null
   /** 当前会话资源目录（§6.1 红线：右栏一切请求绑定它）。 */
   directory: string | null
-  mode: ApiMode
-  wireVersion: number
   /** 会话骨架（DiffTab 统计条 / ContextTab 会话信息数据源）。 */
   session: SessionSkeleton | null
   /** 会话列表页级降级（v4 global envelope degraded 透出；转发 ContextTab，T3 消费）。 */
@@ -85,8 +83,6 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
           :key="sessionId!"
           :session-id="sessionId!"
           :directory="directory!"
-          :mode="mode"
-          :wire-version="wireVersion"
           :session="session"
           :messages="messages"
         />

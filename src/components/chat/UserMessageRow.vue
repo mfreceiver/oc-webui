@@ -6,7 +6,6 @@
  */
 import { computed, inject } from 'vue'
 import type {
-  ApiMode,
   ExpandFragmentResponse,
   ExpandRef,
 } from '../../api/protocol'
@@ -21,8 +20,6 @@ const props = defineProps<{
   row: MessageRow
   sessionId: string
   directory: string
-  mode: ApiMode
-  selectedWireVersion: number
   /** 流式形态——ExpandCard 展开禁用。 */
   tokenStreaming: boolean
   /** 权威加载/恢复在途——「加载全文」禁用。 */
@@ -54,8 +51,6 @@ const footerLabel = computed(() => {
             v-if="block.omitted"
             :session-id="sessionId"
             :directory="directory"
-            :mode="mode"
-            :selected-wire-version="selectedWireVersion"
             :expand-ref="block.omitted!"
             :streaming="tokenStreaming"
             @expanded="emit('expanded', block.omitted!, $event)"

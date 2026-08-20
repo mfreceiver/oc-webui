@@ -8,7 +8,6 @@
  */
 import { inject } from 'vue'
 import type {
-  ApiMode,
   ExpandFragmentResponse,
   ExpandRef,
 } from '../../api/protocol'
@@ -31,8 +30,6 @@ const props = defineProps<{
   row: MessageRow
   sessionId: string
   directory: string
-  mode: ApiMode
-  selectedWireVersion: number
   /** 流式形态——PartCards/ExpandCard 展开禁用。 */
   tokenStreaming: boolean
   /** 权威加载/恢复在途——「加载全文」禁用。 */
@@ -76,8 +73,6 @@ function footerLabel(): string {
             v-if="block.omitted"
             :session-id="sessionId"
             :directory="directory"
-            :mode="mode"
-            :selected-wire-version="selectedWireVersion"
             :expand-ref="block.omitted!"
             :streaming="tokenStreaming"
             @expanded="emit('expanded', block.omitted!, $event)"
@@ -129,8 +124,6 @@ function footerLabel(): string {
             v-if="block.omitted"
             :session-id="sessionId"
             :directory="directory"
-            :mode="mode"
-            :selected-wire-version="selectedWireVersion"
             :expand-ref="block.omitted!"
             :streaming="tokenStreaming"
             @expanded="emit('expanded', block.omitted!, $event)"
@@ -141,7 +134,6 @@ function footerLabel(): string {
             category="THINKING"
             :session-id="sessionId"
             :directory="directory"
-            :mode="mode"
             :streaming="tokenStreaming"
             :expand-refs="row.expandRefs"
             @expanded="emit('expanded', requiredOmittedRef(block.part, row.expandRefs), $event)"
@@ -152,8 +144,6 @@ function footerLabel(): string {
             v-if="omittedRefForPart(block.part, row.expandRefs)"
             :session-id="sessionId"
             :directory="directory"
-            :mode="mode"
-            :selected-wire-version="selectedWireVersion"
             :expand-ref="requiredOmittedRef(block.part, row.expandRefs)"
             :streaming="tokenStreaming"
             @expanded="emit('expanded', omittedRefForPart(block.part, row.expandRefs)!, $event)"
@@ -164,7 +154,6 @@ function footerLabel(): string {
             :category="block.category"
             :session-id="sessionId"
             :directory="directory"
-            :mode="mode"
             :streaming="tokenStreaming"
             :expand-refs="row.expandRefs"
             @expanded="emit('expanded', requiredOmittedRef(block.part, row.expandRefs), $event)"
@@ -187,7 +176,6 @@ function footerLabel(): string {
               :category="entry.category"
               :session-id="sessionId"
               :directory="directory"
-              :mode="mode"
               :streaming="tokenStreaming"
               :expand-refs="row.expandRefs"
               @expanded="emit('expanded', requiredOmittedRef(entry.part, row.expandRefs), $event)"

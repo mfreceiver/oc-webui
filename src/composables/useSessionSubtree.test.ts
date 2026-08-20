@@ -24,7 +24,7 @@ describe('useSessionSubtree', () => {
     })
 
     const { collect } = useSessionSubtree({ concurrency: 2 })
-    const result = await collect('root', '/work', { mode: 'v3', selectedWireVersion: 3 })
+    const result = await collect('root', '/work')
 
     expect(result.ids).toEqual(['root', 'a', 'b', 'deep'])
     expect(result.failedParentIds).toEqual([])

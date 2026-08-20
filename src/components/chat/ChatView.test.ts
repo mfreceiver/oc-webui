@@ -108,7 +108,6 @@ function pageOf(items: MessageSkeleton[], nextCursor: string | null = null): Pag
 function mountView(props: {
   sessionId?: string
   directory?: string
-  mode?: 'v2' | 'v3'
   sessionAgent?: string | null
   sessionModel?: string | null
   /** 顶栏抽屉按钮显示（one/two 档由 MainShell 下传；缺省隐藏=three 档）。 */
@@ -119,7 +118,6 @@ function mountView(props: {
     props: {
       sessionId: props.sessionId ?? 'sess-abcdef123456',
       directory: props.directory ?? '/work', // F2：必填非空
-      mode: props.mode ?? 'v2',
       ...(props.sessionAgent !== undefined ? { sessionAgent: props.sessionAgent } : {}),
       ...(props.sessionModel !== undefined ? { sessionModel: props.sessionModel } : {}),
       ...(props.showLeftToggle !== undefined ? { showLeftToggle: props.showLeftToggle } : {}),
@@ -579,8 +577,8 @@ function stubTokenStream(): {
 }
 
 describe('ChatView M2：发送与 token 流', () => {
-  it('发送链路：sendPrompt 携带 sessionId/text parts/directory/mode；成功乐观清空；失败横幅+草稿恢复', async () => {
-    const wrapper = mountView({ mode: 'v3' })
+  it('发送链路：sendPrompt 携带 sessionId/text parts/directory；成功乐观清空；失败横幅+草稿恢复', async () => {
+    const wrapper = mountView()
     await flushPromises()
 
     await wrapper.get('[data-testid="message-input-text"]').setValue('帮我修一个 bug')
@@ -589,7 +587,6 @@ describe('ChatView M2：发送与 token 流', () => {
       'sess-abcdef123456',
       { parts: [{ type: 'text', text: '帮我修一个 bug' }] },
       '/work',
-      'v3',
     )
     // F6：成功路径乐观清空（父级所有权）。
     expect((wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value).toBe('')
@@ -628,11 +625,11 @@ describe('ChatView M2：发送与 token 流', () => {
     )
   })
 
-  it('token 流渲染与 abort：v3 URL 带 ?v=3；liveDone 后 markdown；abort 经确认对话框触发 abortSession', async () => {
+  it('token 流渲染与 abort：URL 恒 ?v=4；liveDone 后 markdown；abort 经确认对话框触发 abortSession', async () => {
     const stream = stubTokenStream()
-    const wrapper = mountView({ mode: 'v3' })
+    const wrapper = mountView()
     await flushPromises()
-    expect(stream.url()).toBe('/slimapi/sessions/sess-abcdef123456/stream?v=3')
+    expect(stream.url()).toBe('/slimapi/sessions/sess-abcdef123456/stream?v=4')
     expect(fetch).toHaveBeenCalledTimes(1) // 只开 token 流一条连接，不带 directory query
     expect(stream.url()).not.toContain('directory')
 
@@ -676,7 +673,7 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(document.body.querySelector('[data-testid="stop-confirm"]')?.textContent).toContain('确认停止')
     dialog.vm.$emit('confirm')
     await flushPromises()
-    expect(abortSession).toHaveBeenCalledWith('sess-abcdef123456', '/work', 'v3')
+    expect(abortSession).toHaveBeenCalledWith('sess-abcdef123456', '/work')
   })
 
   it('F2：p1 done→中途 digest→p2→session_idle 立即重取终稿后才交接', async () => {
@@ -1577,7 +1574,6 @@ describe('ChatView M3：agent 选择器', () => {
       'sess-abcdef123456',
       { parts: [{ type: 'text', text: '第一条' }], agent: 'build' },
       '/work',
-      'v2',
     )
 
     // 旧 chip 点击清除 → 弹出层「默认（不指定）」。
@@ -1591,7 +1587,6 @@ describe('ChatView M3：agent 选择器', () => {
       'sess-abcdef123456',
       { parts: [{ type: 'text', text: '第二条' }] }, // agent 已清除 → 无该字段
       '/work',
-      'v2',
     )
   })
 
@@ -1671,7 +1666,6 @@ describe('ChatView M3：agent 选择器', () => {
       'sess-abcdef123456',
       { parts: [{ type: 'text', text: 'hi' }] }, // !loaded → 不带 agent（防陈旧 agent 附到 B 目录写请求）
       '/repo2',
-      'v2',
     )
 
     // B 落地（不含 build）：catalog 就绪，但 selectedAgent 已随目录重置——
@@ -1686,7 +1680,6 @@ describe('ChatView M3：agent 选择器', () => {
       'sess-abcdef123456',
       { parts: [{ type: 'text', text: 'again' }] }, // 选择已随目录重置 → 不带 agent
       '/repo2',
-      'v2',
     )
   })
 })
@@ -1822,7 +1815,6 @@ describe('ChatView Wave 2：模型选择器', () => {
         model: { providerID: 'openai', modelID: 'gpt-5' },
       },
       '/work',
-      'v2',
     )
 
     await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
@@ -1834,7 +1826,6 @@ describe('ChatView Wave 2：模型选择器', () => {
       'sess-abcdef123456',
       { parts: [{ type: 'text', text: '自动模型' }] },
       '/work',
-      'v2',
     )
   })
 
@@ -2080,7 +2071,7 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
     expect(contentCall).toBeDefined()
     expect(queryOf(contentCall!.url).get('directory')).toBe('/work')
     expect(queryOf(contentCall!.url).get('path')).toBe('docs/a.txt')
-    expect(queryOf(contentCall!.url).get('v')).toBe('3')
+    expect(queryOf(contentCall!.url).get('v')).toBe('4')
     preview.unmount()
     wrapper.unmount()
   })

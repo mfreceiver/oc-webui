@@ -32,18 +32,18 @@
  * 后才交接。session_idle 不上抛 onResync：它是正常完成回调；冷启动恢复（清列表/
  * 翻页 drain/展开重验）留给真正的连续性断裂（reconnect_no_replay 等）。
  *
- * v2：URL 无 query + X-Slimapi-Version: 2 头；v3：?v=3 零版本头。
+ * v4-only：URL 恒 `?v=4`，零版本头。
  *
- * B5b-2（v4-only，F7 冻结）：wireVersion===4 时接入 src/sse/replay.ts 重放
- * 去重（token 域 ID `t:<sid>:<epoch>:<seq>`，本 composable 独立实例与全局流
- * /slimapi/events 互不污染）；重连带 Last-Event-ID → sidecar 窗口内回放 →
- * 已见帧（seq ≤ lastApplied）抑制、仅缺口帧进入上方 switch（O(缺口)）。
+ * B5b-2（v4-only，F7 冻结）：接入 src/sse/replay.ts 重放去重（token 域 ID
+ * `t:<sid>:<epoch>:<seq>`，本 composable 独立实例与全局流 /slimapi/events
+ * 互不污染）；重连带 Last-Event-ID → sidecar 窗口内回放 → 已见帧
+ * （seq ≤ lastApplied）抑制、仅缺口帧进入上方 switch（O(缺口)）。
  * resync 全量回退路径不变（服务端 resync{reconnect_no_replay|replay_*} →
- * opts.onResync 冷启动）。v3/v2：无 id: 帧，dedup 实例为 null 零行为变化。
+ * opts.onResync 冷启动）。
  */
 
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
-import { V3_WIRE_VERSION, wireVersionParam, type ApiMode } from '../api/protocol'
+import { WIRE_VERSION, wireVersionParam } from '../api/protocol'
 import { CLIENT_NAME, CLIENT_VERSION } from '../api/client'
 import { createSseParser, type SseFrame, type SseParser } from '../sse/parse'
 import { createSseReplayDedup } from '../sse/replay'
@@ -64,8 +64,6 @@ export interface UseTokenStreamOptions {
   onSessionIdle?: () => void
   /** 测试注入（退避 sleep 走真实 setTimeout，默认）。 */
   urlOverride?: string
-  /** 请求级统一 wire 版本；缺省为 v3，B5a 行为不变。 */
-  wireVersion?: number
 }
 
 const INITIAL_RETRY_MS = 1_000
@@ -78,14 +76,11 @@ const CLIENT_HEADERS: Record<string, string> = {
   'X-Client-Version': CLIENT_VERSION,
   Accept: 'text/event-stream',
 }
-const V2_HEADERS: Record<string, string> = { ...CLIENT_HEADERS, 'X-Slimapi-Version': '2' }
 
-function streamUrl(sid: string, mode: ApiMode, wireVersion: number, override?: string): string {
+function streamUrl(sid: string, override?: string): string {
   if (override) return override
   const base = `/slimapi/sessions/${encodeURIComponent(sid)}/stream`
-  return mode === 'v3'
-    ? `${base}?${new URLSearchParams([wireVersionParam(wireVersion)]).toString()}`
-    : base
+  return `${base}?${new URLSearchParams([wireVersionParam(WIRE_VERSION)]).toString()}`
 }
 
 interface Loose {
@@ -106,11 +101,7 @@ function str(v: unknown): string | null {
   return typeof v === 'string' && v !== '' ? v : null
 }
 
-export function useTokenStream(
-  sessionId: Ref<string | null>,
-  mode: Ref<ApiMode>,
-  opts: UseTokenStreamOptions = {},
-) {
+export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStreamOptions = {}) {
   const status = ref<TokenStreamStatus>('idle')
   const lastError = ref<string | null>(null)
   const heartbeatCount = ref(0)
@@ -160,10 +151,7 @@ export function useTokenStream(
   // sid 会话内）；sid 切换/close 时随 lastEventId 一并 reset（连接按 sid 键控，
   // 旧会话序号世界不得抑制新会话 seq）。expectedSid 动态读当前会话——跨 sid
   // 域 ID 不参与去重（fail-safe，见 replay.ts）。
-  const replayDedup =
-    (opts.wireVersion ?? V3_WIRE_VERSION) === 4
-      ? createSseReplayDedup('token', { expectedSid: () => sessionId.value })
-      : null
+  const replayDedup = createSseReplayDedup('token', { expectedSid: () => sessionId.value })
 
   /** 流式进行中 = 正在追踪某条消息的 live part。 */
   const active = computed(() => liveMessageID.value !== null)
@@ -223,7 +211,7 @@ export function useTokenStream(
       noteFrame(frame.event, frame.data)
       // B5b-2：v4 id 去重（活性/诊断统计照常——重放帧也是活性信号；仅业务
       // 投放被抑制）：重放已见帧不再进入 switch，缺口帧照常累积 live parts。
-      if (replayDedup !== null && !replayDedup.admit(frame)) return
+      if (!replayDedup.admit(frame)) return
       const payload = asRecord(frame.data)
       if (payload === null) return // 非 JSON 帧只进活性统计
       switch (frame.event) {
@@ -349,13 +337,11 @@ export function useTokenStream(
       const sid = sessionId.value
       if (sid === null) return // 关闭/清空由 stopConnection 负责，直接退出
       const headers: Record<string, string> = lastEventId
-        ? { ...(mode.value === 'v3' ? CLIENT_HEADERS : V2_HEADERS), 'Last-Event-ID': lastEventId }
-        : mode.value === 'v3'
-          ? CLIENT_HEADERS
-          : V2_HEADERS
+        ? { ...CLIENT_HEADERS, 'Last-Event-ID': lastEventId }
+        : CLIENT_HEADERS
       try {
         status.value = 'connecting'
-        const res = await fetch(streamUrl(sid, mode.value, opts.wireVersion ?? V3_WIRE_VERSION, opts.urlOverride), {
+        const res = await fetch(streamUrl(sid, opts.urlOverride), {
           headers,
           signal: controller.signal,
           cache: 'no-store',
@@ -445,7 +431,7 @@ export function useTokenStream(
     stopConnection()
     lastError.value = null
     lastEventId = ''
-    replayDedup?.reset() // B5b-2：序号世界随会话终结
+    replayDedup.reset() // B5b-2：序号世界随会话终结
     clearLive()
     frames.value = []
     heartbeatCount.value = 0
@@ -460,7 +446,7 @@ export function useTokenStream(
     stopConnection()
     clearLive()
     lastEventId = ''
-    replayDedup?.reset() // B5b-2：跨会话序号世界不迁移
+    replayDedup.reset() // B5b-2：跨会话序号世界不迁移
     if (sessionId.value !== null && intent) startConnection()
   }
 

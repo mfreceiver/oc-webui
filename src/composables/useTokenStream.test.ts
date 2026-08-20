@@ -74,13 +74,12 @@ interface Setup {
   scope: ReturnType<typeof effectScope>
 }
 
-function setup(sid: string | null = 'sess-1', mode: 'v2' | 'v3' = 'v2', wireVersion?: number): Setup {
+function setup(sid: string | null = 'sess-1'): Setup {
   const scope = effectScope()
   const sidRef = ref<string | null>(sid)
-  const modeRef = ref<'v2' | 'v3'>(mode)
   const onResync = vi.fn()
   const onSessionIdle = vi.fn()
-  const stream = scope.run(() => useTokenStream(sidRef, modeRef, { onResync, onSessionIdle, wireVersion }))!
+  const stream = scope.run(() => useTokenStream(sidRef, { onResync, onSessionIdle }))!
   return { sid: sidRef, stream, onResync, onSessionIdle, scope }
 }
 
@@ -231,24 +230,17 @@ describe('useTokenStream 帧语义矩阵', () => {
 })
 
 describe('useTokenStream 连接行为', () => {
-  it('v2：URL 无 query + X-Slimapi-Version: 2 头 + 不传 directory', async () => {
-    bundle = setup('sess-1', 'v2')
+  it('URL ?v=4 + 零版本头 + 不传 directory', async () => {
+    bundle = setup('sess-1')
     await openFirst(bundle)
-    expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream')
-    expect(handles[0]!.request.headers['X-Slimapi-Version']).toBe('2')
+    expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream?v=4')
+    expect(handles[0]!.request.headers['X-Slimapi-Version']).toBeUndefined()
     expect(handles[0]!.request.headers.directory).toBeUndefined()
     expect(handles[0]!.request.url).not.toContain('directory')
   })
 
-  it('v3：?v=3 query + 零版本头', async () => {
-    bundle = setup('sess-1', 'v3')
-    await openFirst(bundle)
-    expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream?v=3')
-    expect(handles[0]!.request.headers['X-Slimapi-Version']).toBeUndefined()
-  })
-
   it('v3 注入 wireVersion=4：token stream URL 跟随 selectedWireVersion', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     await openFirst(bundle)
     expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream?v=4')
     expect(handles[0]!.request.headers['X-Slimapi-Version']).toBeUndefined()
@@ -311,7 +303,7 @@ describe('useTokenStream 连接行为', () => {
     bundle.sid.value = 'sess-2'
     await vi.advanceTimersByTimeAsync(0)
     expect(handles.length).toBe(2)
-    expect(handles[1]!.request.url).toBe('/slimapi/sessions/sess-2/stream')
+    expect(handles[1]!.request.url).toBe('/slimapi/sessions/sess-2/stream?v=4')
     // 旧 live 缓存随切换清空（close() 语义）
     expect(bundle.stream.active.value).toBe(false)
     expect(bundle.stream.liveText.value).toBe('')
@@ -460,7 +452,7 @@ describe('useTokenStream rev-2', () => {
     bundle.sid.value = 'sess-1'
     await vi.advanceTimersByTimeAsync(0)
     expect(handles.length).toBe(1)
-    expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream')
+    expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream?v=4')
   })
 })
 
@@ -560,7 +552,7 @@ describe('useTokenStream rev-3', () => {
     document.dispatchEvent(new Event('visibilitychange'))
     await vi.advanceTimersByTimeAsync(0)
     expect(handles.length).toBe(1)
-    expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream')
+    expect(handles[0]!.request.url).toBe('/slimapi/sessions/sess-1/stream?v=4')
     visSpy.mockRestore()
   })
 })
@@ -579,7 +571,7 @@ describe('useTokenStream B5b-2（v4 id: 重放消费，token 域）', () => {
   const E2 = 'fedcba9876543210'
 
   it('同 (scope,epoch)：等值（重放已见）与回退 seq 抑制——liveText 不重复追加', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h = await openFirst(bundle)
     h.push(idedToken('sess-1', 1, 'snapshot', 'A'))
     h.push(idedToken('sess-1', 2, 'delta', 'B'))
@@ -594,7 +586,7 @@ describe('useTokenStream B5b-2（v4 id: 重放消费，token 域）', () => {
   })
 
   it('重放窗口：断线重连带 Last-Event-ID=t:<sid>:<epoch>:<seq> + URL ?v=4；重叠抑制、仅缺口应用（O(缺口)）', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h1 = await openFirst(bundle)
     expect(h1.request.url).toBe('/slimapi/sessions/sess-1/stream?v=4')
     expect('Last-Event-ID' in h1.request.headers).toBe(false)
@@ -616,7 +608,7 @@ describe('useTokenStream B5b-2（v4 id: 重放消费，token 域）', () => {
   })
 
   it('meta epoch 切换序号世界：token 流低 seq 不误抑制；畸形 meta 容忍', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h = await openFirst(bundle)
     h.push(idedToken('sess-1', 10, 'snapshot', 'X'))
     await vi.advanceTimersByTimeAsync(0)
@@ -632,7 +624,7 @@ describe('useTokenStream B5b-2（v4 id: 重放消费，token 域）', () => {
   })
 
   it('sid 切换：序号世界随会话重置（跨会话不迁移）——新会话低 seq 照常应用', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h1 = await openFirst(bundle)
     h1.push(idedToken('sess-1', 8, 'snapshot', '旧会话内容'))
     await vi.advanceTimersByTimeAsync(0)
@@ -646,7 +638,7 @@ describe('useTokenStream B5b-2（v4 id: 重放消费，token 域）', () => {
   })
 
   it('双流隔离：全局域 id（g:）抵达 token 流 fail-safe 投放（不参与 token 去重）', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h = await openFirst(bundle)
     h.push(`id: g:${E1}:1\nevent: message.part.snapshot\ndata: ${JSON.stringify({ sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: 'G' })}\n\n`)
     h.push(idedToken('sess-1', 5, 'delta', 'T'))
@@ -656,16 +648,15 @@ describe('useTokenStream B5b-2（v4 id: 重放消费，token 域）', () => {
     expect(bundle.stream.liveText.value).toBe('GT')
   })
 
-  it('v3 回归：dedup 不接线——重复帧两次都应用（v3 现网无 id，行为逐字节不变）', async () => {
-    bundle = setup('sess-1', 'v3', 3)
+  it('无 id 帧零抑制——重复无 id 帧两次都应用（fail-safe 投放语义）', async () => {
+    bundle = setup('sess-1')
     const h = await openFirst(bundle)
-    // 即便服务端误发带 id 的重复帧（v3 无此形态），v3 客户端也无去重语义：
-    // 同 seq 的 snapshot + delta 都到达（v4 下 delta 会被抑制，见首用例对照）。
-    h.push(idedToken('sess-1', 1, 'snapshot', 'A'))
-    h.push(idedToken('sess-1', 1, 'delta', 'A'))
+    // 无 id 帧不参与去重：同内容 data 帧两次都到达（带 id 的重复帧抑制见首用例对照）。
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: 'A' }))
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: 'A' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.liveText.value).toBe('AA')
-    expect(h.request.url).toBe('/slimapi/sessions/sess-1/stream?v=3')
+    expect(h.request.url).toBe('/slimapi/sessions/sess-1/stream?v=4')
   })
 })
 
@@ -673,7 +664,7 @@ describe('useTokenStream F1（rev-sgpt B5b 终审：跨连接恢复游标不被�
   const E1 = '0123456789abcdef'
 
   it('三连接：第二连仅无 ID meta 即 EOF → 第三连仍带 Last-Event-ID=t:sid:E:N；缺口恰应用一次', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h1 = await openFirst(bundle)
     h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
     h1.push(idedToken('sess-1', 2, 'delta', 'B'))
@@ -739,10 +730,9 @@ describe('§5.3 回滚开关（v2 方案：回退=代码改动+重部署，开�
     )
     const { detectApiMode } = await import('../api/endpoints')
     const mode = await detectApiMode()
-    expect(mode.mode).toBe('v3')
-    expect(mode.selectedWireVersion).toBe(4) // 开关不再整体降回 v3（v2 方案废除运行时降级）
+    expect(mode.selectedWireVersion).toBe(4) // 开关不影响协商（运行时降级已废除）
 
-    bundle = setup('sess-1', mode.mode, mode.selectedWireVersion)
+    bundle = setup('sess-1')
     const h = await openFirst(bundle)
     expect(h.request.url).toBe('/slimapi/sessions/sess-1/stream?v=4') // ② token SSE 用 v4
     // ③ 全程无任何 ?v=3 请求（versions + 流一并断言）。
@@ -758,7 +748,7 @@ describe('useTokenStream F1 rev-2（continuity resync 清游标——终止性�
   const REASONS = ['epoch_changed', 'replay_expired', 'replay_gap', 'reconnect_no_replay'] as const
 
   it.each(REASONS)('reason=%s：二连 resync 后断开 → 三连无 Last-Event-ID、onResync 恰一次、新帧恰应用一次', async (reason) => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h1 = await openFirst(bundle)
     h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
     h1.push(idedToken('sess-1', 2, 'delta', 'B'))
@@ -788,7 +778,7 @@ describe('useTokenStream F1 rev-2（continuity resync 清游标——终止性�
   })
 
   it('session_idle 不清游标（generation 终态而非连续性断裂）：后续重连仍增量续传', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h1 = await openFirst(bundle)
     h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
     h1.push(idedToken('sess-1', 2, 'delta', 'B'))
@@ -819,7 +809,7 @@ describe('useTokenStream R3（rev-3 F1：存量连接 resync 双清——防 par
   const E2 = 'fedcba9876543210'
 
   it('条件②③-分 chunk：h1 消费 ID=N 后（另一 push）resync → close → h2 无 Last-Event-ID、onResync 恰一次、新帧恰应用', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h1 = await openFirst(bundle)
     h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
     h1.push(idedToken('sess-1', 2, 'delta', 'B'))
@@ -846,7 +836,7 @@ describe('useTokenStream R3（rev-3 F1：存量连接 resync 双清——防 par
   })
 
   it('条件③-同 push：id 帧与 resync 同一 chunk（ID 在前）→ h2 仍无 Last-Event-ID', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h1 = await openFirst(bundle)
     h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
     await vi.advanceTimersByTimeAsync(0)
@@ -863,7 +853,7 @@ describe('useTokenStream R3（rev-3 F1：存量连接 resync 双清——防 par
   })
 
   it('oracle 形态(b)：session_idle 负向——不清游标（清空不得移到 session_idle 提前 return 前），重连仍增量续传', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h1 = await openFirst(bundle)
     h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
     h1.push(idedToken('sess-1', 2, 'delta', 'B'))
@@ -886,7 +876,7 @@ describe('useTokenStream R3（rev-3 F1：存量连接 resync 双清——防 par
   })
 
   it('条件④：resync 后新 ID=M（快照重建追踪）→ close → h2 携带 M', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h1 = await openFirst(bundle)
     h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
     await vi.advanceTimersByTimeAsync(0)
@@ -903,7 +893,7 @@ describe('useTokenStream R3（rev-3 F1：存量连接 resync 双清——防 par
   })
 
   it('同连接双 resync 幂等：h2 仍无 Last-Event-ID', async () => {
-    bundle = setup('sess-1', 'v3', 4)
+    bundle = setup('sess-1')
     const h1 = await openFirst(bundle)
     h1.push(idedToken('sess-1', 1, 'snapshot', 'A'))
     await vi.advanceTimersByTimeAsync(0)

@@ -7,12 +7,10 @@ import {
   CLIENT_NAME,
   CLIENT_VERSION,
   ERROR_CODE_SEMANTICS,
-  SLIMAPI_PROTOCOL_VERSION,
   withRetry,
 } from './client'
 import type { HealthResponse } from './health'
 import { checkVersionGate, compareVersions, getHealth, probeEndpoints, versionGateFromApiError } from './health'
-import { V3_WIRE_VERSION } from './protocol'
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -55,7 +53,7 @@ describe('header injection', () => {
     expect(CLIENT_VERSION).toBe(APP_VERSION)
   })
 
-  it('sends the constant protocol + attribution headers', async () => {
+  it('sends attribution headers only (v4: no protocol/directory header)', async () => {
     const captured: Headers[] = []
     vi.stubGlobal(
       'fetch',
@@ -67,31 +65,33 @@ describe('header injection', () => {
     await apiGet('/slimapi/health')
     expect(captured).toHaveLength(1)
     const headers = captured[0]
-    expect(headers.get('x-slimapi-version')).toBe(String(SLIMAPI_PROTOCOL_VERSION))
+    expect(headers.get('x-slimapi-version')).toBeNull()
     expect(headers.get('x-client-name')).toBe(CLIENT_NAME)
     expect(headers.get('x-client-version')).toBe(CLIENT_VERSION)
     expect(headers.get('x-opencode-directory')).toBeNull()
   })
 
-  it('appends X-Opencode-Directory when directory is given', async () => {
-    const captured: Headers[] = []
+  it('directory option goes to the query string, never a header', async () => {
+    const captured: Array<{ headers: Headers; url: string }> = []
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-        captured.push(new Headers(init?.headers))
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        captured.push({ headers: new Headers(init?.headers), url: String(input) })
         return jsonResponse([])
       }),
     )
     await apiGet('/slimapi/sessions', { directory: '/home/mar/work/x' })
-    expect(captured[0].get('x-opencode-directory')).toBe('/home/mar/work/x')
-    // constants still present alongside the scope header
-    expect(captured[0].get('x-slimapi-version')).toBe(String(SLIMAPI_PROTOCOL_VERSION))
+    expect(captured[0].url).toContain('directory=' + encodeURIComponent('/home/mar/work/x'))
+    expect(captured[0].headers.get('x-opencode-directory')).toBeNull()
+    expect(captured[0].headers.get('x-client-name')).toBe(CLIENT_NAME)
   })
 
-  it('buildApiHeaders skips the directory header for empty/undefined', () => {
+  it('buildApiHeaders returns attribution headers only', () => {
     expect(buildApiHeaders()).not.toHaveProperty('X-Opencode-Directory')
+    expect(buildApiHeaders()).not.toHaveProperty('X-Slimapi-Version')
     expect(buildApiHeaders({ directory: '' })).not.toHaveProperty('X-Opencode-Directory')
-    expect(buildApiHeaders({ directory: '/a' })['X-Opencode-Directory']).toBe('/a')
+    expect(buildApiHeaders({ directory: '/a' })).not.toHaveProperty('X-Opencode-Directory')
+    expect(buildApiHeaders()['X-Client-Name']).toBe(CLIENT_NAME)
   })
 })
 
@@ -107,14 +107,12 @@ describe('reserved header protection (F2)', () => {
     )
     await apiGet('/slimapi/health', {
       headers: {
-        'X-Slimapi-Version': '9',
         'x-client-name': 'evil-client',
         'x-client-version': '9.9.9',
         'X-Custom-Extra': 'keep-me',
       },
     })
     const headers = captured[0]
-    expect(headers.get('x-slimapi-version')).toBe(String(SLIMAPI_PROTOCOL_VERSION))
     expect(headers.get('x-client-name')).toBe(CLIENT_NAME)
     expect(headers.get('x-client-version')).toBe(CLIENT_VERSION)
     expect(headers.get('x-custom-extra')).toBe('keep-me')
@@ -131,12 +129,10 @@ describe('reserved header protection (F2)', () => {
     )
     await apiGet('/slimapi/health', {
       headers: {
-        'X-SLIMAPI-VERSION': '9',
         'X-Client-Name': 'evil',
         'X-CLIENT-VERSION': '0.0.1',
       },
     })
-    expect(captured[0].get('x-slimapi-version')).toBe(String(SLIMAPI_PROTOCOL_VERSION))
     expect(captured[0].get('x-client-name')).toBe(CLIENT_NAME)
     expect(captured[0].get('x-client-version')).toBe(CLIENT_VERSION)
   })
@@ -325,17 +321,10 @@ describe('version gate', () => {
     expect(checkVersionGate(makeHealth([2, 4]), 5).reason).toContain('高于')
   })
 
-  it('defaults to the constant wire protocol version (2)', () => {
-    expect(checkVersionGate(makeHealth([2, 2])).status).toBe('pass')
-    expect(checkVersionGate(makeHealth([3, 4])).status).toBe('fail')
-  })
-
-  it('uses selectedWireVersion=3 against the accepted [2,3] interval', () => {
-    expect(checkVersionGate(makeHealth([2, 3]), 3).status).toBe('pass')
-  })
-
-  it('keeps the legacy v2 gate at client wire version 2', () => {
-    expect(checkVersionGate(makeHealth([2, 2]), 2).status).toBe('pass')
+  it('defaults to the constant wire protocol version (4)', () => {
+    expect(checkVersionGate(makeHealth([4, 4])).status).toBe('pass')
+    expect(checkVersionGate(makeHealth([3, 4])).status).toBe('pass')
+    expect(checkVersionGate(makeHealth([2, 3])).status).toBe('fail')
   })
 
   it('fails closed on a malformed health response', () => {
@@ -423,9 +412,9 @@ describe('version gate runtime validation (F1) — fail-closed on malformed heal
   })
 
   it('passes a fully valid health (sanity against over-strict validation)', () => {
-    const gate = checkVersionGate(makeHealth([2, 2]))
+    const gate = checkVersionGate(makeHealth([4, 4], 4))
     expect(gate.status).toBe('pass')
-    expect(gate.accepted).toEqual([2, 2])
+    expect(gate.accepted).toEqual([4, 4])
   })
 })
 
@@ -586,31 +575,31 @@ describe('probeEndpoints capability gate', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input)
-        if (url === '/slimapi/directories') return jsonResponse({ items: [] })
-        if (url === '/slimapi/questions') return notModified()
-        if (url === '/slimapi/permissions')
+        const path = String(input).split('?')[0]
+        if (path === '/slimapi/directories') return jsonResponse({ items: [] })
+        if (path === '/slimapi/questions') return notModified()
+        if (path === '/slimapi/permissions')
           return jsonResponse({ code: 'transform_busy', retry_after: 2 }, { status: 503 })
-        if (url === '/slimapi/command')
+        if (path === '/slimapi/command')
           return jsonResponse({ code: 'thin_route_not_found' }, { status: 404 })
-        if (url === '/slimapi/agent') throw new TypeError('fetch failed')
-        throw new Error(`unexpected url ${url}`)
+        if (path === '/slimapi/agent') throw new TypeError('fetch failed')
+        throw new Error(`unexpected url ${path}`)
       }),
     )
     const outcome = await probeEndpoints()
     expect(outcome.ok).toBe(false)
     const byPath = new Map(outcome.results.map((r) => [r.path, r]))
     expect(outcome.results).toHaveLength(5)
-    expect(byPath.get('/slimapi/directories')?.status).toBe('ok')
-    expect(byPath.get('/slimapi/directories')?.httpStatus).toBe(200)
-    expect(byPath.get('/slimapi/questions')?.status).toBe('ok')
-    expect(byPath.get('/slimapi/questions')?.httpStatus).toBe(304)
-    expect(byPath.get('/slimapi/permissions')?.status).toBe('warn')
-    expect(byPath.get('/slimapi/permissions')?.httpStatus).toBe(503)
-    expect(byPath.get('/slimapi/command')?.status).toBe('fail')
-    expect(byPath.get('/slimapi/command')?.errorCode).toBe('thin_route_not_found')
-    expect(byPath.get('/slimapi/agent')?.status).toBe('warn')
-    expect(byPath.get('/slimapi/agent')?.detail).toContain('网络不通')
+    expect(byPath.get('/slimapi/directories?v=4')?.status).toBe('ok')
+    expect(byPath.get('/slimapi/directories?v=4')?.httpStatus).toBe(200)
+    expect(byPath.get('/slimapi/questions?v=4')?.status).toBe('ok')
+    expect(byPath.get('/slimapi/questions?v=4')?.httpStatus).toBe(304)
+    expect(byPath.get('/slimapi/permissions?v=4')?.status).toBe('warn')
+    expect(byPath.get('/slimapi/permissions?v=4')?.httpStatus).toBe(503)
+    expect(byPath.get('/slimapi/command?v=4')?.status).toBe('fail')
+    expect(byPath.get('/slimapi/command?v=4')?.errorCode).toBe('thin_route_not_found')
+    expect(byPath.get('/slimapi/agent?v=4')?.status).toBe('warn')
+    expect(byPath.get('/slimapi/agent?v=4')?.detail).toContain('网络不通')
   })
 
   it('passes when all five endpoints are reachable', async () => {
@@ -624,15 +613,15 @@ describe('probeEndpoints capability gate', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input)
-        if (url === '/slimapi/command')
+        const path = String(input).split('?')[0]
+        if (path === '/slimapi/command')
           return jsonResponse({ code: 'session_not_found' }, { status: 404 })
         return jsonResponse({ items: [] })
       }),
     )
     const outcome = await probeEndpoints()
     expect(outcome.ok).toBe(true)
-    const command = outcome.results.find((r) => r.path === '/slimapi/command')
+    const command = outcome.results.find((r) => r.path === '/slimapi/command?v=4')
     expect(command?.status).toBe('warn')
     expect(command?.httpStatus).toBe(404)
   })
@@ -664,53 +653,43 @@ describe('getHealth / probeEndpoints mode parameterization (F2)', () => {
     return hit === undefined ? undefined : c.headers[hit]
   }
 
-  it('getHealth() 缺省 v2：无 query，头含 X-Slimapi-Version: 2', async () => {
-    const calls = installRecorder(() => jsonResponse(makeHealth([2, 2])))
+  it('getHealth()：URL ?v=4，零版本头，X-Client-* 照发', async () => {
+    const calls = installRecorder(() => jsonResponse(makeHealth([4, 4], 4)))
     const health = await getHealth()
-    expect(health.server.api_version).toBe(2)
+    expect(health.server.api_version).toBe(4)
+    expect(health.server.accepted_client_versions).toEqual([4, 4])
     expect(calls).toHaveLength(1)
-    expect(calls[0].url).toBe('/slimapi/health')
-    expect(headerOf(calls[0], 'x-slimapi-version')).toBe('2')
-    expect(headerOf(calls[0], 'x-client-name')).toBe(CLIENT_NAME)
-  })
-
-  it("getHealth('v3')：URL ?v=3，零版本头，X-Client-* 照发；v3 视图 [2,3] 可过门闩", async () => {
-    const calls = installRecorder(() => jsonResponse(makeHealth([2, 3], 3)))
-    const health = await getHealth('v3')
-    expect(health.server.api_version).toBe(3)
-    expect(health.server.accepted_client_versions).toEqual([2, 3])
-    expect(calls).toHaveLength(1)
-    expect(calls[0].url).toBe('/slimapi/health?v=3')
+    expect(calls[0].url).toBe('/slimapi/health?v=4')
     expect(headerOf(calls[0], 'x-slimapi-version')).toBeUndefined()
     expect(headerOf(calls[0], 'x-client-name')).toBe(CLIENT_NAME)
     expect(headerOf(calls[0], 'x-client-version')).toBe(CLIENT_VERSION)
-    // v3 视图 + V3_WIRE_VERSION 门闩：pass
-    expect(checkVersionGate(health, V3_WIRE_VERSION).status).toBe('pass')
+    // v4 门闩：pass
+    expect(checkVersionGate(health).status).toBe('pass')
   })
 
-  it("getHealth('v3') 非 2xx → ApiError（结构化错误体解析）", async () => {
+  it('getHealth 非 2xx → ApiError（结构化错误体解析）', async () => {
     installRecorder(() => jsonResponse({ code: 'transform_busy', retry_after: 2 }, { status: 503 }))
-    const err = (await getHealth('v3').catch((e: unknown) => e)) as ApiError
+    const err = (await getHealth().catch((e: unknown) => e)) as ApiError
     expect(err).toBeInstanceOf(ApiError)
     expect(err.code).toBe('transform_busy')
     expect(err.httpStatus).toBe(503)
     expect(err.retryAfterSeconds).toBe(2)
   })
 
-  it("getHealth('v3') 网络错误 → network_error", async () => {
+  it('getHealth 网络错误 → network_error', async () => {
     installRecorder(() => Promise.reject(new TypeError('fetch failed')))
-    const err = (await getHealth('v3').catch((e: unknown) => e)) as ApiError
+    const err = (await getHealth().catch((e: unknown) => e)) as ApiError
     expect(err.code).toBe('network_error')
     expect(err.httpStatus).toBe(0)
   })
 
-  it("checkVersionGate：V3_WIRE_VERSION 对 accepted [2,2] → fail（v3 sidecar 已过并行期）", () => {
-    const result = checkVersionGate(makeHealth([2, 2], 2), V3_WIRE_VERSION)
+  it('checkVersionGate：WIRE_VERSION=4 对 accepted [2,2] → fail（旧 sidecar 不再支持）', () => {
+    const result = checkVersionGate(makeHealth([2, 2], 2))
     expect(result.status).toBe('fail')
     expect(result.reason).toContain('高于')
   })
 
-  it("probeEndpoints('v3')：5 路径均 ?v=3，零版本头；状态语义不变", async () => {
+  it('probeEndpoints()：5 路径均 ?v=4，零版本头；状态语义不变', async () => {
     const calls = installRecorder((url) => {
       const path = url.split('?')[0]
       if (path === '/slimapi/command')
@@ -719,22 +698,22 @@ describe('getHealth / probeEndpoints mode parameterization (F2)', () => {
         return jsonResponse({ code: 'transform_busy' }, { status: 503 })
       return jsonResponse({ items: [] })
     })
-    const outcome = await probeEndpoints('v3')
+    const outcome = await probeEndpoints()
     expect(calls).toHaveLength(5)
-    expect(calls.every((c) => c.url.endsWith('?v=3'))).toBe(true)
+    expect(calls.every((c) => c.url.endsWith('?v=4'))).toBe(true)
     expect(calls.every((c) => headerOf(c, 'x-slimapi-version') === undefined)).toBe(true)
     expect(calls.every((c) => headerOf(c, 'x-client-name') === CLIENT_NAME)).toBe(true)
     expect(outcome.ok).toBe(false) // command 404 thin_route_not_found → fail
     const byPath = new Map(outcome.results.map((r) => [r.path, r]))
-    expect(byPath.get('/slimapi/directories?v=3')?.status).toBe('ok')
-    expect(byPath.get('/slimapi/permissions?v=3')?.status).toBe('warn')
-    expect(byPath.get('/slimapi/command?v=3')?.status).toBe('fail')
-    expect(byPath.get('/slimapi/command?v=3')?.errorCode).toBe('thin_route_not_found')
+    expect(byPath.get('/slimapi/directories?v=4')?.status).toBe('ok')
+    expect(byPath.get('/slimapi/permissions?v=4')?.status).toBe('warn')
+    expect(byPath.get('/slimapi/command?v=4')?.status).toBe('fail')
+    expect(byPath.get('/slimapi/command?v=4')?.errorCode).toBe('thin_route_not_found')
   })
 
-  it("probeEndpoints('v3') 网络错误 → warn（不 fail-closed）", async () => {
+  it('probeEndpoints 网络错误 → warn（不 fail-closed）', async () => {
     installRecorder(() => Promise.reject(new TypeError('down')))
-    const outcome = await probeEndpoints('v3')
+    const outcome = await probeEndpoints()
     expect(outcome.ok).toBe(true)
     expect(outcome.results.every((r) => r.status === 'warn')).toBe(true)
   })

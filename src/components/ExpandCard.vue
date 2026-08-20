@@ -2,18 +2,15 @@
 import { computed, ref, watch } from 'vue'
 import { getExpand } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
-import { V3_WIRE_VERSION, type ApiMode, type ExpandFragmentResponse, type ExpandRef } from '../api/protocol'
+import type { ExpandFragmentResponse, ExpandRef } from '../api/protocol'
 
 const props = withDefaults(defineProps<{
   sessionId: string
   directory: string
   expandRef: ExpandRef
-  mode?: ApiMode
-  /** Request-level selected wire version; defaults to B5a v3. */
-  selectedWireVersion?: number
   /** A live part cannot be expanded until the authoritative snapshot exists. */
   streaming?: boolean
-}>(), { selectedWireVersion: V3_WIRE_VERSION, streaming: false })
+}>(), { streaming: false })
 
 const emit = defineEmits<{
   expanded: [response: ExpandFragmentResponse]
@@ -54,7 +51,7 @@ async function expand(): Promise<void> {
       props.expandRef.category,
       props.expandRef.messageID,
       props.expandRef.partID,
-       { directory: props.directory, mode: props.mode, wireVersion: props.selectedWireVersion },
+      { directory: props.directory },
     )
     if (snapshot !== refSnapshot(props.expandRef)) {
       state.value = 'idle'

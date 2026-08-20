@@ -44,7 +44,6 @@ import {
   getQuestions,
   getSessions,
   getSessionStatus,
-  isGlobalSessionsMode,
   permissionReply,
   questionReject,
   questionReply,
@@ -273,7 +272,7 @@ beforeEach(() => {
   vi.mocked(getHealth).mockReset().mockResolvedValue(health)
   vi.mocked(checkVersionGate).mockReset().mockReturnValue(gatePass)
   vi.mocked(probeEndpoints).mockReset().mockResolvedValue(allOk)
-  vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v2', selectedWireVersion: 2 })
+  vi.mocked(detectApiMode).mockReset().mockResolvedValue({ selectedWireVersion: 4 })
   vi.mocked(getDirectories).mockReset().mockResolvedValue([
     { directory: '/p/alpha', title: 'Alpha 项目', rootSessionCount: 2 },
     { directory: '/p/beta', title: 'Beta 项目', rootSessionCount: 0 },
@@ -374,7 +373,7 @@ describe('MainShell 启动状态机（fail-closed，迁移自 HomeView rev-sgpt 
     expect(w.text()).toContain('无法判定服务模式')
     expect(w.text()).toContain('fail-closed')
 
-    vi.mocked(detectApiMode).mockResolvedValue({ mode: 'v2', selectedWireVersion: 2 })
+    vi.mocked(detectApiMode).mockResolvedValue({ selectedWireVersion: 4 })
     await clickRecheck(w)
     await flushPromises()
     await flushPromises()
@@ -382,17 +381,17 @@ describe('MainShell 启动状态机（fail-closed，迁移自 HomeView rev-sgpt 
     expect(getHealth).toHaveBeenCalledTimes(1)
   })
 
-  it('gate pass + 探测全 ok → 三栏挂载，SSE 携带版本头（SSE 此刻才启动）', async () => {
+  it('gate pass + 探测全 ok → 三栏挂载，SSE 零版本头（SSE 此刻才启动）', async () => {
     const w = await mountShell()
 
     expect(probeEndpoints).toHaveBeenCalledTimes(1)
     expect(sseFetchCount()).toBe(1)
     const init = fetchMock.mock.calls[0][1] as RequestInit
     expect(init.headers).toMatchObject({
-      'X-Slimapi-Version': '2',
       'X-Client-Name': 'oc-webui',
       Accept: 'text/event-stream',
     })
+    expect('X-Slimapi-Version' in (init.headers as Record<string, string>)).toBe(false)
     expect(w.findComponent(LeftPane).exists()).toBe(true)
     // 近期会话行渲染（数据源 useRecentSessions ← getSessions mock）
     expect(w.find('.session-row').exists()).toBe(true)
@@ -544,7 +543,7 @@ describe('MainShell SSE 帧派发 e2e（迁移自 HomeView F1/F2/F3/B5b-2）', (
 
   it('B5b-2：v4 协商 SSE URL 带 ?v=4；resync 四值域 reason + 未知 reason 一律全量回退', async () => {
     vi.useFakeTimers()
-    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3', selectedWireVersion: 4 })
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ selectedWireVersion: 4 })
     await mountShellFake()
     const sseUrls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/slimapi/events'))
     expect(sseUrls.length).toBeGreaterThan(0)
@@ -586,7 +585,7 @@ describe('MainShell SSE 帧派发 e2e（迁移自 HomeView F1/F2/F3/B5b-2）', (
 })
 
 describe('MainShell 消息视图集成（迁移自 HomeView）', () => {
-  it('选中会话 → 中栏挂载 ChatView，directory/mode 透传，消息冷启动拉取', async () => {
+  it('选中会话 → 中栏挂载 ChatView，directory 透传，消息冷启动拉取', async () => {
     const w = await mountShell()
     expect(getMessages).not.toHaveBeenCalled()
 
@@ -595,7 +594,6 @@ describe('MainShell 消息视图集成（迁移自 HomeView）', () => {
     const view = w.getComponent(ChatView)
     expect(view.props('sessionId')).toBe('sess-1')
     expect(view.props('directory')).toBe('/p/alpha')
-    expect(view.props('mode')).toBe('v2')
     expect(getMessages).toHaveBeenCalledTimes(1)
     expect(vi.mocked(getMessages).mock.calls[0][0]).toBe('sess-1')
     // 中栏空态消失
@@ -655,7 +653,7 @@ describe('MainShell q/p 卡片（迁移自 HomeView Wave3）', () => {
     await flushPromises()
 
     expect(questionReply).toHaveBeenCalledTimes(1)
-    expect(questionReply).toHaveBeenCalledWith('q-1', [['是']], '/p/alpha', 'v2')
+    expect(questionReply).toHaveBeenCalledWith('q-1', [['是']], '/p/alpha')
     expect(w.find('[data-testid="question-card"]').exists()).toBe(false) // 乐观移除
   })
 
@@ -669,7 +667,7 @@ describe('MainShell q/p 卡片（迁移自 HomeView Wave3）', () => {
     await flushPromises()
 
     expect(questionReject).toHaveBeenCalledTimes(1)
-    expect(questionReject).toHaveBeenCalledWith('q-1', '/p/alpha', 'v2')
+    expect(questionReject).toHaveBeenCalledWith('q-1', '/p/alpha')
     expect(w.find('[data-testid="question-card"]').exists()).toBe(false)
   })
 
@@ -851,7 +849,7 @@ describe('MainShell Wave 2 会话动作与新建会话', () => {
     await flushPromises()
     await flushPromises()
 
-    expect(createSession).toHaveBeenCalledWith('/p/beta', 'v2')
+    expect(createSession).toHaveBeenCalledWith('/p/beta')
     expect(w.getComponent(ChatView).props()).toMatchObject({ sessionId: 'sess-new', directory: '/p/beta' })
   })
 
@@ -861,18 +859,17 @@ describe('MainShell Wave 2 会话动作与新建会话', () => {
     vi.mocked(createSession).mockRejectedValueOnce(new Error('create boom'))
     await w.get('[data-testid="create-session"]').trigger('click')
     await flushPromises()
-    expect(createSession).toHaveBeenCalledWith('/p/alpha', 'v2')
+    expect(createSession).toHaveBeenCalledWith('/p/alpha')
     expect(w.text()).toContain('新建会话失败')
   })
 })
 
-describe('MainShell 双模协商（迁移自 HomeView 双模 e2e）', () => {
-  it('v3 模式 → 控制面 SSE URL 带 ?v=3', async () => {
-    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3', selectedWireVersion: 3 })
+describe('MainShell 版本协商（迁移自 HomeView 双模 e2e；v4-only 唯一形态）', () => {
+  it('协商成功 → 控制面 SSE URL 恒带 ?v=4', async () => {
     await mountShell()
     const sseUrls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/slimapi/events'))
     expect(sseUrls.length).toBe(1)
-    expect(sseUrls[0]).toContain('v=3')
+    expect(sseUrls[0]).toContain('v=4')
   })
 })
 
@@ -1077,7 +1074,7 @@ describe('T2 SSE epoch 恢复策略（wire=4）', () => {
 
   async function mountV4(): Promise<VueWrapper> {
     vi.useFakeTimers()
-    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3', selectedWireVersion: 4 })
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ selectedWireVersion: 4 })
     return await mountShellFake()
   }
 
@@ -1163,8 +1160,7 @@ describe('T2 SSE epoch 恢复策略（wire=4）', () => {
 
   it('T1 pageDegraded 传递链：MainShell→RightPane→ContextTab prop sessionPageDegraded', async () => {
     vi.useFakeTimers()
-    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ mode: 'v3', selectedWireVersion: 4 })
-    vi.mocked(isGlobalSessionsMode).mockReset().mockReturnValue(true)
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ selectedWireVersion: 4 })
     vi.mocked(getSessions).mockReset().mockResolvedValue({
       items: [sessionOf('sess-1', '/p/alpha')],
       nextCursor: null,

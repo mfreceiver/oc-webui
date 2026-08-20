@@ -7,7 +7,7 @@
 // diffStats 在 `state.metadata`；小 output/error 阈值内联），全部做运行时
 // 类型守卫，异常形状降级为类别 label + 工具名，不抛错。
 import { computed, type Component } from 'vue'
-import type { ApiMode, ExpandFragmentResponse, ExpandRef } from '../../api/protocol'
+import type { ExpandFragmentResponse, ExpandRef } from '../../api/protocol'
 import {
   CATEGORY_ICONS,
   CATEGORY_LABELS,
@@ -34,7 +34,6 @@ const props = defineProps<{
   category: FoldCategory
   sessionId?: string
   directory?: string
-  mode?: ApiMode
   streaming?: boolean
   expandRefs?: ExpandRef[]
 }>()
@@ -248,7 +247,6 @@ const bodyLines = computed<string[]>(() => {
     v-if="omitted && sessionId && directory"
     :session-id="sessionId"
     :directory="directory"
-    :mode="mode"
     :expand-ref="omitted"
     :streaming="streaming"
     @expanded="emit('expanded', $event)"

@@ -95,7 +95,6 @@ import {
   watch,
 } from 'vue'
 import type {
-  ApiMode,
   ExpandFragmentResponse,
 } from '../../api/protocol'
 import {
@@ -112,8 +111,6 @@ const props = defineProps<{
   rows: MessageRow[]
   sessionId: string
   directory: string
-  mode: ApiMode
-  selectedWireVersion: number
   /** 流式形态（token 在追踪且交接未成立）——PartCards/ExpandCard 禁用态。 */
   tokenStreaming: boolean
   /** 权威加载/恢复在途（展开按钮禁用）。 */
@@ -323,8 +320,6 @@ watch(expandedFoldSignature, (next, previous) => {
         :row="row"
         :session-id="sessionId"
         :directory="directory"
-        :mode="mode"
-        :selected-wire-version="selectedWireVersion"
         :token-streaming="tokenStreaming"
         :authority-busy="authorityBusy"
         @expand="emit('expand', $event)"

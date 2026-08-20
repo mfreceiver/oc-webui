@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import type { ApiMode } from '../../api/protocol'
 import type { SseState } from '../../sse/connect'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import ConnectionDiagnostics from './ConnectionDiagnostics.vue'
@@ -11,8 +10,6 @@ const props = defineProps<{
   anchor: HTMLElement | null
   sse: SseState
   tokenDiagnostics: TokenStreamDiagnostics | null
-  mode: ApiMode
-  wireVersion: number
 }>()
 const emit = defineEmits<{ close: []; reconnect: [] }>()
 
@@ -94,8 +91,6 @@ onBeforeUnmount(uninstall)
       <ConnectionDiagnostics
         :sse="sse"
         :token-diagnostics="tokenDiagnostics"
-        :mode="mode"
-        :wire-version="wireVersion"
       />
       <button type="button" class="connection-popover__reconnect" data-testid="connection-reconnect" @click="emit('reconnect')">
         <!-- Wave 3 F4：Material `sync`。 -->
