@@ -159,6 +159,9 @@ export interface ExpandCapabilities {
 
 export interface VersionCapabilities {
   expand?: ExpandCapabilities
+  /** sidecar v4.3.0 §16：细粒度能力声明移入 readiness.satisfied 字符串数组
+   *  （如 session.post-actions.v4），不再占用顶层布尔键（V4_CAPABILITY_KEYS 不变）。 */
+  readiness?: { ready?: boolean; required?: string[]; satisfied?: string[] }
   [key: string]: unknown
 }
 

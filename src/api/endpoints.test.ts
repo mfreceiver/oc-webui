@@ -1903,6 +1903,133 @@ describe('Wave 2 modeWrite 方法与双模语义', () => {
   })
 })
 
+/* ------- sidecar v4.3.0 §16：session 写操作 POST 等效路由（readiness 门控） ------- */
+
+/** 协商门闩（globalSessions）+ readiness.satisfied 声明 session.post-actions.v4。 */
+const versionsPostActions = () =>
+  jsonResponse({
+    current: 4,
+    available: [3, 4],
+    capabilities: {
+      '4': {
+        globalSessions: true,
+        readiness: { ready: true, satisfied: ['session.post-actions.v4'] },
+      },
+    },
+    sidecarVersion: '4.3.0',
+  })
+
+describe('session 写操作 POST 等效路由（sidecar v4.3.0 契约 §16 POST 族）', () => {
+  it('门控通过：archiveSession 发 POST /session/ses_1，body 含 time.archived', async () => {
+    installFetch(route(versionsPostActions, () => jsonResponse({ id: 'ses_1' })))
+    const { detectApiMode, archiveSession } = await loadEndpoints()
+    await expect(detectApiMode()).resolves.toMatchObject({ selectedWireVersion: 4 })
+    await archiveSession('ses_1', '/work', 123)
+    expect(calls).toHaveLength(2) // versions 探测 + 1 次写
+    expect(calls[1].method).toBe('POST')
+    expect(pathOf(calls[1].url)).toBe('/slimapi/session/ses_1')
+    expect(JSON.parse(calls[1].body ?? '')).toEqual({ time: { archived: 123 } })
+    expect(queryOf(calls[1].url).get('v')).toBe('4')
+    expect(queryOf(calls[1].url).get('directory')).toBe('/work')
+  })
+
+  it('门控通过：取消归档（archived=null）走 POST，body {time:{archived:null}}', async () => {
+    installFetch(route(versionsPostActions, () => jsonResponse({ id: 'ses_1' })))
+    const { detectApiMode, archiveSession } = await loadEndpoints()
+    await detectApiMode()
+    await archiveSession('ses_1', '/work', null)
+    expect(calls[1].method).toBe('POST')
+    expect(pathOf(calls[1].url)).toBe('/slimapi/session/ses_1')
+    expect(JSON.parse(calls[1].body ?? '')).toEqual({ time: { archived: null } })
+  })
+
+  it('门控通过：deleteSession 发 POST /session/ses_1/delete（≡ DELETE）', async () => {
+    // deleteSession 不消费响应体：200 JSON / 204 均可
+    installFetch(route(versionsPostActions, () => jsonResponse({ id: 'ses_1' })))
+    const { detectApiMode, deleteSession } = await loadEndpoints()
+    await detectApiMode()
+    await deleteSession('ses_1', '/work')
+    expect(calls[1].method).toBe('POST')
+    expect(pathOf(calls[1].url)).toBe('/slimapi/session/ses_1/delete')
+    expect(calls[1].body).toBeUndefined() // 原样转发，无 body
+  })
+
+  it('门控通过：特殊字符 sid 经 encodeURIComponent 编码进 POST 路径', async () => {
+    installFetch(route(versionsPostActions, () => jsonResponse({ id: 'ses_new' })))
+    const { detectApiMode, archiveSession, deleteSession } = await loadEndpoints()
+    await detectApiMode()
+    const sid = 'ses/1 x?y'
+    await archiveSession(sid, '/work', 1)
+    expect(pathOf(calls[1].url)).toBe(`/slimapi/session/${encodeURIComponent(sid)}`)
+    await deleteSession(sid, '/work')
+    expect(pathOf(calls[2].url)).toBe(`/slimapi/session/${encodeURIComponent(sid)}/delete`)
+  })
+
+  it('门控不通过（capabilities["4"] 无 readiness，sidecar 4.2）→ 仍 PATCH/DELETE（回归锚定）', async () => {
+    installFetch(
+      route(
+        () => jsonResponse({ ...VERSIONS_V4, sidecarVersion: '4.2.0' }),
+        () => jsonResponse({ id: 'ses_1' }),
+      ),
+    )
+    const { detectApiMode, archiveSession, deleteSession } = await loadEndpoints()
+    await detectApiMode()
+    await archiveSession('ses_1', '/work', 123)
+    expect(calls[1].method).toBe('PATCH')
+    expect(pathOf(calls[1].url)).toBe('/slimapi/session/ses_1')
+    await deleteSession('ses_1', '/work')
+    expect(calls[2].method).toBe('DELETE')
+    expect(pathOf(calls[2].url)).toBe('/slimapi/session/ses_1')
+  })
+
+  it('门控不通过（readiness.satisfied 缺 session.post-actions.v4 项）→ 仍 PATCH/DELETE', async () => {
+    installFetch(
+      route(
+        () =>
+          jsonResponse({
+            ...VERSIONS_V4,
+            capabilities: {
+              '4': {
+                globalSessions: true,
+                readiness: { ready: true, satisfied: ['some.other.capability.v4'] },
+              },
+            },
+            sidecarVersion: '4.3.0',
+          }),
+        () => jsonResponse({ id: 'ses_1' }),
+      ),
+    )
+    const { detectApiMode, archiveSession, deleteSession } = await loadEndpoints()
+    await detectApiMode()
+    await archiveSession('ses_1', '/work', 123)
+    expect(calls[1].method).toBe('PATCH')
+    await deleteSession('ses_1', '/work')
+    expect(calls[2].method).toBe('DELETE')
+  })
+
+  it('sessionPostActionsEnabled 单元：未协商（null）/ v3 / 门控通过 三态', async () => {
+    installFetch(route(versionsPostActions, () => jsonResponse({ id: 'ses_1' })))
+    const { sessionPostActionsEnabled, archiveSession } = await loadEndpoints()
+    expect(sessionPostActionsEnabled()).toBe(false) // 未 detectApiMode → cachedMode=null
+    await archiveSession('ses_1', '/work', 123)
+    expect(calls[0].method).toBe('PATCH') // 未协商不触发探测，直接走 PATCH
+    expect(sessionPostActionsEnabled(null)).toBe(false)
+    expect(sessionPostActionsEnabled({ selectedWireVersion: 3, versions: undefined })).toBe(false)
+    expect(
+      sessionPostActionsEnabled({
+        selectedWireVersion: 4,
+        versions: {
+          current: 4,
+          available: [4],
+          capabilities: {
+            '4': { globalSessions: true, readiness: { satisfied: ['session.post-actions.v4'] } },
+          },
+        },
+      }),
+    ).toBe(true)
+  })
+})
+
 describe('Wave 2 只读端点与闭合投影', () => {
   it('listDir：/slimapi/file 路径 + ?v=4&directory= 与 LegacyEntry 闭合字段', async () => {
     const raw = [

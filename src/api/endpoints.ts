@@ -155,6 +155,25 @@ export function getCachedMode(): ModeInfo | null {
   return cachedMode
 }
 
+/** sidecar v4.3.0 契约 §16 readiness 能力串：session 写操作 POST 等效路由族。 */
+const SESSION_POST_ACTIONS_V4 = 'session.post-actions.v4'
+
+/**
+ * session 写操作 POST 等效路由门控（sidecar v4.3.0 契约 §16 POST 族）：
+ * 协商已选 wire=4 **且** capabilities["4"].readiness.satisfied 显式声明
+ * 'session.post-actions.v4'。注意：本特性**不适用** v4FeatureEnabled 顶层布尔键
+ * 模式（V4_CAPABILITY_KEYS 不变）——能力声明在 readiness.satisfied 字符串数组。
+ * fail-closed：旧 sidecar 4.2 / 无 readiness / satisfied 缺该项 / 未协商
+ * （cachedMode=null）一律 false → 调用方走原 PATCH/DELETE 通道。
+ */
+export function sessionPostActionsEnabled(mode: ModeInfo | null = getCachedMode()): boolean {
+  if (mode?.selectedWireVersion !== 4) return false
+  return (
+    mode.versions?.capabilities?.['4']?.readiness?.satisfied?.includes(SESSION_POST_ACTIONS_V4) ===
+    true
+  )
+}
+
 async function probeApiMode(): Promise<ModeInfo> {
   const response = await bareFetch(API_PATHS.versions)
   if (!response.ok) {
@@ -1134,18 +1153,33 @@ export async function archiveSession(
   if (archived !== null && !Number.isFinite(archived)) {
     throw new TypeError('archiveSession: archived 须为有限数值或 null')
   }
-  const response = await modeWrite({
-    method: 'PATCH',
-    path: `/session/${encodeURIComponent(sid)}`,
-    directory,
-    body: { time: { archived } },
-  })
+  // sidecar v4.3.0 契约 §16 POST 族：POST /session/{sid} ≡ PATCH（同函数同参逐字节
+  // 等效，body 透传）——显式 body 覆盖归档与 null 取消归档两语义（不用 /archive
+  // 合成时间戳路由，时间戳须由客户端显式控制）；门控未过走原 PATCH。
+  const response = sessionPostActionsEnabled()
+    ? await modePost({
+        path: `/session/${encodeURIComponent(sid)}`,
+        directory,
+        body: { time: { archived } },
+      })
+    : await modeWrite({
+        method: 'PATCH',
+        path: `/session/${encodeURIComponent(sid)}`,
+        directory,
+        body: { time: { archived } },
+      })
   return readCreatedSession(await readLooseJson(response, 'archive session'), 'archive session')
 }
 
 /** 删除会话；成功响应体无消费语义（兼容 200 boolean 与 204）。 */
 export async function deleteSession(sid: string, directory: string): Promise<void> {
   if (sid === '') throw new TypeError('deleteSession: sid 不得为空')
+  // sidecar v4.3.0 契约 §16 POST 族：POST /session/{sid}/delete ≡ DELETE（原样转发）；
+  // 门控未过走原 DELETE。
+  if (sessionPostActionsEnabled()) {
+    await modePost({ path: `/session/${encodeURIComponent(sid)}/delete`, directory })
+    return
+  }
   await modeWrite({
     method: 'DELETE',
     path: `/session/${encodeURIComponent(sid)}`,
