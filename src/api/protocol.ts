@@ -185,8 +185,8 @@ export interface VersionCapabilities {
   [key: string]: unknown
 }
 
-/** 请求级版本/directory query（v4 契约 §1：?v=4；§5：?directory= 消费集端点）。 */
-export const V3_QUERY = {
+/** 请求级版本/directory query（v4 契约 §2 selector：?v=4；§5：?directory= 消费集端点）。 */
+export const WIRE_QUERY_KEYS = {
   version: 'v',
   directory: 'directory',
 } as const
@@ -228,7 +228,6 @@ export const WIRE_VERSION = 4
 export const CLIENT_SUPPORTED_WIRE: readonly number[] = [4]
 
 /** v4 capabilities["4"] 能力键全集（v4-contract §3.1 四键；对齐工单 B5a-1 实现要点①）。
- *  B5a 阶段仅探测（selectedWireVersion 恒 3，不触发 V4 行为）。
  *  缺键 = 该功能 fail-closed（禁用 + UI 提示，绝不发 v3 请求——[4] 无 v3 通道）。 */
 export const V4_CAPABILITY_KEYS = [
   'globalSessions',
@@ -257,17 +256,18 @@ export type V4ResyncReason = (typeof V4_RESYNC_REASONS)[number]
 /** wire 版本 query 参数对（URL 收敛单一构造点）：所有 /slimapi HTTP 与
  *  SSE 请求的 `?v=` 统一经此产出，恒 WIRE_VERSION=4（v4-only）。 */
 export function wireVersionParam(wireVersion: number): [string, string] {
-  return [V3_QUERY.version, String(wireVersion)]
+  return [WIRE_QUERY_KEYS.version, String(wireVersion)]
 }
 
-/** v3 envelope 字段（契约 §3 [草案]，适用 messages/sessions/sessions/status 三端点）。 */
-export const V3_ENVELOPE = {
+/** 分页 envelope 字段（v4 契约 §4.1：sessions/messages 页响应 {items,nextCursor,complete}；
+ * sessions/status 不 envelope 化——rev4 §4.3 裸 Record，见 endpoints.getSessionStatus）。 */
+export const PAGE_ENVELOPE_KEYS = {
   items: 'items',
   nextCursor: 'nextCursor',
   complete: 'complete',
 } as const
 
-/** /slimapi/versions 响应字段（契约 §2 [草案]）。 */
+/** /slimapi/versions 响应字段（v4 契约 §3.1）。 */
 export const VERSIONS_FIELDS = {
   current: 'current',
   available: 'available',
@@ -293,7 +293,7 @@ export const SSE_EVENTS = {
  * 共享 wire 类型（两 lane 单一事实源；字段名对照 skeleton.py 投影 + v3 契约）。
  * ------------------------------------------------------------------------- */
 
-/** GET /slimapi/versions 响应（契约 §2 [草案]）。 */
+/** GET /slimapi/versions 响应（v4 契约 §3.1）。 */
 export interface VersionsResponse {
   current: number
   available: number[]
@@ -315,13 +315,16 @@ export interface Page<T> {
  * （v4-contract §4.1 响应 `{items,nextCursor,complete,degraded?}`）。
  * - v2/v3 路径 degraded 恒 undefined（零语义改动）；
  * - v4 nextCursor 为**真实 keyset 游标**（与 v3 sessions「无前向翻页恒 null」不同）；
- * - degraded 仅在降级页出现且恒 true（§4.2 形状约束「degraded?: true」）；
+ * - degraded 仅在降级页出现、语义上恒真值（§4.1 发布态「degraded?: true」；
+ *   §13.1 修订后 envelope degraded 为 required 布尔——类型放宽 `?: boolean`
+ *   兼容两种发布形态，消费判据不变 degraded!==true）；
  *   冻结判据（工单 §2.2 B5b-1 ③）：精确 count/空组判定仅 complete===true &&
  *   degraded!==true 后成立。
  */
 export interface SessionsPage extends Page<SessionSkeleton> {
-  /** v4 降级页标记（200+degraded:true+complete 为 best-effort，禁精确判定）。 */
-  degraded?: true
+  /** v4 降级页标记（200+degraded:true+complete 为 best-effort，禁精确判定；
+   *  §13.1 修订后为 required 布尔，合法 false 显式出现——类型 `?: boolean`）。 */
+  degraded?: boolean
 }
 
 /** skeleton_session 投影（SESSION_KEYS + time/summary/revert 白名单，skeleton.py:548-563）。 */
@@ -341,7 +344,7 @@ export interface SessionTokenColumns {
 
 export interface SessionSkeleton {
   id: string
-  /** 工作目录（必填非空——v2-contract.md:55 每条目必带 directory；mvp-plan §6.1
+  /** 工作目录（必填非空——v3 契约 SESSION_KEYS 投影每条目必带 directory；mvp-plan §6.1
    *  资源目录绑定不变量的锚点字段，缺失/空 = 畸形响应 fail-closed）。 */
   directory: string
   parentID?: string
@@ -392,7 +395,7 @@ export interface MessagePartSkeleton {
   [key: string]: unknown
 }
 
-/** GET /slimapi/directories envelope item（v2 契约 §2）。 */
+/** GET /slimapi/directories envelope item（v3 契约 V3-004；v4 §5 未退役，帧形不变）。 */
 export interface DirectoryEntry {
   directory: string
   title?: string
@@ -419,11 +422,14 @@ export interface ProviderModelEntry {
   id: string
   name: string
   /**
-   * v4 投影（sidecar 4.2.0 实测）模型元数据（providerID/status/variants）不携带
-   * 上下文上限——limit 可选；缺省 = 未知（消费端降级为只显 token 数）。
+   * 上下文/输入/输出 token 上限（providers-projection-v2，sidecar 4.4.0）：
+   * 三子键逐子键可选——非负有限整数在场才投影；缺省 = 未知（消费端降级为
+   * 只显 token 数）。
    */
   limit?: {
-    context: number
+    context?: number
+    input?: number
+    output?: number
   }
 }
 
@@ -468,7 +474,7 @@ export interface SessionStatusEntry {
   lastError?: unknown
 }
 
-/** session.digest 帧 payload（v2 契约 §3；v3 帧形不变）。 */
+/** session.digest 帧 payload（v4 契约 §7.4 digest 帧载荷；帧形跨版本不变）。 */
 export interface DigestPayload {
   sessionID: string
   directory?: string
@@ -516,8 +522,8 @@ export interface TextPromptInput {
   [key: string]: unknown
 }
 
-/** @deprecated 别名：上游完整类型名已让位 text-only 子集（rev-3 F3），新代码用 TextPromptInput。 */
-export type PromptInput = TextPromptInput
+/** @deprecated 别名已删除（F-013 死代码）：上游完整类型名让位 text-only 子集
+ *  （rev-3 F3），一律使用 TextPromptInput。 */
 
 /** prompt_async ack（catch-all/收编路由逐字透传上游动态字段，如 messageID/sequence）。 */
 export type PromptAck = Record<string, unknown>

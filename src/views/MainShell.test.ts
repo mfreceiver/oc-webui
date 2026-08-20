@@ -101,24 +101,24 @@ vi.mock('../composables/useBreakpoint', () => ({
 const breakpointRef = ref<'three' | 'two' | 'one'>('two')
 
 const health: HealthResponse = {
-  slimapi_contract: 2,
-  sidecar: { ok: true, version: '1.0.0' },
-  server: { api_version: 2, accepted_client_versions: [2, 2] },
-  schema: { degraded: false, version: 2, clientMin: 2, clientMax: 2 },
+  slimapi_contract: 4,
+  sidecar: { ok: true, version: '4.4.0' },
+  server: { api_version: 4, accepted_client_versions: [3, 4] },
+  schema: { degraded: false, version: 4, clientMin: 3, clientMax: 4 },
   features: { tokenStream: true },
 }
 
 const gatePass: VersionGateResult = {
   status: 'pass',
-  clientVersion: 2,
-  apiVersion: 2,
-  accepted: [2, 2],
+  clientVersion: 4,
+  apiVersion: 4,
+  accepted: [3, 4],
 }
 
 const gateFail: VersionGateResult = {
   status: 'fail',
-  reason: '客户端 wire 版本 2 高于 sidecar 接受上限 1',
-  clientVersion: 2,
+  reason: '客户端 wire 版本 4 高于 sidecar 接受上限 3',
+  clientVersion: 4,
 }
 
 const okRow = (path: string): EndpointProbeResult => ({ path, status: 'ok', httpStatus: 200 })

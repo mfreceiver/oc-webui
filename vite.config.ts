@@ -19,18 +19,8 @@ export default defineConfig({
         target: TAILNET_ORIGIN,
         changeOrigin: true,
       },
-      '/session': {
-        target: TAILNET_ORIGIN,
-        changeOrigin: true,
-      },
-      '/question': {
-        target: TAILNET_ORIGIN,
-        changeOrigin: true,
-      },
-      '/permission': {
-        target: TAILNET_ORIGIN,
-        changeOrigin: true,
-      },
+      // F-030c：/session /question /permission 三个 legacy mount 的 dev 代理已随
+      // v4-only 收敛删除（v4 全部流量走 /slimapi 单前缀；DEPLOYMENT 文档同批清理）。
     },
   },
 })

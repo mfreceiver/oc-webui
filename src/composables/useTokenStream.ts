@@ -20,8 +20,10 @@
  *      resync {reason,sessionID} → onResync 上抛 + 本地缓存清空；
  *      server.heartbeat {} / server.connected {sessionID} → 活性统计，
  *        不进 liveText；
- *      未知事件（如契约中的 slimapi.meta；sidecar 现网零实现）→ 安全跳过。
- *  - partEventRevision 每帧严格递增，客户端可顺序信任，无需去重。
+ *      未知事件（契约演进新增、当前未消费）→ 安全跳过；slimapi.meta 为 v4 首帧
+ *        协商帧（C-061/C-062），由 sse/connect 层消费，不进本分派。
+ *  - partEventRevision 供乱序参考；v4 帧序由 SSE id seq 保证（C-060 带_id 帧
+ *    严格单调不减；C-069 tombstone 重放照常消耗 seq）。
  *
  * 终态判据（rev-4 F2）：snapshot{done:true} 是 **part 级** 终态（hub.py:24-31
  * 的顺序/终态不变量限定单个 (sid,mid,pid)）——p1 done 后新 part p2 仍可开始，
@@ -303,7 +305,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
         }
         default:
           // server.heartbeat / server.connected 仅活性（noteFrame 已计）；
-          // 未知事件（含 slimapi.meta——sidecar 现网零实现）安全跳过。
+          // 未知事件安全跳过（slimapi.meta 由 connect 层协商消费，不进该分派）。
           return
       }
     }

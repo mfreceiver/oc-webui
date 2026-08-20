@@ -12,8 +12,8 @@
  * - 404 / 400 / 其余（网络错/5xx/其它 4xx/畸形 200）→ reject fail-closed
  *
  * v4 请求形态（契约 §1/§5）：query ?v=4 + ?directory=（消费集端点），头仅
- * X-Client-Name/X-Client-Version——走内部裸 fetch（client.ts 的 apiRequest
- * 不再注版本头，保留归因头语义）。
+ * X-Client-Name/X-Client-Version——走内部裸 fetch 拼装（client.ts 的
+ * apiRequest/apiGet 请求面已随 F-017 死代码删除，归因头语义由本层承担）。
  *
  * envelope 形状按契约 rev4 §4 [冻结]：
  * - messages：{items, nextCursor}——nextCursor 须显式 string|null（缺失/空串/其它
@@ -22,8 +22,7 @@
  * - sessions（v4 全局）：{items, nextCursor, complete, degraded?}——nextCursor 须
  *   显式 string|null（真实 keyset 游标）、complete 显式布尔、degraded 出现须为布尔
  *   （false=正常未降级，true 才标记降级页——sidecar 4.2.0 实测语义）
- * - sessions/status：**不 envelope 化**（裸 Record）；兼容旧草案 envelope 及
- *   items 歧义形态（Record / [{sid,…}] / [{sessionID,…}]）防御性归一；归一后逐条目
+ * - sessions/status：**不 envelope 化**（裸 Record）；逐条目
  *   type ∈ {busy,idle,retry} 强校验（F3）
  * - directories：{items, discoveryComplete}（冻结契约，非 envelope 端点）
  *
@@ -45,6 +44,7 @@ import type {
   PermissionReplyValue,
   PromptAck,
   ProviderEntry,
+  ProviderModelEntry,
   QpEnvelope,
   QuestionEntry,
   SessionSkeleton,
@@ -60,8 +60,8 @@ import type {
 } from './protocol'
 import {
   API_PATHS,
-  V3_ENVELOPE,
-  V3_QUERY,
+  PAGE_ENVELOPE_KEYS,
+  WIRE_QUERY_KEYS,
   V4_QUERY,
   CLIENT_SUPPORTED_WIRE,
   WIRE_VERSION,
@@ -148,13 +148,9 @@ export function detectApiMode(): Promise<ModeInfo> {
   return modePromise
 }
 
-/**
- * 读取已完成协商的缓存模式（同步、无探测副作用）。consumer（composable）
- * 只跟随启动协商结果，不自行触发探测。
- */
-export function getCachedMode(): ModeInfo | null {
-  return cachedMode
-}
+// F-029 死代码删除（2026-08 审计整改）：导出 getCachedMode() 已移除（零外部
+// 消费）；其唯一用途——sessionPostActionsEnabled 默认参数——改直读模块级
+// cachedMode（调用时求值，语义不变）。
 
 /** sidecar v4.3.0 契约 §16 readiness 能力串：session 写操作 POST 等效路由族。 */
 const SESSION_POST_ACTIONS_V4 = 'session.post-actions.v4'
@@ -167,7 +163,7 @@ const SESSION_POST_ACTIONS_V4 = 'session.post-actions.v4'
  * fail-closed：旧 sidecar 4.2 / 无 readiness / satisfied 缺该项 / 未协商
  * （cachedMode=null）一律 false → 调用方走原 PATCH/DELETE 通道。
  */
-export function sessionPostActionsEnabled(mode: ModeInfo | null = getCachedMode()): boolean {
+export function sessionPostActionsEnabled(mode: ModeInfo | null = cachedMode): boolean {
   if (mode?.selectedWireVersion !== 4) return false
   return (
     mode.versions?.capabilities?.['4']?.readiness?.satisfied?.includes(SESSION_POST_ACTIONS_V4) ===
@@ -250,12 +246,15 @@ interface ModeGetResult {
   capturedGlobalGeneration: number
 }
 
-/** 发 GET（可选 If-None-Match 标准头）：?v=4 + ?directory= + X-Client-* 归因头。 */
+/** 发 GET（可选 If-None-Match 标准头）：?v=4 + ?directory= + X-Client-* 归因头。
+ *  键序按 §14 canonical：v 第一、directory 第二、业务参数其后（F-022 对齐，
+ *  无功能影响——服务端查询参数解析与顺序无关）。 */
 async function issueModeGet(req: ModeGetRequest, inm?: string): Promise<Response> {
-  const params: Array<[string, string]> = [...(req.query ?? []), wireVersionParam(WIRE_VERSION)]
+  const params: Array<[string, string]> = [wireVersionParam(WIRE_VERSION)]
   if (req.directory) {
-    params.push([V3_QUERY.directory, req.directory])
+    params.push([WIRE_QUERY_KEYS.directory, req.directory])
   }
+  params.push(...(req.query ?? []))
   const headers: Record<string, string> = {
     'X-Client-Name': CLIENT_NAME,
     'X-Client-Version': CLIENT_VERSION,
@@ -383,7 +382,7 @@ function toQueryString(params: Array<[string, string]>): string {
 export async function getDirectories(): Promise<DirectoryEntry[]> {
   const response = await modeGet({ path: API_PATHS.directories })
   const body = await readJsonBody(response, 'directories')
-  // items 为冻结字段（非 envelope 端点），字面量不借 V3_ENVELOPE。
+  // items 为冻结字段（非 envelope 端点），字面量不借 PAGE_ENVELOPE_KEYS。
   if (!isRecord(body) || !Array.isArray(body['items'])) {
     throw malformed('directories 响应缺 items 数组')
   }
@@ -499,15 +498,15 @@ export async function getSessions(q: SessionsQuery): Promise<SessionsPage> {
   // 同规）+ nextCursor 显式 string|null（真实 keyset 游标）+ complete 显式
   // boolean + degraded 出现须为布尔。400 invalid_cursor / 503
   // auxiliary_unavailable 经 modeGet 内 apiErrorFromResponse 抛 ApiError。
-  if (!isRecord(body) || !Array.isArray(body[V3_ENVELOPE.items])) {
+  if (!isRecord(body) || !Array.isArray(body[PAGE_ENVELOPE_KEYS.items])) {
     throw malformed('sessions（v4）响应缺 items 数组')
   }
-  const items = body[V3_ENVELOPE.items] as unknown[]
+  const items = body[PAGE_ENVELOPE_KEYS.items] as unknown[]
   assertSessionSkeletons(items, 'sessions（v4）')
   const skeletons = items as SessionSkeleton[]
   for (const item of skeletons) applyV4TokenColumns(item)
-  const nextCursor = requireV3Cursor(body[V3_ENVELOPE.nextCursor], 'sessions（v4）nextCursor')
-  const complete = body[V3_ENVELOPE.complete]
+  const nextCursor = requireV3Cursor(body[PAGE_ENVELOPE_KEYS.nextCursor], 'sessions（v4）nextCursor')
+  const complete = body[PAGE_ENVELOPE_KEYS.complete]
   if (typeof complete !== 'boolean') {
     throw malformed('sessions（v4）complete 缺失或非布尔')
   }
@@ -554,9 +553,7 @@ export async function getSessionSkeleton(
 
 /**
  * 会话 busy/idle/retry 状态表（rev4 §4.3: **不 envelope 化**，裸 Record）——
- * 防御性归一兼容旧草案 envelope 及 items 歧义形态（Record / [{sid,…}] /
- * [{sessionID,…}]）；归一后逐条目 type 强校验（F3：∈ {busy,idle,retry}，
- * 非法/缺失 reject）。
+ * 逐条目 type 强校验（F3：∈ {busy,idle,retry}，非法/缺失 reject）。
  */
 export async function getSessionStatus(): Promise<Record<string, SessionStatusEntry>> {
   const etagKey = cacheKey(API_PATHS.sessionsStatus, withWireParam([]))
@@ -565,7 +562,11 @@ export async function getSessionStatus(): Promise<Record<string, SessionStatusEn
     return etagSnapshotBody<Record<string, SessionStatusEntry>>(got.matched, 'sessions/status')
   }
   const body = await readJsonBody(got.response, 'sessions/status')
-  const normalized = normalizeStatusMap(body)
+  if (!isRecord(body) || Array.isArray(body)) {
+    throw malformed('sessions/status 响应非裸 Record（rev4 §4.3 不 envelope 化）')
+  }
+  const normalized = body as Record<string, SessionStatusEntry>
+  assertStatusEntries(normalized)
   cacheEtagResult(etagKey, got.response, normalized, got.capturedGeneration, got.capturedGlobalGeneration)
   return normalized
 }
@@ -605,13 +606,13 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
   // rev4 §4.1：{items, nextCursor}——nextCursor 须显式 string|null（rev-gpt F2：
   // 缺失/空串/其它类型 → reject）；complete 仅类型检查（出现须为布尔），值不采用，
   // complete ≡ nextCursor===null（推导为准，与显式 complete 矛盾不报错）。
-  if (!isRecord(body) || !Array.isArray(body[V3_ENVELOPE.items])) {
+  if (!isRecord(body) || !Array.isArray(body[PAGE_ENVELOPE_KEYS.items])) {
     throw malformed('messages（v4）响应缺 items 数组')
   }
-  const items = body[V3_ENVELOPE.items] as unknown[]
+  const items = body[PAGE_ENVELOPE_KEYS.items] as unknown[]
   assertMessageSkeletons(items, 'messages（v4）')
-  const nextCursor = requireV3Cursor(body[V3_ENVELOPE.nextCursor], 'messages（v4）nextCursor')
-  const rawComplete = body[V3_ENVELOPE.complete]
+  const nextCursor = requireV3Cursor(body[PAGE_ENVELOPE_KEYS.nextCursor], 'messages（v4）nextCursor')
+  const rawComplete = body[PAGE_ENVELOPE_KEYS.complete]
   if (rawComplete !== undefined && typeof rawComplete !== 'boolean') {
     throw malformed('messages（v4）complete 非布尔')
   }
@@ -682,7 +683,7 @@ const STATUS_ENTRY_TYPES: ReadonlySet<string> = new Set(['busy', 'idle', 'retry'
  * ------------------------------------------------------------------------- */
 
 /** session skeleton：对象 + id 非空字符串 + directory 非空字符串（SESSION_KEYS
- *  投影必含 id；v2-contract.md:55 每条目必带 directory——缺失/空 → fail-closed，
+ *  投影必含 id；v3 契约投影每条目必带 directory——缺失/空 → fail-closed，
  *  防止畸形 200 退回 sidecar 默认目录、破坏 §6.1 资源目录绑定不变量）。 */
 function assertSessionSkeletons(items: unknown[], what: string): void {
   for (const item of items) {
@@ -785,11 +786,11 @@ function projectLegacyEntries(body: unknown): LegacyEntry[] {
 
 /**
  * Provider raw response → 闭合 DTO；错误消息不拼接 raw 值，避免敏感字段进入 ApiError。
- * v4 投影形状（sidecar 4.2.0 实测）：顶层 {default, providers[]}；providers[] 元素
- * {id, name, source?, models: [...]}；models 为**数组**，元素
- * {id, name, providerID, status, variants}——**无 limit 字段**（可选兼容：出现时
- * 须为有限数值 limit.context，fail-closed 防畸形透传）。闭合投影只收
- * id/name/limit.context，其余（default/source/status/variants/options/env/key 等）
+ * v4 投影形状（sidecar 4.4.0 providers-projection-v2）：顶层 {default, providers[]}；
+ * providers[] 元素 {id, name, source?, models: [...]}；models 为**数组**；模型
+ * limit 三子键 {context,input,output} 逐子键投影——非负有限整数 → 收，其余
+ * （缺失/非数值/非整数）→ 省略；三键全缺省 → 条目无 limit 键。闭合投影只收
+ * id/name/limit，其余（default/source/status/variants/options/env/key 等）
  * 一律丢弃。
  */
 function projectProviders(body: unknown): ProviderEntry[] {
@@ -818,18 +819,22 @@ function projectProviders(body: unknown): ProviderEntry[] {
       if (typeof modelName !== 'string' || modelName === '') {
         throw malformed('providers[].models 元素缺非空 name')
       }
-      // v4 投影无 limit（模型元数据不带上下文上限）——可选：缺省条目不带 limit
-      // 键（消费端降级为只显 token 数）；出现时须为有限数值。
+      // F-015：limit 三子键逐子键投影（providers-projection-v2）——非负有限整数
+      // → 收，其余省略；三键全缺省 → 条目不带 limit 键（消费端降级只显 token 数）。
       const limit = model['limit']
-      if (limit === undefined) return { id: modelId, name: modelName }
-      if (
-        !isRecord(limit) ||
-        typeof limit['context'] !== 'number' ||
-        !Number.isFinite(limit['context'])
-      ) {
-        throw malformed('providers[].models 元素 limit.context 非有限数值')
+      let limitOut: { context?: number; input?: number; output?: number } | undefined
+      if (isRecord(limit)) {
+        for (const key of ['context', 'input', 'output'] as const) {
+          const value = limit[key]
+          if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+            limitOut = limitOut ?? {}
+            limitOut[key] = value
+          }
+        }
       }
-      return { id: modelId, name: modelName, limit: { context: limit['context'] } }
+      const entry: ProviderModelEntry = { id: modelId, name: modelName }
+      if (limitOut) entry.limit = limitOut
+      return entry
     })
     return { id, name, models }
   })
@@ -854,37 +859,8 @@ function assertMessageSkeletons(items: unknown[], what: string): void {
   }
 }
 
-/**
- * sessions/status 形态归一：
- * 裸 Record（v2 / v3 rev4）→ 直通；顶层数组 / envelope.items 数组（旧草案歧义）
- * → 折叠为 Record；envelope.items 为 Record → 直通；其余 → reject fail-closed。
- * 归一后逐条目强校验（F3）：entry 须为对象且 type ∈ {busy,idle,retry}，
- * 缺失/非法 → reject fail-closed（裸 Record 与数组折叠同规）。
- */
-function normalizeStatusMap(body: unknown): Record<string, SessionStatusEntry> {
-  let map: Record<string, SessionStatusEntry>
-  if (Array.isArray(body)) {
-    map = foldStatusEntries(body)
-  } else if (!isRecord(body)) {
-    throw malformed('sessions/status 响应非对象')
-  } else if (body[V3_ENVELOPE.items] !== undefined) {
-    // 旧草案 envelope 形态防御（rev4 §4.3 已不 envelope 化）；JSON 无 undefined 值。
-    const items = body[V3_ENVELOPE.items]
-    if (Array.isArray(items)) {
-      map = foldStatusEntries(items)
-    } else if (isRecord(items)) {
-      map = items as Record<string, SessionStatusEntry>
-    } else {
-      throw malformed('sessions/status envelope.items 形态不可识别')
-    }
-  } else {
-    map = body as Record<string, SessionStatusEntry>
-  }
-  assertStatusEntries(map)
-  return map
-}
-
-/** F3：逐条目校验 type ∈ {busy,idle,retry}（SessionStatusEntry.type 合法值域）。 */
+/** F3：逐条目校验 type ∈ {busy,idle,retry}（SessionStatusEntry.type 合法值域；
+ *  输入恒为裸 Record，rev4 §4.3——旧草案 envelope/数组折叠分支已随死代码删除）。 */
 function assertStatusEntries(map: Record<string, SessionStatusEntry>): void {
   for (const [sid, entry] of Object.entries(map)) {
     if (
@@ -895,31 +871,6 @@ function assertStatusEntries(map: Record<string, SessionStatusEntry>): void {
       throw malformed(`sessions/status 条目 ${sid} 的 type 缺失或非法`)
     }
   }
-}
-
-/** [{sid,…}] / [{sessionID,…}] → Record<SessionID, entry>（剥离 id 键，保留其余字段）。 */
-function foldStatusEntries(items: unknown[]): Record<string, SessionStatusEntry> {
-  const out: Record<string, SessionStatusEntry> = {}
-  for (const item of items) {
-    if (!isRecord(item)) {
-      throw malformed('sessions/status items[] 元素非对象')
-    }
-    const id =
-      typeof item['sid'] === 'string' && item['sid'] !== ''
-        ? item['sid']
-        : typeof item['sessionID'] === 'string' && item['sessionID'] !== ''
-          ? item['sessionID']
-          : undefined
-    if (id === undefined) {
-      throw malformed('sessions/status items[] 元素缺 sid/sessionID')
-    }
-    const entry: Record<string, unknown> = { ...item }
-    delete entry['sid']
-    delete entry['sessionID']
-    // 未知字段保留（type 由 assertStatusEntries 强校验），故经 unknown 转换
-    out[id] = entry as unknown as SessionStatusEntry
-  }
-  return out
 }
 
 async function readJsonBody(response: Response, what: string): Promise<unknown> {
@@ -1070,7 +1021,7 @@ async function modeWrite(req: ModeWriteRequest): Promise<Response> {
   }
   const params = new URLSearchParams()
   params.set(...wireVersionParam(WIRE_VERSION))
-  params.set(V3_QUERY.directory, req.directory)
+  params.set(WIRE_QUERY_KEYS.directory, req.directory)
   const headers: Record<string, string> = {
     'X-Client-Name': CLIENT_NAME,
     'X-Client-Version': CLIENT_VERSION,

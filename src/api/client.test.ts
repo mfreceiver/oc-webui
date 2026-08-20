@@ -1,13 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { APP_VERSION } from '../version'
 import {
-  apiGet,
   ApiError,
-  buildApiHeaders,
+  apiErrorFromResponse,
   CLIENT_NAME,
   CLIENT_VERSION,
   ERROR_CODE_SEMANTICS,
-  withRetry,
 } from './client'
 import type { HealthResponse } from './health'
 import { checkVersionGate, compareVersions, getHealth, probeEndpoints, versionGateFromApiError } from './health'
@@ -18,13 +16,6 @@ function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
     headers: { 'content-type': 'application/json' },
     ...init,
   })
-}
-
-function busyResponse(retryAfter: number | string): Response {
-  return jsonResponse(
-    { code: 'transform_busy', retry_after: 2 },
-    { status: 503, headers: { 'content-type': 'application/json', 'retry-after': String(retryAfter) } },
-  )
 }
 
 function notModified(): Response {
@@ -53,116 +44,16 @@ describe('header injection', () => {
     expect(CLIENT_VERSION).toBe(APP_VERSION)
   })
 
-  it('sends attribution headers only (v4: no protocol/directory header)', async () => {
-    const captured: Headers[] = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-        captured.push(new Headers(init?.headers))
-        return jsonResponse({ ok: true })
-      }),
-    )
-    await apiGet('/slimapi/health')
-    expect(captured).toHaveLength(1)
-    const headers = captured[0]
-    expect(headers.get('x-slimapi-version')).toBeNull()
-    expect(headers.get('x-client-name')).toBe(CLIENT_NAME)
-    expect(headers.get('x-client-version')).toBe(CLIENT_VERSION)
-    expect(headers.get('x-opencode-directory')).toBeNull()
-  })
-
-  it('directory option goes to the query string, never a header', async () => {
-    const captured: Array<{ headers: Headers; url: string }> = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        captured.push({ headers: new Headers(init?.headers), url: String(input) })
-        return jsonResponse([])
-      }),
-    )
-    await apiGet('/slimapi/sessions', { directory: '/home/mar/work/x' })
-    expect(captured[0].url).toContain('directory=' + encodeURIComponent('/home/mar/work/x'))
-    expect(captured[0].headers.get('x-opencode-directory')).toBeNull()
-    expect(captured[0].headers.get('x-client-name')).toBe(CLIENT_NAME)
-  })
-
-  it('buildApiHeaders returns attribution headers only', () => {
-    expect(buildApiHeaders()).not.toHaveProperty('X-Opencode-Directory')
-    expect(buildApiHeaders()).not.toHaveProperty('X-Slimapi-Version')
-    expect(buildApiHeaders({ directory: '' })).not.toHaveProperty('X-Opencode-Directory')
-    expect(buildApiHeaders({ directory: '/a' })).not.toHaveProperty('X-Opencode-Directory')
-    expect(buildApiHeaders()['X-Client-Name']).toBe(CLIENT_NAME)
-  })
-})
-
-describe('reserved header protection (F2)', () => {
-  it('ignores opts.headers overriding reserved headers (exact + lowercase names)', async () => {
-    const captured: Headers[] = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-        captured.push(new Headers(init?.headers))
-        return jsonResponse({ ok: true })
-      }),
-    )
-    await apiGet('/slimapi/health', {
-      headers: {
-        'x-client-name': 'evil-client',
-        'x-client-version': '9.9.9',
-        'X-Custom-Extra': 'keep-me',
-      },
-    })
-    const headers = captured[0]
-    expect(headers.get('x-client-name')).toBe(CLIENT_NAME)
-    expect(headers.get('x-client-version')).toBe(CLIENT_VERSION)
-    expect(headers.get('x-custom-extra')).toBe('keep-me')
-  })
-
-  it('ignores reserved-header overrides across case variants', async () => {
-    const captured: Headers[] = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-        captured.push(new Headers(init?.headers))
-        return jsonResponse({ ok: true })
-      }),
-    )
-    await apiGet('/slimapi/health', {
-      headers: {
-        'X-Client-Name': 'evil',
-        'X-CLIENT-VERSION': '0.0.1',
-      },
-    })
-    expect(captured[0].get('x-client-name')).toBe(CLIENT_NAME)
-    expect(captured[0].get('x-client-version')).toBe(CLIENT_VERSION)
-  })
-
-  it('does not strip X-Opencode-Directory passed via opts.headers (not reserved)', async () => {
-    const captured: Headers[] = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-        captured.push(new Headers(init?.headers))
-        return jsonResponse({ ok: true })
-      }),
-    )
-    await apiGet('/slimapi/sessions', { headers: { 'X-Opencode-Directory': '/from-headers' } })
-    expect(captured[0].get('x-opencode-directory')).toBe('/from-headers')
-  })
+  // F-017 死代码删除：apiRequest/apiGet/mergeRequestHeaders/buildApiHeaders 及其
+  // header 行为用例已移除——归因头/directory→query 的生产行为由 endpoints.ts
+  // 裸 fetch 拼装并在其测试断言（x-client-name / v=4 / directory）。
 })
 
 describe('structured error parsing (flat sidecar body)', () => {
   it('throws ApiError carrying code / httpStatus / extra fields', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        jsonResponse(
-          { code: 'version_incompatible', client: 3, accepted: [2, 2] },
-          { status: 400 },
-        ),
-      ),
-    )
-    const thrown = await apiGet('/slimapi/health').catch((e: unknown) => e)
+    const thrown = await apiErrorFromResponse(
+      jsonResponse({ code: 'version_incompatible', client: 3, accepted: [2, 2] }, { status: 400 }),
+    ).catch((e: unknown) => e)
     expect(thrown).toBeInstanceOf(ApiError)
     const err = thrown as ApiError
     expect(err.code).toBe('version_incompatible')
@@ -172,92 +63,69 @@ describe('structured error parsing (flat sidecar body)', () => {
   })
 
   it('falls back to a generic code when the body has no structured code', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse('plain text', { status: 502 })))
-    const err = (await apiGet('/x').catch((e: unknown) => e)) as ApiError
+    const err = (await apiErrorFromResponse(jsonResponse('plain text', { status: 502 })).catch(
+      (e: unknown) => e,
+    )) as ApiError
     expect(err).toBeInstanceOf(ApiError)
     expect(err.code).toBe('http_502')
     expect(err.httpStatus).toBe(502)
   })
 
   it('prefers a message field when the body provides one', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => jsonResponse({ code: 'upstream_unavailable', message: 'boom' }, { status: 503 })),
-    )
-    const err = (await apiGet('/x').catch((e: unknown) => e)) as ApiError
+    const err = (await apiErrorFromResponse(
+      jsonResponse({ code: 'upstream_unavailable', message: 'boom' }, { status: 503 }),
+    ).catch((e: unknown) => e)) as ApiError
     expect(err.message).toBe('boom')
   })
 })
 
 describe('Retry-After parsing', () => {
   it('parses integer delta-seconds from the header', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        jsonResponse(
-          { code: 'transform_busy', retry_after: 2 },
-          { status: 503, headers: { 'content-type': 'application/json', 'retry-after': '7' } },
-        ),
+    const err = (await apiErrorFromResponse(
+      jsonResponse(
+        { code: 'transform_busy', retry_after: 2 },
+        { status: 503, headers: { 'content-type': 'application/json', 'retry-after': '7' } },
       ),
-    )
-    const err = (await apiGet('/x').catch((e: unknown) => e)) as ApiError
+    ).catch((e: unknown) => e)) as ApiError
     expect(err.code).toBe('transform_busy')
     expect(err.retryAfterSeconds).toBe(7)
   })
 
   it('falls back to the body retry_after field when the header is absent', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => jsonResponse({ code: 'transform_busy', retry_after: 2 }, { status: 503 })),
-    )
-    const err = (await apiGet('/x').catch((e: unknown) => e)) as ApiError
+    const err = (await apiErrorFromResponse(
+      jsonResponse({ code: 'transform_busy', retry_after: 2 }, { status: 503 }),
+    ).catch((e: unknown) => e)) as ApiError
     expect(err.retryAfterSeconds).toBe(2)
   })
 
   it('parses an HTTP-date Retry-After into a non-negative delta', async () => {
     const target = new Date(Date.now() + 5000).toUTCString()
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        jsonResponse(
-          { code: 'sse_token_subscriber_limit' },
-          { status: 503, headers: { 'content-type': 'application/json', 'retry-after': target } },
-        ),
+    const err = (await apiErrorFromResponse(
+      jsonResponse(
+        { code: 'sse_token_subscriber_limit' },
+        { status: 503, headers: { 'content-type': 'application/json', 'retry-after': target } },
       ),
-    )
-    const err = (await apiGet('/x').catch((e: unknown) => e)) as ApiError
+    ).catch((e: unknown) => e)) as ApiError
     expect(err.retryAfterSeconds).toBeGreaterThanOrEqual(4)
     expect(err.retryAfterSeconds).toBeLessThanOrEqual(6)
   })
 
   it('yields undefined for a malformed Retry-After and no body field', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        jsonResponse(
-          { code: 'transform_busy' },
-          { status: 503, headers: { 'content-type': 'application/json', 'retry-after': 'soon' } },
-        ),
+    const err = (await apiErrorFromResponse(
+      jsonResponse(
+        { code: 'transform_busy' },
+        { status: 503, headers: { 'content-type': 'application/json', 'retry-after': 'soon' } },
       ),
-    )
-    const err = (await apiGet('/x').catch((e: unknown) => e)) as ApiError
+    ).catch((e: unknown) => e)) as ApiError
     expect(err.retryAfterSeconds).toBeUndefined()
   })
 })
 
 describe('Retry-After preserved on unstructured errors (F4)', () => {
   it('keeps the Retry-After header when the body is not JSON', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(
-        async () =>
-          new Response('oops, not json', {
-            status: 503,
-            headers: { 'retry-after': '5' },
-          }),
-      ),
-    )
-    const err = (await apiGet('/x').catch((e: unknown) => e)) as ApiError
+    const err = (await apiErrorFromResponse(
+      new Response('oops, not json', { status: 503, headers: { 'retry-after': '5' } }),
+    ).catch((e: unknown) => e)) as ApiError
     expect(err).toBeInstanceOf(ApiError)
     expect(err.code).toBe('http_503')
     expect(err.httpStatus).toBe(503)
@@ -265,43 +133,22 @@ describe('Retry-After preserved on unstructured errors (F4)', () => {
   })
 
   it('keeps a zero Retry-After on an empty unstructured body', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response(null, { status: 502, headers: { 'retry-after': '0' } })),
-    )
-    const err = (await apiGet('/x').catch((e: unknown) => e)) as ApiError
+    const err = (await apiErrorFromResponse(
+      new Response(null, { status: 502, headers: { 'retry-after': '0' } }),
+    ).catch((e: unknown) => e)) as ApiError
     expect(err.code).toBe('http_502')
     expect(err.retryAfterSeconds).toBe(0)
   })
 
   it('falls back to body retry_after when the header is malformed (unstructured path order)', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        jsonResponse(
-          { code: 'transform_busy', retry_after: 2 },
-          { status: 503, headers: { 'content-type': 'application/json', 'retry-after': 'soon' } },
-        ),
+    const err = (await apiErrorFromResponse(
+      jsonResponse(
+        { code: 'transform_busy', retry_after: 2 },
+        { status: 503, headers: { 'content-type': 'application/json', 'retry-after': 'soon' } },
       ),
-    )
-    const err = (await apiGet('/x').catch((e: unknown) => e)) as ApiError
+    ).catch((e: unknown) => e)) as ApiError
     expect(err.code).toBe('transform_busy')
     expect(err.retryAfterSeconds).toBe(2)
-  })
-})
-
-describe('network error mapping', () => {
-  it('maps a fetch rejection to ApiError network_error with httpStatus 0', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => {
-        throw new TypeError('fetch failed')
-      }),
-    )
-    const err = (await apiGet('/slimapi/health').catch((e: unknown) => e)) as ApiError
-    expect(err).toBeInstanceOf(ApiError)
-    expect(err.code).toBe('network_error')
-    expect(err.httpStatus).toBe(0)
   })
 })
 
@@ -444,131 +291,6 @@ describe('version gate from ApiError / semantics table', () => {
   })
 })
 
-describe('withRetry (F3)', () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-  })
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
-  it('retries a retryable error honouring Retry-After, then resolves on success', async () => {
-    const fn = vi
-      .fn<() => Promise<Response>>()
-      .mockResolvedValueOnce(busyResponse(1))
-      .mockResolvedValueOnce(jsonResponse({ ok: true }))
-    const promise = withRetry(fn)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(fn).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(1000)
-    const response = await promise
-    expect(fn).toHaveBeenCalledTimes(2)
-    expect(response.ok).toBe(true)
-  })
-
-  it('does not retry before the full Retry-After delay has elapsed', async () => {
-    const fn = vi
-      .fn<() => Promise<Response>>()
-      .mockResolvedValueOnce(busyResponse(2))
-      .mockResolvedValue(jsonResponse({ ok: true }))
-    const promise = withRetry(fn).then(
-      (r) => r.status,
-      () => 'rejected',
-    )
-    await vi.advanceTimersByTimeAsync(0)
-    expect(fn).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(1999)
-    expect(fn).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(fn).toHaveBeenCalledTimes(2)
-    await expect(promise).resolves.toBe(200)
-  })
-
-  it('gives up after 3 retries and throws the last ApiError', async () => {
-    const fn = vi.fn<() => Promise<Response>>(async () => busyResponse(1))
-    const promise = withRetry(fn).catch((e: unknown) => e)
-    await vi.advanceTimersByTimeAsync(10_000)
-    const err = (await promise) as ApiError
-    expect(fn).toHaveBeenCalledTimes(4) // 1 initial + 3 retries
-    expect(err).toBeInstanceOf(ApiError)
-    expect(err.code).toBe('transform_busy')
-    expect(err.httpStatus).toBe(503)
-  })
-
-  it('caps a single retry wait at 30 seconds regardless of Retry-After', async () => {
-    const fn = vi
-      .fn<() => Promise<Response>>()
-      .mockResolvedValueOnce(busyResponse(60))
-      .mockResolvedValueOnce(jsonResponse({ ok: true }))
-    const promise = withRetry(fn)
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(29_999)
-    expect(fn).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(1)
-    await promise
-    expect(fn).toHaveBeenCalledTimes(2)
-  })
-
-  it('rejects with AbortError immediately when the signal fires during the wait', async () => {
-    const controller = new AbortController()
-    const fn = vi.fn<() => Promise<Response>>().mockResolvedValue(busyResponse(1))
-    const promise = withRetry(fn, { signal: controller.signal }).catch((e: unknown) => e)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(fn).toHaveBeenCalledTimes(1)
-    controller.abort()
-    const err = (await promise) as DOMException
-    expect(fn).toHaveBeenCalledTimes(1)
-    expect(err).toBeInstanceOf(DOMException)
-    expect(err.name).toBe('AbortError')
-  })
-
-  it('does not retry non-retryable codes even with Retry-After', async () => {
-    const fn = vi.fn<() => Promise<Response>>(async () =>
-      jsonResponse(
-        { code: 'upstream_unavailable' },
-        { status: 503, headers: { 'content-type': 'application/json', 'retry-after': '1' } },
-      ),
-    )
-    const err = (await withRetry(fn).catch((e: unknown) => e)) as ApiError
-    expect(fn).toHaveBeenCalledTimes(1)
-    expect(err).toBeInstanceOf(ApiError)
-    expect(err.code).toBe('upstream_unavailable')
-  })
-
-  it('does not retry a retryable code without any Retry-After', async () => {
-    const fn = vi.fn<() => Promise<Response>>(async () =>
-      jsonResponse({ code: 'transform_busy' }, { status: 503 }),
-    )
-    const err = (await withRetry(fn).catch((e: unknown) => e)) as ApiError
-    expect(fn).toHaveBeenCalledTimes(1)
-    expect(err.code).toBe('transform_busy')
-    expect(err.retryAfterSeconds).toBeUndefined()
-  })
-
-  it('retries when fn itself rejects with a retryable ApiError', async () => {
-    const fn = vi
-      .fn<() => Promise<Response>>()
-      .mockRejectedValueOnce(
-        new ApiError({ code: 'transform_busy', message: 'busy', httpStatus: 503, retryAfterSeconds: 1 }),
-      )
-      .mockResolvedValueOnce(jsonResponse({ ok: true }))
-    const promise = withRetry(fn)
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(1000)
-    const response = await promise
-    expect(fn).toHaveBeenCalledTimes(2)
-    expect(response.ok).toBe(true)
-  })
-
-  it('passes network_error through without retrying', async () => {
-    const fn = vi.fn<() => Promise<Response>>().mockRejectedValue(
-      new ApiError({ code: 'network_error', message: 'net down', httpStatus: 0 }),
-    )
-    const err = (await withRetry(fn).catch((e: unknown) => e)) as ApiError
-    expect(fn).toHaveBeenCalledTimes(1)
-    expect(err.code).toBe('network_error')
-  })
-})
 
 describe('probeEndpoints capability gate', () => {
   it('fails closed only on 404 thin_route_not_found; warns otherwise', async () => {

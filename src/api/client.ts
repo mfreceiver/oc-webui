@@ -26,8 +26,8 @@ export const CLIENT_VERSION = APP_VERSION
 export const NETWORK_ERROR_CODE = 'network_error'
 
 /** §7/§8 error-code → client behaviour semantics.
- *  Lives here (not health.ts) so `withRetry` can use it without a circular
- *  import; health.ts re-exports it for existing consumers. */
+ *  Lives here (not health.ts) to avoid a circular import;
+ *  health.ts re-exports it for existing consumers. */
 export type ErrorCodeSemantics = 'fail-closed' | 'retryable'
 
 export const ERROR_CODE_SEMANTICS: Readonly<Record<string, ErrorCodeSemantics>> = Object.freeze({
@@ -36,13 +36,6 @@ export const ERROR_CODE_SEMANTICS: Readonly<Record<string, ErrorCodeSemantics>> 
   transform_busy: 'retryable',
   sse_token_subscriber_limit: 'retryable',
 })
-
-/** Header names the client always owns — callers cannot override them (F2),
- *  matched case-insensitively. */
-const RESERVED_HEADER_NAMES: readonly string[] = [
-  'x-client-name',
-  'x-client-version',
-]
 
 /** Typed error for every non-2xx sidecar response and network failure. */
 export class ApiError extends Error {
@@ -70,156 +63,18 @@ export class ApiError extends Error {
   }
 }
 
-export interface ApiRequestOptions {
-  /** v4 `?directory=` query 语义（契约 §5 消费集端点的作用域参数）；
-   *  由 apiRequest 拼为 query（v2 的 X-Opencode-Directory 头已删除）。 */
-  directory?: string
-  /** Additional headers. Reserved attribution headers
-   *  (X-Client-Name / X-Client-Version) are stripped
-   *  case-insensitively and always re-written by the client (F2). */
-  headers?: Record<string, string>
-  /** AbortSignal passthrough. */
-  signal?: AbortSignal
-}
-
-/** Constant attribution headers for every sidecar request. */
-export function buildApiHeaders(_opts: ApiRequestOptions = {}): Record<string, string> {
-  return {
-    'X-Client-Name': CLIENT_NAME,
-    'X-Client-Version': CLIENT_VERSION,
-  }
-}
-
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-/**
- * Constant headers merged with `opts.headers`, with reserved keys removed
- * case-insensitively (F2): protocol/attribution values always come from the
- * client constants, never from per-call headers.
- */
-export function mergeRequestHeaders(opts: ApiRequestOptions = {}): Record<string, string> {
-  const headers = buildApiHeaders(opts)
-  for (const [name, value] of Object.entries(opts.headers ?? {})) {
-    if (!RESERVED_HEADER_NAMES.includes(name.toLowerCase())) {
-      headers[name] = value
-    }
-  }
-  return headers
-}
+// F-017 死代码删除（2026-08 审计整改）：apiRequest/apiGet/mergeRequestHeaders/
+// buildApiHeaders/RESERVED_HEADER_NAMES/ApiRequestOptions 已移除——生产请求面
+// 走 endpoints.ts 内部裸 fetch（X-Client-Name/Version 归因头由该层拼装）。
+// 错误映射统一入口 = apiErrorFromResponse。
 
-/** GET a sidecar URL with the constant headers injected, optionally scoped
- *  via the v4 `?directory=` query (§5). Returns the raw `Response` without
- *  throwing on HTTP error statuses (callers that need the status — e.g.
- *  endpoint probing — use this; everyone else uses `apiGet`).
- *  Only `fetch` rejections (network) throw, as `ApiError` `network_error`. */
-export async function apiRequest(path: string, opts: ApiRequestOptions = {}): Promise<Response> {
-  let url = path
-  if (opts.directory && !url.includes('directory=')) {
-    url += `${url.includes('?') ? '&' : '?'}directory=${encodeURIComponent(opts.directory)}`
-  }
-  const headers = mergeRequestHeaders(opts)
-  let response: Response
-  try {
-    response = await fetch(url, { method: 'GET', headers, signal: opts.signal })
-  } catch (cause) {
-    if (cause instanceof DOMException && cause.name === 'AbortError') {
-      throw cause
-    }
-    const detail = cause instanceof Error ? `：${cause.message}` : ''
-    throw new ApiError({
-      code: NETWORK_ERROR_CODE,
-      message: `网络请求失败 ${path}${detail}`,
-      httpStatus: 0,
-    })
-  }
-  return response
-}
-
-/** GET + JSON-decode, throwing a typed `ApiError` on non-2xx / network error. */
-export async function apiGet<T>(path: string, opts: ApiRequestOptions = {}): Promise<T> {
-  const response = await apiRequest(path, opts)
-  if (!response.ok) {
-    throw await apiErrorFromResponse(response)
-  }
-  return (await response.json()) as T
-}
-
-// ---------------------------------------------------------------------------
-// Retry-After aware retry (mvp-plan.md §5, rev-gpt F3)
-// ---------------------------------------------------------------------------
-
-/** Max retries after the initial attempt (upper bound per plan). */
-export const DEFAULT_MAX_RETRIES = 3
-/** Upper bound for a single retry wait, whatever Retry-After advertises. */
-export const RETRY_WAIT_CAP_SECONDS = 30
-
-export interface WithRetryOptions {
-  /** Aborting during the wait rejects immediately with an AbortError. */
-  signal?: AbortSignal
-  /** Max retries after the initial attempt (default 3). */
-  maxRetries?: number
-}
-
-/**
- * Retry a GET around the §7 retryable codes (`transform_busy` /
- * `sse_token_subscriber_limit`) honouring `Retry-After`:
- *
- * - resolves with the first 2xx / 304 `Response`;
- * - when `fn` yields a non-2xx response (or rejects with an `ApiError`)
- *   whose code maps to `retryable` AND carries a `Retry-After`
- *   (`retryAfterSeconds` defined): waits `min(retryAfterSeconds, 30)`s and
- *   retries, at most 3 times;
- * - non-retryable codes, missing Retry-After, or exhausted budget rethrow
- *   the (parsed) `ApiError` as-is; non-ApiError rejections pass through.
- */
-export async function withRetry(
-  fn: () => Promise<Response>,
-  opts: WithRetryOptions = {},
-): Promise<Response> {
-  const maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES
-  let attempt = 0
-  for (;;) {
-    let error: ApiError
-    try {
-      const response = await fn()
-      if (response.ok || response.status === 304) return response
-      error = await apiErrorFromResponse(response)
-    } catch (thrown) {
-      if (!(thrown instanceof ApiError)) throw thrown
-      error = thrown
-    }
-    if (
-      ERROR_CODE_SEMANTICS[error.code] !== 'retryable' ||
-      error.retryAfterSeconds == null ||
-      attempt >= maxRetries
-    ) {
-      throw error
-    }
-    await sleepSeconds(Math.min(error.retryAfterSeconds, RETRY_WAIT_CAP_SECONDS), opts.signal)
-    attempt += 1
-  }
-}
-
-/** Timer-based sleep that rejects immediately with AbortError on abort. */
-function sleepSeconds(seconds: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException('Aborted', 'AbortError'))
-      return
-    }
-    const onAbort = () => {
-      clearTimeout(timer)
-      reject(new DOMException('Aborted', 'AbortError'))
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort)
-      resolve()
-    }, seconds * 1000)
-    signal?.addEventListener('abort', onAbort, { once: true })
-  })
-}
+// F-024 死代码删除（2026-08 审计整改）：withRetry/sleepSeconds/
+// WithRetryOptions/DEFAULT_MAX_RETRIES/RETRY_WAIT_CAP_SECONDS 已移除——
+// 生产零调用（错误语义经 ERROR_CODE_SEMANTICS → errorCopy 消费）。
 
 // ---------------------------------------------------------------------------
 // Structured error parsing
@@ -227,11 +82,9 @@ function sleepSeconds(seconds: number, signal?: AbortSignal): Promise<void> {
 
 function pickErrorPayload(body: unknown): Record<string, unknown> | undefined {
   if (!isRecord(body)) return undefined
-  // Sidecar wire shape (errors.py): flat {"code": ..., **fields}.
+  // Sidecar wire shape (errors.py): flat {"code": ..., **fields}——
+  // 嵌套 {"error": {code,…}} envelope 防御分支已随死代码删除（契约 §8.1 平面错误族）。
   if (typeof body['code'] === 'string') return body
-  // Defensive only: tolerate a nested {"error": {code, ...}} envelope.
-  const nested = body['error']
-  if (isRecord(nested) && typeof nested['code'] === 'string') return nested
   return undefined
 }
 

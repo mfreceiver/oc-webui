@@ -84,4 +84,34 @@
 
 ## 批次执行记录（B1–B6）
 
-*（逐批补写）*
+### B1（drift 表 + F-018 + F-016）— commit 010011e（2026-08-21）
+
+- 范围：REMEDIATION-LOG.md（本文件，含首轮事故节+drift 表）、F-018 三处类型收紧、F-016 useDirectories 剥离。11 文件，364+/1415-。
+- F-018：protocol.ts FileDiff（:77 区域）全开放→24 命名候选列；DirectoryEntry.lastUpdated string→number；DigestPayload.archived boolean→number（epoch-ms 系，live-probe.md:32 `time:{created,updated,archived}` 全 NUMBER 实测佐证）。
+- F-016：新建 src/composables/useDirectories.ts（directories/directoriesState/onResync 三出口+5000ms trailing 合并+F7 dirsSeq 守卫+F4 三态；onDigest 出口经核验不承担目录刷新（digest→scheduleRecovery('status') 仅刷 status；目录缓存回填由 MainShell 帧入口 recordSidDirectory+useRecentSessions 骨架精拉双通道独立承担）故不保留）；MainShell.vue 接线；删 useSessionList.ts/.test.ts；4 文件 10 处注释引用批量更新。useDirectories.test.ts 7 用例（含启动/resync 零 getSessions 断言）。
+- F-001：终态 resolved-by-external-commit（c33574b，drift 表记）。
+- 批闸：vue-tsc --noEmit 零错误；npm test 69 文件/1423 用例全绿 15.2s（对 1462 基线净 -39：-45 useSessionList 用例+8 新增-2 调整）；npm run build 991ms 主分块 1172.21 kB/gzip 275.04 kB（基线 1175.52/275.90）。
+
+### B2（17 项：F-002/F-011~F-017/F-024/F-029/F-003~F-006/F-010/F-014/F-015/F-025/F-022/F-030a/F-030c）— 2026-08-21
+
+- 13 改动文件+4 新增（contextLimit.ts/.test.ts、handover.ts/.test.ts），251+/711-。
+- **F-002**：V3_QUERY→WIRE_QUERY_KEYS、V3_ENVELOPE→PAGE_ENVELOPE_KEYS（protocol.ts ×3、endpoints.ts ×15）；grep `V3_QUERY|V3_ENVELOPE` 全仓 src/ 零命中（验收实测）。
+- **死代码删除（零引用证明，grep 全仓 src/）**：
+  - F-011 normalizeStatusMap+foldStatusEntries+PAGE_ENVELOPE_KEYS.items 防御分支：全删，零命中；getSessionStatus 改裸 Record 直收（rev4 §4.3 不 envelope 化），三旧形态用例合并为一个 fail-closed 用例。
+  - F-012 pickErrorPayload 嵌套 {error:{code}} 防御分支：删分支保函数（flat §8.1）；client.test.ts 无嵌套用例。
+  - F-013 PromptInput 别名：删 export，注释记 F-013；TextPromptInput 活类型保留。
+  - F-017 apiRequest/apiGet/buildApiHeaders/mergeRequestHeaders/RESERVED_HEADER_NAMES：删（client.test.ts 同步重写，header 断言改经 apiErrorFromResponse 直测）；墓碑注释留档。
+  - F-024 withRetry/sleepSeconds/WithRetryOptions/DEFAULT_MAX_RETRIES/RETRY_WAIT_CAP_SECONDS：删函数+常量+类型+describe('withRetry (F3)') 7 用例；墓碑留档。
+  - F-029 getCachedMode 导出：删；sessionPostActionsEnabled 默认参数改模块级 `= cachedMode` 引用（调用时求值语义不变）。
+  - 残留命中核验：pickErrorPayload（活函数 F-012 保留）、withRetry/apiRequest/apiGet/getCachedMode（仅墓碑注释）、PromptInput（仅 TextPromptInput 活类型与注释）——无活引用。
+- **注释修正**：F-003 protocol.ts V4_CAPABILITY_KEYS 头注删「恒 3」句；F-004 health.ts 示例+字段注整体换 live-probe 补-1 v4 单视图（slimapi_contract:4/api_version:4/accepted:[3,4]）；F-005 sse/connect.ts lastEventId 注释改 v4 §7.1 C-060（id: 帧恒有）；F-006 useTokenStream 三处（slimapi.meta 首帧协商/partEventRevision→SSE id seq）。
+- **F-030a 节号成批校正**（对照 evidence/contract-notes.md 冻结副本）：versions=§3.1、页 envelope=§4.1（sessions/status 不 envelope 化 rev4 §4.3 句保留）、directory=V3-004/§5、digest=§7.4、SSE 消息帧=§7.2；protocol.ts 6 处+endpoints.ts 1 处+useMessages.ts 2 处。
+- **F-010 mock 失真**：ChatMessageList.test.ts:84-85 mode:'v4'/selectedWireVersion:4；MainShell.test.ts health fixture 改 slimapi_contract:4/api_version:4/accepted:[3,4]/clientMin:3/clientMax:4+gatePass/gateFail 断言同步。
+- **F-014**：SessionsPage.degraded `?: true`→`?: boolean`（头注记 §4.1 发布态可选 vs §13.1 修订后 required 张力；消费判据 degraded!==true 不变）。
+- **F-015**：projectProviders limit 投影改三子键 {context,input,output} 逐子键「非负有限整数→收，其余省略；三键全缺省→无 limit 键」——**行为修正**：原 limit.context 非有限数值 fail-closed malformed 改为逐子键省略（providers-projection-v2 容错语义），旧畸形用例改写为 int-else-omit 断言+新增「limit 无 context」「limit 无 output」用例；protocol.ts ProviderModelEntry.limit 同步三子键；ChatView.vue 删「等恢复（已反馈 sidecar）」过时注释改中性兜底描述。
+- **F-025**：resolveContextLimit+FALLBACK_CONTEXT_LIMIT 提取至 src/components/chat/contextLimit.ts（导出）；交接门谓词提取至 src/components/chat/handover.ts isLiveHandoverSettled（七条件与原 computed 逐字一致，仅提取零改动）；ChatView liveHandover computed 改调谓词；新增 contextLimit.test.ts 6 用例+handover.test.ts 8 用例。
+- **F-022**：issueModeGet 键序按 §14 canonical 重排——v 第一、directory 第二、业务参数其后（原业务参数→v→directory）；getExpand 用例追加键序断言 ['v','directory']。影响面：全部 GET URL 键序（服务端解析与顺序无关，无功能影响）。
+- **F-030c**：vite.config.ts 删 /session /question /permission 三死代理（留注释记 F-030c 与 DEPLOYMENT 收口引用）。
+- 批闸：vue-tsc --noEmit 零错误（类型检查通道取 npm run build 内含 vue-tsc -b，二选一以 build 为准，本批两者均过）；npm test **71 文件/1421 用例全绿 10.1s**（对 B1 后 1423：-7 withRetry 用例+6 新增-1 合并调整）；npm run build **788ms 主分块 index-CUnb36Fb.js 1171.73 kB**（B1 后 1172.21 kB，-0.48 kB；gzip 估算口径同量级）。
+- 范围核对：git diff --stat 17 文件全部落在 B2 清单内（client/endpoints/protocol/health/connect/useMessages/useTokenStream/ChatView/ChatMessageList.test/MainShell.test/vite.config+4 新增模块文件），无越界。
+

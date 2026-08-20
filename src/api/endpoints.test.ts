@@ -423,30 +423,16 @@ describe('v4 模式请求', () => {
     expect(queryOf(calls[0].url).get('directory')).toBeNull()
   })
 
-  it('getSessionStatus：旧草案 envelope items=Record 归一', async () => {
+  it('getSessionStatus：旧草案 envelope/数组形态 → fail-closed（rev4 §4.3 裸 Record）', async () => {
+    const { getSessionStatus } = await loadEndpoints()
+    installFetch(
+      route(versionsV4, () => jsonResponse({ items: [{ sid: 'ses_1', type: 'busy', turnIncarnation: 3 }] })),
+    )
+    await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
+    installFetch(route(versionsV4, () => jsonResponse([{ sid: 'ses_1', type: 'busy' }])))
+    await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
     installFetch(route(versionsV4, () => jsonResponse({ items: { ses_1: { type: 'idle' } } })))
-    const { getSessionStatus } = await loadEndpoints()
-    await expect(getSessionStatus()).resolves.toEqual({ ses_1: { type: 'idle' } })
-  })
-
-  it('getSessionStatus：旧草案 envelope items=[{sid,…}] 折叠为 Record（剥 id 键）', async () => {
-    installFetch(
-      route(versionsV4, () =>
-        jsonResponse({ items: [{ sid: 'ses_1', type: 'busy', turnIncarnation: 3 }] }),
-      ),
-    )
-    const { getSessionStatus } = await loadEndpoints()
-    await expect(getSessionStatus()).resolves.toEqual({
-      ses_1: { type: 'busy', turnIncarnation: 3 },
-    })
-  })
-
-  it('getSessionStatus：旧草案 envelope items=[{sessionID,…}] 折叠', async () => {
-    installFetch(
-      route(versionsV4, () => jsonResponse({ items: [{ sessionID: 'ses_2', type: 'retry', turn: 5 }] })),
-    )
-    const { getSessionStatus } = await loadEndpoints()
-    await expect(getSessionStatus()).resolves.toEqual({ ses_2: { type: 'retry', turn: 5 } })
+    await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
   it('getDirectories：envelope 返回 items', async () => {
@@ -477,6 +463,10 @@ describe('getExpand', () => {
     expect(pathOf(calls[0].url)).toBe('/slimapi/messages/ses_1/expand/part_text/msg_1/part_1')
     expect(queryOf(calls[0].url).get('v')).toBe('4')
     expect(queryOf(calls[0].url).get('directory')).toBe('/work')
+    // F-022：§14 canonical 键序——v 第一、directory 第二
+    const search = calls[0].url.slice(calls[0].url.indexOf('?'))
+    const keys = [...new URLSearchParams(search).keys()]
+    expect(keys).toEqual(['v', 'directory'])
   })
 
   it('state input fragment：保留 object|null data 形态', async () => {
@@ -745,8 +735,8 @@ describe('错误传播与 fail-closed', () => {
     await expect(getDirectories()).rejects.toMatchObject({ code: 'malformed_response' })
   })
 
-  it('getSessionStatus items[] 元素缺 id 键 → fail-closed', async () => {
-    installFetch(route(versionsV4, () => jsonResponse({ items: [{ type: 'busy' }] })))
+  it('getSessionStatus 数组 body → fail-closed（rev4 §4.3 裸 Record）', async () => {
+    installFetch(route(versionsV4, () => jsonResponse([{ type: 'busy' }])))
     const { getSessionStatus } = await loadEndpoints()
     await expect(getSessionStatus()).rejects.toMatchObject({ code: 'malformed_response' })
   })
@@ -2149,8 +2139,7 @@ describe('Wave 2 只读端点与闭合投影', () => {
   })
 
   it('getProviders：v4 数组投影（limit 在场）→ 闭合 DTO，明文 key/env/options 与其它字段不外泄', async () => {
-    // v4 live 形状（sidecar 4.2.0 实测）：models 为数组；本例 limit 在场
-    // （可选字段出现时须为有限数值 context）。
+    // v4 live 形状（providers-projection-v2）：models 为数组；本例 limit 三子键在场。
     installFetch(() =>
       jsonResponse({
         providers: [
@@ -2166,7 +2155,7 @@ describe('Wave 2 只读端点与闭合投影', () => {
                 id: 'model-a',
                 providerID: 'provider-a',
                 name: 'Model A',
-                limit: { context: 128_000, output: 8_192 },
+                limit: { context: 128_000, input: 32_000, output: 8_192 },
                 status: { state: 'ready' },
                 variants: [{ id: 'default', options: { apiKey: 'variant-secret' } }],
               },
@@ -2183,7 +2172,9 @@ describe('Wave 2 只读端点与闭合投影', () => {
       {
         id: 'provider-a',
         name: 'Provider A',
-        models: [{ id: 'model-a', name: 'Model A', limit: { context: 128_000 } }],
+        models: [
+          { id: 'model-a', name: 'Model A', limit: { context: 128_000, input: 32_000, output: 8_192 } },
+        ],
       },
     ])
     expect(JSON.stringify(result)).not.toContain('sk-plaintext-secret')
@@ -2239,7 +2230,7 @@ describe('Wave 2 只读端点与闭合投影', () => {
     }
   })
 
-  it('T3 providers v4：limit 缺省与在场混排——在场条目保留 context，缺省条目无 limit 键', async () => {
+  it('T3 providers v4：limit 缺省与在场混排——在场条目保留三子键，缺省条目无 limit 键', async () => {
     installFetch(() =>
       jsonResponse({
         providers: [
@@ -2260,28 +2251,77 @@ describe('Wave 2 只读端点与闭合投影', () => {
         id: 'mixed',
         name: 'Mixed',
         models: [
-          { id: 'with-limit', name: 'With Limit', limit: { context: 200_000 } },
+          { id: 'with-limit', name: 'With Limit', limit: { context: 200_000, output: 8_192 } },
           { id: 'no-limit', name: 'No Limit' },
         ],
       },
     ])
   })
 
-  it('T3 providers v4：limit 在场但畸形（非有限数值）→ fail-closed malformed', async () => {
+  it('F-015：limit 无 context（仅 input/output）→ 合法子键保留，条目带 limit 键', async () => {
+    installFetch(() =>
+      jsonResponse({
+        providers: [
+          {
+            id: 'p',
+            name: 'P',
+            models: [{ id: 'm', name: 'M', limit: { input: 60_000, output: 4_096 } }],
+          },
+        ],
+      }),
+    )
+    const { getProviders } = await loadEndpoints()
+    await expect(getProviders('/work')).resolves.toEqual([
+      { id: 'p', name: 'P', models: [{ id: 'm', name: 'M', limit: { input: 60_000, output: 4_096 } }] },
+    ])
+  })
+
+  it('F-015：limit 无 output（仅 context）→ 保留 context，不凭空补 output', async () => {
+    installFetch(() =>
+      jsonResponse({
+        providers: [
+          {
+            id: 'p',
+            name: 'P',
+            models: [{ id: 'm', name: 'M', limit: { context: 128_000 } }],
+          },
+        ],
+      }),
+    )
+    const { getProviders } = await loadEndpoints()
+    await expect(getProviders('/work')).resolves.toEqual([
+      { id: 'p', name: 'P', models: [{ id: 'm', name: 'M', limit: { context: 128_000 } }] },
+    ])
+  })
+
+  it('F-015：limit 子键逐子键 int-else-omit——非整数/负数/字符串值省略，全缺 → 无 limit 键（不 fail-closed）', async () => {
     installFetch(() =>
       jsonResponse({
         providers: [
           {
             id: 'broken',
             name: 'Broken',
-            models: [{ id: 'm', name: 'M', limit: { context: 'unlimited' } }],
+            models: [
+              // context 畸形省略，input 合法保留
+              { id: 'mixed', name: 'Mixed', limit: { context: 'unlimited', input: 60_000 } },
+              // 三键全畸形 → 无 limit 键
+              { id: 'none', name: 'None', limit: { context: 'unlimited', input: 1.5, output: -1 } },
+            ],
           },
         ],
       }),
     )
     const { getProviders } = await loadEndpoints()
-    const error = await getProviders('/work').catch((caught: unknown) => caught)
-    expect(error).toMatchObject({ code: 'malformed_response' })
+    await expect(getProviders('/work')).resolves.toEqual([
+      {
+        id: 'broken',
+        name: 'Broken',
+        models: [
+          { id: 'mixed', name: 'Mixed', limit: { input: 60_000 } },
+          { id: 'none', name: 'None' },
+        ],
+      },
+    ])
   })
 
   it('getProviders：畸形响应错误不携带原始敏感字段', async () => {

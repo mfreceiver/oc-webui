@@ -6,14 +6,16 @@
  *
  * ```json
  * {
- *   "slimapi_contract": 2,
- *   "sidecar": {"ok": true, "version": "a.b.c"},
- *   "server": {"api_version": 2, "accepted_client_versions": [2, 2]},
- *   "schema": {"degraded": false, "version": 2, "clientMin": 2, "clientMax": 2},
+ *   "slimapi_contract": 4,
+ *   "sidecar": {"ok": true, "version": "4.4.0"},
+ *   "server": {"api_version": 4, "accepted_client_versions": [3, 4]},
+ *   "schema": {"degraded": false, "version": 4, "clientMin": 3, "clientMax": 4},
  *   "features": {"tokenCoalesce": true, "permissionEvents": true,
  *                "serverMerge": true, "transformAbsorb": true,
  *                "tokenStream": true, "thresholdedSkeleton": true,
- *                "skeletonInlineOutputMaxBytes": 4096}
+ *                "skeletonInlineOutputMaxBytes": 4096,
+ *                "allowlist": {"enabled": false, "droppedEvents": 0}},
+ *   "auxiliary": {"available": true, "mode": "db"}
  * }
  * ```
  *
@@ -56,9 +58,9 @@ export interface HealthResponse {
   sidecar: { ok: boolean; version: string }
   server: {
     /** Integer wire-protocol version the running sidecar speaks.
-     *  rev4 health/ready 双视图：v2 视图 api_version=2 / accepted=[2,2]；
-     *  v3 视图（`?v=<selectedWireVersion>` 请求）api_version=3 / accepted_client_versions=[2,3]
-     *  （并行期）。字段名蛇形不变，本类型两视图共用。 */
+     *  v4 单视图（live-probe 补-1，sidecar 4.4.0 实测）：api_version=4 /
+     *  accepted_client_versions=[3,4]——rev4 并行期的 v2/v3 双视图已废止。
+     *  字段名蛇形不变。 */
     api_version: number
     /** Inclusive [min, max] of accepted wire versions（v2: X-Slimapi-Version 整数）。 */
     accepted_client_versions: number[]

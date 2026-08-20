@@ -14,7 +14,7 @@
  * onDigest / onResync（由上层接线，HomeView）：
  *  - onDigest：payload.sessionID !== 当前会话 → 忽略；
  *  - onResync（server.connected / resync，M1 出口「断网重连恢复」）：
- *    **权威冷启动恢复**（契约 v2-contract.md:295-301,411-420：resync 无 replay、
+ *    **权威冷启动恢复**（v4 契约 §7.2 Last-Event-ID 分类/resync 值域：resync 无 replay、
  *    客户端必须复用冷启动流程；sidecar global_hub "a resync means the client
  *    cold-starts"；:298 message.removed / message.part.removed **不产生 digest**——
  *    refresh-only 会永久保留已删深页消息与陈旧 full）。流程见 resyncRecovery；
@@ -629,7 +629,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   }
 
   /**
-   * resync 权威冷启动恢复（契约 v2-contract.md:295-301,411-420）。
+   * resync 权威冷启动恢复（v4 契约 §7.2 Last-Event-ID 分类/resync 值域）。
    *
    * 流程：
    *  1. 记录恢复上下文：最旧已载消息 id（drain 锚点）/ 之前页数（drain 封顶，

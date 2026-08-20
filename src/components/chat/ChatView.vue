@@ -70,6 +70,8 @@ import {
 } from '../../composables/useModelCatalog'
 import { useStreamPacer } from '../../composables/useStreamPacer'
 import { dirBasename } from '../../utils/path'
+import { resolveContextLimit } from './contextLimit'
+import { isLiveHandoverSettled } from './handover'
 import { narrowSessionModel } from '../../utils/model'
 import { buildRenderBlocks, omittedRefForPart } from '../../chat/blocks'
 import ChatTopBar from './ChatTopBar.vue'
@@ -574,32 +576,9 @@ const rows = computed<MessageRow[]>(() => {
 })
 
 /**
- * 上下文上限兜底分母（临时）：live sidecar 4.2.0 的 providers v4 投影剥掉了
- * 全部 limit 字段（已反馈 sidecar，等恢复）。行内模型与同 provider 均无 limit
- * 时以 200k 估算——ContextUsage.estimated=true 标记，圆环 tooltip 显示「约」。
+ * 上下文上限解析与交接门谓词已提取为纯函数（F-025 可测化，逻辑零改动）：
+ * resolveContextLimit/isLiveHandoverSettled 见同目录模块。
  */
-const FALLBACK_CONTEXT_LIMIT = 200_000
-
-/** 行内 limit 解析：精确模型 → 同 provider 任意模型（取 max）→ 200k 常量。 */
-function resolveContextLimit(
-  provider: { models: Array<{ id: string; limit?: { context: number } }> } | undefined,
-  modelId: string,
-): { limit: number; estimated: boolean } {
-  const own = provider?.models.find((entry) => entry.id === modelId)?.limit?.context
-  if (typeof own === 'number' && Number.isFinite(own) && own > 0) {
-    return { limit: own, estimated: false }
-  }
-  let providerMax = 0
-  for (const entry of provider?.models ?? []) {
-    const context = entry.limit?.context
-    if (typeof context === 'number' && Number.isFinite(context) && context > providerMax) {
-      providerMax = context
-    }
-  }
-  if (providerMax > 0) return { limit: providerMax, estimated: true }
-  return { limit: FALLBACK_CONTEXT_LIMIT, estimated: true }
-}
-
 const contextUsage = computed<ContextUsage | null>(() => {
   for (let index = rows.value.length - 1; index >= 0; index -= 1) {
     const row = rows.value[index]
@@ -986,19 +965,14 @@ watch(token.liveDone, (done) => {
  * page 证据；merge 后列表含 ID、旧 full、早于 idle 的 recovery 响应均不够。
  */
 const liveHandover = computed(
-  () => {
-    const mid = token.liveMessageID.value
-    const evidence = authorityFreshRead.value
-    return (
-      mid !== null &&
-      liveInList.value &&
-      token.liveDone.value &&
-      !idleNeedsFreshRead.value &&
-      evidence !== null &&
-      evidence.messageID === mid &&
-      evidence.freshIds.has(mid)
-    )
-  },
+  () =>
+    isLiveHandoverSettled({
+      liveMessageID: token.liveMessageID.value,
+      liveInList: liveInList.value,
+      liveDone: token.liveDone.value,
+      idleNeedsFreshRead: idleNeedsFreshRead.value,
+      evidence: authorityFreshRead.value,
+    }),
 )
 
 /**

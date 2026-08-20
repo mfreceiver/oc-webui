@@ -118,9 +118,9 @@ export function useControlSse(
   // Last `id:` seen on any connection so far (WHATWG Last-Event-ID reconnect
   // semantics). Survives the per-connection parser: on reconnect a non-empty
   // value is offered back via the `Last-Event-ID` request header so the server
-  // may resume the stream. NOTE: today's sidecar sse_frame never emits `id:`
-  // fields, so this stays empty in practice — implemented for future
-  // compatibility, semantics per spec. The fresh parser is NOT seeded with it
+  // may resume the stream. NOTE: v4 契约 §7.1（C-060）——带 id 帧恒有且严格单调
+  // 不减（g:<epoch>:<seq> 全局流 / t:<sid>:<epoch>:<seq> token 流）；meta/resync/
+  // heartbeat 无 id。The fresh parser is NOT seeded with it
   // (header injection is sufficient; parser accumulation stays untouched).
   let lastEventId = ''
 
