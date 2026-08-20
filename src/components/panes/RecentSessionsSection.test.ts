@@ -25,7 +25,6 @@ function mountSection(sessions: SessionSkeleton[], extra: Record<string, unknown
     props: {
       sessions,
       statuses: {},
-      activityByKey: {},
       partial: [],
       hasMore: false,
       loading: false,

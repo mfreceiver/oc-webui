@@ -19,8 +19,6 @@ const props = defineProps<{
   sessions: SessionSkeleton[]
   /** 键：`directory\0sid`。 */
   statuses: Record<string, SessionStatusEntry>
-  /** 键：normalizeDirKey(directory)。 */
-  activityByKey: Record<string, number>
   /** v4 降级页（200+degraded:true）。 */
   degraded?: boolean
   /** per-directory 拉取失败的目录列表。 */

@@ -149,7 +149,6 @@ watch(() => props.drawerOpen, (open) => {
     <RecentSessionsSection
       :sessions="sessions"
       :statuses="statuses"
-      :activity-by-key="activityByKey"
       :degraded="degraded"
       :partial="partial"
       :has-more="hasMore"

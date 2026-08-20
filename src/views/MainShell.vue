@@ -416,9 +416,22 @@ const ReadyShell = defineComponent({
       { immediate: true },
     )
 
-    /** 父会话标题（子会话时有效）。优先从列表查，miss 时异步单查（带代次守卫）。 */
-    const parentTitle = ref<string | null>(null)
+    /** 父会话标题（子会话时有效）。computed 优先从列表查（updateLocalTitle 原地改 reactive，
+     *  computed 自动跟随，重命名即时反映），miss 时异步单查 fallback（带代次守卫）。 */
+    const parentTitleFallback = ref<string | null>(null)
     let parentTitleGen = 0
+
+    const parentTitle = computed(() => {
+      const sk = selectedSkeleton.value
+      if (!sk?.parentID) return null
+      const { parentID } = sk
+      const found =
+        recent.sessions.value.find((s) => s.id === parentID) ??
+        recent.fullMerged.value.find((s) => s.id === parentID) ??
+        null
+      if (found?.title) return found.title
+      return parentTitleFallback.value
+    })
 
     watch(
       () => {
@@ -428,19 +441,19 @@ const ReadyShell = defineComponent({
       },
       (target) => {
         if (target === null) {
-          parentTitle.value = null
+          parentTitleFallback.value = null
           return
         }
         const myGen = ++parentTitleGen
         const { parentID, directory } = target
 
-        // 先查列表
+        // 列表 miss 时才异步
         const found =
           recent.sessions.value.find((s) => s.id === parentID) ??
           recent.fullMerged.value.find((s) => s.id === parentID) ??
           null
         if (found?.title) {
-          parentTitle.value = found.title
+          parentTitleFallback.value = null
           return
         }
 
@@ -448,11 +461,11 @@ const ReadyShell = defineComponent({
         void getSessionSkeleton(parentID, { directory }).then(
           (parent) => {
             if (myGen !== parentTitleGen || selected.value?.id !== target.id) return // 代次守卫
-            parentTitle.value = parent.title ?? null
+            parentTitleFallback.value = parent.title ?? null
           },
           () => {
             if (myGen !== parentTitleGen || selected.value?.id !== target.id) return
-            parentTitle.value = null // 单查失败不显示父标题
+            parentTitleFallback.value = null // 单查失败不显示父标题
           },
         )
       },
@@ -816,7 +829,6 @@ const ReadyShell = defineComponent({
               // 仍仅供 RecentSessionsSection 近期列表消费。
               projectGroups: recent.projectGroups.value,
               statuses: recent.statuses.value,
-              activityByKey: recent.activityByKey.value,
               degraded: recent.degraded.value,
               partial: recent.partial.value,
               hasMore: recent.hasMore.value,
@@ -826,6 +838,7 @@ const ReadyShell = defineComponent({
               favorites: favs.favorites.value,
               directories: directoriesForPane.value,
               selectedId: selected.value?.id ?? null,
+              activityByKey: recent.activityByKey.value,
               selectedParentId: selectedParentId.value,
               childActivityOf: recent.childActivityOf,
               busySessionIds,

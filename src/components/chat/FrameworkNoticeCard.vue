@@ -64,13 +64,12 @@ const bodyHtml = computed(() => renderMarkdown(props.body))
 </template>
 
 <style scoped>
-/* Lane F1：应用卡片布局——fit-content/min(100%,720px) 限宽（窄屏不溢出，与 Assistant 消息卡片视觉一致），surface-variant 透明体系。 */
+/* Lane F1：应用卡片布局——fit-content，surface-variant 透明体系。限宽由内联 :style 单源提供。 */
 .notice {
   display: flex;
   flex-direction: column;
   min-width: 0;
   width: fit-content;
-  max-width: min(100%, 720px);
   border-radius: var(--r-md);
 }
 

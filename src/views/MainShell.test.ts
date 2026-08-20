@@ -1472,6 +1472,77 @@ describe('MainShell typed toast variants (Batch C Task 2)', () => {
     expect(w.find('.shell__toast[role="status"]').exists()).toBe(false)
   })
 
+  describe('Lane K1 parentTitle computed（列表优先、updateLocalTitle 即时反映）', () => {
+    it('选中子会话时 parentTitle 从列表查父会话标题 → 传给 ChatView', async () => {
+      vi.mocked(getSessions).mockResolvedValue(
+        pageOf([{ ...sessionOf('root', '/p/alpha'), title: '父会话标题' }]),
+      )
+      vi.mocked(getChildren).mockImplementation(async (sid) =>
+        sid === 'root' ? [{ ...sessionOf('child', '/p/alpha'), parentID: 'root' }] : [],
+      )
+      vi.mocked(getSessionSkeleton).mockImplementation(async (sid) => {
+        if (sid === 'child') return { ...sessionOf('child', '/p/alpha'), parentID: 'root' } as SessionSkeleton
+        return { ...sessionOf(sid, '/p/alpha') } as SessionSkeleton
+      })
+      const w = await mountShell()
+      // 展开父行
+      await w.find('[data-testid="session-expand"]').trigger('click')
+      await flushPromises()
+      // 点击子行
+      await w.find('[data-testid="session-child-row"]').trigger('click')
+      await flushPromises()
+      await flushPromises()
+
+      const cv = w.findComponent(ChatView)
+      expect(cv.props('parentTitle')).toBe('父会话标题')
+    })
+
+    it('updateLocalTitle 改父标题 → parentTitle computed 即时跟随', async () => {
+      vi.mocked(getSessions).mockResolvedValue(
+        pageOf([{ ...sessionOf('root', '/p/alpha'), title: '原标题' }]),
+      )
+      vi.mocked(getChildren).mockImplementation(async (sid) =>
+        sid === 'root' ? [{ ...sessionOf('child', '/p/alpha'), parentID: 'root' }] : [],
+      )
+      vi.mocked(getSessionSkeleton).mockImplementation(async (sid) => {
+        if (sid === 'child') return { ...sessionOf('child', '/p/alpha'), parentID: 'root' } as SessionSkeleton
+        return { ...sessionOf(sid, '/p/alpha') } as SessionSkeleton
+      })
+      const w = await mountShell()
+      await w.find('[data-testid="session-expand"]').trigger('click')
+      await flushPromises()
+      await w.find('[data-testid="session-child-row"]').trigger('click')
+      await flushPromises()
+      await flushPromises()
+
+      const cv = w.findComponent(ChatView)
+      expect(cv.props('parentTitle')).toBe('原标题')
+
+      // 通过 LeftPane 的 sessions prop 找到 root session reactive 对象并改 title
+      // （reactive 对象原地修改 → parentTitle computed 自动跟随，等价于 updateLocalTitle）
+      const lp = w.findComponent(LeftPane)
+      const sessionsArr = lp.props('sessions') as any[]
+      const root = sessionsArr.find((s: any) => s.id === 'root')
+      expect(root).toBeTruthy()
+      root!.title = '新标题'
+      await nextTick()
+      await flushPromises()
+
+      expect(cv.props('parentTitle')).toBe('新标题')
+    })
+
+    it('根会话（无 parentID）→ parentTitle 为 null', async () => {
+      vi.mocked(getSessions).mockResolvedValue(pageOf([sessionOf('sess-1', '/p/alpha')]))
+      const w = await mountShell()
+      await w.find('[data-testid="session-select"]').trigger('click')
+      await flushPromises()
+      await flushPromises()
+
+      const cv = w.findComponent(ChatView)
+      expect(cv.props('parentTitle')).toBeNull()
+    })
+  })
+
   it('源码硬编码 #2e9e5b 已移除，startup ok 消费 --state-success-fg，toast 变体消费语义 token', async () => {
     const src = await source('./MainShell.vue')
     expect(src).not.toContain('#2e9e5b')
