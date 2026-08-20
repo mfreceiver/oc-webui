@@ -74,8 +74,28 @@ export interface ExpandRef {
   href: string
 }
 
+/**
+ * info_summary_diffs 条目（F-018 收紧：命名候选列替代全开放 index signature）。
+ * wire 形状为「字段名多候选」投影——路径/状态/文本各有契约允许的等价键
+ * （live-probe + 上游 schema，F-001 同源证据）；消费端 DiffTab.toDiffFileEntry
+ * 按候选序取值，无可识别路径 → 跳过。未列键运行时仍可能出现，类型层不声明。
+ */
 export interface FileDiff {
-  [key: string]: unknown
+  /** 路径候选（按 DiffTab 取值序）。 */
+  path?: string
+  file?: string
+  filePath?: string
+  filename?: string
+  /** 状态候选（added/deleted/modified 归一前原值）。 */
+  status?: string
+  kind?: string
+  type?: string
+  changeType?: string
+  /** diff 文本候选。 */
+  diff?: string
+  patch?: string
+  content?: string
+  text?: string
 }
 
 export interface InfoSummaryDiffsFragmentData {
@@ -376,7 +396,9 @@ export interface MessagePartSkeleton {
 export interface DirectoryEntry {
   directory: string
   title?: string
-  lastUpdated?: string
+  /** 目录最近活动时间——epoch ms number（§13.1/INTERFACE_MAP，live-probe
+   *  实测同源数字系；F-018 收紧，缺失容忍）。 */
+  lastUpdated?: number
   rootSessionCount?: number
   activeRootSessionCount?: number
   archivedRootSessionCount?: number
@@ -463,8 +485,9 @@ export interface DigestPayload {
   /** 仅当 status 为 'busy' 且 Object.hasOwn(payload,'lastError') 为 true 时
    *  有意义；显式 null → 清除 sticky 错误。缺省 / status!=='busy' → 无语义。 */
   lastError?: unknown
-  /** 本会话是否已被归档。 */
-  archived?: boolean
+  /** 本会话归档时间——epoch ms number（§13.1/INTERFACE_MAP；live-probe 实测
+   *  time.archived 为 NUMBER|null 同源数字系。F-018 收紧；缺失/未归档容忍）。 */
+  archived?: number
   /** 本会话是否已被删除。 */
   deleted?: boolean
 }

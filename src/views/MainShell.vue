@@ -52,7 +52,7 @@ import { usePendingCards } from '../composables/usePendingCards'
 import { useProjectFavorites } from '../composables/useProjectFavorites'
 import { epochBump } from '../api/etagCache'
 import { useRecentSessions } from '../composables/useRecentSessions'
-import { useSessionList } from '../composables/useSessionList'
+import { useDirectories } from '../composables/useDirectories'
 import { useSessionSubtree } from '../composables/useSessionSubtree'
 import { recordSidDirectory } from '../composables/sidDirectoryCache'
 import { fetchSessionSkeletonCached } from '../composables/skeletonFetchCache'
@@ -97,9 +97,11 @@ const ReadyShell = defineComponent({
     serverMerge: { type: Boolean, required: true },
   },
   setup(props) {
-    // 列表先于 SSE 创建——冷启动请求先行，SSE 帧若早到由各 composable 的
-    // pendingDigest 补偿路径兜住（onDigest/onResync 内部处理）。
-    const list = useSessionList()
+    // 目录/近期会话先于 SSE 创建——冷启动请求先行，SSE 帧若早到由各
+    // composable 的补偿路径兜住（onDigest/onResync 内部处理）。
+    // F-016：全局会话列表/水位/status 机制（useSessionList）产物零消费已
+    // 退役——目录走 useDirectories，会话/状态走 useRecentSessions。
+    const dirs = useDirectories()
     const favs = useProjectFavorites()
     const recent = useRecentSessions({ favorites: favs.favorites })
     const cards = usePendingCards()
@@ -328,7 +330,7 @@ const ReadyShell = defineComponent({
      * null（LinkedProjectsSection 降级显示「—」，不误判空）。
      */
     const directoriesForPane = computed(() =>
-      list.directoriesState.value === 'loaded' ? list.directories.value : null,
+      dirs.directoriesState.value === 'loaded' ? dirs.directories.value : null,
     )
 
     /** 中栏 ChatView 顶栏标题（左栏 digest 数据源复用；title 缺失回退 null → id 前 8 位）。
@@ -487,9 +489,9 @@ const ReadyShell = defineComponent({
 
     // F1：业务事件直递——useControlSse 的 onFrame 在解析器派发处同步逐帧回调，
     // 每帧恰一次、不受 frames 50 帧诊断缓冲淘汰影响。分发（自 HomeView 原样迁移）：
-    //   session.digest → JSON.parse(f.data) → recordSidDirectory + list.onDigest
+    //   session.digest → JSON.parse(f.data) → recordSidDirectory
     //     + recent.onDigest + 选中会话 MessageView.onDigest；解析失败静默忽略；
-    //   server.connected / resync → list.onResync + recent.onResync +
+    //   server.connected / resync → dirs.onResync + recent.onResync +
     //     MessageView.onResync（断网重连恢复消息流；reason 无关一律全量回退）；
     //   message（缺省 event 名——q/p 六 IMMEDIATE 帧）→ question./permission.
     //     前缀过滤 → cards.onEvent；其余（server.heartbeat 等）不触发重拉。
@@ -512,7 +514,7 @@ const ReadyShell = defineComponent({
 
     /** 全量恢复链（v3 现状 / v4 epoch 变化 / meta 缺陷 fallback 共用）。 */
     function runFullSseRecovery(): void {
-      list.onResync()
+      dirs.onResync()
       recent.onResync()
       resetTurnEdges()
       if (selected.value !== null) msgView.value?.onResync()
@@ -555,7 +557,9 @@ const ReadyShell = defineComponent({
           ) {
             recordSidDirectory(payload.sessionID, payload.directory)
           }
-          list.onDigest(payload)
+          // F-016：list.onDigest 已随 useSessionList 退役（其 digest/watermark/
+          // statuses 机制产物零消费；目录列表不因 digest 刷新，sid→directory
+          // 缓存由上方 recordSidDirectory 与 recent 骨架精拉共同维护）。
           recent.onDigest(payload)
           onDigestTurnEdge(payload)
           if (selected.value !== null) msgView.value?.onDigest(payload)

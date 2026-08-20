@@ -19,7 +19,7 @@
  *    cold-starts"；:298 message.removed / message.part.removed **不产生 digest**——
  *    refresh-only 会永久保留已删深页消息与陈旧 full）。流程见 resyncRecovery；
  *  - 两者共用同一 ≤1/5s trailing 节流窗口（风暴合并；resync 升级覆盖 refresh，
- *    同 useSessionList 的 'full'>'status' 模式）；
+ *    同 useDirectories/useRecentSessions 的 trailing 合并模式）；
  *  - digest 的首页刷新只替换首页数据：更深页的旧消息按「锚点合并」保留，
  *    已展开的 full 消息按 id 保留旧对象（**不回退**——digest 只表示增量追加，
  *    删除走 resync 重验证）；resync 则整体以权威数据为准（见 resyncRecovery）；
@@ -731,7 +731,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   }
 
   /**
-   * trailing 节流 ≤1/5s（复用 useSessionList 模式）：窗口内多次 digest/resync
+   * trailing 节流 ≤1/5s（复用 useRecentSessions 模式）：窗口内多次 digest/resync
    * 合并为一次（resync 升级覆盖 refresh——权威恢复优先级高）；权威加载在途时
    * 到达的帧挂起补偿，不丢弃。
    */
@@ -859,7 +859,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     stopCatchUp() // T5：组件卸载 → 清兜底对账 interval
   })
 
-  // 创建即冷启动拉取（与 useSessionList 同款；ready 门控由集成层负责）。
+  // 创建即冷启动拉取（与 useDirectories 同款；ready 门控由集成层负责）。
   void loadInitial()
 
   return {

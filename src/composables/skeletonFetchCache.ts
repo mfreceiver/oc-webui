@@ -1,7 +1,7 @@
 /**
  * skeletonFetchCache（changed-refinement 任务 1）：单会话 skeleton 精拉的
- * 共享去重层——useSessionList.discoverChanged 与 useRecentSessions 的 global
- * changed 定向 upsert 经同一入口打网。
+ * 共享去重层——useRecentSessions 的 digest changed 定向精拉与 global
+ * changed 定向 upsert 经同一入口打网（useSessionList 消费方已随 F-016 退役）。
  *
  * 动机（docs/changed-refinement-plan.md §3）：wire=4 下 digest 帧恒带 changed
  * （契约 §7.2），两个 store 对同一帧的重复单查必须合并为一次网络请求；

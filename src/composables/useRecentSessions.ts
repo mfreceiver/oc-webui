@@ -51,7 +51,7 @@ import { lookupSidDirectory, recordSidDirectory } from './sidDirectoryCache'
 import { fetchSessionSkeletonCached } from './skeletonFetchCache'
 import { toTs } from '../utils/time'
 
-/** 权威判定：status 精确等于 'busy' 或 'idle'（与 useSessionList 同款）。 */
+/** 权威判定：status 精确等于 'busy' 或 'idle'。 */
 function isAuthoritativeStatus(status: string | undefined): boolean {
   return status === 'busy' || status === 'idle'
 }
@@ -71,7 +71,7 @@ const CURSOR_RETRY_MAX = 3
 const CURSOR_RETRY_BASE_MS = 250
 /**
  * 任务 2（changed-refinement）：global changed 定向精拉目标数上限。与
- * useSessionList 的 CHANGED_DISCOVERY_LIMIT 保持一致——wire=4 契约下 changed
+ * 既有全局刷新回退阈值保持一致——wire=4 契约下 changed
  * 恒单元素，聚合形状（未来预留）超过该阈值即回退全量刷新，防打爆单查。
  */
 const CHANGED_DISCOVERY_LIMIT = 20
@@ -533,7 +533,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     return groups
   })
 
-  /** 5s trailing 节流（useSessionList.scheduleRecovery 同款窗口）。 */
+  /** 5s trailing 节流（与 useDirectories 恢复窗口同款）。 */
   function scheduleThrottled(): void {
     pendingRefresh = true
     if (timer !== null) return // 窗口内 → 合并
@@ -597,8 +597,8 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
    *    lookupSidDirectory(sid) → targets.length===1 且有帧 directory → null）；
    * 4. 精拉任一 reject（一次性兜底，不重试风暴）。
    *
-   * 精拉经任务 1 共享层（fetchSessionSkeletonCached——与 useSessionList 的
-   * discoverChanged 同帧合并）；apply 前 gen/收藏集签名双守卫，迟到结果整批丢弃。
+   * 精拉经任务 1 共享层（fetchSessionSkeletonCached）；apply 前 gen/收藏集
+   * 签名双守卫，迟到结果整批丢弃。
    */
   async function discoverChangedGlobal(targets: string[], frameDirectory?: string): Promise<void> {
     if (targets.length > CHANGED_DISCOVERY_LIMIT || loading.value) {
@@ -716,7 +716,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
 
     // 任务 2（changed-refinement）：wire=4 契约 §7.2——digest 帧出现即该 sid
     // 变更，changed 恒单元素 [帧sid]（数组形状为聚合预留）。命中时走 per-sid
-    // 定向精拉 upsert（经任务 1 共享层，与 useSessionList 同帧合并）；超限/
+    // 定向精拉 upsert（经任务 1 共享层）；超限/
     // 在途/解析失败/精拉失败一律一次性回退全量节流。缺省 changed = 旧
     // sidecar → 保留现行 scheduleThrottled() 全量 fallback。
     if (Array.isArray(payload.changed)) {

@@ -6,7 +6,7 @@
  * 幂等（refresh() 强制重拉）。目录切换重拉（§6.1 红线：catalog 随会话资源目录
  * 绑定，directory 由调用方以 Ref 传入——MessageView 用 props.directory）。
  *
- * 竞态防护：代次守卫 seq（useSessionList 同款模式）——目录切换后旧响应丢弃。
+ * 竞态防护：代次守卫 seq（useDirectories 同款模式）——目录切换后旧响应丢弃。
  * 错误不缓存：每次尝试开始即清 error；失败不置 loaded（可重试），已落地的
  * 旧数据保留（refresh 失败时 UI 兜底展示旧 catalog）。
  *
