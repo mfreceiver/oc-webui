@@ -1,7 +1,7 @@
 /**
  * ChatComposer 组件测试（自 MessageInput.test.ts + AgentCommandPicker.test.ts
  * 行为迁移，P4）：
- *  - 受控草稿（F6：发送不清空）/ canSend 门 / Ctrl(Meta)+Enter 发送（isComposing 守卫）；
+ *  - 受控草稿（F6：发送不清空）/ canSend 门 / 裸 Enter 发送（isComposing 守卫）；
  *  - disabled / streaming 状态与占位文本；
  *  - Stop → StopConfirmDialog 确认 abort；abortError 直发重试；
  *  - Agent 弹出层：hidden !== true 过滤 / 默认项 emit null / 选择透传 /
@@ -46,28 +46,46 @@ describe('ChatComposer：受控输入与发送（MessageInput 迁移）', () => 
     wrapper.unmount()
   })
 
-  it('Ctrl+Enter 发送当前草稿；发送后不清空（F6）', async () => {
+  it('⑧ 空闲裸 Enter 发送当前草稿；发送后不清空（F6）', async () => {
     const wrapper = mountComposer({ modelValue: '实现折叠条' })
     await flushPromises()
-    await wrapper
-      .get('[data-testid="message-input-text"]')
-      .trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await wrapper.get('[data-testid="message-input-text"]').trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('send')).toEqual([['实现折叠条']])
     // F6：发送不自清空——父级所有权决定。
     expect(wrapper.props('modelValue')).toBe('实现折叠条')
     wrapper.unmount()
   })
 
-  it('Meta+Enter 发送；裸 Enter 不发送；IME 组字中（isComposing）不发送', async () => {
+  it('⑧ Shift+Enter 换行不发送；Ctrl/Meta+Enter 不再是发送键（纯忽略）；IME 组字中（isComposing）不发送', async () => {
     const wrapper = mountComposer({ modelValue: '文本' })
     await flushPromises()
     const ta = wrapper.get('[data-testid="message-input-text"]')
-    await ta.trigger('keydown', { key: 'Enter', metaKey: true })
-    expect(wrapper.emitted('send')).toEqual([['文本']])
-    await ta.trigger('keydown', { key: 'Enter' })
+    // Shift+Enter：换行（默认行为），不发送。
     await ta.trigger('keydown', { key: 'Enter', shiftKey: true })
-    await ta.trigger('keydown', { key: 'Enter', ctrlKey: true, isComposing: true })
-    expect(wrapper.emitted('send')).toHaveLength(1)
+    // Ctrl/Meta+Enter：非发送键——不拦截也不发送（需求⑧：发送键就是 Enter）。
+    await ta.trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await ta.trigger('keydown', { key: 'Enter', metaKey: true })
+    // IME 组字中：确认候选的 Enter 不发送。
+    await ta.trigger('keydown', { key: 'Enter', isComposing: true })
+    expect(wrapper.emitted('send')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('⑧ streaming 态裸 Enter = 排队发送（emit send 不被门控；占位文案提示排队）', async () => {
+    const wrapper = mountComposer({ modelValue: '排队消息', streaming: true })
+    await flushPromises()
+    const ta = wrapper.get('[data-testid="message-input-text"]')
+    expect(ta.attributes('placeholder')).toBe('生成中…Enter 发送将排队')
+    await ta.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('send')).toEqual([['排队消息']])
+    wrapper.unmount()
+  })
+
+  it('⑧ 空白草稿裸 Enter 不发送（canSend 门：trim 后为空）', async () => {
+    const wrapper = mountComposer({ modelValue: '   \n  ' })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-text"]').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('send')).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -86,7 +104,8 @@ describe('ChatComposer：受控输入与发送（MessageInput 迁移）', () => 
     // 专项用例）；门控改由 canSend/Send 按钮承担。
     expect(ta.attributes('disabled')).toBeUndefined()
     expect(disabled.get('[data-testid="message-input-send"]').attributes('disabled')).toBeDefined()
-    await ta.trigger('keydown', { key: 'Enter', ctrlKey: true })
+    // disabled 态裸 Enter 也不发送（canSend 门）。
+    await ta.trigger('keydown', { key: 'Enter' })
     expect(disabled.emitted('send')).toBeUndefined()
     expect(ta.attributes('placeholder')).toBe('会话数据加载中…')
     disabled.unmount()

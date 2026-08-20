@@ -75,9 +75,6 @@ function textRow(id: string, text: string, role = 'assistant'): MessageRow {
       [{ id: `${id}-p0`, type: 'text', text } as RawPart],
       { messageId: id },
     ),
-    isExpanded: false,
-    expanding: false,
-    error: null,
     expandRefs: [],
   }
 }
@@ -99,9 +96,6 @@ function foldRow(id: string, status: 'success' | 'running' = 'success'): Message
     providerID: null,
     tokens: null,
     blocks: buildRenderBlocks(parts, { messageId: id }),
-    isExpanded: false,
-    expanding: false,
-    error: null,
     expandRefs: [],
   }
 }
@@ -115,7 +109,6 @@ function mountList(props: Record<string, unknown> = {}) {
       mode: 'v2',
       selectedWireVersion: 2,
       tokenStreaming: false,
-      authorityBusy: false,
       hasMore: false,
       loadingMore: false,
       refreshing: false,
@@ -522,5 +515,119 @@ describe('ChatMessageList 渲染态与事件转发', () => {
     expect(streaming.get('[data-testid="message-live-truncated"]').text()).toContain('已截断')
     expect(streaming.get('[data-testid="message-loading-more"]').text()).toContain('加载更早消息')
     streaming.unmount()
+  })
+})
+
+/* =========================================================================
+ * 需求①：卡片级展开（FrameworkNoticeCard 模式）——消息级「展开完整内容」
+ * 机制已移除；长 text part（>200 字）与 reasoning 思考卡默认折叠，点击
+ * 卡片级 toggle 展开/收起（纯本地折叠，零网络请求）。展开态由本组件级
+ * Record 持有（key = blocks.ts cardKey），会话切换清空。
+ * ======================================================================= */
+describe('ChatMessageList 需求①：卡片级展开', () => {
+  const LONG_TEXT = '长'.repeat(260)
+  const LONG_THINK = '思'.repeat(200)
+
+  /** reasoning part 行（正文 + 一个思考 part）。 */
+  function reasoningRow(id: string, think: string = LONG_THINK): MessageRow {
+    const parts = [
+      { id: `${id}-p0`, type: 'text', text: '正文' } as RawPart,
+      { id: `${id}-r0`, type: 'reasoning', text: think } as RawPart,
+    ]
+    return {
+      key: id,
+      id,
+      role: 'assistant',
+      time: '3 分钟前',
+      clock: null,
+      agent: null,
+      model: null,
+      providerID: null,
+      tokens: null,
+      blocks: buildRenderBlocks(parts, { messageId: id }),
+      expandRefs: [],
+    }
+  }
+
+  it('长 text 默认折叠：200 字摘要 + toggle；点击展开全文、再点收起（零网络）', async () => {
+    const wrapper = mountList({ rows: [textRow('m-long', LONG_TEXT)] })
+    await flushPromises()
+    const item = wrapper.get('[data-testid="message-item"]')
+    // 默认折叠：summarize 200 + 省略号；无消息级「展开完整内容」按钮。
+    expect(item.get('[data-testid="message-text"]').text()).toHaveLength(201)
+    expect(item.get('[data-testid="message-text"]').text().endsWith('…')).toBe(true)
+    expect(item.get('[data-testid="message-text-toggle"]').text()).toBe('展开全文')
+    expect(item.find('[data-testid="message-expand"]').exists()).toBe(false)
+    // 展开：全文可见（fixture 无预计算 html → 纯文本全文分支）。
+    await item.get('[data-testid="message-text-toggle"]').trigger('click')
+    expect(item.get('[data-testid="message-text"]').text()).toBe(LONG_TEXT)
+    expect(item.get('[data-testid="message-text-toggle"]').text()).toBe('收起')
+    // 收起：回到摘要。
+    await item.get('[data-testid="message-text-toggle"]').trigger('click')
+    expect(item.get('[data-testid="message-text"]').text()).toHaveLength(201)
+    wrapper.unmount()
+  })
+
+  it('user 长文本对称折叠/展开（UserMessageRow 同一卡片级机制）', async () => {
+    const wrapper = mountList({ rows: [textRow('u-long', LONG_TEXT, 'user')] })
+    await flushPromises()
+    const item = wrapper.get('[data-testid="message-item"]')
+    expect(item.get('[data-testid="message-text"]').text()).toHaveLength(201)
+    await item.get('[data-testid="message-text-toggle"]').trigger('click')
+    expect(item.get('[data-testid="message-text"]').text()).toBe(LONG_TEXT)
+    wrapper.unmount()
+  })
+
+  it('思考卡（reasoning >120 字）卡片级折叠/展开：点击卡片 toggle 全文，零 ExpandCard', async () => {
+    const wrapper = mountList({ rows: [reasoningRow('m-think')] })
+    await flushPromises()
+    const item = wrapper.get('[data-testid="message-item"]')
+    // 默认折叠：摘要行 120 字 + …（bodyLines 路径），无 thinking-full。
+    const card = item.get('[data-testid="part-card"]')
+    expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
+    expect(item.get('[data-testid="part-card-line"]').text()).toHaveLength(121)
+    expect(item.get('[data-testid="part-card-line"]').text().endsWith('…')).toBe(true)
+    // 点击卡片 → 展开全文 + 副标题切换「点击收起」。
+    await card.trigger('click')
+    expect(item.get('[data-testid="thinking-full"]').text()).toBe(LONG_THINK)
+    expect(item.find('[data-testid="part-card-line"]').exists()).toBe(false)
+    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toBe('点击收起')
+    // 再点 → 折叠复位（纯本地折叠，全程序零 expand 网络请求——无 ExpandCard 渲染）。
+    await card.trigger('click')
+    expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
+    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toBe('点击展开')
+    wrapper.unmount()
+  })
+
+  it('短思考（≤120 字）不可展开：无点击语义，正文摘要直显', async () => {
+    const wrapper = mountList({ rows: [reasoningRow('m-short', '短思考')] })
+    await flushPromises()
+    const item = wrapper.get('[data-testid="message-item"]')
+    await item.get('[data-testid="part-card"]').trigger('click')
+    expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
+    expect(item.get('[data-testid="part-card-line"]').text()).toBe('短思考')
+    // 不可展开：无 toggle 副标题（空 subtitle 不渲染节点）。
+    expect(item.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('展开态列表级持有：rows 同 cardKey 重建（权威刷新）仍保持展开', async () => {
+    const wrapper = mountList({ rows: [textRow('m-hold', LONG_TEXT)] })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-text-toggle"]').trigger('click')
+    // 权威刷新：rows prop 整体替换（同 id → 同 cardKey）→ 展开态不丢。
+    await wrapper.setProps({ rows: [textRow('m-hold', LONG_TEXT)] })
+    expect(wrapper.get('[data-testid="message-text"]').text()).toBe(LONG_TEXT)
+    wrapper.unmount()
+  })
+
+  it('会话切换清空展开态：sessionId prop 变化 → 回到折叠摘要', async () => {
+    const wrapper = mountList({ rows: [textRow('m-sess', LONG_TEXT)] })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-text-toggle"]').trigger('click')
+    expect(wrapper.get('[data-testid="message-text"]').text()).toBe(LONG_TEXT)
+    await wrapper.setProps({ sessionId: 'sess-other789012' })
+    expect(wrapper.get('[data-testid="message-text"]').text()).toHaveLength(201)
+    wrapper.unmount()
   })
 })

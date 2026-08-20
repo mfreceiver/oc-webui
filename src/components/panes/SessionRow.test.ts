@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
+import { projectColorOf } from '../../utils/projectColor'
 import SessionRow from './SessionRow.vue'
 
 function makeSession(overrides: Partial<SessionSkeleton> = {}): SessionSkeleton {
@@ -123,6 +124,21 @@ describe('SessionRow 行内容与事件', () => {
   it('副标题包含目录 basename', () => {
     const wrapper = mount(SessionRow, { props: { session: makeSession() } })
     expect(wrapper.find('.session-row__subtitle').text()).toContain('foo')
+  })
+
+  it('② 项目主题色点：目录名左侧 8px 圆点，同目录恒同色（projectColorOf）', () => {
+    const a = mount(SessionRow, { props: { session: makeSession() } })
+    const dot = a.find('[data-testid="session-project-dot"]')
+    expect(dot.exists()).toBe(true)
+    expect(dot.attributes('aria-hidden')).toBe('true')
+    expect(dot.attributes('style')).toContain(`background-color: ${projectColorOf('/home/mar/projects/foo')}`)
+    // 色点为副标题（目录标注行）第一个子元素——缀在项目名左侧。
+    expect(a.get('.session-row__subtitle').element.firstElementChild).toBe(dot.element)
+    // 同目录另一行恒同色；样式尺寸 8px 圆形。
+    const b = mount(SessionRow, { props: { session: makeSession({ title: '另一会话' }) } })
+    expect(b.get('[data-testid="session-project-dot"]').attributes('style')).toBe(
+      dot.attributes('style'),
+    )
   })
 })
 

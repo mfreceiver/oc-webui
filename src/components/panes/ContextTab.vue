@@ -3,19 +3,20 @@ import { computed, ref, watch } from 'vue'
 import type { SessionSkeleton } from '../../api/protocol'
 import type { ContextUsage } from './UsageRing.vue'
 import type { MessageTokenUsage } from '../chat/ChatMessageList.vue'
-import { narrowSessionModel } from '../../utils/model'
 import { getSessionSkeleton } from '../../api/endpoints'
-import { useModelCatalog } from '../../composables/useModelCatalog'
 
 /**
  * ChatView lastRequestTokens expose 的镜像形状（结构一致；MainShell/RightPane
  * 透传链接线在独立车道）。tokens=最后一条 tokens.total>0 的 assistant 消息
- * 的完整 MessageTokenUsage 分解；model 供分区标注。
+ * 的完整 MessageTokenUsage 分解；model/agent 供「最近消息」区标注（⑥⑦：
+ * agent/模型是最近一次消息的属性，非会话属性）。
+ * agent 为扩展字段：ChatView 侧 expose 由车道 A 接线，缺省视为未知（不渲染）。
  */
 interface LastRequestTokensSample {
   tokens: MessageTokenUsage
   model: string | null
   providerID: string | null
+  agent?: string | null
 }
 
 const props = defineProps<{
@@ -37,13 +38,6 @@ const sessionName = computed(() => {
   const title = stringField(sessionRecord.value, 'title')
   return title ?? props.session?.id.slice(0, 8) ?? '—'
 })
-const sessionAgent = computed(() => stringField(sessionRecord.value, 'agent') ?? '—')
-const sessionModel = computed(
-  () =>
-    narrowSessionModel(sessionRecord.value?.modelID) ??
-    narrowSessionModel(sessionRecord.value?.model) ??
-    '—',
-)
 
 const contextUsage = computed(() => props.contextUsage ?? null)
 const numberFormatter = new Intl.NumberFormat('en-US')
@@ -172,38 +166,19 @@ const tokenIncompleteMarker = computed(
   () => props.session !== null && !skeletonAuthoritative.value && !mergedRead.value.complete,
 )
 
-/* 模型 limit 仍走 useModelCatalog（目录跟随会话资源目录；按需 ensure）算百分比。 */
-const catalogDirectory = computed(() => props.session?.directory ?? '')
-const catalog = useModelCatalog(catalogDirectory)
-watch(
-  catalogDirectory,
-  (directory) => {
-    if (directory !== '') catalog.ensure()
-  },
-  { immediate: true },
-)
-const modelLimit = computed(() => {
-  const target = sessionModel.value
-  if (target === '—') return null
-  for (const provider of catalog.providers.value) {
-    const hit = provider.models.find((entry) => entry.id === target)
-    // v4 投影模型元数据可不带 limit（上下文上限未知）→ 只显 token 数。
-    if (hit) return hit.limit?.context ?? null
-  }
-  return null
-})
+/* ⑥⑦：tokens 总量只显 total——不做与模型上下文上限的 limit 比对（用户反馈：
+ * Token 只需区分输入/输出等维度；modelLimit/useModelCatalog 链随之从本组件
+ * 移除，UsageRing 的 contextUsage 数据链不受影响）。 */
 const tokenTotalText = computed(() => {
   const total = tokenTotal.value
-  if (total === null) return '—'
-  const limit = modelLimit.value
-  if (limit === null || !Number.isFinite(limit) || limit <= 0) return formatNumber(total)
-  return `${formatNumber(total)} / ${formatNumber(limit)}（${Math.round((total / limit) * 100)}%）`
+  return total === null ? '—' : formatNumber(total)
 })
 
 /* ------------------------------------------------------------------------- *
- * 「最近请求」token 分解区（ocdroid ListItem kv 风格：label 灰、value 加粗
- * 右对齐）。六行=输入/缓存读/缓存写/推理/输出/合计；值为 0 或缺省的行隐藏，
- * 唯输入与合计恒显（无数据显示 —）。样本缺省 → 整区显示「暂无请求数据」。
+ * 「最近消息」（原「最近请求」，⑥⑦ 升级）token 分解区（ocdroid ListItem kv
+ * 风格：label 灰、value 加粗右对齐）。六行=输入/缓存读/缓存写/推理/输出/合计；
+ * 值为 0 或缺省的行隐藏，唯输入与合计恒显（无数据显示 —）。样本缺省 → 整区
+ * 显示「暂无请求数据」。agent/model 为最近一次消息属性，在卡片标题处标注。
  * ------------------------------------------------------------------------- */
 interface RequestBreakdownRow {
   key: string
@@ -248,6 +223,12 @@ const requestBreakdownModelText = computed(() => {
   const model = props.lastRequestTokens?.model ?? null
   return model !== null && model !== '' ? model : null
 })
+
+/** ⑥⑦：最近一次消息的 agent 标注（车道 A 接线 ChatView expose 前缺省不渲染）。 */
+const requestBreakdownAgentText = computed(() => {
+  const agent = props.lastRequestTokens?.agent ?? null
+  return typeof agent === 'string' && agent !== '' ? agent : null
+})
 </script>
 
 <template>
@@ -259,10 +240,6 @@ const requestBreakdownModelText = computed(() => {
         <strong data-testid="context-session-name">{{ sessionName }}</strong>
         <span>会话 ID</span>
         <strong data-testid="context-session-id">{{ session?.id ?? '—' }}</strong>
-        <span>agent</span>
-        <strong data-testid="context-session-agent">{{ sessionAgent }}</strong>
-        <span>模型</span>
-        <strong data-testid="context-session-model">{{ sessionModel }}</strong>
         <span class="context-usage-label">上下文长度</span>
         <strong v-if="contextUsage" data-testid="context-usage-text">
           {{ formatNumber(contextUsage.tokens.total) }} / {{ formatNumber(contextUsage.limit) }}
@@ -279,7 +256,14 @@ const requestBreakdownModelText = computed(() => {
       data-testid="context-request-card"
     >
       <h3>
-        最近请求
+        <!-- ⑥⑦：agent/模型是「最近一次消息」的属性——标题改「最近消息」，agent/model
+             均从 lastRequestTokens 数据源标注（agent 字段由车道 A 扩展 ChatView expose）。 -->
+        最近消息
+        <span
+          v-if="requestBreakdownAgentText !== null"
+          class="context-request-model"
+          data-testid="context-request-agent"
+        >{{ requestBreakdownAgentText }}</span>
         <span
           v-if="requestBreakdownModelText !== null"
           class="context-request-model"

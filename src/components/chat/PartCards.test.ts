@@ -180,3 +180,36 @@ describe('PartCards', () => {
     expect(linesOf(wrapper)).toEqual([])
   })
 })
+
+/* =========================================================================
+ * 需求①：THINKING 卡片级展开门槛——cardKey 缺失或文本 ≤120 字时不可
+ * 展开（无点击语义，无 toggle 副标题）；可展开路径由 ChatMessageList 级
+ * provide 的展开态 Record 驱动（集成覆盖见 ChatMessageList.test.ts）。
+ * ======================================================================= */
+describe('PartCards 需求①：思考卡展开门槛', () => {
+  it('无 cardKey（缺失）：文本 >120 字也不可展开——点击无 toggle、无全文', async () => {
+    const long = '思'.repeat(200)
+    const wrapper = mount(PartCards, {
+      props: { part: { id: 'p0', type: 'reasoning', text: long }, category: 'THINKING' },
+    })
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
+    expect(wrapper.classes()).not.toContain('part-card--toggle')
+    await wrapper.get('[data-testid="part-card"]').trigger('click')
+    expect(wrapper.find('[data-testid="thinking-full"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="part-card-line"]').text().endsWith('…')).toBe(true)
+  })
+
+  it('文本 ≤120 字（cardKey 在场）：不折叠直接展示，点击卡片无动作', async () => {
+    const wrapper = mount(PartCards, {
+      props: {
+        part: { id: 'p0', type: 'reasoning', text: '短思考内容' },
+        category: 'THINKING',
+        cardKey: 'm1|p0',
+      },
+    })
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="part-card-line"]').text()).toBe('短思考内容')
+    await wrapper.get('[data-testid="part-card"]').trigger('click')
+    expect(wrapper.find('[data-testid="thinking-full"]').exists()).toBe(false)
+  })
+})

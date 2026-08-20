@@ -1,8 +1,9 @@
 /**
  * MessageView 组件测试：mock @/api/endpoints（组件内部创建 useMessages）。
- * 覆盖：骨架渲染（文本/placeholder 混合/长文本截断 ~200 字）、placeholder 展开
- * （点击→full 文本、失败→独立错误+重试成功）、加载更早（前插+游标尽隐藏）、
- * loading/empty/error 态（含重试）、directory 透传、back 预留 emit。
+ * 覆盖：骨架渲染（文本/placeholder 混合/长文本卡片级折叠 ~200 字）、加载更早
+ * （前插+游标尽隐藏）、loading/empty/error 态（含重试）、directory 透传。
+ * 需求①：消息级「展开完整内容」已移除——展开收敛到卡片级（长 text/思考卡
+ * toggle，见 ChatMessageList.test.ts 需求① describe 与 M2 长文折叠用例）。
  */
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -113,6 +114,8 @@ function mountView(props: {
   /** 顶栏抽屉按钮显示（one/two 档由 MainShell 下传；缺省隐藏=three 档）。 */
   showLeftToggle?: boolean
   showRightToggle?: boolean
+  /** 需求④：subagent 会话只读（缺省 false = 正常可发）。 */
+  subagent?: boolean
 } = {}) {
   return mount(ChatView, {
     props: {
@@ -122,6 +125,7 @@ function mountView(props: {
       ...(props.sessionModel !== undefined ? { sessionModel: props.sessionModel } : {}),
       ...(props.showLeftToggle !== undefined ? { showLeftToggle: props.showLeftToggle } : {}),
       ...(props.showRightToggle !== undefined ? { showRightToggle: props.showRightToggle } : {}),
+      ...(props.subagent !== undefined ? { subagent: props.subagent } : {}),
     },
   })
 }
@@ -174,10 +178,10 @@ describe('ChatView', () => {
     // 回退链覆盖：time 缺失 → clock null → 相对时间 '—'（relTime 兜底不回归）。
     expect(items[1]!.get('[data-testid="message-time"]').text()).toBe('—')
     expect(items[1]!.get('[data-testid="message-text"]').text()).toBe('无时间戳')
-    // placeholder 消息：占位行 + 加载全文按钮（R4：正常态非错误）
+    // placeholder 消息：静态弱提示行（需求①：消息级「加载全文」机制已移除，
+    // 展开收敛到卡片级；骨架分页截断占位不再有整消息展开入口）。
     expect(items[2]!.get('[data-testid="message-placeholder"]').text()).toContain('[未展开消息]')
-    expect(items[2]!.get('[data-testid="message-expand"]').text()).toBe('加载全文')
-    expect(wrapper.find('[data-testid="message-expand-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="message-expand"]').exists()).toBe(false)
   })
 
   it('live v3 形状：user model 对象 + epoch created → footer 含 agent/model 与 hh:mm；assistant completed → 结束时间时钟', async () => {
@@ -247,43 +251,19 @@ describe('ChatView', () => {
     expect(text).not.toContain('TAIL')
   })
 
-  it('expanding a placeholder replaces it with the full message text', async () => {
+  it('expanding a placeholder → 需求①：消息级展开已移除，占位为静态弱提示行（历史行为测试删除说明）', async () => {
+    // 消息级「加载全文」机制随需求①移除：placeholder 消息只剩静态
+    // [未展开消息] 弱提示行，展开收敛到卡片级（长 text/思考卡 toggle，
+    // 覆盖见 ChatMessageList.test.ts 需求① describe 与 M2 长文折叠用例）。
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValue(pageOf([placeholderMsg('m2')]))
-    vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('m2', '这是 m2 的完整全文'))
     const wrapper = mountView()
     await flushPromises()
-    await wrapper.get('[data-testid="message-expand"]').trigger('click')
-    expect(getMessageFull).toHaveBeenCalledWith('sess-abcdef123456', 'm2', '/work')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="message-placeholder"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-text"]').text()).toBe('这是 m2 的完整全文')
-    expect(wrapper.findAll('[data-testid="message-item"]')).toHaveLength(1)
-  })
-
-  it('expansion failure shows an independent error with a retry that succeeds', async () => {
-    vi.mocked(getMessages)
-      .mockReset()
-      .mockResolvedValue(pageOf([placeholderMsg('m2')]))
-    vi.mocked(getMessageFull)
-      .mockReset()
-      .mockRejectedValueOnce(new Error('展开失败 503'))
-      .mockResolvedValueOnce(textMsg('m2', '重试后的全文'))
-    const wrapper = mountView()
-    await flushPromises()
-    await wrapper.get('[data-testid="message-expand"]').trigger('click')
-    await flushPromises()
-    const err = wrapper.get('[data-testid="message-expand-error"]')
-    expect(err.text()).toContain('展开失败 503')
-    expect(err.text()).toContain('重试')
-    expect(wrapper.get('[data-testid="message-placeholder"]').text()).toContain('[未展开消息]') // skeleton 原样
-    expect(wrapper.find('[data-testid="message-error"]').exists()).toBe(false) // 非列表级错误
-    await wrapper.get('[data-testid="message-expand-retry"]').trigger('click')
-    await flushPromises()
-    expect(getMessageFull).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="message-placeholder"]').text()).toContain('[未展开消息]')
+    expect(wrapper.find('[data-testid="message-expand"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="message-expand-error"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="message-text"]').text()).toBe('重试后的全文')
+    expect(getMessageFull).not.toHaveBeenCalled()
   })
 
   it('load-more（滚动自动分页）prepends older messages above and stops at cursor exhaustion', async () => {
@@ -346,18 +326,19 @@ describe('ChatView', () => {
     expect(wrapper.get('[data-testid="message-text"]').text()).toBe('一')
   })
 
-  it('passes the directory prop through to page fetches and expansion', async () => {
+  it('passes the directory prop through to page fetches', async () => {
+    // 需求①：消息级展开已移除，directory 透传断言收敛到分页请求
+    //（getMessageFull 的 directory 透传由 ExpandCard 卡内链路承担）。
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValue(pageOf([placeholderMsg('m2')]))
-    const wrapper = mountView({ directory: '/work' })
+    mountView({ directory: '/work' })
     await flushPromises()
     expect(getMessages).toHaveBeenCalledWith('sess-abcdef123456', {
       limit: 20, // #3（近期优先）：首屏 loadInitial = INITIAL_LIMIT 20
       directory: '/work',
     })
-    await wrapper.get('[data-testid="message-expand"]').trigger('click')
-    expect(getMessageFull).toHaveBeenCalledWith('sess-abcdef123456', 'm2', '/work')
+    expect(getMessageFull).not.toHaveBeenCalled()
   })
 
   it('emits toggleLeft/toggleRight from the topbar drawer buttons', async () => {
@@ -437,24 +418,18 @@ describe('ChatView', () => {
     expect(getMessages).toHaveBeenCalledTimes(3) // 初始+失败刷新+重试刷新：无 drain（非冷启动）
   })
 
-  it('disables the expand button while an authority load is in flight (F1)', async () => {
+  it('disables the expand button while an authority load is in flight (F1) → 需求①：按钮随消息级机制移除', async () => {
+    // authorityBusy 门控的消息级「加载全文」按钮已随需求①删除（展开收敛到
+    // 卡片级纯本地折叠，无在途态）；恢复链路本身的行为由相邻 F1/F2 用例覆盖。
     vi.useFakeTimers()
-    let release!: (p: Page<MessageSkeleton>) => void
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValueOnce(pageOf([placeholderMsg('m2')]))
-      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((resolve) => (release = resolve)))
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((resolve) => resolve(pageOf([placeholderMsg('m2')], null))))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    expect(wrapper.get('[data-testid="message-expand"]').attributes('disabled')).toBeUndefined()
-
-    ;(wrapper.vm as unknown as { onResync(): void }).onResync()
-    await vi.advanceTimersByTimeAsync(5_000) // 恢复在途
-    expect(wrapper.get('[data-testid="message-expand"]').attributes('disabled')).toBeDefined()
-
-    release(pageOf([placeholderMsg('m2')], null)) // 恢复完成
-    await vi.advanceTimersByTimeAsync(0)
-    expect(wrapper.get('[data-testid="message-expand"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('[data-testid="message-placeholder"]').text()).toContain('[未展开消息]')
+    expect(wrapper.find('[data-testid="message-expand"]').exists()).toBe(false)
   })
 
   it('shows a force-retry button during a hung recovery and it restarts the recovery (F1)', async () => {
@@ -1502,55 +1477,52 @@ describe('ChatView M2：发送与 token 流', () => {
   })
 })
 
-describe('ChatView M2：assistant 展开态 markdown', () => {
-  it('assistant full 消息文本 part 走 renderMarkdown；user 消息保持纯文本转义', async () => {
-    vi.mocked(getMessages)
-      .mockReset()
-      .mockResolvedValue(pageOf([placeholderMsg('a1')]))
-    vi.mocked(getMessageFull)
-      .mockReset()
-      .mockResolvedValue({
-        info: { id: 'a1', role: 'assistant', time: { updated: isoAgo(1_000) } },
-        parts: [{ id: 'a1-p0', type: 'text', text: '结论 **成立**\n\n```js\nx=1\n```' }],
-      })
+describe('ChatView M2：assistant markdown（需求①：卡片级展开）', () => {
+  it('assistant 全文内联文本 part 走 renderMarkdown；user 消息保持纯文本转义', async () => {
+    vi.mocked(getMessages).mockReset().mockResolvedValue(
+      pageOf([
+        {
+          info: { id: 'a1', role: 'assistant', time: { updated: isoAgo(1_000) } },
+          parts: [{ id: 'a1-p0', type: 'text', text: '结论 **成立**\n\n```js\nx=1\n```' }],
+        } satisfies MessageSkeleton,
+        textMsg('u1', '用户 *纯文本*', 'user'),
+      ]),
+    )
     const wrapper = mountView()
     await flushPromises()
 
-    await wrapper.get('[data-testid="message-expand"]').trigger('click')
-    await flushPromises()
-
+    // 短文本（≤200 字）：markdown 直接渲染，无折叠 toggle、无展开入口。
     const md = wrapper.get('[data-testid="message-md"]')
     expect(md.html()).toContain('<strong>成立</strong>')
     expect(md.html()).toContain('<code') // 代码块（language-*= "js" 由 renderer 决定）
+    expect(wrapper.find('[data-testid="message-text-toggle"]').exists()).toBe(false)
 
-    // user 消息（未展开摘要态）不走 markdown 节点。
-    expect(wrapper.find('[data-testid="message-md"]').element.textContent).toContain('结论')
+    // user 消息不走 markdown 节点：纯文本转义，星号原样。
+    const items = wrapper.findAll('[data-testid="message-item"]')
+    expect(items[1]!.get('[data-testid="message-text"]').text()).toBe('用户 *纯文本*')
+    expect(items[1]!.find('[data-testid="message-md"]').exists()).toBe(false)
   })
 
   it('highlighter 就绪后已渲染的 assistant markdown 自动获得 Shiki 高亮', async () => {
-    vi.mocked(getMessages)
-      .mockReset()
-      .mockResolvedValue(pageOf([placeholderMsg('shiki-a1')]))
-    vi.mocked(getMessageFull)
-      .mockReset()
-      .mockResolvedValue({
-        info: { id: 'shiki-a1', role: 'assistant', time: { updated: isoAgo(1_000) } },
-        parts: [{ id: 'shiki-a1-p0', type: 'text', text: '```python\nprint(42)\n```' }],
-      })
+    vi.mocked(getMessages).mockReset().mockResolvedValue(
+      pageOf([
+        {
+          info: { id: 'shiki-a1', role: 'assistant', time: { updated: isoAgo(1_000) } },
+          parts: [{ id: 'shiki-a1-p0', type: 'text', text: '```python\nprint(42)\n```' }],
+        } satisfies MessageSkeleton,
+      ]),
+    )
 
     const wrapper = mountView()
-    await flushPromises()
-    await wrapper.get('[data-testid="message-expand"]').trigger('click')
     await flushPromises()
 
     expect(wrapper.get('[data-testid="message-md"]').html()).toContain('class="shiki')
   })
 
-  it('Wave 3 F5 回归：列表响应自带全文的 assistant 消息免展开即渲染 markdown（不被 200 字摘要截断）', async () => {
-    // 复现真实 v3 数据形状：text part 全文内联（无 thin_placeholder 前缀、无
-    // expandRefs）。此前 mdEnabled 门控在 isExpanded（仅手动「加载全文」置位），
-    // 全文消息既无展开入口也永远纯文本 + summarize 200 字截断——用户「markdown
-    // 全都没渲染」的根因。
+  it('Wave 3 F5 回归 + 需求①：长文本默认折叠摘要，卡片级展开后 md 全文渲染', async () => {
+    // 复现真实 v3 数据形状：text part 全文内联（无 thin_placeholder 前缀）。
+    // 需求①新语义：>200 字默认折叠（summarize 摘要 + toggle），展开后才渲染
+    // markdown 全文——200 字以外的尾部在展开态可见、加粗真渲染。
     const head = '前'.repeat(300)
     const tail = '尾部标记 **加粗尾巴**'
     vi.mocked(getMessages)
@@ -1561,13 +1533,24 @@ describe('ChatView M2：assistant 展开态 markdown', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    // 全文内联：markdown 直接渲染——200 字以外的尾部也在、加粗真渲染。
-    const md = wrapper.get('[data-testid="message-md"]')
+    const items = wrapper.findAll('[data-testid="message-item"]')
+    // 默认折叠：201 字摘要（200 + …）+ 「展开全文」toggle；md 未渲染。
+    expect(items[0]!.get('[data-testid="message-text"]').text()).toHaveLength(201)
+    expect(items[0]!.get('[data-testid="message-text"]').text().endsWith('…')).toBe(true)
+    expect(items[0]!.find('[data-testid="message-md"]').exists()).toBe(false)
+    expect(items[0]!.get('[data-testid="message-text-toggle"]').text()).toBe('展开全文')
+
+    // 卡片级展开：markdown 全文——200 字以外的尾部与加粗都在。
+    await items[0]!.get('[data-testid="message-text-toggle"]').trigger('click')
+    await flushPromises()
+    const md = items[0]!.get('[data-testid="message-md"]')
     expect(md.html()).toContain('<strong>加粗尾巴</strong>')
     expect(md.text()).toContain(head)
-    // thin placeholder 形态不受影响：仍是 [未展开消息] + 加载全文入口（不渲染 md）。
-    expect(wrapper.get('[data-testid="message-placeholder"]').text()).toContain('未展开消息')
-    expect(wrapper.find('[data-testid="message-expand"]').exists()).toBe(true)
+    expect(items[0]!.get('[data-testid="message-text-toggle"]').text()).toBe('收起')
+
+    // thin placeholder 形态不受影响：静态 [未展开消息]，无消息级展开入口（不渲染 md）。
+    expect(items[1]!.get('[data-testid="message-placeholder"]').text()).toContain('未展开消息')
+    expect(wrapper.find('[data-testid="message-expand"]').exists()).toBe(false)
   })
 })
 
@@ -2101,16 +2084,11 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
     return new URLSearchParams(i === -1 ? '' : url.slice(i + 1))
   }
 
-  /** 挂载含 file 链接的 assistant full 消息（真实 renderer 渲染 markdown）。 */
+  /** 挂载含 file 链接的 assistant 全文内联消息（真实 renderer 渲染 markdown）。 */
   async function mountWithFileLink(md: string = FILE_LINK_MD) {
-    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([placeholderMsg('f1')]))
-    vi.mocked(getMessageFull).mockReset().mockResolvedValue({
-      info: { id: 'f1', role: 'assistant', time: { updated: isoAgo(1_000) } },
-      parts: [{ id: 'f1-p0', type: 'text', text: md }],
-    })
+    // 需求①：消息级展开已移除——短 md 文本（≤200 字）内联直渲 message-md。
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('f1', md, 'assistant')]))
     const wrapper = mountView()
-    await flushPromises()
-    await wrapper.get('[data-testid="message-expand"]').trigger('click')
     await flushPromises()
     return wrapper
   }
@@ -2299,6 +2277,7 @@ describe('ChatView lastRequestTokens expose：最近请求 token 分解样本', 
     tokens: MessageTokenUsage
     model: string | null
     providerID: string | null
+    agent: string | null
   }
 
   /** assistant 消息，tokens 可定制（role/user 消息请直接用 textMsg 等构造）。 */
@@ -2307,9 +2286,17 @@ describe('ChatView lastRequestTokens expose：最近请求 token 分解样本', 
     providerID: string,
     modelID: string,
     tokens: MessageTokenUsage,
+    agent?: string,
   ): MessageSkeleton {
     return {
-      info: { id, role: 'assistant', providerID, modelID, tokens },
+      info: {
+        id,
+        role: 'assistant',
+        providerID,
+        modelID,
+        tokens,
+        ...(agent === undefined ? {} : { agent }),
+      },
       parts: [{ id: `${id}-p0`, type: 'text', text: 'done' }],
     }
   }
@@ -2334,9 +2321,33 @@ describe('ChatView lastRequestTokens expose：最近请求 token 分解样本', 
     )
     const wrapper = mountView()
     await flushPromises()
-    expect(readSample(wrapper)).toEqual({ tokens, model: 'gpt-5', providerID: 'openai' })
+    // 契约（panes 车道）：agent 字段缺省 null——RightPane/ContextTab 已声明消费。
+    expect(readSample(wrapper)).toEqual({ tokens, model: 'gpt-5', providerID: 'openai', agent: null })
     // tokens 对象按引用传递（右栏直接消费同一窄化结果，不复制不改形）
     expect(readSample(wrapper)?.tokens.cache).toEqual({ read: 1_500, write: 500 })
+  })
+
+  it('契约：agent 字段 = 产生该最后 token 样本消息的 info.agent（RightPane 标注接线）', async () => {
+    vi.mocked(getMessages).mockReset().mockResolvedValue(
+      pageOf([
+        // 更早的无 agent 样本（倒序扫描不命中——a2 更晚且合格）。
+        assistantWithTokens('a1', 'openai', 'gpt-4', { total: 10_000, input: 8_000, output: 2_000 }),
+        assistantWithTokens(
+          'a2',
+          'zhipuai-coding-plan',
+          'glm-5.3',
+          { total: 20_000, input: 16_000, output: 4_000 },
+          'build',
+        ),
+      ]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    expect(readSample(wrapper)).toMatchObject({
+      model: 'glm-5.3',
+      providerID: 'zhipuai-coding-plan',
+      agent: 'build',
+    })
   })
 
   it('倒序扫描：total=0 的 assistant 与 user 消息跳过，命中更早的合格样本', async () => {
@@ -2424,6 +2435,7 @@ describe('ChatView lastRequestTokens expose：最近请求 token 分解样本', 
       },
       model: 'glm-5.3',
       providerID: 'zhipuai-coding-plan',
+      agent: null,
     })
   })
 })
@@ -2670,5 +2682,58 @@ describe('ChatView 会话级草稿暂存', () => {
     const second = mountView({ sessionId: 'sess-dr8-a' })
     await flushPromises()
     expect(inputText(second)).toBe('卸载前未发送') // 模块级 Map 跨实例存活
+  })
+})
+
+/* =========================================================================
+ * 需求④：subagent 会话只读（禁发）——ChatView subagent prop（缺省 false）
+ * 置位时 composer 整体替换为只读提示条：零发送控件、零写请求。
+ * MainShell 接线（按 subagent 会话路由传入）由编排者车道收口。
+ * ======================================================================= */
+describe('ChatView 需求④：subagent 会话只读', () => {
+  it('subagent=true：composer 不渲染，只读提示条在场（零发送控件）', async () => {
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '子会话内容')]))
+    const wrapper = mountView({ subagent: true })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-input-text"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="message-input-send"]').exists()).toBe(false)
+    const hint = wrapper.get('[data-testid="composer-readonly"]')
+    expect(hint.text()).toContain('子 agent 会话为只读')
+    expect(hint.text()).toContain('不支持发送消息')
+    // 消息列表照常渲染（只读不吞内容）。
+    expect(wrapper.get('[data-testid="message-text"]').text()).toBe('子会话内容')
+  })
+
+  it('缺省 subagent=false：composer 正常渲染，无只读提示条', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-input-text"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-input-send"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="composer-readonly"]').exists()).toBe(false)
+  })
+
+  it('动态切换 false→true：输入区即时替换为只读条；true→false 恢复 composer', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.setProps({ subagent: true })
+    expect(wrapper.find('[data-testid="message-input-text"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="composer-readonly"]').exists()).toBe(true)
+    await wrapper.setProps({ subagent: false })
+    expect(wrapper.find('[data-testid="message-input-text"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="composer-readonly"]').exists()).toBe(false)
+  })
+
+  it('subagent=true 全程零写请求：挂载 + digest 权威刷新均不触发 sendPrompt', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '内容')]))
+    const wrapper = mountView({ subagent: true })
+    await vi.advanceTimersByTimeAsync(0)
+    // digest → 权威刷新窗口照常走读链路（getMessages 被调），但零写请求。
+    ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({
+      sessionID: 'sess-abcdef123456',
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(sendPrompt).not.toHaveBeenCalled()
   })
 })

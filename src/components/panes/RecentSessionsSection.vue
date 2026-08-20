@@ -56,9 +56,21 @@ const childrenBySid = ref(new Map<string, SessionSkeleton[]>())
 const loadingSids = ref(new Set<string>())
 const errorSids = ref(new Set<string>())
 
-function childUpdatedMs(s: SessionSkeleton): number {
-  const t = Date.parse(s.time?.updated ?? '')
+/** ③：时间键解析——缺失/非法（NaN）→ 0。 */
+function childTimeMs(value: string | undefined): number {
+  const t = Date.parse(value ?? '')
   return Number.isFinite(t) ? t : 0
+}
+
+/**
+ * ③ subagent 倒序兜底：主键 updated 降序；updated 全 0/相同 → created 降序
+ * tie-break；两键全 0 → 比较 result 0，依赖 Array#sort 稳定性保持 getChildren
+ * 返回原序（ES2019+ 保证稳定）。
+ */
+function compareChildrenDesc(a: SessionSkeleton, b: SessionSkeleton): number {
+  const byUpdated = childTimeMs(b.time?.updated) - childTimeMs(a.time?.updated)
+  if (byUpdated !== 0) return byUpdated
+  return childTimeMs(b.time?.created) - childTimeMs(a.time?.created)
 }
 
 /** 展开/收起：首次展开拉 getChildren；此后仅切换展示（含失败态——一次失败不自动重试）。 */
@@ -72,10 +84,7 @@ async function toggleExpand(s: SessionSkeleton): Promise<void> {
   loadingSids.value.add(s.id)
   try {
     const children = await getChildren(s.id, s.directory)
-    childrenBySid.value.set(
-      s.id,
-      [...children].sort((a, b) => childUpdatedMs(b) - childUpdatedMs(a)),
-    )
+    childrenBySid.value.set(s.id, [...children].sort(compareChildrenDesc))
   } catch {
     errorSids.value.add(s.id)
   } finally {
@@ -198,8 +207,8 @@ function childTitle(c: SessionSkeleton): string {
               :aria-label="`进入子会话 ${childTitle(c)}`"
               @click="emit('select', { id: c.id, directory: c.directory })"
             >
-              <span class="recent__child-title">{{ childTitle(c) }}</span>
-              <span class="recent__child-meta">{{ childMeta(c) }}</span>
+              <!-- ⑤：活跃徽标（pending>retry>busy）置于标题左侧第一位；非活跃态不渲染（不占位）。
+                   徽标互斥：childBadge 单值 → 独立 v-if 等价于链式，且互不要求相邻。 -->
               <span
                 v-if="childBadge(c) === 'pending'"
                 class="recent__child-badge"
@@ -210,19 +219,21 @@ function childTitle(c: SessionSkeleton): string {
                 <IconHelpOutline :size="14" />
               </span>
               <span
-                v-else-if="childBadge(c) === 'retry'"
+                v-if="childBadge(c) === 'retry'"
                 class="recent__child-badge recent__child-badge--retry"
                 data-testid="child-badge-retry"
               >
                 重试中
               </span>
               <span
-                v-else-if="childBadge(c) === 'busy'"
+                v-if="childBadge(c) === 'busy'"
                 class="recent__child-badge"
                 data-testid="child-badge-busy"
               >
                 <span class="spinner" title="忙碌中" aria-label="忙碌中" />
               </span>
+              <span class="recent__child-title">{{ childTitle(c) }}</span>
+              <span class="recent__child-meta">{{ childMeta(c) }}</span>
             </button>
           </template>
         </div>

@@ -4,7 +4,7 @@
  *  - 处理中状态条（RunningPill，§3.6 自 StatusSlot 移入）与 Agent / Model
  *    chip 同行：chips 居左、「运行中」居右，仅 running 时占行；
  *  - Agent / Model chip + 共享键盘弹出层；catalog 已在数据层过滤；
- *  - textarea 自动增高，max 3 行；Enter 换行 / Ctrl(Cmd)+Enter 发送；
+ *  - textarea 自动增高，max 3 行；Enter 发送 / Shift+Enter 换行；
  *  - Send / Stop 切换（streaming 时显示 Stop）；Stop 经 StopConfirmDialog
  *    确认后 emit abort（abortError 存在时跳过确认直接重试——语义自
  *    MessageInput 保留）；占位文本随 disabled/streaming 状态变化。
@@ -271,22 +271,21 @@ onScopeDispose(() => {
 })
 
 /**
- * 键盘协议：streaming 期裸 Enter 即发送（排队）；空闲期 Ctrl/Cmd+Enter 发送，
- * 裸 Enter 换行；Shift+Enter 始终换行、IME 组字中不发送。
+ * 键盘协议（需求⑧）：裸 Enter 发送（空闲即时、streaming 排队）；
+ * Shift+Enter 换行（默认行为）；Ctrl/Cmd+Enter 不再是发送键——纯忽略
+ * （不拦截默认行为、不插入换行）；IME 组字中（isComposing）不发送。
  */
 function onKeydown(e: KeyboardEvent): void {
-  if (e.key !== 'Enter' || e.isComposing || e.shiftKey) return
-  if (props.streaming || e.ctrlKey || e.metaKey) {
-    e.preventDefault()
-    send()
-  }
+  if (e.key !== 'Enter' || e.isComposing || e.shiftKey || e.ctrlKey || e.metaKey) return
+  e.preventDefault()
+  send()
 }
 
 /** 占位文本随状态变化（§3.7）。 */
 const placeholder = computed(() => {
   if (props.disabled) return '会话数据加载中…'
   if (props.streaming) return '生成中…Enter 发送将排队'
-  return '输入消息，Ctrl+Enter 发送'
+  return '输入消息，Enter 发送'
 })
 </script>
 

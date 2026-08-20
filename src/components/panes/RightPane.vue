@@ -27,11 +27,13 @@ const props = defineProps<{
   contextMessages: MessageRow[]
   providers: ProviderEntry[]
   contextUsage: ContextUsage | null
-  /** 最近一次请求的 token 分解（ChatView lastRequestTokens expose）。 */
+  /** 最近一次请求的 token 分解（ChatView lastRequestTokens expose；⑥⑦：agent 为
+   *  最近一次消息的 agent 标注——车道 A 扩展 ChatView expose，缺省不渲染）。 */
   lastRequestTokens?: {
     tokens: MessageTokenUsage
     model: string | null
     providerID: string | null
+    agent?: string | null
   } | null
 }>()
 

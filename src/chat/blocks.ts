@@ -76,8 +76,14 @@ export interface ConversationBlock {
   key: string
   /** 已验证为 string 的 text part 文本（分类时收窄；占位块可能为空串）。 */
   text: string
-  /** thin_placeholder_* part（占位行 + 加载全文按钮）。 */
+  /** thin_placeholder_* part（骨架分页截断占位行；消息级展开机制已移除）。 */
   placeholder: boolean
+  /**
+   * 卡片级展开态键（需求①）：`${messageId}|${partId}`（无 part id 回退
+   * 消息内 part 索引）——长正文折叠/展开态在 ChatMessageList 级 Record
+   * 持有，键须跨分页 prepend 稳定（foldKey 同策略）。
+   */
+  cardKey: string
   /** sidecar 3.1.0 omitted text; the reference is retained for the UI card. */
   omitted?: ExpandRef
   /**
@@ -92,6 +98,8 @@ export interface ReasoningBlock {
   kind: 'reasoning'
   key: string
   part: RawPart
+  /** 卡片级展开态键（需求①），构成同 ConversationBlock.cardKey。 */
+  cardKey: string
   omitted?: ExpandRef
 }
 
@@ -489,6 +497,10 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
     buffer = []
   }
 
+  /** 卡片级展开态键（需求①）：part id 优先（跨分页稳定），回退消息内索引。 */
+  const cardKeyOf = (part: RawPart, i: number): string =>
+    `${opts.messageId ?? 'msg'}|${stablePartId(part) ?? `i${i}`}`
+
   parts.forEach((part, i) => {
     // BLOCKER-1（rev 修复）：占位判定按 ID 前缀且先于 type 分类——协议允许
     // 无 type/text 的占位 part，按 type 判定会落 Tag 弱标签丢展开入口。
@@ -500,6 +512,7 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
         key: `text-${i}`,
         text: typeof part['text'] === 'string' ? (part['text'] as string) : '',
         placeholder: true,
+        cardKey: cardKeyOf(part, i),
       })
       return
     }
@@ -530,12 +543,19 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
           key: `text-${i}`,
           text: part['text'] as string,
           placeholder: false,
+          cardKey: cardKeyOf(part, i),
           ...(omitted === undefined ? (cls.omitted === undefined ? {} : { omitted: cls.omitted }) : { omitted }),
         })
         return
       case 'reasoning':
         flush()
-        blocks.push({ kind: 'reasoning', key: `think-${i}`, part, ...(omitted === undefined ? {} : { omitted }) })
+        blocks.push({
+          kind: 'reasoning',
+          key: `think-${i}`,
+          part,
+          cardKey: cardKeyOf(part, i),
+          ...(omitted === undefined ? {} : { omitted }),
+        })
         return
       case 'tag':
         flush()

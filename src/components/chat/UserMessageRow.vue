@@ -13,8 +13,10 @@ import ExpandCard from '../ExpandCard.vue'
 import FrameworkNoticeCard from './FrameworkNoticeCard.vue'
 import {
   BODY_CLICK_KEY,
+  CARD_EXPAND_KEY,
   NOTICE_EXPAND_KEY,
   summarize,
+  TEXT_SUMMARY_LIMIT,
   type MessageRow,
 } from './ChatMessageList.vue'
 
@@ -24,16 +26,19 @@ const props = defineProps<{
   directory: string
   /** 流式形态——ExpandCard 展开禁用。 */
   tokenStreaming: boolean
-  /** 权威加载/恢复在途——「加载全文」禁用。 */
-  authorityBusy: boolean
 }>()
 
 const emit = defineEmits<{
-  expand: [id: string]
   expanded: [ref: ExpandRef, response: ExpandFragmentResponse]
 }>()
 
 const onBodyClick = inject(BODY_CLICK_KEY, () => {})
+
+/** 卡片级展开态（需求①；隔离挂载时回退惰性默认——恒折叠）。 */
+const cards = inject(CARD_EXPAND_KEY, {
+  isCardExpanded: () => false,
+  toggleCard: () => {},
+})
 
 /** 展开态外部持有（ChatMessageList 级；隔离挂载时回退惰性默认）。 */
 const notices = inject(NOTICE_EXPAND_KEY, {
@@ -91,28 +96,41 @@ const footerLabel = computed(() => {
             :streaming="tokenStreaming"
             @expanded="emit('expanded', block.omitted!, $event)"
           />
-          <p
-            v-else-if="block.placeholder && !row.isExpanded"
-            class="msg-u__placeholder"
-            data-testid="message-placeholder"
-          >
-            [未展开消息]
-            <button
-              v-if="row.id"
-              type="button"
-              class="msg-u__expand"
-              data-testid="message-expand"
-              :disabled="row.expanding || authorityBusy"
-              @click="row.id && emit('expand', row.id)"
-            >
-              {{ row.expanding ? '加载中…' : '加载全文' }}
-            </button>
-          </p>
+          <!-- 骨架分页截断占位：静态弱提示行（消息级「加载全文」机制已移除）。 -->
           <p
             v-else-if="block.placeholder"
             class="msg-u__text msg-u__text--muted"
-            data-testid="message-part-tag"
-          ></p>
+            data-testid="message-placeholder"
+            >[未展开消息]</p
+          >
+          <!-- 长正文卡片级展开（需求①）：默认 200 字截断，点击展开/收起。 -->
+          <template v-else-if="block.text.length > TEXT_SUMMARY_LIMIT">
+            <!-- eslint-disable-next-line vue/no-v-html -->
+            <div
+              v-if="cards.isCardExpanded(block.cardKey) && block.html !== undefined"
+              class="msg-u__md"
+              data-testid="message-md"
+              v-html="block.html"
+              @click="onBodyClick"
+            ></div>
+            <p
+              v-else-if="cards.isCardExpanded(block.cardKey)"
+              class="msg-u__text"
+              data-testid="message-text"
+              >{{ block.text }}</p
+            >
+            <p v-else class="msg-u__text" data-testid="message-text"
+              >{{ summarize(block.text) }}</p
+            >
+            <button
+              type="button"
+              class="msg-u__toggle"
+              data-testid="message-text-toggle"
+              @click="cards.toggleCard(block.cardKey)"
+            >
+              {{ cards.isCardExpanded(block.cardKey) ? '收起' : '展开全文' }}
+            </button>
+          </template>
           <!-- eslint-disable-next-line vue/no-v-html -->
           <div
             v-else-if="block.html !== undefined"
@@ -121,9 +139,7 @@ const footerLabel = computed(() => {
             v-html="block.html"
             @click="onBodyClick"
           ></div>
-          <p v-else class="msg-u__text" data-testid="message-text"
-            >{{ summarize(block.text, row.isExpanded) }}</p
-          >
+          <p v-else class="msg-u__text" data-testid="message-text">{{ block.text }}</p>
         </template>
         <!-- 需求 1：混合行的框架通知块降级渲染在气泡内（协议上不出现，防御）。 -->
         <FrameworkNoticeCard
@@ -147,17 +163,6 @@ const footerLabel = computed(() => {
           >[{{ block.kind }}]</p
         >
       </template>
-      <p v-if="row.error" class="msg-u__expand-error" data-testid="message-expand-error">
-        {{ row.error }}
-        <button
-          v-if="row.id"
-          type="button"
-          data-testid="message-expand-retry"
-          @click="row.id && emit('expand', row.id)"
-        >
-          重试
-        </button>
-      </p>
     </div>
     <footer v-if="!isNoticeOnlyRow" class="msg-u__footer" data-testid="message-time"
       >{{ footerLabel }}</footer
@@ -197,14 +202,8 @@ const footerLabel = computed(() => {
   opacity: 0.75;
 }
 
-.msg-u__placeholder {
-  font-size: var(--fs-small);
-  opacity: 0.75;
-}
-
-.msg-u__expand,
-.msg-u__expand-error button {
-  margin-left: var(--sp-2);
+.msg-u__toggle {
+  align-self: flex-start;
   padding: 2px var(--sp-2);
   font-size: var(--fs-caption);
   border: 1px solid currentColor;
@@ -222,11 +221,6 @@ const footerLabel = computed(() => {
 
 .msg-u__md :deep(p:last-child) {
   margin-bottom: 0;
-}
-
-.msg-u__expand-error {
-  font-size: var(--fs-small);
-  color: var(--error);
 }
 
 /* footer 右对齐（§3.3）。 */

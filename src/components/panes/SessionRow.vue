@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import { directoryColor } from '../../composables/useDirectoryColor'
+import { projectColorOf } from '../../utils/projectColor'
 import { dirBasename } from '../../utils/path'
 import { formatRelativeTime } from '../../utils/time'
 import SessionActionMenu from './SessionActionMenu.vue'
@@ -69,6 +70,9 @@ const subtitle = computed(() => {
 
 const color = computed(() => directoryColor(props.session.directory))
 
+/** 左栏改造 ②：项目主题色点（目录名左侧 8px 圆点，projectColorOf 纯函数自算）。 */
+const projectDotColor = computed(() => projectColorOf(props.session.directory))
+
 const badge = computed<'pending' | 'retry' | 'busy' | null>(() => {
   if (props.hasPending) return 'pending'
   if (props.status?.type === 'retry') return 'retry'
@@ -119,7 +123,16 @@ function requestAction(action: 'archive' | 'delete'): void {
       <IconChat v-if="!expandable" class="session-row__glyph" :size="18" :style="{ color }" />
       <span class="session-row__text">
         <span class="session-row__title">{{ title }}</span>
-        <span class="session-row__subtitle">{{ subtitle }}</span>
+        <!-- 左栏改造 ②：项目名（目录名）左侧的主题色圆点（同 key 恒同色）。 -->
+        <span class="session-row__subtitle">
+          <span
+            class="session-row__project-dot"
+            :style="{ backgroundColor: projectDotColor }"
+            aria-hidden="true"
+            data-testid="session-project-dot"
+          />
+          <span class="session-row__subtitle-text">{{ subtitle }}</span>
+        </span>
       </span>
       <span v-if="badge === 'pending'" class="session-row__badge" data-testid="badge-pending" title="有待处理项" aria-label="有待处理项">
         <IconHelpOutline :size="14" />
@@ -251,9 +264,27 @@ function requestAction(action: 'archive' | 'delete'): void {
 }
 
 .session-row__subtitle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   font-size: var(--fs-small);
   color: var(--on-surface-variant);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 左栏改造 ②：8px 圆形项目主题点（flex:none 保证省略号只作用于文本）。 */
+.session-row__project-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.session-row__subtitle-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }

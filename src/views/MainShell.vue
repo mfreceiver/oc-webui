@@ -762,6 +762,7 @@ const ReadyShell = defineComponent({
                 ref: msgView,
                 sessionId: selected.value.id,
                 directory: selected.value.directory,
+                subagent: (selectedSkeleton.value?.parentID ?? null) !== null,
                 serverMerge: props.serverMerge,
                 sessionTitle: selectedTitle.value,
                 sessionAgent: selectedSkeleton.value?.agent ?? null,

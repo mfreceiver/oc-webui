@@ -76,6 +76,7 @@ import ChatTopBar from './ChatTopBar.vue'
 import ChatMessageList, { BODY_CLICK_KEY, formatClock, type MessageRow, type MessageTokenUsage } from './ChatMessageList.vue'
 import ChatComposer from './ChatComposer.vue'
 import StatusSlot from './StatusSlot.vue'
+import { IconSmartToy } from './icons'
 import { useRightPane, type TokenStreamDiagnostics } from '../../composables/useRightPane'
 import { getClosedTurn } from '../../composables/useTurnEdges'
 import type { ContextUsage } from '../panes/UsageRing.vue'
@@ -107,6 +108,12 @@ const props = withDefaults(defineProps<{
   /** one 档：顶栏显示左抽屉按钮；two/one 档：显示右抽屉按钮。 */
   showLeftToggle?: boolean
   showRightToggle?: boolean
+  /**
+   * 需求④：当前会话是 subagent（MainShell 由会话骨架 parentID 非空判定下传；
+   * 缺省 false 不影响既有调用方/测试）——composer 整体替换为只读提示条，
+   * 不发请求、不渲染发送控件。
+   */
+  subagent?: boolean
 }>(), {  })
 
 const emit = defineEmits<{
@@ -206,14 +213,10 @@ const {
   error,
   recoveryError,
   hasMore,
-  expanded,
-  expanding,
-  expandErrors,
   loadInitial,
   loadMore,
   refresh,
   refreshImmediate,
-  expandMessage,
   retryRecovery,
   onDigest,
   onResync,
@@ -511,14 +514,13 @@ const rows = computed<MessageRow[]>(() => {
   return messages.value.map((m, i) => {
     const rawId = m.info?.id
     const id = typeof rawId === 'string' && rawId !== '' ? rawId : null
-    const isExpanded = id !== null && expanded.value.has(id)
     const role = roleOf(m)
     // Wave 3 F5：assistant 正文 part 只要全文内联（非 placeholder / 非 omitted
     // expand 形态）即走 markdown（renderMarkdown sanitize 后 v-html）——此前门控在
-    // isExpanded（仅手动「加载全文」后置位）上，列表响应自带全文的消息既无展开
-    // 按钮也永远进不了 expanded，终态=纯文本 + 200 字摘要截断（回归根因）。
-    // thin placeholder / expand 卡片由各自分支拦截，不会被误渲染；user 消息保持
-    // 纯文本插值（{{ }} 天然转义）。
+    // 消息级 isExpanded 上，列表响应自带全文的消息既无展开入口也永远进不了
+    // expanded，终态=纯文本 + 200 字摘要截断（回归根因）。
+    // 需求①：消息级展开机制（isExpanded/expanding/error）已移除——折叠/展开
+    // 收敛到卡片级（思考卡/长正文卡，展开态在 ChatMessageList 级 Record）。
     const mdEnabled = role === 'assistant'
     const messageRefs = Array.isArray(m.info?.expandRefs) ? m.info.expandRefs : []
     const blocks = buildRenderBlocks(partsOf(m), {
@@ -567,9 +569,6 @@ const rows = computed<MessageRow[]>(() => {
       model: stringFieldOf(m, 'modelID') ?? narrowSessionModel(m.info?.model),
       tokens: tokensOf(m),
       blocks,
-      isExpanded,
-      expanding: id !== null && expanding.value.has(id),
-      error: id !== null ? (expandErrors.value[id] ?? null) : null,
       expandRefs: messageRefs,
       turnEndedAt: turnInfo ? formatClock(new Date(turnInfo.endedAt).toISOString()) ?? undefined : undefined,
       turnDurationMs: turnInfo ? turnInfo.durationMs : undefined,
@@ -622,17 +621,19 @@ const contextUsage = computed<ContextUsage | null>(() => {
  * 最近一次请求的 token 分解样本（右栏 ContextTab「最近请求」区数据源）：
  * 最后一条 tokens.total>0 的 assistant 消息（ocdroid AppStateDerived 同判据）。
  * 与 contextUsage 的差异：不要求 providerID/model——那是 limit 分母解析的前置，
- * 与输入/输出分解无关；model 随样本透出供右栏标注。无样本=null。
+ * 与输入/输出分解无关；model/agent 随样本透出供右栏标注（车道 B 契约：
+ * agent = 产生该最后 token 消息的 assistant/agent 名，缺省 null）。无样本=null。
  */
 const lastRequestTokens = computed<{
   tokens: MessageTokenUsage
   model: string | null
   providerID: string | null
+  agent: string | null
 } | null>(() => {
   for (let index = rows.value.length - 1; index >= 0; index -= 1) {
     const row = rows.value[index]
     if (row.role !== 'assistant' || row.tokens === null || row.tokens.total <= 0) continue
-    return { tokens: row.tokens, model: row.model, providerID: row.providerID }
+    return { tokens: row.tokens, model: row.model, providerID: row.providerID, agent: row.agent }
   }
   return null
 })
@@ -679,12 +680,8 @@ const bannerError = computed(() =>
   messages.value.length > 0 && recoveryError.value === null ? error.value : null,
 )
 
-/** 权威加载在途（与翻页按钮同公式）——展开按钮同步禁用，防死态交错。 */
+/** 权威加载在途（与翻页按钮同公式）——composer disabled 数据源。 */
 const authorityBusy = computed(() => loading.value || refreshing.value || recovering.value)
-
-function expand(mid: string): void {
-  void expandMessage(mid)
-}
 
 /* --------------------------------------------------------------------------
  * M2：发送 / token 流式 / abort
@@ -717,6 +714,9 @@ watch(
 )
 
 async function send(text: string): Promise<void> {
+  // 需求④：subagent 会话只读——composer 不渲染，此处兜底 StatusSlot「重发」
+  // 等残余入口，保证 subagent 态零写请求。
+  if (props.subagent) return
   const trimmed = text.trim()
   if (trimmed === '' || sending.value) return
   sending.value = true
@@ -1107,7 +1107,6 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         :session-id="sessionId"
         :directory="directory"
         :token-streaming="tokenStreaming"
-        :authority-busy="authorityBusy"
         :has-more="hasMore"
         :loading-more="loadingMore"
         :refreshing="refreshing"
@@ -1122,7 +1121,6 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         @load-more="loadMore()"
         @retry-recovery="retryRecovery()"
         @retry-refresh="retryMessageRefresh()"
-        @expand="expand"
         @expanded="onExpanded"
         @select-subagent="(sessionId) => emit('selectSubagent', sessionId, directory)"
       />
@@ -1162,6 +1160,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
       />
 
       <ChatComposer
+        v-if="!subagent"
         v-model="draft"
         :session-id="props.sessionId"
         :agent-name="selectedAgent"
@@ -1180,6 +1179,12 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         @select-agent="onSelectAgent"
         @select-model="onSelectModel"
       />
+      <!-- 需求④：subagent 会话只读——不渲染 composer（无发送控件），
+           不订阅发送链；提示条复用 hint 视觉（muted 小字 + 图标）。 -->
+      <p v-else class="chat-view__readonly" data-testid="composer-readonly">
+        <IconSmartToy :size="14" />
+        子 agent 会话为只读，不支持发送消息
+      </p>
     </template>
   </section>
 </template>
@@ -1217,6 +1222,20 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
   font-size: var(--fs-small);
   color: var(--on-error-container);
   background: var(--error-container);
+  border-radius: var(--r-md);
+}
+
+/* 需求④：subagent 会话只读提示条（复用 hint 视觉：muted 小字 + 图标）。 */
+.chat-view__readonly {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 var(--sp-4) var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-small);
+  color: var(--on-surface-variant);
+  background: color-mix(in srgb, var(--surface-variant) 50%, transparent);
   border-radius: var(--r-md);
 }
 </style>

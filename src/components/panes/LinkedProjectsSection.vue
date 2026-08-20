@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { DirectoryEntry, SessionSkeleton } from '../../api/protocol'
-import { directoryColor } from '../../composables/useDirectoryColor'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
+import { projectColorOf } from '../../utils/projectColor'
 import { IconAdd, IconChevronRight, IconClose, IconExpandMore, IconManageSearch } from '../chat/icons'
 import { dirBasename, disambiguateByParent } from '../../utils/path'
 
@@ -207,7 +207,13 @@ function onUnlink(directory: string): void {
           @keydown.enter="onRowKeydown($event, dir)"
           @keydown.space="onRowKeydown($event, dir)"
         >
-          <span class="project-row__dot" :style="{ backgroundColor: directoryColor(dir) }" aria-hidden="true" />
+          <!-- 左栏改造 ②：项目色点统一走 projectColorOf（与近期会话条目同 key 同色）。 -->
+          <span
+            class="project-row__dot"
+            :style="{ backgroundColor: projectColorOf(dir) }"
+            aria-hidden="true"
+            data-testid="project-dot"
+          />
           <span class="project-row__text">
             <span class="project-row__name">{{ names.get(dir) ?? dirBasename(dir) }}</span>
             <span class="project-row__counts">{{ countLine(dir) }}</span>

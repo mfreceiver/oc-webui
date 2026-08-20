@@ -21,8 +21,10 @@ import SubAgentCard from './SubAgentCard.vue'
 import ExpandCard from '../ExpandCard.vue'
 import {
   BODY_CLICK_KEY,
+  CARD_EXPAND_KEY,
   FOLD_ANCHOR_KEY,
   summarize,
+  TEXT_SUMMARY_LIMIT,
   type MessageRow,
 } from './ChatMessageList.vue'
 import { formatDuration } from '../../composables/useTurnEdges'
@@ -33,12 +35,9 @@ const props = defineProps<{
   directory: string
   /** 流式形态——PartCards/ExpandCard 展开禁用。 */
   tokenStreaming: boolean
-  /** 权威加载/恢复在途——「加载全文」禁用。 */
-  authorityBusy: boolean
 }>()
 
 const emit = defineEmits<{
-  expand: [id: string]
   expanded: [ref: ExpandRef, response: ExpandFragmentResponse]
   /** 需求 2：SubAgentCard 导航（向上转发到 ChatMessageList → ChatView）。 */
   selectSubagent: [sessionId: string]
@@ -49,6 +48,11 @@ const fold = inject(FOLD_ANCHOR_KEY, {
   handleFoldToggle: () => {},
 })
 const onBodyClick = inject(BODY_CLICK_KEY, () => {})
+/** 卡片级展开态（需求①；隔离挂载时回退惰性默认——恒折叠）。 */
+const cards = inject(CARD_EXPAND_KEY, {
+  isCardExpanded: () => false,
+  toggleCard: () => {},
+})
 
 function requiredOmittedRef(part: { [key: string]: unknown }, refs: ExpandRef[]): ExpandRef {
   const result = omittedRefForPart(part, refs)
@@ -80,29 +84,43 @@ function footerLabel(): string {
             :streaming="tokenStreaming"
             @expanded="emit('expanded', block.omitted!, $event)"
           />
-          <p
-            v-else-if="block.placeholder && !row.isExpanded"
-            class="msg-a__placeholder"
-            data-testid="message-placeholder"
-          >
-            [未展开消息]
-            <button
-              v-if="row.id"
-              type="button"
-              class="msg-a__expand"
-              data-testid="message-expand"
-              :disabled="row.expanding || authorityBusy"
-              @click="row.id && emit('expand', row.id)"
-            >
-              {{ row.expanding ? '加载中…' : '加载全文' }}
-            </button>
-          </p>
-          <!-- 展开在途的 placeholder：空占位行，full 落地后整体替换。 -->
+          <!-- 骨架分页截断占位（thin_placeholder_*）：静态弱提示行——消息级
+               「加载全文」机制已移除（需求①），不再有整消息展开入口。 -->
           <p
             v-else-if="block.placeholder"
             class="msg-a__text msg-a__text--muted"
-            data-testid="message-part-tag"
-          ></p>
+            data-testid="message-placeholder"
+            >[未展开消息]</p
+          >
+          <!-- 长正文卡片级展开（需求①）：默认 summarize 200 字截断纯文本，
+               点击展开全文（assistant 为 markdown），每块独立展开态。 -->
+          <template v-else-if="block.text.length > TEXT_SUMMARY_LIMIT">
+            <!-- eslint-disable-next-line vue/no-v-html -->
+            <div
+              v-if="cards.isCardExpanded(block.cardKey) && block.html !== undefined"
+              class="msg-a__md"
+              data-testid="message-md"
+              v-html="block.html"
+              @click="onBodyClick"
+            ></div>
+            <p
+              v-else-if="cards.isCardExpanded(block.cardKey)"
+              class="msg-a__text"
+              data-testid="message-text"
+              >{{ block.text }}</p
+            >
+            <p v-else class="msg-a__text" data-testid="message-text"
+              >{{ summarize(block.text) }}</p
+            >
+            <button
+              type="button"
+              class="msg-a__toggle"
+              data-testid="message-text-toggle"
+              @click="cards.toggleCard(block.cardKey)"
+            >
+              {{ cards.isCardExpanded(block.cardKey) ? '收起' : '展开全文' }}
+            </button>
+          </template>
           <!-- assistant 展开态 markdown（rows computed 预计算，sanitize 输出）。 -->
           <!-- eslint-disable-next-line vue/no-v-html -->
           <div
@@ -112,9 +130,7 @@ function footerLabel(): string {
             v-html="block.html"
             @click="onBodyClick"
           ></div>
-          <p v-else class="msg-a__text" data-testid="message-text"
-            >{{ summarize(block.text, row.isExpanded) }}</p
-          >
+          <p v-else class="msg-a__text" data-testid="message-text">{{ block.text }}</p>
         </template>
         <p
           v-else-if="block.kind === 'tag'"
@@ -122,19 +138,14 @@ function footerLabel(): string {
           data-testid="message-part-tag"
           >{{ block.text }}</p
         >
+        <!-- 需求①：思考恒走 THINKING 卡片（cardKey 驱动卡片级折叠/展开；
+             omitted 片段由 PartCards 卡内 ExpandCard 拉取，不再渲染消息顶部
+             裸「展开完整内容」按钮）。 -->
         <template v-else-if="block.kind === 'reasoning'">
-          <ExpandCard
-            v-if="block.omitted"
-            :session-id="sessionId"
-            :directory="directory"
-            :expand-ref="block.omitted!"
-            :streaming="tokenStreaming"
-            @expanded="emit('expanded', block.omitted!, $event)"
-          />
           <PartCards
-            v-else
             :part="block.part"
             category="THINKING"
+            :card-key="block.cardKey"
             :session-id="sessionId"
             :directory="directory"
             :streaming="tokenStreaming"
@@ -195,17 +206,6 @@ function footerLabel(): string {
           </template>
         </template>
       </template>
-      <p v-if="row.error" class="msg-a__expand-error" data-testid="message-expand-error">
-        {{ row.error }}
-        <button
-          v-if="row.id"
-          type="button"
-          data-testid="message-expand-retry"
-          @click="row.id && emit('expand', row.id)"
-        >
-          重试
-        </button>
-      </p>
     </div>
     <footer class="msg-a__footer" data-testid="message-time">{{ footerLabel() }}</footer>
   </article>
@@ -238,25 +238,18 @@ function footerLabel(): string {
   font-size: var(--fs-small);
 }
 
-.msg-a__placeholder {
-  font-size: var(--fs-small);
-  color: var(--on-surface-variant);
-}
-
-.msg-a__expand,
-.msg-a__expand-error button {
-  margin-left: var(--sp-2);
+.msg-a__toggle {
+  align-self: flex-start;
   padding: 2px var(--sp-2);
   font-size: var(--fs-caption);
-  color: var(--on-surface);
-  border: 1px solid var(--outline-variant);
-  border-radius: var(--r-sm);
-  background: var(--surface);
+  color: var(--primary);
+  background: none;
+  border: none;
+  cursor: pointer;
 }
 
-.msg-a__expand:not(:disabled):hover,
-.msg-a__expand-error button:hover {
-  background: var(--surface-c);
+.msg-a__toggle:hover {
+  text-decoration: underline;
 }
 
 .msg-a__md {
@@ -270,11 +263,6 @@ function footerLabel(): string {
 
 .msg-a__md :deep(p:last-child) {
   margin-bottom: 0;
-}
-
-.msg-a__expand-error {
-  font-size: var(--fs-small);
-  color: var(--error);
 }
 
 /* footer 左对齐 hh:mm（§3.3）。 */

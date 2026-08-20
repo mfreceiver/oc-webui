@@ -6,7 +6,7 @@
 // path/filePath/file_path/command/agent/description/subagent_type/todos；
 // diffStats 在 `state.metadata`；小 output/error 阈值内联），全部做运行时
 // 类型守卫，异常形状降级为类别 label + 工具名，不抛错。
-import { computed, type Component } from 'vue'
+import { computed, inject, type Component } from 'vue'
 import type { ExpandFragmentResponse, ExpandRef } from '../../api/protocol'
 import {
   CATEGORY_ICONS,
@@ -17,6 +17,7 @@ import {
 } from '../../chat/blocks'
 import ToolCardShell from './ToolCardShell.vue'
 import ExpandCard from '../ExpandCard.vue'
+import { CARD_EXPAND_KEY } from './ChatMessageList.vue'
 import {
   IconAccountTree,
   IconBuild,
@@ -32,6 +33,8 @@ import {
 const props = defineProps<{
   part: RawPart
   category: FoldCategory
+  /** 卡片级展开态键（blocks.ts cardKey；缺失时思考卡不可展开）。 */
+  cardKey?: string
   sessionId?: string
   directory?: string
   streaming?: boolean
@@ -40,6 +43,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{ expanded: [response: ExpandFragmentResponse] }>()
 const omitted = computed(() => omittedRefForPart(props.part, props.expandRefs ?? []))
+
+/** 卡片级展开态（需求①；隔离挂载时回退惰性默认——恒折叠）。 */
+const cards = inject(CARD_EXPAND_KEY, {
+  isCardExpanded: () => false,
+  toggleCard: () => {},
+})
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
@@ -113,6 +122,32 @@ function firstLine(text: string): string {
 function clip(text: string, max: number): string {
   const flat = text.replace(/\s+/g, ' ').trim()
   return flat.length <= max ? flat : `${flat.slice(0, max)}…`
+}
+
+/* ---------------------------------------------------------------------------
+ * 思考卡卡片级展开（需求①）：折叠态摘要截断（与旧 bodyLines 同 120 字），
+ * 点击卡片 toggle 全文——纯文本折叠，无 expand-ref 网络请求；每卡独立
+ * 展开态（ChatMessageList 级 Record，key = cardKey）。文本被骨架 omitted
+ * （text === null）时无可折叠正文：卡内嵌 ExpandCard 拉取片段（合法展开）。
+ * ------------------------------------------------------------------------- */
+const THINKING_COLLAPSE_LIMIT = 120
+
+const thinkingText = computed(() => asString(props.part['text']))
+const thinkingExpandable = computed(
+  () =>
+    props.category === 'THINKING' &&
+    props.cardKey !== undefined &&
+    props.cardKey !== '' &&
+    thinkingText.value !== undefined &&
+    thinkingText.value.length > THINKING_COLLAPSE_LIMIT,
+)
+const thinkingExpanded = computed(
+  () => thinkingExpandable.value && cards.isCardExpanded(props.cardKey!),
+)
+
+function onCardClick(): void {
+  if (!thinkingExpandable.value) return
+  cards.toggleCard(props.cardKey!)
 }
 
 /**
@@ -190,7 +225,8 @@ const subtitle = computed<string>(() => {
     case 'CONTROL':
       return toolName.value
     case 'THINKING':
-      return ''
+      // 可展开思考卡：折叠/展开提示语即副标题（可点击语义的可见线索）。
+      return thinkingExpandable.value ? (thinkingExpanded.value ? '点击收起' : '点击展开') : ''
     case 'OTHER':
       return toolName.value
   }
@@ -243,15 +279,26 @@ const bodyLines = computed<string[]>(() => {
 </script>
 
 <template>
+  <!-- 非 THINKING 类别：omitted 片段保持裸 ExpandCard（骨架截断合法展开）。 -->
   <ExpandCard
-    v-if="omitted && sessionId && directory"
+    v-if="omitted && sessionId && directory && category !== 'THINKING'"
     :session-id="sessionId"
     :directory="directory"
     :expand-ref="omitted"
     :streaming="streaming"
     @expanded="emit('expanded', $event)"
   />
-  <ToolCardShell :icon="icon" :title="title" :subtitle="subtitle" :status="status" data-testid="part-card">
+  <ToolCardShell
+    v-else
+    :icon="icon"
+    :title="title"
+    :subtitle="subtitle"
+    :status="status"
+    :expanded="thinkingExpanded"
+    :class="{ 'part-card--toggle': thinkingExpandable }"
+    data-testid="part-card"
+    @click="onCardClick"
+  >
     <template #meta v-if="hasDiffStats">
       <span aria-hidden="true"> · </span>
       <span v-if="diffAdditions !== null" class="part-card__diff-add" data-testid="diff-add">
@@ -261,15 +308,35 @@ const bodyLines = computed<string[]>(() => {
         −{{ diffDeletions }}
       </span>
     </template>
+    <!-- 需求①：思考卡展开态全文（纯文本折叠，无网络请求）。 -->
     <p
-      v-for="(line, k) in bodyLines"
-      :key="k"
-      class="part-card__line"
-      :class="{ 'part-card__line--mono': category === 'SHELL' }"
-      data-testid="part-card-line"
+      v-if="thinkingExpanded"
+      class="part-card__thinking-full"
+      data-testid="thinking-full"
     >
-      {{ line }}
+      {{ thinkingText }}
     </p>
+    <!-- 需求①：思考文本被骨架 omitted（text === null）——卡内嵌 ExpandCard
+         拉取片段（拉取后经父级缓存落地，卡内直显全文），不再消息顶部裸按钮。 -->
+    <ExpandCard
+      v-else-if="omitted && sessionId && directory"
+      :session-id="sessionId"
+      :directory="directory"
+      :expand-ref="omitted"
+      :streaming="streaming"
+      @expanded="emit('expanded', $event)"
+    />
+    <template v-else>
+      <p
+        v-for="(line, k) in bodyLines"
+        :key="k"
+        class="part-card__line"
+        :class="{ 'part-card__line--mono': category === 'SHELL' }"
+        data-testid="part-card-line"
+      >
+        {{ line }}
+      </p>
+    </template>
   </ToolCardShell>
 </template>
 
@@ -277,4 +344,12 @@ const bodyLines = computed<string[]>(() => {
 /* §3.5 diff 语义色：固定色 token，不随主题切换。 */
 .part-card__diff-add { color: var(--diff-added-fg); }
 .part-card__diff-delete { color: var(--diff-deleted-fg); }
+/* 需求①：思考卡整卡可点（折叠/展开 toggle）。 */
+.part-card--toggle { cursor: pointer; }
+.part-card__thinking-full {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--on-surface);
+}
 </style>

@@ -25,7 +25,7 @@ beforeEach(() => {
 })
 
 describe('ContextTab：会话信息与当前加载窗口用量', () => {
-  it('显示共享的上下文用量，并保留完整会话 ID', () => {
+  it('显示共享的上下文用量，并保留完整会话 ID；⑥⑦ 会话卡不再含 agent/模型行', () => {
     const wrapper = mount(ContextTab, {
       props: {
         session: baseSession,
@@ -35,8 +35,11 @@ describe('ContextTab：会话信息与当前加载窗口用量', () => {
 
     expect(wrapper.get('[data-testid="context-session-name"]').text()).toBe('sess-abc')
     expect(wrapper.get('[data-testid="context-session-id"]').text()).toBe('sess-abcdef123456')
-    expect(wrapper.get('[data-testid="context-session-agent"]').text()).toBe('build')
-    expect(wrapper.get('[data-testid="context-session-model"]').text()).toBe('gpt-5')
+    // ⑥⑦：agent/模型移出会话信息卡（归属「最近消息」区）。
+    expect(wrapper.find('[data-testid="context-session-agent"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="context-session-model"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('fallback-model')
+    // UsageRing 数据链（contextUsage prop）保持不动：上下文长度仍显 total / limit。
     expect(wrapper.get('[data-testid="context-usage-text"]').text()).toContain('32,000 / 128,000')
     expect(wrapper.find('[data-testid="usage-ring"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="context-conn-card"]').exists()).toBe(false)
@@ -56,49 +59,6 @@ describe('ContextTab：会话信息与当前加载窗口用量', () => {
     await wrapper.setProps({ contextUsage: null })
     expect(wrapper.get('[data-testid="context-usage-missing"]').text()).toBe('—')
     expect(wrapper.find('[data-testid="usage-ring"]').exists()).toBe(false)
-  })
-
-  describe('sessionModel 窄化', () => {
-    it('modelID 优先于 model（字符串形态）', () => {
-      const wrapper = mount(ContextTab, {
-        props: { session: baseSession },
-      })
-      expect(wrapper.get('[data-testid="context-session-model"]').text()).toBe('gpt-5')
-    })
-
-    it('model 为对象形态时显示 id', () => {
-      const wrapper = mount(ContextTab, {
-        props: {
-          session: {
-            ...baseSession,
-            modelID: undefined,
-            model: { id: 'glm-5.3', providerID: 'zhipuai-coding-plan', variant: 'default' } as any,
-          } as any,
-        },
-      })
-      expect(wrapper.get('[data-testid="context-session-model"]').text()).toBe('glm-5.3')
-    })
-
-    it('model 为对象形态且无 id 时 fallback 到 modelID', () => {
-      const wrapper = mount(ContextTab, {
-        props: {
-          session: {
-            ...baseSession,
-            model: { providerID: 'zhipuai-coding-plan' } as any,
-          } as any,
-        },
-      })
-      expect(wrapper.get('[data-testid="context-session-model"]').text()).toBe('gpt-5')
-    })
-
-    it('model/modelID 均缺失时显示破折号', () => {
-      const wrapper = mount(ContextTab, {
-        props: {
-          session: { ...baseSession, model: undefined, modelID: undefined },
-        },
-      })
-      expect(wrapper.get('[data-testid="context-session-model"]').text()).toBe('—')
-    })
   })
 })
 
@@ -233,7 +193,7 @@ describe('ContextTab T3 tokens 权威化', () => {
     expect(totalOf(w)).toContain('数据不完整')
   })
 
-  it('模型 limit 经 useModelCatalog 已知：显示 X / Y（Z%）；无 limit 只显 token 数', async () => {
+  it('⑥⑦ 去 limit 比对：tokens 总量只显 total（catalog 即使返回 limit 也不比对）', async () => {
     vi.mocked(getProviders).mockResolvedValueOnce([
       {
         id: 'openai',
@@ -247,29 +207,20 @@ describe('ContextTab T3 tokens 权威化', () => {
     })
     await flushPromises()
     await flushPromises()
-    expect(totalOf(w)).toBe('20,000 / 200,000（10%）')
+    expect(totalOf(w)).toBe('20,000')
   })
 
-  it('热修回归：session.model 对象形态 + v4 catalog 条目无 limit → 模型名照常解析、总量只显 token 数（不崩溃）', async () => {
-    // live（sidecar 4.2.0）：session.model 为对象 {id, providerID}；providers 投影
-    // models[] 元素无 limit 字段——modelLimit 查找命中但 limit 缺省 → null 降级。
-    vi.mocked(getProviders).mockResolvedValueOnce([
-      {
-        id: 'zhipuai-coding-plan',
-        name: '智谱',
-        models: [{ id: 'glm-5.3', name: 'GLM 5.3' }],
-      },
-    ])
+  it('⑥⑦ modelLimit/useModelCatalog 链移除：ContextTab 不再请求 providers 目录', async () => {
     const w = mountTokens({
       ...baseSession,
-      modelID: undefined,
       model: { id: 'glm-5.3', providerID: 'zhipuai-coding-plan' } as unknown as SessionSkeleton['model'],
       tokenColumns: { input: 20_000, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 },
     })
     await flushPromises()
     await flushPromises()
-    expect(w.get('[data-testid="context-session-model"]').text()).toBe('glm-5.3')
-    expect(totalOf(w)).toBe('20,000') // 无 limit → 只显 token 数
+    expect(getProviders).not.toHaveBeenCalled()
+    expect(w.find('[data-testid="context-session-model"]').exists()).toBe(false)
+    expect(totalOf(w)).toBe('20,000')
   })
 
   it('session=null：tokens 行显示破折号，不单查', async () => {
@@ -281,19 +232,21 @@ describe('ContextTab T3 tokens 权威化', () => {
   })
 })
 
-describe('「最近请求」token 分解区（lastRequestTokens prop）', () => {
+describe('「最近消息」token 分解区（lastRequestTokens prop；⑥⑦ agent/模型标注）', () => {
   interface SampleShape {
     tokens: MessageTokenUsage
     model: string | null
     providerID: string | null
+    agent?: string | null
   }
 
   function sampleOf(
     tokens: MessageTokenUsage,
     model: string | null = 'gpt-5',
     providerID: string | null = 'openai',
+    agent: string | null = null,
   ): SampleShape {
-    return { tokens, model, providerID }
+    return { tokens, model, providerID, agent }
   }
 
   function mountRequest(sample: SampleShape | null) {
@@ -314,9 +267,12 @@ describe('「最近请求」token 分解区（lastRequestTokens prop）', () => 
       .findAll('.context-kv-grid > span')
       .map((label) => label.text())
 
-  it('全字段样本：六行 kv 全渲染、中文 label 顺序固定、值千分位格式化、模型名标注', async () => {
-    const w = mountRequest(sampleOf(fullTokens))
+  it('全字段样本：六行 kv 全渲染、中文 label 顺序固定、值千分位格式化、agent/模型标注', async () => {
+    const w = mountRequest(sampleOf(fullTokens, 'gpt-5', 'openai', 'builder'))
     await flushPromises()
+    // ⑥⑦：卡片标题改「最近消息」（agent/模型 = 最近一次消息属性，标题区标注）。
+    expect(w.get('[data-testid="context-request-card"] h3').text()).toContain('最近消息')
+    expect(w.text()).not.toContain('最近请求')
     expect(labelsOf(w)).toEqual(['输入', '缓存读', '缓存写', '推理', '输出', '合计'])
     expect(w.get('[data-testid="context-request-input"]').text()).toBe('20,000')
     expect(w.get('[data-testid="context-request-cache-read"]').text()).toBe('1,500')
@@ -325,6 +281,23 @@ describe('「最近请求」token 分解区（lastRequestTokens prop）', () => 
     expect(w.get('[data-testid="context-request-output"]').text()).toBe('8,000')
     expect(w.get('[data-testid="context-request-total"]').text()).toBe('31,500')
     expect(w.get('[data-testid="context-request-model"]').text()).toBe('gpt-5')
+    expect(w.get('[data-testid="context-request-agent"]').text()).toBe('builder')
+  })
+
+  it('⑥⑦ agent 标注：agent 缺省/null/空串不渲染标注（车道 A 接线前的兼容形态）', async () => {
+    const noField = mountRequest(sampleOf(fullTokens))
+    await flushPromises()
+    expect(noField.find('[data-testid="context-request-agent"]').exists()).toBe(false)
+
+    const nullAgent = mountRequest(sampleOf(fullTokens, 'gpt-5', 'openai', null))
+    await flushPromises()
+    expect(nullAgent.find('[data-testid="context-request-agent"]').exists()).toBe(false)
+
+    const emptyAgent = mountRequest(sampleOf(fullTokens, 'gpt-5', 'openai', ''))
+    await flushPromises()
+    expect(emptyAgent.find('[data-testid="context-request-agent"]').exists()).toBe(false)
+    // 模型标注不受影响。
+    expect(emptyAgent.get('[data-testid="context-request-model"]').text()).toBe('gpt-5')
   })
 
   it('0 值行隐藏：reasoning=0 且 cache.write=0 → 对应行不渲染，其余行保留', async () => {

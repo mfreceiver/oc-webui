@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getChildren } from '../../api/endpoints'
 import type { SessionSkeleton } from '../../api/protocol'
+import { projectColorOf } from '../../utils/projectColor'
 import RecentSessionsSection from './RecentSessionsSection.vue'
 
 vi.mock('../../api/endpoints', () => ({ getChildren: vi.fn() }))
@@ -137,5 +138,87 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
     expect(rows[0]!.text()).toContain('c-new')
     expect(rows[0]!.text()).toContain('planner')
     expect(rows[1]!.text()).toContain('c-old')
+  })
+
+  it('③ 兜底：updated 相同 created 不同 → 按 created 倒序 tie-break', async () => {
+    getChildrenMock.mockResolvedValue([
+      sess('c-older', '/p/a', {
+        parentID: 'root-1',
+        time: { updated: '2026-08-18T10:00:00Z', created: '2026-08-10T00:00:00Z' },
+      }),
+      sess('c-newer', '/p/a', {
+        parentID: 'root-1',
+        time: { updated: '2026-08-18T10:00:00Z', created: '2026-08-17T00:00:00Z' },
+      }),
+    ])
+    const wrapper = mountSection([sess('root-1', '/p/a')])
+
+    await wrapper.get('[data-testid="session-expand"]').trigger('click')
+    await vi.waitFor(() =>
+      expect(wrapper.findAll('[data-testid="session-child-row"]').length).toBe(2),
+    )
+    const rows = wrapper.findAll('[data-testid="session-child-row"]')
+    expect(rows[0]!.text()).toContain('c-newer')
+    expect(rows[1]!.text()).toContain('c-older')
+  })
+
+  it('③ 兜底：updated/created 全 0（缺失/非法）→ 保持 getChildren 返回原序', async () => {
+    getChildrenMock.mockResolvedValue([
+      sess('c-first', '/p/a', { parentID: 'root-1', time: {} }),
+      sess('c-second', '/p/a', { parentID: 'root-1', time: { updated: 'not-a-date' } }),
+    ])
+    const wrapper = mountSection([sess('root-1', '/p/a')])
+
+    await wrapper.get('[data-testid="session-expand"]').trigger('click')
+    await vi.waitFor(() =>
+      expect(wrapper.findAll('[data-testid="session-child-row"]').length).toBe(2),
+    )
+    const rows = wrapper.findAll('[data-testid="session-child-row"]')
+    expect(rows[0]!.text()).toContain('c-first')
+    expect(rows[1]!.text()).toContain('c-second')
+  })
+
+  it('⑤ 活跃徽标左置：busy 徽标为子行第一个子元素（标题前）', async () => {
+    getChildrenMock.mockResolvedValue([sess('c-1', '/p/a', { parentID: 'root-1' })])
+    const wrapper = mountSection([sess('root-1', '/p/a')], {
+      statuses: { '/p/a\0c-1': { type: 'busy' } },
+    })
+
+    await wrapper.get('[data-testid="session-expand"]').trigger('click')
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="session-child-row"]').exists()).toBe(true),
+    )
+    const row = wrapper.get('[data-testid="session-child-row"]')
+    const badge = wrapper.get('[data-testid="child-badge-busy"]')
+    expect(row.element.firstElementChild).toBe(badge.element)
+    // 标题（含 agent·时间 meta）在徽标之后。
+    expect(row.element.children[1]!.textContent).toContain('c-1')
+  })
+
+  it('⑤ 非活跃态：idle 子行无徽标占位，标题为第一个子元素', async () => {
+    getChildrenMock.mockResolvedValue([sess('c-1', '/p/a', { parentID: 'root-1' })])
+    const wrapper = mountSection([sess('root-1', '/p/a')], {
+      statuses: { '/p/a\0c-1': { type: 'idle' } },
+    })
+
+    await wrapper.get('[data-testid="session-expand"]').trigger('click')
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="session-child-row"]').exists()).toBe(true),
+    )
+    const row = wrapper.get('[data-testid="session-child-row"]')
+    expect(wrapper.find('[data-testid="child-badge-busy"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="child-badge-pending"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="child-badge-retry"]').exists()).toBe(false)
+    expect(wrapper.findAll('.recent__child-badge').length).toBe(0)
+    expect(row.element.firstElementChild?.textContent).toContain('c-1')
+  })
+
+  it('② 近期会话条目渲染项目主题色点（SessionRow 副标题目录名左侧）', () => {
+    const wrapper = mountSection([sess('root-1', '/p/a')])
+    const dot = wrapper.find('[data-testid="session-project-dot"]')
+    expect(dot.exists()).toBe(true)
+    expect(dot.attributes('style')).toContain(`background-color: ${projectColorOf('/p/a')}`)
+    const subtitle = wrapper.get('.session-row__subtitle')
+    expect(subtitle.element.firstElementChild).toBe(dot.element)
   })
 })

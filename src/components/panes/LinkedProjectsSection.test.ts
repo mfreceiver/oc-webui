@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import LinkedProjectsSection from './LinkedProjectsSection.vue'
 import type { SessionSkeleton } from '../../api/protocol'
+import { projectColorOf } from '../../utils/projectColor'
 
 const session = (overrides: Record<string, unknown> = {}): SessionSkeleton =>
   ({
@@ -45,6 +46,31 @@ describe('LinkedProjectsSection：Link 双入口（Wave 3 F1 拆分为直开按�
     })
     expect(wrapper.get('h2').text()).toContain('已关联的项目')
     expect(wrapper.get('h2').text()).not.toContain('linked')
+  })
+
+  it('② 项目行名称左侧渲染主题色点（projectColorOf，同目录恒同色且与近期会话一致）', () => {
+    const wrapper = mount(LinkedProjectsSection, {
+      props: {
+        collapsed: false,
+        favorites: ['/p/x', '/p/y'],
+        directories: [
+          { directory: '/p/x', rootSessionCount: 1, activeRootSessionCount: 1 },
+          { directory: '/p/y', rootSessionCount: 1, activeRootSessionCount: 1 },
+        ],
+        projectGroups: {},
+        partial: [],
+      },
+    })
+    const dots = wrapper.findAll('[data-testid="project-dot"]')
+    expect(dots).toHaveLength(2)
+    expect(dots[0]!.attributes('aria-hidden')).toBe('true')
+    expect(dots[0]!.attributes('style')).toContain(`background-color: ${projectColorOf('/p/x')}`)
+    expect(dots[1]!.attributes('style')).toContain(`background-color: ${projectColorOf('/p/y')}`)
+    // 色点为项目行第一个子元素（缀在项目名左侧）。
+    const row = wrapper.get('[data-testid="linked-project-row"]')
+    expect(row.element.firstElementChild).toBe(dots[0]!.element)
+    // 不同目录不同色（固定样本 /p/x、/p/y djb2 % 12 实测不同）。
+    expect(dots[0]!.attributes('style')).not.toBe(dots[1]!.attributes('style'))
   })
 
   it('点击项目本体只展开共享列表中的未归档 primary 根会话，再次点击收起', async () => {

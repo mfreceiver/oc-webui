@@ -23,9 +23,6 @@ export interface MessageRow {
   /** assistant info.tokens 的显式窄类型投影；缺失或 total 非数值 → null。 */
   tokens: MessageTokenUsage | null
   blocks: RenderBlock[]
-  isExpanded: boolean
-  expanding: boolean
-  error: string | null
   expandRefs: ExpandRef[]
   /** T4 turn 边沿：assistant 消息的关闭时间（hh:mm）。仅 getClosedTurn 精确匹配时有值。 */
   turnEndedAt?: string
@@ -63,15 +60,28 @@ export interface NoticeExpandContext {
 export const NOTICE_EXPAND_KEY: InjectionKey<NoticeExpandContext> =
   Symbol('chat-notice-expand')
 
+/**
+ * 卡片级展开态上下文（需求①）：思考卡/长正文卡的折叠-展开态在
+ * ChatMessageList 级 Record 持有（key = blocks.ts cardKey，跨分页稳定），
+ * 会话切换清空；AssistantMessageRow/UserMessageRow/PartCards inject 读写。
+ * 消息级 isExpanded 机制已移除——展开粒度收敛到卡片。
+ */
+export interface CardExpandContext {
+  isCardExpanded: (key: string) => boolean
+  toggleCard: (key: string) => void
+}
+export const CARD_EXPAND_KEY: InjectionKey<CardExpandContext> =
+  Symbol('chat-card-expand')
+
 /** markdown 正文点击委托（file 链接拦截；ChatView provide，行/流式组件 inject）。 */
 export const BODY_CLICK_KEY: InjectionKey<(event: MouseEvent) => void> =
   Symbol('chat-body-click')
 
 export const TEXT_SUMMARY_LIMIT = 200
 
-/** 骨架文本摘要截断 ~200 字；已展开的 full 消息渲染全文。 */
-export function summarize(text: string, isExpanded: boolean): string {
-  return isExpanded || text.length <= TEXT_SUMMARY_LIMIT
+/** 骨架文本摘要截断 ~200 字（展开态由卡片级 toggle 控制，显示全文走调用方分支）。 */
+export function summarize(text: string): string {
+  return text.length <= TEXT_SUMMARY_LIMIT
     ? text
     : `${text.slice(0, TEXT_SUMMARY_LIMIT)}…`
 }
@@ -126,8 +136,6 @@ const props = defineProps<{
   directory: string
   /** 流式形态（token 在追踪且交接未成立）——PartCards/ExpandCard 禁用态。 */
   tokenStreaming: boolean
-  /** 权威加载/恢复在途（展开按钮禁用）。 */
-  authorityBusy: boolean
   hasMore: boolean
   loadingMore: boolean
   refreshing: boolean
@@ -151,7 +159,6 @@ const emit = defineEmits<{
   loadMore: []
   retryRecovery: []
   retryRefresh: []
-  expand: [id: string]
   expanded: [ref: ExpandRef, response: ExpandFragmentResponse]
   /** 需求 2：SubAgentCard 点击导航（转发到 ChatView，携当前会话 directory）。 */
   selectSubagent: [sessionId: string]
@@ -175,6 +182,26 @@ function toggleNotice(messageId: string): void {
 }
 
 provide(NOTICE_EXPAND_KEY, { isNoticeExpanded, toggleNotice })
+
+/* --------------------------------------------------------------------------
+ * 卡片级展开态（需求①）：本组件级持有（Record，key = blocks.ts cardKey），
+ * 思考卡（PartCards THINKING）与长正文卡（行组件）经 CARD_EXPAND_KEY
+ * inject 读写——与框架通知展开态同模式；会话切换清空。
+ * ------------------------------------------------------------------------ */
+const cardExpanded = ref<Record<string, boolean>>({})
+
+function isCardExpanded(key: string): boolean {
+  return cardExpanded.value[key] === true
+}
+
+function toggleCard(key: string): void {
+  cardExpanded.value = {
+    ...cardExpanded.value,
+    [key]: !cardExpanded.value[key],
+  }
+}
+
+provide(CARD_EXPAND_KEY, { isCardExpanded, toggleCard })
 
 /* --------------------------------------------------------------------------
  * 滚动锚定（自 MessageView 原样迁移；容器从 .message-view__scroll 挪进本组件）
@@ -298,6 +325,7 @@ watch(
     foldToggleGeneration += 1
     resetFoldState()
     noticeExpanded.value = {}
+    cardExpanded.value = {}
     atBottom.value = true
     prependAnchor = null
     pendingSessionJump = true
@@ -350,11 +378,13 @@ watch(expandedFoldSignature, (next, previous) => {
   })
 })
 
-/** 通知卡展开同样改变布局高度：锁底时跟底（与 fold 签名 watcher 同策略）。 */
+/** 通知卡/思考卡/长正文卡展开同样改变布局高度：锁底时跟底（与 fold 签名同策略）。 */
 watch(
-  () => Object.keys(noticeExpanded.value)
-    .filter((key) => noticeExpanded.value[key])
-    .join('|'),
+  () =>
+    [
+      ...Object.keys(noticeExpanded.value).filter((key) => noticeExpanded.value[key]),
+      ...Object.keys(cardExpanded.value).filter((key) => cardExpanded.value[key]),
+    ].join('|'),
   (next, previous) => {
     if (next === previous || !atBottom.value) return
     void nextTick().then(() => {
@@ -396,8 +426,6 @@ watch(
         :session-id="sessionId"
         :directory="directory"
         :token-streaming="tokenStreaming"
-        :authority-busy="authorityBusy"
-        @expand="emit('expand', $event)"
         @expanded="(ref, response) => emit('expanded', ref, response)"
         @select-subagent="(sessionId: string) => emit('selectSubagent', sessionId)"
       />
