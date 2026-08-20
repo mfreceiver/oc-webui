@@ -154,3 +154,48 @@
 - **F-045**：现状确认零改动——composable 内部错误串（endpoints.ts:1039 write path requires… 等）仍英文直抛未接 errorCopy（HANDOFF M1 遗留「后续迭代」；与 F-023 互补面：F-023 收口的是 UI 层 copy 映射）。记录确认。
 - 批闸：npm test **76 文件/1503 用例全绿 12.7s**（对 B3 后 1481：+22 净新增——F-009/F-023 文案断言+F-028 四用例+DialogShell 5+visual-contract 1-StopConfirm 语义改写）；npm run build **737ms 主分块 index-CGvOp48N.js 1178.07 kB/gzip 277.10 kB**（B3 后 1177.11，+0.96 kB）；类型通道=build 内 vue-tsc -b 通过（中途 build 曾抓出 confirmBtn 未用 ref 与 querySelector 泛型缺失两处 TS 错误，已修）。
 - 范围核对：git status 12 文件（9 M+2 ??+日志）全部落在 B5 清单内，无越界。
+
+### B6（3 项：F-040/F-041/F-030b）+ §4 收尾对账 — 2026-08-21
+
+**F-040 shiki 懒加载（renderer.ts:27-36 十处静态 import 改动态）**
+- renderer.ts：shiki core/engine/javascript 正则引擎/六语言（bash/javascript/json/markdown/python/typescript）/双主题（githubDark/githubLight）全部改 `import()` 动态加载（`Promise.all` 并行，`import type` 保留类型静态引用——编译期擦除不入 bundle）；`ensureHighlighter()` 保持 memoized 语义（失败不重试，与迁移前一致）；新增 `shikiLoadCalls()` 计数观测点 + `onHighlighterReady`/`offHighlighterReady` 就绪订阅（注册即回调已就绪态；失败不回调=降级态持续）。
+- fence renderer：首遇**可高亮**代码块（已知语言 && 高亮器未就绪）`void ensureHighlighter()` 触发一次加载；纯文本/`plain`/未知语言（rust 等六语言之外）不触发；本轮降级纯文本，就绪后消费方失效重渲染补上高亮。
+- 消费方预热改订阅（方案「一并改造」）：ChatView onMounted 的 `ensureHighlighter().then()` 改 setup 级 `onHighlighterReady` 订阅 + onUnmounted `offHighlighterReady` 摘除；StreamingText setup 同构（挂载零加载——普通文本会话不再拉取 shiki chunk）。
+- 新建 src/markdown/renderer.lazy.test.ts（vi.resetModules 取新鲜模块实例，真实动态 import）：普通文本+无语言 fence+未知语言 fence 零 loader 调用；首遇代码块恰 1 次+后续不重复；降级（language-ts 转义纯文本）→就绪（shiki 双主题结构）重渲染；订阅三态（未就绪不回调/完成回调 true/已就绪即回调/摘除）。3 用例。
+- 既有用例适配：StreamingText.test.ts T3-C4/C5 前置 `await ensureHighlighter()`（动态 import 链比静态多跳，就绪翻转晚于点击断言会重渲染清掉 feedback DOM——时序适配非行为变更，加载时序契约由 renderer.lazy.test.ts 专项锁定）。
+- **构建验收（方案验收①）**：改造前后 build 实测——主分块 `index-*.js` **1178.07 kB（gzip 277.10）→ 466.50 kB（gzip 167.35）**，-711.57 kB（-60.4%）；shiki 全家拆为 10 个按需异步 chunk（core 111.87/javascript 174.82/typescript 181.07/python 69.94/markdown 59.32/engine-javascript 57.63/bash 41.47/github-dark 11.40/github-light 11.18/json 2.81 kB，合计约 721 kB，首遇代码块一次性加载）；主分块 grep 仅余 loader 胶水（chunk URL 引用+core 命名空间属性访问），实现体零残留。
+- visual-contract：原文件无 renderer/shiki 静态断言（grep 证实），无可同步项——护栏⑤「visual-contract 断言静态 import 同步修订」以零断言零改动满足，记录确认。
+
+**F-041 renderMarkdown 记忆化（ChatView rows 级）**
+- 新建 src/markdown/renderCache.ts：`cachedRenderMarkdown(text, messageId)`——LRU Map 上限 500（命中重插+超容删首键，最旧先淘汰确定性）；缓存键=`renderer 代次:highlighter 代次\0消息稳定 ID\0完整 Markdown 文本`（全文直接入键禁短哈希；renderer 代次生产恒 0 留作未来失效通道；highlighter 就绪翻转=代次入键→旧条目全量 miss 一次性重建，模块自接线 `onHighlighterReady` 推进代次）；无稳定 ID 行直调不缓存。
+- ChatView.vue rows computed：`renderMarkdown(next.text)` → `cachedRenderMarkdown(next.text, id)`（StreamingText 流式尾直调 renderMarkdown 不缓存——按 token 重渲是热点，缓存只会抖动，方案范围仅 ChatView rows）。
+- 新建 src/markdown/renderCache.test.ts（vi.mock('./renderer') 计数替身+onHighlighterReady 捕获，不 mock 被测模块）——方案验收四数值断言：①未变消息重复渲染新增调用=0（全命中）；②单条内容变化仅该条重渲染+1；③就绪翻转全量重建新增调用恰=缓存条目数（3 条目→3 调用，≤条目数上界成立；翻转后稳定零新增；惰性失效下新旧两代共存 6 条目由容量自然淘汰）；④501 条超容最旧（m0）确定性淘汰、最新 500 命中零新增、m0 重入后 m1 成最旧再被淘汰；⑤无稳定 ID 每次直调；同 ID 不同文本不串位+renderer 代次同款失效。5 用例。
+- 测试隔离适配：ChatView.test.ts file-link describe afterEach 补 `clearCacheForTests()`——该 describe 以 stubEnv 切换 file 链接开关，同一 (id,text) 在不同 env 下渲染结果不同，模块级缓存跨用例陈旧命中（生产行为无此场景：env 运行期不变）。
+
+**F-030b CSP（预设终态=实施——浏览器候选命中）**
+- 逐候选探测：`command -v chromium`（MISS）/`chromium-browser`（MISS）/`google-chrome`（**HIT /usr/bin/google-chrome**）——命中即用，进入浏览器级冒烟。
+- 冒烟装置（零新依赖）：node 24 原生 http/https/WebSocket/child_process——静态服务 dist/ + `/slimapi/*` 流式反代真 sidecar（https://192.168.3.197:14095，SSE pipe 透传）+ google-chrome `--headless=new --remote-debugging-port` CDP 驱动（Runtime.evaluate/Page/Log/Network 域）。
+- 冒烟流程：CSP 版 build（index.html meta）→ 页面加载（appMounted ✓ title=OC-WebUI v4.6.1）→ 预置收藏 localStorage（`oc-webui:project-favorites`——空收藏时 useRecentSessions.refresh() 按 API 设计直接 clearData 不发请求，预置后才走全局列表链）→ 重载 → 会话列表渲染（sessionRows 2-7）→ 逐会话点开（`[data-testid="session-select"]` click）→ 消息渲染（messageRows 53-62）。
+- **五项验收全过**：页面加载 ✓；API 面（/slimapi/versions、health、directories、sessions、sessions/status、messages、agent、command、config/providers 全命中）✓；**SSE token 流（GET /slimapi/sessions/{sid}/stream 命中）** ✓；**动态 shiki chunk 加载（/assets/core-*.js 异步分块在 CSP 下成功加载，页面内动态 import 返回 ok）** ✓；**零 CSP violation（Runtime console+Log.entryAdded+Network.loadingFailed+chrome stderr 四通道 0 条 CSP/Refused 记录）** ✓。
+- 过程修订两处：①初版含 `frame-ancestors 'none'`——冒烟抓到规范级告警「frame-ancestors 经 meta 投递被忽略」，移出 meta 并注释说明（须由反代层加头）；②ERR_ABORTED 网络事件过滤——切会话时应用层 AbortController 主动中断 SSE 属正常行为，仅 blockedReason/ERR_BLOCKED 类记违规。
+- 覆盖注记：所访会话均无已知语言代码围栏（codeBlocks=0），shiki chunk 以页面内动态 import 直载验证 CSP 放行（F-040 按需触发语义由 renderer.lazy.test.ts 单测锁定）；冒烟全程零 POST/PUT/DELETE，sidecar 无状态写入。
+- 交付：根 index.html 加 CSP meta（`default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`）+ 指令依据注释（style-src-attr 'unsafe-inline' 的存在理由：Vue :style 与 Shiki 双主题行内 style 属性，内容经 DOMPurify 白名单终检）。
+
+**B6 批闸**：npm test **78 文件/1511 用例全绿**（对 B5 后 1503：+8——renderer.lazy 3+renderCache 5；ChatView 95 含适配）；npm run build **588ms 主分块 index-D3dn-NsJ.js 466.50 kB（gzip 167.35）**；类型通道=build 内 vue-tsc -b 通过。范围核对：git status 9 文件（index.html/renderer.ts/renderer.lazy.test.ts 新/renderCache.ts 新/renderCache.test.ts 新/ChatView.vue/ChatView.test.ts/StreamingText.vue/StreamingText.test.ts）全部在 B6 清单内。
+
+### §4 收尾对账（2026-08-21）
+
+**43 项终态四分类（ID 集合三方一致校验：台账 43=方案归宿 43=本日志终态表 43）**
+
+| 终态 | 计数 | ID 清单 |
+|---|---|---|
+| implemented | **39** | B1: F-016/F-018；B2: F-002/F-003/F-004/F-005/F-006/F-010/F-011/F-012/F-013/F-014/F-015/F-017/F-022/F-024/F-025/F-029/F-030；B3: F-007/F-008/F-019/F-020/F-021/F-033/F-034；B4: F-026/F-031/F-032/F-035/F-036/F-037/F-043；B5: F-009/F-023/F-027/F-028；B6: F-040/F-041 |
+| resolved-by-external-commit | **1** | F-001（外部提交 c33574b，B1 drift 表完整核验） |
+| intentional-close | **3** | F-042/F-044/F-045（有意决策现状确认零改动，B3/B5 记录） |
+| blocked-unverifiable | **0** | —（F-030b 因浏览器候选命中转为 implemented，未落入此档） |
+
+- F-030 单终态 implemented + 内部子状态：a=节号校正（B2）/b=CSP meta（B6）/c=死代理删除（B2）。
+- 39+1+3+0=43 ✓；P0=0/P1=2/P2=15/P3=26（总数更正 44→43、P3 27→26 见 REPORT.md 附录说明）。
+- **程序化校验留痕**（node 脚本，2026-08-21）：台账 `^### (F-\d+)` 枚举 43 条（唯一 43）== 日志 §4 终态表 43 条 ✓；方案引用 ⊇ 台账全集 ✓；方案独有引用=F-038/F-039（方案 §0 自身的「编号不存在」更正记载，非异常）✓；跨类目重复 0 ✓；计数 39/1/3 ✓。
+- **commit 链**（6 个非空批次 commit，每批恰一原子提交）：B1 `010011e` / B2 `b577b5e` / B3 `5a77ffe` / B4 `03ce298` / B5 `10b0023` / B6（本提交）。
+- **全量终跑**（并入本批）：npm test 78 文件/1511 用例全绿；npm run build 588ms 主分块 466.50 kB（gzip 167.35 kB）；零新依赖（package.json/package-lock 全程零改动）。

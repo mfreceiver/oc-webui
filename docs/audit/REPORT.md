@@ -75,3 +75,39 @@
 | ⑥ | 证据引用的 evidence/ 文件存在 | ✓ contract-notes/keyword-hits/command-log/live-probe 均在 |
 | ⑦ | command-log 每条命令有退出码 | ✓（CMD-001~005/PROBE 系列/R4-001~002 全部含退出码与耗时） |
 | R4 | 基线复核 | ✓ 副本复跑 68/1415 全绿+build 通过；真实仓库指纹 diff 66 行全部归因外部活动（incident-2 在案；审计自身写入=仅事故 1 空文件，未再新增） |
+
+---
+
+## 整改执行摘要（2026-08-21 追加；正文审计内容不变）
+
+本节为审计后整改执行的收尾记录，依据 `docs/audit/REMEDIATION-PLAN.md`（v1.2 门控终版）执行完毕。审计正文（上文各节）为 2026-08-17 冻结快照，保持原样；本节仅追加。
+
+### 总数更正说明
+
+- 审计期 REPORT/台账汇总的发现总数 **44 → 更正为 43**：台账逐条复核后确认 F-038/F-039 两个 ID 不存在（编号跳空），审计汇总表按 44 计属算术误差（「台账条目均被 ≥1 报告引用」的对账结论不受影响——索引对账按实际 ID 集合完成）。
+- **P3 计数 27 → 更正为 26**：随总数更正联动（P0=0/P1=2/P2=15/P3=26，合计 43）。
+- 更正依据：`docs/audit/90-findings-register.md` 逐条 ID 枚举（F-001~F-037 + F-040~F-045 = 43 条）。
+
+### 43 项终态（四分类）
+
+| 终态 | 计数 | 说明 |
+|---|---|---|
+| implemented | 39 | 六批次实施（含 F-030 的 a/b/c 三个子面：契约节号校正/CSP meta/vite 死代理删除） |
+| resolved-by-external-commit | 1 | F-001（外部提交 c33574b 完整修复，drift 重验核验收口） |
+| intentional-close | 3 | F-042/F-044/F-045（有意决策现状确认，零改动记录） |
+| blocked-unverifiable | 0 | — |
+
+### 批次与批闸一览
+
+| 批次 | commit | 内容 | 批闸 |
+|---|---|---|---|
+| B1 | 010011e | drift 表 43 项+F-018/F-016（useSessionList→useDirectories 剥离） | 69 文件/1423 用例；build 991ms 主分块 1172.21 kB |
+| B2 | b577b5e | 17 项：改名/死代码×6/注释×4/mock×2/类型/行为修正×5 | 71 文件/1421 用例；build 788ms 主分块 1171.73 kB |
+| B3 | 5a77ffe | 8 项：readiness 分类器/expand 探测/降级面/测试补缺 | 75 文件/1481 用例；build 695ms 主分块 1177.11 kB |
+| B4 | 03ce298 | 7 项文档：README/v4-pending/HANDOFF/DEPLOYMENT 销账 | 75 文件/1481 用例；build 734ms 主分块 1177.10 kB |
+| B5 | 10b0023 | 6 项：错误文案 15 码/codeCopy 降级/DialogShell 四模态统一 | 76 文件/1503 用例；build 737ms 主分块 1178.07 kB |
+| B6 | （本提交） | F-040 shiki 懒加载/F-041 渲染记忆化/F-030b CSP+收尾 | 78 文件/1511 用例；build 588ms 主分块 466.50 kB |
+
+- F-040 效果：主分块 1178.07→466.50 kB（-60.4%），shiki 拆 10 个按需异步 chunk，普通文本会话零加载。
+- F-030b：google-chrome 无头浏览器级冒烟五项全过（页面加载/API/SSE token 流/动态 chunk/零 CSP violation）后落地 CSP meta。
+- 全程零新依赖（package.json/package-lock 零改动）；执行细则与验收数值见 `docs/audit/REMEDIATION-LOG.md`。

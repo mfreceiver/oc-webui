@@ -4,6 +4,23 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- F-030b（审计整改 B6）：纵深防御 CSP 预设。已过 google-chrome 无头浏览器级
+         冒烟（页面加载+API+SSE token 流+动态 shiki chunk+零 CSP violation，见
+         docs/audit/REMEDIATION-LOG.md B6 节）。各指令依据：
+           - script-src 'self'：Vite 产物全部为同源 module 脚本，无内联脚本
+           - style-src 'self'：SFC 样式全部抽离为同源 CSS 文件
+           - style-src-attr 'unsafe-inline'：Vue :style 绑定与 Shiki 双主题输出的
+             行内 style 属性（动态属性无法 nonce 化；内容经 DOMPurify 白名单终检）
+           - connect-src 'self'：API 与 SSE token 流均为同源（生产经 tailscale/caddy
+             同源反代，本地 dev 经 vite proxy）
+           - object-src 'none' / base-uri 'self' / form-action 'self'：收敛插件/
+             基址劫持/表单外发
+           - 注：frame-ancestors 只在响应头中生效（经 <meta> 投递会被浏览器忽略
+             并记为告警），meta 通道不携带；如需 frame-ancestors 须由反代层加头 -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
     <title>OC-WebUI</title>
   </head>
   <body>

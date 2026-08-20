@@ -24,16 +24,11 @@
 
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
-import { createHighlighterCore } from 'shiki/core'
-import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
-import bash from 'shiki/dist/langs/bash.mjs'
-import javascript from 'shiki/dist/langs/javascript.mjs'
-import json from 'shiki/dist/langs/json.mjs'
-import markdown from 'shiki/dist/langs/markdown.mjs'
-import python from 'shiki/dist/langs/python.mjs'
-import typescript from 'shiki/dist/langs/typescript.mjs'
-import githubDark from 'shiki/dist/themes/github-dark.mjs'
-import githubLight from 'shiki/dist/themes/github-light.mjs'
+// F-040（B6）：shiki 全家（core/engine/六语言/双主题）改动态 import——构建时拆出
+// 主分块，普通文本渲染零 loader 调用；首遇可高亮代码块触发一次异步加载（见
+// fence renderer），加载前降级纯文本、就绪后经 onHighlighterReady 通知消费方
+// 失效重渲染。类型经 import type 静态引用（编译期擦除，不入 bundle）。
+import type { createHighlighterCore } from 'shiki/core'
 
 type Highlighter = Awaited<ReturnType<typeof createHighlighterCore>>
 
@@ -55,9 +50,38 @@ const FENCE_LANGUAGE_ALIASES: Record<string, string | null> = {
 
 let highlighter: Highlighter | null = null
 let highlighterPromise: Promise<boolean> | null = null
+/** F-040 测试观测点：shiki 动态 chunk 实际发起加载的次数（普通文本恒 0）。 */
+let shikiLoadCount = 0
 
 export function isHighlighterReady(): boolean {
   return highlighter !== null
+}
+
+/** F-040 测试观测点：读取 loader 调用计数。 */
+export function shikiLoadCalls(): number {
+  return shikiLoadCount
+}
+
+const readyListeners = new Set<(ready: boolean) => void>()
+
+/**
+ * F-040：就绪订阅。消费方（ChatView/StreamingText/renderCache）以此失效依赖
+ * renderMarkdown 的 computed 实现就绪后重渲染，不再自行调用 ensureHighlighter
+ * 预热（预热会把加载时机提前到挂载时，违背「首遇代码块才加载」的按需语义）。
+ * 已就绪时注册即回调 true；失败不回调（降级态持续，与 ensureHighlighter 语义一致）。
+ */
+export function onHighlighterReady(cb: (ready: boolean) => void): void {
+  readyListeners.add(cb)
+  if (highlighter !== null) cb(true)
+}
+
+/** 摘除订阅（组件卸载时调用，防模块级 Set 泄漏回调）。 */
+export function offHighlighterReady(cb: (ready: boolean) => void): void {
+  readyListeners.delete(cb)
+}
+
+function notifyReady(ready: boolean): void {
+  for (const cb of readyListeners) cb(ready)
 }
 
 /** Lazily initializes Shiki; failures resolve false so fallback rendering remains available. */
@@ -65,16 +89,32 @@ export function ensureHighlighter(): Promise<boolean> {
   if (highlighter !== null) return Promise.resolve(true)
   if (highlighterPromise !== null) return highlighterPromise
 
+  shikiLoadCount += 1
   highlighterPromise = (async () => {
     try {
-      highlighter = await createHighlighterCore({
-        langs: [typescript, javascript, json, bash, markdown, python],
-        themes: [githubLight, githubDark],
-        engine: createJavaScriptRegexEngine(),
+      const [core, engine, bash, javascript, json, markdownLang, python, typescript, githubDark, githubLight] =
+        await Promise.all([
+          import('shiki/core'),
+          import('shiki/engine/javascript'),
+          import('shiki/dist/langs/bash.mjs'),
+          import('shiki/dist/langs/javascript.mjs'),
+          import('shiki/dist/langs/json.mjs'),
+          import('shiki/dist/langs/markdown.mjs'),
+          import('shiki/dist/langs/python.mjs'),
+          import('shiki/dist/langs/typescript.mjs'),
+          import('shiki/dist/themes/github-dark.mjs'),
+          import('shiki/dist/themes/github-light.mjs'),
+        ])
+      highlighter = await core.createHighlighterCore({
+        langs: [typescript.default, javascript.default, json.default, bash.default, markdownLang.default, python.default],
+        themes: [githubLight.default, githubDark.default],
+        engine: engine.createJavaScriptRegexEngine(),
       })
+      notifyReady(true)
       return true
     } catch {
       highlighter = null
+      // 失败保持 memoized（与迁移前语义一致：不重试，降级态持续可用）
       return false
     }
   })()
@@ -158,6 +198,10 @@ md.renderer.rules.fence = (tokens, idx) => {
       // Runtime/grammar errors retain the escaped legacy fallback.
     }
   }
+  // F-040：首遇可高亮代码块（已知语言 + 高亮器未就绪）触发一次异步加载
+  // （幂等——已就绪/加载中直接返回现存 promise）。本轮先降级纯文本，就绪后
+  // 消费方经 onHighlighterReady 失效重渲染补上高亮。纯文本/未知语言不触发。
+  if (highlighter === null && lang !== null) void ensureHighlighter()
   return renderFenceBlock(renderFenceFallback(token.content, raw), raw)
 }
 

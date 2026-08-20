@@ -12,6 +12,7 @@ import type { MessageRow, MessageTokenUsage } from './ChatMessageList.vue'
 import RightPane from '../panes/RightPane.vue'
 import { useRightPane } from '../../composables/useRightPane'
 import { abortSession, executeCommand, getAgents, getCommands, getExpand, getMessageFull, getMessages, getProviders, sendPrompt } from '../../api/endpoints'
+import { clearCacheForTests } from '../../markdown/renderCache'
 import type { AgentEntry, MessageSkeleton, Page, ProviderEntry } from '../../api/protocol'
 
 
@@ -2120,8 +2121,11 @@ describe('ChatView 上下文圆环兜底：providers limit 缺失时的回退链
 describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePreview', () => {
   // stubEnv 无文件级复位（仅 unstubAllGlobals）——本 describe 内自复位；
   // useRightPane 为模块级单例——右栏联动状态同样复位，防跨用例泄漏。
+  // F-041：renderCache 为模块级 LRU——本 describe 的 env 依赖（file 链接开关）
+  // 会改变同一 (id,text) 的渲染结果，须随用例清缓存防陈旧命中。
   afterEach(() => {
     vi.unstubAllEnvs()
+    clearCacheForTests()
     const pane = useRightPane()
     pane.fileRequest.value = null
     pane.tab.value = 'context'

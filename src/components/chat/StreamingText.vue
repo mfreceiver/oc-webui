@@ -8,7 +8,7 @@
  *  - atBottom 跟滚由父级（ChatMessageList）驱动，本组件只管渲染。
  */
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
-import { ensureHighlighter, renderMarkdown } from '../../markdown/renderer'
+import { offHighlighterReady, onHighlighterReady, renderMarkdown } from '../../markdown/renderer'
 import { BODY_CLICK_KEY } from './ChatMessageList.vue'
 import { handleCodeCopyClick } from '../../markdown/codeCopy'
 
@@ -47,13 +47,16 @@ onMounted(() => {
 onUnmounted(() => {
   observer?.disconnect()
   observer = null
+  offHighlighterReady(onHighlighter)
 })
 
 /** 高亮器异步就绪信号——invalidate markdown computed（renderer 模块级纯函数）。 */
 const highlighterReady = ref(false)
-void ensureHighlighter().then((ready) => {
+// F-040：预热改订阅（挂载零加载，首遇代码块由 renderer 触发，就绪后失效重渲染）。
+const onHighlighter = (ready: boolean) => {
   highlighterReady.value = ready
-})
+}
+onHighlighterReady(onHighlighter)
 
 const html = computed(() => {
   void highlighterReady.value

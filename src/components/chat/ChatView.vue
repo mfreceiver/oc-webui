@@ -62,7 +62,8 @@ import {
 } from '../../chat/expandCache'
 import { useMessages } from '../../composables/useMessages'
 import { useTokenStream } from '../../composables/useTokenStream'
-import { ensureHighlighter, fileLinksEnabled, renderMarkdown } from '../../markdown/renderer'
+import { fileLinksEnabled, offHighlighterReady, onHighlighterReady } from '../../markdown/renderer'
+import { cachedRenderMarkdown } from '../../markdown/renderCache'
 import { useCatalogs } from '../../composables/useCatalogs'
 import {
   useModelCatalog,
@@ -239,18 +240,21 @@ const token = useTokenStream(toRef(props, 'sessionId'), {
   onSessionIdle: () => onSessionIdle(),
 })
 const highlighterReady = ref(false)
+// F-040：预热改订阅——挂载不触发 shiki 加载（普通文本会话零加载），首遇代码块
+// 由 renderer 触发，就绪回调失效 rows 重渲染补上高亮。
+const onHighlighter = (ready: boolean) => {
+  highlighterReady.value = ready
+}
+onHighlighterReady(onHighlighter)
 onMounted(() => {
   token.open()
-  void ensureHighlighter().then((ready) => {
-    // renderer.ts stays pure/module-scoped; this dependency invalidates existing rows/live HTML.
-    highlighterReady.value = ready
-  })
   // M3：catalog 按需加载（useCatalogs 惰性——挂载即首次 load）。
   void loadCatalogs()
   // Wave 2：provider/model catalog 同样按需加载，失败由独立横幅重试。
   void refreshModels()
 })
 onUnmounted(() => {
+  offHighlighterReady(onHighlighter)
   // 草稿暂存：卸载前最后落袋当前会话文本（模块级 Map 跨实例存活，
   // 重挂/新实例经 draft 初始化恢复；空稿走 save 的删除语义）。
   saveSessionDraft(props.sessionId, draft.value)
@@ -540,7 +544,7 @@ const rows = computed<MessageRow[]>(() => {
         const text = ref !== undefined && cached !== undefined && cached.signature === refSignature(ref) ? responseText(ref, cached.response) : block.text
         const next = cached !== undefined && text !== null ? { ...block, text, omitted: undefined } : block
         return mdEnabled && !next.placeholder && next.omitted === undefined
-          ? { ...next, html: renderMarkdown(next.text) }
+          ? { ...next, html: cachedRenderMarkdown(next.text, id) }
           : next
       }
       if (block.kind === 'reasoning' && block.omitted !== undefined) {
