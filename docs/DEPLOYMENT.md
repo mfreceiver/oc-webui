@@ -31,7 +31,7 @@
 - **caddy 关键配置**（/etc/caddy/Caddyfile）：`bind 192.168.3.197`（必带——caddy 默认绑通配 :443 会与 tailscale 的 443 冲突）；自签证书首次访问需浏览器点一次例外（彻底消警：把 `/var/lib/caddy/pki/ca.crt` 导入客户端信任库）。
 - **/var/www/oc-webui** 归属 mar:mar——发布用 rsync，无需 sudo。
 - 共 5 条 mount（M0 验收基线）。**`/file` 刻意不挂载**（D9 决策：文件端点屏蔽，落静态 handler 404）——`/file/` 返回 404 是预期行为，不是故障。
-- **`/session` `/question` `/permission` 三条 mount 在 slimapi 3.0.0（v3-only）下是死配置**：v3 写路径全带 `/slimapi` 前缀，且 catch-all 反代已关闭。**刻意保留**：UI 双模设计的 v2 回退分支（detectApiMode 探测到 v2 时代 sidecar 时）写路径走这三条无前缀路径——保留成本为零，保住 sidecar 回滚 2.x 场景的写路径兼容。确认永不回滚 v2 后可移除。
+- **`/session` `/question` `/permission` 三条 mount 为待移除死配置（F-036，2026-08-21 记删除依据）**：当初保留理由「UI 双模设计的 v2 回退分支（detectApiMode 探测到 v2 时代 sidecar 时写路径走无前缀路径）」已失效——客户端现为 **v4-only**（CLIENT_SUPPORTED_WIRE=[4]，启动门闩 globalSessions，探测失败 fail-closed 不降级；D7 早已放弃旧 sidecar 回退分支），全部请求恒带 `/slimapi` 前缀，这三条 mount 结构上永不被命中；dev 侧同款死代理已随 F-030c 删除（vite.config.ts）。**删除依据成立**；实际移除属 tailscale 运维操作（`tailscale serve --https=... off --set-path=/session` 等，按需人工执行，本文档只改文档不动 serve 存量配置）。确认永不回滚 v2 后可移除——该条件已满足。
 - slimapi 3.0.0 v3-only 实证（2026-08-17）：UI 零改动——versions 裸探测 200（`versionHeaderOptional:true`，`available=[3]`）→ 自动判 v3 → 全部请求 `?v=3`；Chrome 端到端冒烟（启动/会话列表/消息渲染/merged 首屏/SSE 双流）全绿。
 - stunnel 14096/14097 端口与本部署无关（遗留）。
 
@@ -45,7 +45,8 @@ cd ~/personal_projects/oc-webui
 pnpm install
 pnpm build          # vue-tsc -b + vite build → dist/
 
-# 配置 serve（5 条，增量写入，幂等可重复执行）
+# 配置 serve（5 条，增量写入，幂等可重复执行；其中 /session /question /permission
+# 为待移除死配置——见 §1 F-036 删除依据，新部署可不配置这三条）
 tailscale serve --bg --set-path=/           ~/personal_projects/oc-webui/dist
 tailscale serve --bg --set-path=/slimapi    http://127.0.0.1:4097/slimapi
 tailscale serve --bg --set-path=/session    http://127.0.0.1:4097/session
@@ -69,6 +70,8 @@ rsync -a --delete dist/ /var/www/oc-webui/   # LAN 入口（tailnet 入口挂 di
 ```
 
 tailnet 入口：serve 挂载的是 `dist/` **目录**而非快照，构建完成即生效，无需 reload/重启。资源文件名带 hash，浏览器刷新自动取新版本。LAN 入口：rsync 到 `/var/www/oc-webui`（mar 可写，无 sudo），同样即时生效。
+
+**发布纪律（F-037，2026-08-21 补）**：release commit 应打对应 tag（`v<major.minor.patch>`，与 package.json 版本一致；历史 tag 见 `git tag -l 'v*'`）——版本线自 4.1.0 起已遵循；早期（≤4.0.x）未逐版打 tag 属历史事实，不回补。
 
 **回滚**：`git checkout <旧提交> && pnpm build && rsync -a --delete dist/ /var/www/oc-webui/`，同样即时生效。
 

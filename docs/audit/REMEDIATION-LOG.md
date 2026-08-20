@@ -129,3 +129,16 @@
 - **F-042**：核对 MainShell.vue mode-failed→recheck 重探路径在位（:73 Phase 类型/:1093 注释/:1110-1118 fail 链）——零改动，记录确认。
 - 批闸：npm test **75 文件/1481 用例全绿 12.0s**（对 B2 后 1421：+60 净新增）；npm run build **695ms 主分块 index-BcVVYPp-.js 1177.11 kB**（B2 后 1171.73 kB，+5.38 kB——readiness 模块+三消费点门与回退代码；类型检查通道=build 内含 vue-tsc -b，本批通过）。
 - 范围核对：git status 20 文件（15 M+5 ??）全部落在 B3 清单内，无越界。
+
+### B4（7 项：F-031/F-032/F-035/F-036/F-026/F-037/F-043）— 2026-08-21
+
+- 5 文档文件（README/DEPLOYMENT/HANDOFF/v4-pending/v4-adoption-plan），零代码改动。
+- **F-031**：README 重写——v4-only 单模（readiness 能力协商入功能列表）；用例数/包体用执行时实测（1481 tests/75 files；主分块 1177 kB/gzip 273 kB=272,983B）；目录结构换现组件名（chat/panes 分层、api/readiness、useDirectories 等）；快速开始保留 pnpm 工具链与 tailscale serve 入口；文档表更新（HANDOFF 标历史快照、v4-pending 入列）。
+- **F-032**：v4-pending 五处销账——§一 2026-08-20 探测段标注历史快照+补 2026-08-21 销账段（sidecar 4.4.0、readiness 十项全集、修订三 providers-projection-v2 已发版、版本线已切 4.x、readiness.ts 指针）；§二 P3 已实施/P4 已切/P6a v4 全覆盖；§五 digest changed 字段「已消费」（changed-refinement useRecentSessions 定向精拉代码锚点）；§六.1/六.2 划线销账（随 F-016 useSessionList 退役）。v4-adoption-plan.md:4 探测基址补 https:// 前缀（caddy tls internal）。
+- **F-035**：HANDOFF 顶部加历史快照横幅（冻结于 2026-08-17/HEAD 77a0aae；冷启动入口改 README+DEPLOYMENT+CHANGELOG+v4-pending；决策记录 D1–D9+m4-plan D10–D12 有效）；D9 行标注「仍生效」（无前缀 /file 屏蔽不变，文件浏览经 /slimapi/file 与 D9 不冲突）；:105 M4C/D12 遗留行标注「已实施」（FilesTab）。
+- **F-036**：DEPLOYMENT :34 重写为三条 legacy mount 删除依据（v2 回退分支已随 v4-only+D7 失效、恒带 /slimapi 前缀、F-030c dev 代理同款已删；运维移除属人工操作本文档只改文档）+§2 serve 命令块注记「新部署可不配置这三条」；基址 HTTPS 核对：DEPLOYMENT 本身已是 https://192.168.3.197:14095（无需改），v4-adoption-plan 基址已随 F-032 同步。
+- **F-026**：README 目录结构节下新增「分层规则」小节——「组件允许按需直连 api 层读端点」定为规范（9 组件清单引用），边界=读端点/纯函数可直连，写路径/带生命周期状态必经 composable；不为此重构。
+- **F-037**：DEPLOYMENT §3 补发布纪律一句（release commit 应打 tag，版本线 4.1.0 起已遵循，历史不回补）。
+- **F-043**：核验前端确无 catalog TTL 代码（grep src/ TTL/300 零命中——useCatalogs/endpoints 仅注释性文字）→ 有意决策现状确认记日志；HANDOFF §3.1 catalog 缓存段与 :72 遗留行措辞澄清（300s TTL 完全属 sidecar 行为、前端零 TTL 代码、5 分钟窗口由 sidecar 决定前端不可缩短）。
+- 交叉引用一致：README 1481/75 与 B3 批闸实测一致；包体 1177/273 与 build 输出一致（272,983B）。
+- 批闸（防意外）：npm test 75 文件/1481 用例全绿 13.0s；npm run build 734ms 主分块 1177.10 kB/gzip 276.64 kB（零代码改动，体积波动为构建器 chunk 排布噪声）。范围核对：git status 5 文件全部在 B4 清单内。

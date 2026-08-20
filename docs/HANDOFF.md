@@ -1,5 +1,7 @@
 # HANDOFF — oc-webui 交接（M0–M7 全部完成，M7 双评审 PASS）
 
+> **历史快照（F-035 横幅，2026-08-21 加）**：本文冻结于 2026-08-17（HEAD 77a0aae）。此后组件/结构已大幅演进（M0–M7 之后的 v4 化、布局重构至 chat/panes 分层、useSessionList 退役等）——文中组件名、目录结构、测试数、版本协议（v3/双模）均为**当时事实**，勿据此理解现状。冷启动入口改为 README.md + docs/DEPLOYMENT.md + CHANGELOG.md + docs/v4-pending.md（v4 台账）。仅决策记录（§1 D1–D9 + docs/m4-plan.md D10–D12）与红线约束继续有效。
+>
 > 交接时间：2026-08-17（M0–M5 + M6 expand 适配 + M7 UI polish 完成）。交接自 oc-slimweb 方案讨论会话（E3 选型 + rev-sgpt 一审/二审已完成）。
 > 新会话从本文件 + `docs/mvp-plan.md`（v1.5）+ `docs/m4-plan.md` + `docs/m7-plan.md`（v2）+ `docs/DEPLOYMENT.md` 即可冷启动，无需其它上下文。
 
@@ -19,7 +21,7 @@
 | D6 | 评审通过前不动手（已满足：评审完成且条件已并入） | 「先禁止动手，要与我完全确认方案并通过rev-sgpt评审才行」 |
 | D7 | 放弃旧 sidecar 回退分支（当前部署即 v2 最新；能力探测 404 → fail-closed 提示，不做 catch-all 回退） | rev-sgpt F1 条件的采纳处置，见 plan §6 步骤 2 |
 | D8 | 技术栈 = **Vue 3 + TypeScript**（`create vite` vue-ts 模板）+ vue-router `createWebHashHistory()`；Markdown = markdown-it（`html:false`）+ DOMPurify | 2026-08-16 问答回复「确认 Vue 3（推荐）」 |
-| D9 | **图片消息不做内联渲染**；`/file` 端点**先行屏蔽**（v1.4：M0 不配置 mount，缩为 5 mount，`/file/**` 落静态 handler 404，结构上无法到达 sidecar；后续文件浏览器启用时再追加 mount） | 「消息里的图片不显示」+ mount 处置问答回复「保留，后续会希望浏览文件」+「可以先行屏蔽file端点」（2026-08-16） |
+| D9 | **图片消息不做内联渲染**；`/file` 端点**先行屏蔽**（v1.4：M0 不配置 mount，缩为 5 mount，`/file/**` 落静态 handler 404，结构上无法到达 sidecar；后续文件浏览器启用时再追加 mount） | 「消息里的图片不显示」+ mount 处置问答回复「保留，后续会希望浏览文件」+「可以先行屏蔽file端点」（2026-08-16）｜**F-035 标注（2026-08-21）：仍生效**——无前缀 `/file` mount 仍屏蔽（404 预期）；文件浏览已改经 `/slimapi/file`（listDir，落在 /slimapi mount 内）实现（FilesTab），与 D9 屏蔽不冲突 |
 
 ## 2. 环境事实（已在 mar-ubuntu 核实，可直接采信）
 
@@ -47,7 +49,7 @@
 
 **版本门闩（已查 oc-slimapi 源码）：** `versioning.py:13` 只认 `X-Slimapi-Version` 头，无标准头替代、无 query 兜底（design-v2.md:228 明示「本版本不实现」）；同源反代下自定义头零成本，无需绕过。
 
-**sidecar catalog 缓存（已查 oc-slimapi 源码，2026-08-16；二审 F5 措辞收紧）：** `/slimapi/agent`、`/slimapi/command` 有 **300s TTL body 缓存**（`src/oc_slimapi/catalog_cache.py`；env `OC_SLIMAPI_CATALOG_CACHE_TTL_SECONDS` 可调，默认 300；single-flight 刷新；缓存接受 **`<400` 状态码、大小预算内且 JSON 为 list** 的响应体——正常上游契约下即 200）。浏览器侧 ETag/304 的指纹（`src/oc_slimapi/etag.py` `representation_version`）只含 slimapi 投影版本 + 自身配置，**不含上游 app 版本/启动信息**——即 sidecar **无上游重启感知**：上游 opencode 重启且 agent/command 目录变化后，webui 最长看到 **约 5 分钟陈旧窗口**。sessions/messages **无此 TTL 缓存**，但存在并发 single-flight 合并 + 约 1s 完成结果 grace（`leased_singleflight.py`）。属已知行为，UI 无需处理。
+**sidecar catalog 缓存（已查 oc-slimapi 源码，2026-08-16；二审 F5 措辞收紧；F-043 措辞澄清 2026-08-21）：** `/slimapi/agent`、`/slimapi/command` 在 **sidecar 侧**有 **300s TTL body 缓存**（`src/oc_slimapi/catalog_cache.py`；env `OC_SLIMAPI_CATALOG_CACHE_TTL_SECONDS` 可调，默认 300；single-flight 刷新；缓存接受 **`<400` 状态码、大小预算内且 JSON 为 list** 的响应体——正常上游契约下即 200）。**该 TTL 完全属 sidecar 行为——前端（oc-webui）经核验无任何 catalog TTL/定时失效代码（2026-08-21 F-043 grep 核验零命中），前端目录数据的失效只由目录切换/digest 驱动。**浏览器侧 ETag/304 的指纹（`src/oc_slimapi/etag.py` `representation_version`）只含 slimapi 投影版本 + 自身配置，**不含上游 app 版本/启动信息**——即 sidecar **无上游重启感知**：上游 opencode 重启且 agent/command 目录变化后，经 sidecar 缓存，webui 最长看到 **约 5 分钟陈旧窗口**（该窗口由 sidecar TTL 决定，前端无法缩短）。sessions/messages **无此 TTL 缓存**，但存在并发 single-flight 合并 + 约 1s 完成结果 grace（`leased_singleflight.py`）。属已知行为，UI 无需处理。
 
 ## 4. M0 执行记录（已完成 2026-08-16，复审 PASS）
 
@@ -67,7 +69,7 @@
 6. ✅ HomeView 启动链步骤 0 detectApiMode（mode-failed 相位零下游请求）+ ReadyShell（SSE digest 双投递：侧栏 onDigest + MessageView onDigest；selected 会话 directory 传递）+ SseStatus 收窄为状态条（单 SSE 连接）。
 7. ✅ **302 tests / vue-tsc 0 / build 47.18KB gz**（预算 300KB）。HEAD b57c3ba。
 - **评审链**：rev-gpt 分 lane（A/B 各 1 轮 FAIL→修复）→ rev-sgpt stage 11 轮（每轮挖出真实并发缺陷：resync 非权威恢复→directory fail-closed→代次污染→闸门泄漏→展开竞争→刷新饥饿→接管阻塞→时间吸收窗语义错误→digest 因果混并——最终轮全 NOTE，**终验 PASS**）。
-- **遗留（非阻塞，M2+ 待办）**：detectApiMode 模块级缓存——会话中途 sidecar 升 v3 需整页重载切换（mode-failed→recheck 重探可用）；catalog 300s TTL 陈旧窗口（上游重启感知缺失，属 sidecar 已知行为）。
+- **遗留（非阻塞，M2+ 待办）**：detectApiMode 模块级缓存——会话中途 sidecar 升级需整页重载切换（mode-failed→recheck 重探可用）；catalog 300s TTL 陈旧窗口（**sidecar 侧**缓存所致、上游重启感知缺失——前端无 TTL 代码，见 §3.1 F-043 澄清）。
 
 
 
@@ -100,7 +102,7 @@
 3. ✅ **M4B 消息卡片折叠**（ocdroid 三层架构移植）：`chat/blocks.ts` 纯函数 grouper（Conversation/ToolRun/Fold 连续 tool≥2；硬缝 text/reasoning；placeholder 前缀识别先于分类——无 type 占位 part 保留 /full 展开入口；无 id part 用平铺 idx 键+messageId:null 不产 Fold 防 prepend 漂移；foldKey=`messageId|首part id` 稳定 ID）+分类表（read/glob/grep→READS，write/edit/patch→EDITS，bash→SHELL，reasoning→THINKING，todowrite→CONTROL，task 独立不折叠，question 隐藏不打断）+`ToolFoldBar`（类别 icon+计数）/`ToolCardShell`（统一外壳）/`PartCards`（分类摘要：文件名/±行数/$cmd 首行/摘要）+MessageView **仅 template 渲染段接线**（script 零改动；rows computed 预计算 markdown 防重复渲染）。**live 流不受影响**（liveParts 走既有直渲，折叠只作用已完成消息）。
 4. ✅ **验收**：787 tests / build 0 / gzip 232.48KB（预算 300KB）。
 - **评审链**：rev-gpt 分 lane（M4A 4 MAJOR+2 MINOR / M4B BLOCKER+MAJOR+MINOR→修复 0f0ec16）→ rev-sgpt stage **10 轮迭代**（F1-F3 project 树动态语义→N1-N6 刷新义务/代次/fixture 判别/原型键→N7 失效事实→N8 删缓存所有权→N9 缓存代次→N10 测试判别力）→ **终审 PASS**。修复链提交：58817ff→0f0ec16→d506193→a55311a→d36e720→579c0df→56e5fc1→df71b97。
-- **遗留（非阻塞）**：M4C（/file 右侧栏）延后待用户（D12，三前置见 m4-plan §6）；测试注释代次数值笔误（rev NOTE，不影响断言）。
+- **遗留（非阻塞）**：~~M4C（/file 右侧栏）延后待用户（D12，三前置见 m4-plan §6）~~ **F-035 标注（2026-08-21）：已实施**——文件浏览现为 RightPane FilesTab（经 `/slimapi/file` listDir，落在 /slimapi mount 内；D9 的无前缀 `/file` 屏蔽不受影响）；测试注释代次数值笔误（rev NOTE，不影响断言）。
 - **用户指令**：后续开发 lane 用 fixer-ds（m00908）。
 
 ## 4e. M5 执行记录（已完成 2026-08-17，双 lane 终审 PASS）

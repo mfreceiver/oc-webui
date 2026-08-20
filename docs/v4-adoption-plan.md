@@ -1,7 +1,7 @@
 # V4 协议适配与新能力消费 实施方案 v2
 
 > 触发：oc-slimapi 4.2.0 上线通告（ses_fe74695...，2026-08-19）；用户 m00463 约定届时完成适配。流程：rev-cgpt 审阅（rid=rv_20260819-181903）→ v2 吸收 4 BLOCKER+3 RISK+2 NIT → 立即实施（m00377 模式）。
-> live 探测基线（2026-08-20 @192.168.3.197:14095）：sidecar 4.2.0，readiness 9/9 satisfied ready:true；v4 sessions ETag 实测 304 往返；v4 providers 投影零敏感字段；v4 global item = directory/project/projectID/tokens_{input,output,reasoning,cache_read,cache_write} 五平铺列+partial/degraded，**无 tokens_total**；SSE `?v=4` 首帧 meta 带 epoch/seqBase/sseReplay:true。
+> live 探测基线（2026-08-20 @https://192.168.3.197:14095 ——该探测基址现为 HTTPS（caddy tls internal），F-036 同步）：sidecar 4.2.0，readiness 9/9 satisfied ready:true；v4 sessions ETag 实测 304 往返；v4 providers 投影零敏感字段；v4 global item = directory/project/projectID/tokens_{input,output,reasoning,cache_read,cache_write} 五平铺列+partial/degraded，**无 tokens_total**；SSE `?v=4` 首帧 meta 带 epoch/seqBase/sseReplay:true。
 
 ## 全局约束
 
