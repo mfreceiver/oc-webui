@@ -38,6 +38,7 @@ import type {
   DirectoryEntry,
   LegacyEntry,
   LegacyContent,
+  CommandRequest,
   MessageSkeleton,
   Page,
   PermissionEntry,
@@ -1235,6 +1236,26 @@ export async function sendPrompt(
     body: input,
   })
   return (await readLooseJson(response, 'prompt_async')) as PromptAck
+}
+
+/**
+ * 执行 /command：POST /slimapi/session/{sid}/command?v=4&directory=
+ * （sidecar oc-slimapi write_groups.py:481 透传；完全仿照 sendPrompt 的
+ * modeWrite 模式）。body = CommandRequest（对照 ocdroid OpenCodeApi.kt:110-122：
+ * `arguments` 为用户输入的原始参数文本**字符串**，非对象）。响应按 sendPrompt
+ * 同规宽松解析（2xx 空 body → {}）。
+ */
+export async function executeCommand(
+  sid: string,
+  body: CommandRequest,
+  directory?: string,
+): Promise<unknown> {
+  const response = await modePost({
+    path: `/session/${encodeURIComponent(sid)}/command`,
+    directory: directory ?? '',
+    body,
+  })
+  return readLooseJson(response, 'execute command')
 }
 
 /** 取消当前回合：POST /slimapi/session/{sid}/abort?v=4&directory=（§10.b #5）。 */

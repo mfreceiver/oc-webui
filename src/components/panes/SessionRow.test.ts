@@ -127,6 +127,30 @@ describe('SessionRow 行内容与事件', () => {
     expect(wrapper.find('.session-row__subtitle').text()).toContain('foo')
   })
 
+  it('wire v4 数字 epoch ms time.updated → 副标题相对时间正确显示（非 —）', () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession({ time: { updated: Date.now() - 90_000 } }) },
+    })
+    const subtitle = wrapper.find('.session-row__subtitle').text()
+    expect(subtitle).toContain('1 分钟前')
+    expect(subtitle).not.toContain('—')
+  })
+
+  it('time.updated 兼容形状：ISO 字符串与纯数字字符串均正确；缺失 → —', () => {
+    const iso = mount(SessionRow, {
+      props: {
+        session: makeSession({ time: { updated: new Date(Date.now() - 90_000).toISOString() } }),
+      },
+    })
+    expect(iso.find('.session-row__subtitle').text()).toContain('1 分钟前')
+    const digitString = mount(SessionRow, {
+      props: { session: makeSession({ time: { updated: String(Date.now() - 90_000) } }) },
+    })
+    expect(digitString.find('.session-row__subtitle').text()).toContain('1 分钟前')
+    const missing = mount(SessionRow, { props: { session: makeSession({ time: {} }) } })
+    expect(missing.find('.session-row__subtitle').text()).toContain('—')
+  })
+
   it('② 项目主题色点：目录名左侧 8px 圆点，同目录恒同色（projectColorOf）', () => {
     const a = mount(SessionRow, { props: { session: makeSession() } })
     const dot = a.find('[data-testid="session-project-dot"]')

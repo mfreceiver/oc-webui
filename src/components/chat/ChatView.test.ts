@@ -11,7 +11,7 @@ import ChatView from './ChatView.vue'
 import type { MessageRow, MessageTokenUsage } from './ChatMessageList.vue'
 import RightPane from '../panes/RightPane.vue'
 import { useRightPane } from '../../composables/useRightPane'
-import { abortSession, getAgents, getCommands, getExpand, getMessageFull, getMessages, getProviders, sendPrompt } from '../../api/endpoints'
+import { abortSession, executeCommand, getAgents, getCommands, getExpand, getMessageFull, getMessages, getProviders, sendPrompt } from '../../api/endpoints'
 import type { AgentEntry, MessageSkeleton, Page, ProviderEntry } from '../../api/protocol'
 
 
@@ -25,6 +25,7 @@ vi.mock('../../api/endpoints', async (importOriginal) => ({
   getMessageFull: vi.fn(),
   getExpand: vi.fn(),
   sendPrompt: vi.fn(),
+  executeCommand: vi.fn(),
   abortSession: vi.fn(),
   // M3：并行 api lane 未合并——运行时由 mock 提供（useCatalogs 经命名空间导入调用）。
   getAgents: vi.fn(),
@@ -135,6 +136,7 @@ beforeEach(() => {
   vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('m1', '全文'))
   vi.mocked(getExpand).mockReset()
   vi.mocked(sendPrompt).mockReset().mockResolvedValue({}) // PromptAck（Record<string, unknown>）
+  vi.mocked(executeCommand).mockReset().mockResolvedValue({})
   vi.mocked(abortSession).mockReset().mockResolvedValue(undefined)
   // M3：catalog 默认空成功（个别测试自行 override）。
   vi.mocked(getAgents).mockReset().mockResolvedValue([])
@@ -596,6 +598,78 @@ describe('ChatView M2：发送与 token 流', () => {
     expect((wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value).toBe(
       '发送期间的新草稿',
     )
+  })
+
+  it('/command 分支：/cmd rest → executeCommand 收到原始文本 arguments；成功清空草稿；不走 sendPrompt', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="message-input-text"]').setValue('/compact focus  workspace')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    await flushPromises()
+    expect(executeCommand).toHaveBeenCalledTimes(1)
+    expect(executeCommand).toHaveBeenCalledWith(
+      'sess-abcdef123456',
+      { command: 'compact', arguments: 'focus  workspace' },
+      '/work',
+    )
+    expect(sendPrompt).not.toHaveBeenCalled()
+    // 成功路径：乐观清空保持（与 sendPrompt 同状态机）
+    expect((wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('/command 分支：无参数命令 → arguments 空串透传', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="message-input-text"]').setValue('/new')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    await flushPromises()
+    expect(executeCommand).toHaveBeenCalledWith(
+      'sess-abcdef123456',
+      { command: 'new', arguments: '' },
+      '/work',
+    )
+    expect(sendPrompt).not.toHaveBeenCalled()
+  })
+
+  it('/command 分支："/" 单字符 → 不发任何请求，草稿保留（防呆）', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="message-input-text"]').setValue('/')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    await flushPromises()
+    expect(executeCommand).not.toHaveBeenCalled()
+    expect(sendPrompt).not.toHaveBeenCalled()
+    expect((wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value).toBe('/')
+  })
+
+  it('/command 分支：命令失败 → sendError 横幅 + 空框回填草稿（复用发送失败路径）', async () => {
+    vi.mocked(executeCommand).mockReset().mockRejectedValue(new Error('未知命令'))
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="message-input-text"]').setValue('/nope')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="status-last-error"]').text()).toContain('未知命令')
+    expect((wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value).toBe('/nope')
+  })
+
+  it('非 / 前缀 → 仍走 sendPrompt（既有链路不受影响）', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="message-input-text"]').setValue('普通消息')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    await flushPromises()
+    expect(sendPrompt).toHaveBeenCalledWith(
+      'sess-abcdef123456',
+      { parts: [{ type: 'text', text: '普通消息' }] },
+      '/work',
+    )
+    expect(executeCommand).not.toHaveBeenCalled()
   })
 
   it('token 流渲染与 abort：URL 恒 ?v=4；liveDone 后 markdown；abort 经确认对话框触发 abortSession', async () => {

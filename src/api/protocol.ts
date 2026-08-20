@@ -328,7 +328,14 @@ export interface SessionSkeleton {
   title?: string
   agent?: string
   model?: string
-  time?: { created?: string; updated?: string; archived?: string }
+  /**
+   * 时间戳子对象：wire v4（GET /slimapi/sessions?v=4 实测）为 epoch 毫秒**数字**
+   * （`{"created":1787209705651,"updated":1787233344774,"archived":null}`；
+   * 成熟客户端 ocdroid Session.kt:126 `val timeUpdated: Long? = null` 同证）。
+   * string（ISO/纯数字串）为上游旧形状的容忍——消费端统一经 utils/time toTs
+   * 归一为 ms；非法/缺失由 toTs → null（沉底）处理。
+   */
+  time?: { created?: string | number; updated?: string | number; archived?: string | number }
   summary?: { additions?: number; deletions?: number; files?: number }
   /** T1：v4 tokens 五列运行时解析投影（无 tokens_* 平铺列时不注入）。 */
   tokenColumns?: SessionTokenColumns
@@ -491,6 +498,21 @@ export type PromptInput = TextPromptInput
 
 /** prompt_async ack（catch-all/收编路由逐字透传上游动态字段，如 messageID/sequence）。 */
 export type PromptAck = Record<string, unknown>
+
+/**
+ * /command 请求体（POST /slimapi/session/{sid}/command；对照 ocdroid
+ * OpenCodeApi.kt:110-122）：`arguments` 为用户输入的**原始参数文本字符串**
+ * （JSON string，非对象/数组——opencode 1.17.11 server 收对象会 400
+ * "Expected string, got {}"；空串合法 = 无参数命令），`command` 不带前导
+ * '/'；`agent` 可选透传（与 sendPrompt 的 agent 语义一致）。
+ */
+export interface CommandRequest {
+  command: string
+  /** 用户输入的原始参数文本（首个空白之后原样保留，不拆分重组）。 */
+  arguments: string
+  agent?: string
+  [key: string]: unknown
+}
 
 /**
  * permission 应答值（opencode schema/src/v1/permission.ts:38

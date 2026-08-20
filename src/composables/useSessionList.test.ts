@@ -88,6 +88,24 @@ describe('useSessionList', () => {
     expect(getSessionStatus).toHaveBeenLastCalledWith()
   })
 
+  it('wire v4 数字 epoch ms time.updated 正确降序排序（实测形状 {"updated":1787233344774}）', async () => {
+    const base = new Date('2026-08-16T00:00:00Z').getTime()
+    // id 降序（a>c）与 updated 降序（c 最旧）相反——修复前数字时间戳全丢为 0，
+    // 沉底后按 id desc 得 [a,b,c] 之外的错误序（a 最新应居首）。
+    vi.mocked(getSessions).mockReset().mockResolvedValue({
+      items: [
+        { id: 'a', title: '最新', directory: '/p1', time: { updated: base + 7_200_000 } },
+        { id: 'b', title: '居中', directory: '/p1', time: { updated: base + 3_600_000 } },
+        { id: 'c', title: '最旧', directory: '/p1', time: { updated: base } },
+      ],
+      nextCursor: null,
+      complete: true,
+    })
+    const list = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(list.sessions.value.map((s) => s.id)).toEqual(['a', 'b', 'c'])
+  })
+
   it('search input debounces for 300ms before reloading', async () => {
     const list = setup()
     await vi.advanceTimersByTimeAsync(0)

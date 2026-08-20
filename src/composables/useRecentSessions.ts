@@ -49,6 +49,7 @@ import type { DigestPayload, SessionSkeleton, SessionStatusEntry, SessionsPage }
 import { normalizeDirKey } from './useProjectFavorites'
 import { lookupSidDirectory, recordSidDirectory } from './sidDirectoryCache'
 import { fetchSessionSkeletonCached } from './skeletonFetchCache'
+import { toTs } from '../utils/time'
 
 /** 权威判定：status 精确等于 'busy' 或 'idle'（与 useSessionList 同款）。 */
 function isAuthoritativeStatus(status: string | undefined): boolean {
@@ -136,11 +137,11 @@ export interface UseRecentSessionsReturn {
   updateLocalTitle(sid: string, title: string): boolean
 }
 
+/** updated → epoch ms；缺失/非法 → 0（沉底语义，既有断言见 useRecentSessions.test.ts）。
+ *  wire v4 为 epoch ms 数字（{"updated":1787233344774}），string 为上游旧形状
+ *  容忍——统一经 toTs 归一（数字直取 / ISO+纯数字串走解析）。 */
 function updatedTs(s: SessionSkeleton): number {
-  const u = s.time?.updated
-  if (typeof u !== 'string') return 0
-  const t = Date.parse(u)
-  return Number.isNaN(t) ? 0 : t
+  return toTs(s.time?.updated) ?? 0
 }
 
 /** Lane E1：子会话活动提升版 comparator——effectiveUpdated = max(s.time.updated,

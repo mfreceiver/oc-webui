@@ -16,8 +16,8 @@ vi.mock('../api/endpoints', () => ({
 function sess(
   id: string,
   dir: string,
-  updated?: string,
-  archived?: string,
+  updated?: string | number,
+  archived?: string | number,
   parentID?: string,
 ): SessionSkeleton {
   return {
@@ -137,6 +137,40 @@ describe('useRecentSessions', () => {
     const { api } = setup(['/p/a'])
     await vi.waitFor(() => expect(api.sessions.value).toHaveLength(4))
     expect(api.sessions.value.map((s) => s.id)).toEqual(['bbb', 'aaa', 'no-time', 'bad'])
+  })
+
+  it('wire v4 数字 epoch ms time.updated 正确排序/活动时间（实测形状 {"updated":1787233344774}）', async () => {
+    const base = new Date('2026-08-17T00:00:00Z').getTime()
+    vi.mocked(getSessions).mockResolvedValue(
+      page([
+        sess('num-old', '/p/a', base),
+        sess('num-new', '/p/a', base + 3_600_000),
+        sess('iso-mid', '/p/a', '2026-08-17T00:30:00Z'),
+        sess('num-bad', '/p/a', Number.NaN), // 数字但非法 → 沉底
+      ]),
+    )
+    const { api } = setup(['/p/a'])
+    await vi.waitFor(() => expect(api.sessions.value).toHaveLength(4))
+    expect(api.sessions.value.map((s) => s.id)).toEqual([
+      'num-new',
+      'iso-mid',
+      'num-old',
+      'num-bad',
+    ])
+    // activityByKey：数字时间戳同样贡献目录最近活动（截断前全量派生）
+    expect(api.activityByKey.value[normalizeDirKey('/p/a')]).toBe(base + 3_600_000)
+  })
+
+  it('数字 archived（epoch ms）同样被过滤', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      page([
+        sess('live', '/p/a', 1787209705651),
+        sess('arch', '/p/a', 1787209705651, 1787233344774),
+      ]),
+    )
+    const { api } = setup(['/p/a'])
+    await vi.waitFor(() => expect(api.sessions.value).toHaveLength(1))
+    expect(api.sessions.value[0].id).toBe('live')
   })
 
   it('合并超过 10 条截断', async () => {

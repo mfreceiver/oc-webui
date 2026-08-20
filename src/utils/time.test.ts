@@ -62,6 +62,14 @@ describe('formatRelativeTime', () => {
     )
   })
 
+  it('wire v4 兼容：纯数字字符串（epoch 毫秒）按数字时间戳解析（Date.parse 不认裸数字串）', () => {
+    const now = at(2026, 8, 17, 12)
+    expect(formatRelativeTime(String(now - 30_000), now)).toBe('刚刚')
+    expect(formatRelativeTime(String(now - 2 * 60_000), now)).toBe('2 分钟前')
+    // 非纯数字字符串仍走 Date.parse（非法 → '—'）
+    expect(formatRelativeTime('not-a-date', now)).toBe('—')
+  })
+
   it('跨月/跨年边界走日历日差（非 24h 倍数）', () => {
     // 8-1 07:00 → 8-31 09:00：30 天 → 绝对
     expect(formatRelativeTime(at(2026, 8, 1, 7), at(2026, 8, 31, 9))).toBe('2026-8-1')

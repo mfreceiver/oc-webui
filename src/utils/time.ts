@@ -4,13 +4,24 @@
  * 纯函数（now 可注入），60s 粒度刷新由调用方驱动（Sidebar nowTick）。
  */
 
-function toTs(v: string | number | Date | null | undefined): number | null {
+/**
+ * 时间戳归一：string | number | Date → epoch 毫秒；缺失/空串/非法 → null。
+ * wire v4 sessions `time.updated` 为 epoch 毫秒**数字**（实测
+ * `{"updated":1787233344774}`）；ISO 字符串与纯数字字符串（epoch 毫秒，
+ * 与 ChatView isoOfValue 同规——Date.parse 不认裸数字串）均容忍。
+ */
+export function toTs(v: string | number | Date | null | undefined): number | null {
   if (v === null || v === undefined || v === '') return null
   if (v instanceof Date) {
     const t = v.getTime()
     return Number.isNaN(t) ? null : t
   }
   if (typeof v === 'number') return Number.isFinite(v) ? v : null
+  // 纯数字字符串按 epoch 毫秒解析（上游旧形状容忍），其余走 Date.parse（ISO）。
+  if (/^\d+$/.test(v)) {
+    const n = Number(v)
+    return Number.isFinite(n) ? n : null
+  }
   const t = Date.parse(v)
   return Number.isNaN(t) ? null : t
 }

@@ -4,7 +4,7 @@ import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import { projectColorOf } from '../../utils/projectColor'
 import { dirBasename } from '../../utils/path'
-import { formatRelativeTime } from '../../utils/time'
+import { formatRelativeTime, toTs } from '../../utils/time'
 import SessionActionMenu from './SessionActionMenu.vue'
 import {
   IconChat,
@@ -65,8 +65,9 @@ const title = computed(() => {
 
 const subtitle = computed(() => {
   const dir = dirBasename(props.session.directory)
-  const parsed = Date.parse(props.session.time?.updated ?? '')
-  const ts = props.activity ?? (Number.isFinite(parsed) ? parsed : null)
+  // wire v4 time.updated 为 epoch ms 数字——裸 Date.parse(数字) → NaN → 误显
+  // '—'；统一经 toTs 归一（number 直取 / ISO 与纯数字字符串走解析，缺失→null）。
+  const ts = props.activity ?? toTs(props.session.time?.updated)
   const rel = formatRelativeTime(ts, Date.now())
   return rel ? `${dir} · ${rel}` : dir
 })

@@ -140,6 +140,31 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
     expect(rows[1]!.text()).toContain('c-old')
   })
 
+  it('wire v4 数字 epoch ms：根行副标题显示相对时间（非 —）；子会话按 updated 降序', async () => {
+    const now = Date.now()
+    getChildrenMock.mockResolvedValue([
+      sess('c-old', '/p/a', { parentID: 'root-1', time: { updated: now - 7_200_000 } }),
+      sess('c-new', '/p/a', { parentID: 'root-1', time: { updated: now - 59_000 } }),
+    ])
+    const wrapper = mountSection([sess('root-1', '/p/a', { time: { updated: now - 3_600_000 } })])
+
+    // 根行副标题：数字时间戳 → 相对时间（修复前 Date.parse(数字) → NaN → '—'）
+    const subtitle = wrapper.get('.session-row__subtitle').text()
+    expect(subtitle).toContain('1 小时前')
+    expect(subtitle).not.toContain('—')
+
+    await wrapper.get('[data-testid="session-expand"]').trigger('click')
+    await vi.waitFor(() =>
+      expect(wrapper.findAll('[data-testid="session-child-row"]').length).toBe(2),
+    )
+    const rows = wrapper.findAll('[data-testid="session-child-row"]')
+    expect(rows[0]!.text()).toContain('c-new')
+    expect(rows[1]!.text()).toContain('c-old')
+    // 子行 meta 相对时间同样正确（childMeta）
+    expect(rows[0]!.text()).toContain('刚刚')
+    expect(rows[1]!.text()).toContain('2 小时前')
+  })
+
   it('③ 兜底：updated 相同 created 不同 → 按 created 倒序 tie-break', async () => {
     getChildrenMock.mockResolvedValue([
       sess('c-older', '/p/a', {

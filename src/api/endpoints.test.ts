@@ -830,6 +830,39 @@ describe('写路径（§10.b 收编路由：/slimapi 前缀 + ?v=4&directory=，
     expect(q.get('directory')).toBe('/my 目录/a&b=c')
     expect(calls[0].url).not.toContain('a&b=c&') // & 已被编码，不破坏 query 结构
   })
+
+  it('executeCommand：POST /slimapi/session/{sid}/command?v=4&directory=；body {command,arguments,agent?}（arguments 为原始文本字符串）', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ ok: true })))
+    const { executeCommand } = await loadEndpoints()
+    await executeCommand('ses_1', { command: 'compact', arguments: 'focus  workspace', agent: 'build' }, '/work dir')
+    expect(calls[0].method).toBe('POST')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/session/ses_1/command')
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/work dir')
+    expect(headerGet(calls[0].headers, 'x-client-name')).toBe('oc-webui')
+    expect(headerGet(calls[0].headers, 'x-slimapi-version')).toBeUndefined()
+    expect(headerGet(calls[0].headers, 'content-type')).toBe('application/json')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({
+      command: 'compact',
+      arguments: 'focus  workspace',
+      agent: 'build',
+    })
+  })
+
+  it('executeCommand：无 agent 键省略；空 arguments 合法（空串透传）；空 body 响应 → {}', async () => {
+    installFetch(route(versionsV4, () => new Response(null, { status: 200 })))
+    const { executeCommand } = await loadEndpoints()
+    await expect(executeCommand('s', { command: 'new', arguments: '' }, '/d')).resolves.toEqual({})
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ command: 'new', arguments: '' })
+  })
+
+  it('executeCommand：directory 特殊字符 URL 编码；空目录 fail-closed（TypeError，与 sendPrompt 同规）', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({})))
+    const { executeCommand } = await loadEndpoints()
+    await executeCommand('s', { command: 'new', arguments: '' }, '/my 目录/a&b=c')
+    expect(queryOf(calls[0].url).get('directory')).toBe('/my 目录/a&b=c')
+    await expect(executeCommand('s', { command: 'new', arguments: '' }, '')).rejects.toThrow(TypeError)
+  })
 })
 
 describe('写路径错误语义（两级制：4xx body 逐字透传 / 5xx→503 / 网络错）', () => {

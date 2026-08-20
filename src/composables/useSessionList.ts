@@ -48,6 +48,7 @@ import { advanceWatermark, type Watermark } from '../sse/watermark'
 import { normalizeDirKey } from './useProjectFavorites'
 import { lookupSidDirectory, recordSidDirectory } from './sidDirectoryCache'
 import { fetchSessionSkeletonCached } from './skeletonFetchCache'
+import { toTs } from '../utils/time'
 
 const SEARCH_DEBOUNCE_MS = 300
 const STATUS_THROTTLE_MS = 5_000
@@ -62,11 +63,10 @@ const V4_LIST_PAGE_CAP = 5
 
 type RecoveryLevel = 'status' | 'full'
 
+/** updated → epoch ms；缺失/非法 → 0（沉底）。wire v4 为 epoch ms 数字，string 为
+ *  上游旧形状容忍——统一经 toTs 归一（数字直取 / ISO+纯数字串走解析）。 */
 function sessionUpdatedAt(session: SessionSkeleton): number {
-  const updated = session.time?.updated
-  if (typeof updated !== 'string') return 0
-  const timestamp = Date.parse(updated)
-  return Number.isNaN(timestamp) ? 0 : timestamp
+  return toTs(session.time?.updated) ?? 0
 }
 
 function compareSessions(a: SessionSkeleton, b: SessionSkeleton): number {

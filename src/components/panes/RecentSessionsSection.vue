@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import { getChildren } from '../../api/endpoints'
-import { formatRelativeTime } from '../../utils/time'
+import { formatRelativeTime, toTs } from '../../utils/time'
 import SessionRow from './SessionRow.vue'
 import { IconAdd, IconChevronRight, IconExpandMore, IconHelpOutline, IconSearchOff } from '../chat/icons'
 
@@ -58,10 +58,10 @@ const childrenBySid = ref(new Map<string, SessionSkeleton[]>())
 const loadingSids = ref(new Set<string>())
 const errorSids = ref(new Set<string>())
 
-/** ③：时间键解析——缺失/非法（NaN）→ 0。 */
-function childTimeMs(value: string | undefined): number {
-  const t = Date.parse(value ?? '')
-  return Number.isFinite(t) ? t : 0
+/** ③：时间键解析——缺失/非法（NaN）→ 0。wire v4 time.* 为 epoch ms 数字
+ *  （Date.parse(数字) → NaN），统一经 toTs 归一（数字直取 / ISO+纯数字串解析）。 */
+function childTimeMs(value: string | number | undefined): number {
+  return toTs(value) ?? 0
 }
 
 /**

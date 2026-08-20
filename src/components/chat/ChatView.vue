@@ -51,7 +51,7 @@ import {
   type QuestionEntry,
   type SessionStatusEntry,
 } from '../../api/protocol'
-import { abortSession, parseFileContentHref, sendPrompt } from '../../api/endpoints'
+import { abortSession, executeCommand, parseFileContentHref, sendPrompt } from '../../api/endpoints'
 import { errorCopy } from '../../api/errorCopy'
 import {
   expandEnvelopeMatches,
@@ -707,33 +707,54 @@ async function send(text: string): Promise<void> {
   if (props.subagent) return
   const trimmed = text.trim()
   if (trimmed === '' || sending.value) return
+  // /command 分支（对照 ocdroid 直接路由，不做本地 /clear 特判与 picker）：
+  // 首个空白切分 → command 去前导 '/'，arguments 为其后原始文本（空串合法，
+  // 不拆分重组）；'/' 单字符或 command 为空 → 防呆直接返回（不发请求）。
+  let slashCommand: { command: string; arguments: string } | null = null
+  if (trimmed.startsWith('/')) {
+    const rest = trimmed.slice(1)
+    const split = rest.search(/\s/)
+    slashCommand = {
+      command: (split === -1 ? rest : rest.slice(0, split)).trim(),
+      arguments: split === -1 ? '' : rest.slice(split + 1),
+    }
+    if (slashCommand.command === '') return
+  }
   sending.value = true
   sendError.value = null
   draft.value = '' // 乐观清空：成功路径即时爽快（F6）
   // 捕获发送时的会话 id：发送在途用户可能已切走，成功清除暂存不得
   // 误删新会话的暂存（props.sessionId 此时可能已变）。
   const sentSessionId = props.sessionId
+  // M3：选中 agent 随发送透传（sendPrompt / executeCommand 同语义）。catalog
+  // 未就绪（跨目录切换在途/失败）时 selectedAgent 可能仍是旧目录的陈旧选择，
+  // 不得附到当前目录的写请求。
+  const agent =
+    catalogsLoaded.value && selectedAgent.value !== null ? selectedAgent.value : undefined
   try {
-    await sendPrompt(
-      sentSessionId,
-      {
-        parts: [{ type: 'text', text: trimmed }],
-        // M3：选中 agent 随发送透传。catalog 未就绪（跨目录切换在途/失败）时
-        // selectedAgent 可能仍是旧目录的陈旧选择，不得附到当前目录的写请求。
-        agent:
-          catalogsLoaded.value && selectedAgent.value !== null
-            ? selectedAgent.value
-            : undefined,
-        model:
-          selectedModel.value === null
-            ? undefined
-            : {
-                providerID: selectedModel.value.providerID,
-                modelID: selectedModel.value.modelID,
-              },
-      },
-      props.directory,
-    )
+    if (slashCommand !== null) {
+      await executeCommand(
+        sentSessionId,
+        { command: slashCommand.command, arguments: slashCommand.arguments, agent },
+        props.directory,
+      )
+    } else {
+      await sendPrompt(
+        sentSessionId,
+        {
+          parts: [{ type: 'text', text: trimmed }],
+          agent,
+          model:
+            selectedModel.value === null
+              ? undefined
+              : {
+                  providerID: selectedModel.value.providerID,
+                  modelID: selectedModel.value.modelID,
+                },
+        },
+        props.directory,
+      )
+    }
     // 发送即出暂存：成功后该会话草稿清除（切回不复活已发送文本）。
     sessionDrafts.delete(sentSessionId)
     // 终态不在此处落地：流式渲染由 token 流驱动，权威列表由 digest → refresh 覆盖。
