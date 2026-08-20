@@ -11,10 +11,33 @@ import type { RawPart } from '../../chat/blocks'
 import PartCards from './PartCards.vue'
 import { CARD_EXPAND_KEY } from './ChatMessageList.vue'
 
-const { getExpand } = vi.hoisted(() => ({ getExpand: vi.fn() }))
-vi.mock('../../api/endpoints', () => ({ getExpand }))
+const { getExpand, getMessageFull, snapshotMode } = vi.hoisted(() => ({
+  getExpand: vi.fn(),
+  getMessageFull: vi.fn(),
+  snapshotMode: vi.fn(),
+}))
+vi.mock('../../api/endpoints', () => ({ getExpand, getMessageFull, snapshotMode }))
 
-beforeEach(() => getExpand.mockReset())
+/** F-008 能力门开启的 v4 协商快照（["3"].expand 探测合法 + ["4"] 无矛盾）。 */
+function modeV4(): unknown {
+  return {
+    selectedWireVersion: 4,
+    versions: {
+      current: 4,
+      available: [3, 4],
+      capabilities: {
+        '3': { expand: { categories: ['part_reasoning'], fragmentMaxBytes: 65_536 } },
+        '4': { globalSessions: true },
+      },
+    },
+  }
+}
+
+beforeEach(() => {
+  getExpand.mockReset()
+  getMessageFull.mockReset()
+  snapshotMode.mockReset().mockReturnValue(modeV4() as never)
+})
 
 function toolOf(fields: Record<string, unknown>): RawPart {
   return { id: 'p0', type: 'tool', tool: 'read', state: { status: 'success' }, ...fields }

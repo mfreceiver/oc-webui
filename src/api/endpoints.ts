@@ -89,6 +89,7 @@ import {
   store,
   type EtagSnapshot,
 } from './etagCache'
+import { optInFeature } from './readiness'
 
 /** 客户端侧 fail-closed 错误码：2xx 但响应体不符合契约形状。 */
 const MALFORMED_RESPONSE_CODE = 'malformed_response'
@@ -152,23 +153,42 @@ export function detectApiMode(): Promise<ModeInfo> {
 // 消费）；其唯一用途——sessionPostActionsEnabled 默认参数——改直读模块级
 // cachedMode（调用时求值，语义不变）。
 
+/**
+ * F-007/F-008：协商快照只读访问（getCachedMode 死导出的合法继任者——供
+ * readiness.ts 分类器与 expand 消费点取 mode；不暴露写面）。
+ */
+export function snapshotMode(): ModeInfo | null {
+  return cachedMode
+}
+
+/**
+ * F-021：sseReplay 静态能力键的协商层记录（capabilities["4"].sseReplay===true
+ * 且已选 wire=4；三静态键容忍缺失——4.0.0 无键场景 false）。false = 服务端
+ * 不支持 token 流重放：断线重连期间增量不可续传（Last-Event-ID 无效），恢复
+ * 只能靠权威重拉。消费方（ChatView → ChatMessageList）据此出用户可见降级
+ * 提示。无主观关闭分支：唯一关闭途径是能力探测结果本身（前提失效反证——
+ * 服务端补齐 sseReplay 键即自动恢复）。
+ */
+export function sseReplayEnabled(): boolean {
+  const mode = cachedMode
+  return mode !== null && v4FeatureEnabled(mode.selectedWireVersion, mode.versions?.capabilities, 'sseReplay')
+}
+
 /** sidecar v4.3.0 契约 §16 readiness 能力串：session 写操作 POST 等效路由族。 */
 const SESSION_POST_ACTIONS_V4 = 'session.post-actions.v4'
 
 /**
  * session 写操作 POST 等效路由门控（sidecar v4.3.0 契约 §16 POST 族）：
- * 协商已选 wire=4 **且** capabilities["4"].readiness.satisfied 显式声明
- * 'session.post-actions.v4'。注意：本特性**不适用** v4FeatureEnabled 顶层布尔键
- * 模式（V4_CAPABILITY_KEYS 不变）——能力声明在 readiness.satisfied 字符串数组。
+ * C-032 opt-in（F-007）——localV4RevisionEnabled && (4 in available) &&
+ * 'session.post-actions.v4' ∈ capabilities["4"].readiness.satisfied，经
+ * classifyReadiness 七矛盾分类（C-033）：命中任一 → warn 上报 + 恒 false
+ * （修订面 fail-close，调用方回原 PATCH/DELETE modeWrite 4.0.0 通道）。
  * fail-closed：旧 sidecar 4.2 / 无 readiness / satisfied 缺该项 / 未协商
- * （cachedMode=null）一律 false → 调用方走原 PATCH/DELETE 通道。
+ * （cachedMode=null）一律 false。
  */
 export function sessionPostActionsEnabled(mode: ModeInfo | null = cachedMode): boolean {
   if (mode?.selectedWireVersion !== 4) return false
-  return (
-    mode.versions?.capabilities?.['4']?.readiness?.satisfied?.includes(SESSION_POST_ACTIONS_V4) ===
-    true
-  )
+  return optInFeature(mode, SESSION_POST_ACTIONS_V4).enabled
 }
 
 async function probeApiMode(): Promise<ModeInfo> {

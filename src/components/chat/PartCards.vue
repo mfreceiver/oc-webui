@@ -8,7 +8,8 @@
 // 类型守卫，异常形状降级为类别 label + 工具名，不抛错。
 import { computed, inject, ref, type Component } from 'vue'
 import type { ExpandFragmentResponse, ExpandRef } from '../../api/protocol'
-import { getExpand } from '../../api/endpoints'
+import { getExpand, getMessageFull, snapshotMode } from '../../api/endpoints'
+import { expandCapabilityGate, extractFullPartText, isThinRouteNotFound } from '../../api/readiness'
 import {
   CATEGORY_ICONS,
   CATEGORY_LABELS,
@@ -184,6 +185,9 @@ async function fetchOmittedThinking(): Promise<void> {
     thinkingFetchState.value === 'loading'
   ) return
 
+  // F-008 expand 能力门：不可用/矛盾 → 不发送 expand 请求；确定性降级=保持
+  // 折叠（不置 error、不弹重试）。
+  if (!expandCapabilityGate(snapshotMode()).enabled) return
   thinkingFetchState.value = 'loading'
   try {
     const response = await getExpand(
@@ -199,7 +203,28 @@ async function fetchOmittedThinking(): Promise<void> {
     fetchedThinkingText.value = response.data.text
     thinkingFetchState.value = 'idle'
     emit('expanded', response)
-  } catch {
+  } catch (error) {
+    // F-008 防御分支：404 thin_route_not_found → /full 整消息回退提取。
+    if (isThinRouteNotFound(error)) {
+      try {
+        const full = await getMessageFull(props.sessionId, expandRef.messageID, props.directory)
+        const text = extractFullPartText(full, expandRef.partID)
+        if (typeof text === 'string' && text !== '') {
+          const fallback = {
+            category: expandRef.category,
+            messageID: expandRef.messageID,
+            partID: expandRef.partID,
+            data: { text },
+          } as ExpandFragmentResponse
+          fetchedThinkingText.value = text
+          thinkingFetchState.value = 'idle'
+          emit('expanded', fallback)
+          return
+        }
+      } catch {
+        // /full 亦失败 → 落入下方通用失败分支
+      }
+    }
     thinkingFetchState.value = 'error'
     if (cards.isCardExpanded(props.cardKey!)) cards.toggleCard(props.cardKey!)
   }

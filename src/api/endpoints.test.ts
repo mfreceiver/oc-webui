@@ -1987,9 +1987,28 @@ describe('renameSession', () => {
   })
 })
 
-/* ------- sidecar v4.3.0 §16：session 写操作 POST 等效路由（readiness 门控） ------- */
+/* ------- sidecar v4.3.0 §16：session 写操作 POST 等效路由（readiness 门控，F-007 经 classifyReadiness） ------- */
 
-/** 协商门闩（globalSessions）+ readiness.satisfied 声明 session.post-actions.v4。 */
+/** C-030 U 十项全集（与服务端恒发 required 同形）。 */
+const READINESS_REQUIRED_ALL = [
+  'selector.v4',
+  'session.list.global.v4',
+  'session.single.projection.v4',
+  'messages.expand.v4',
+  'providers.redacted.v4',
+  'events.global.replay.v4',
+  'events.token.replay.v4',
+  'representation.vary.v4',
+  'method.boundary.v4',
+  'session.post-actions.v4',
+]
+
+/**
+ * 协商门闩（globalSessions）+ 合法 readiness（F-007 分类器视角）声明
+ * session.post-actions.v4：required=U 全集；satisfied 含 ⑦ 依赖对
+ * （post-actions + method.boundary）但不含 messages.expand.v4 → ready=false
+ * 自洽（required ⊄ satisfied）；caps["4"] 无 expand 键 → ⑤ 自洽。
+ */
 const versionsPostActions = () =>
   jsonResponse({
     current: 4,
@@ -1997,10 +2016,14 @@ const versionsPostActions = () =>
     capabilities: {
       '4': {
         globalSessions: true,
-        readiness: { ready: true, satisfied: ['session.post-actions.v4'] },
+        readiness: {
+          ready: false,
+          required: READINESS_REQUIRED_ALL,
+          satisfied: ['method.boundary.v4', 'session.post-actions.v4'],
+        },
       },
     },
-    sidecarVersion: '4.3.0',
+    sidecarVersion: '4.4.0',
   })
 
 describe('session 写操作 POST 等效路由（sidecar v4.3.0 契约 §16 POST 族）', () => {
@@ -2066,7 +2089,7 @@ describe('session 写操作 POST 等效路由（sidecar v4.3.0 契约 §16 POST 
     expect(pathOf(calls[2].url)).toBe('/slimapi/session/ses_1')
   })
 
-  it('门控不通过（readiness.satisfied 缺 session.post-actions.v4 项）→ 仍 PATCH/DELETE', async () => {
+  it('门控不通过（合法 readiness 但 satisfied 缺 session.post-actions.v4 项）→ 仍 PATCH/DELETE', async () => {
     installFetch(
       route(
         () =>
@@ -2075,10 +2098,14 @@ describe('session 写操作 POST 等效路由（sidecar v4.3.0 契约 §16 POST 
             capabilities: {
               '4': {
                 globalSessions: true,
-                readiness: { ready: true, satisfied: ['some.other.capability.v4'] },
+                readiness: {
+                  ready: false,
+                  required: READINESS_REQUIRED_ALL,
+                  satisfied: ['method.boundary.v4'],
+                },
               },
             },
-            sidecarVersion: '4.3.0',
+            sidecarVersion: '4.4.0',
           }),
         () => jsonResponse({ id: 'ses_1' }),
       ),
@@ -2091,7 +2118,40 @@ describe('session 写操作 POST 等效路由（sidecar v4.3.0 契约 §16 POST 
     expect(calls[2].method).toBe('DELETE')
   })
 
-  it('sessionPostActionsEnabled 单元：未协商（null）/ v3 / 门控通过 三态', async () => {
+  it('F-007 矛盾 fail-close（⑦：satisfied 含 post-actions 缺 method.boundary）→ 仍 PATCH/DELETE + warn 上报', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      installFetch(
+        route(
+          () =>
+            jsonResponse({
+              ...VERSIONS_V4,
+              capabilities: {
+                '4': {
+                  globalSessions: true,
+                  readiness: {
+                    ready: false,
+                    required: READINESS_REQUIRED_ALL,
+                    satisfied: ['session.post-actions.v4'],
+                  },
+                },
+              },
+              sidecarVersion: '4.4.0',
+            }),
+          () => jsonResponse({ id: 'ses_1' }),
+        ),
+      )
+      const { detectApiMode, archiveSession } = await loadEndpoints()
+      await detectApiMode()
+      await archiveSession('ses_1', '/work', 123)
+      expect(calls[1].method).toBe('PATCH')
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('C-033 条件 7'))
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('sessionPostActionsEnabled 单元：未协商（null）/ v3 / 合法通过 / 矛盾 fail-close 四态', async () => {
     installFetch(route(versionsPostActions, () => jsonResponse({ id: 'ses_1' })))
     const { sessionPostActionsEnabled, archiveSession } = await loadEndpoints()
     expect(sessionPostActionsEnabled()).toBe(false) // 未 detectApiMode → cachedMode=null
@@ -2106,11 +2166,35 @@ describe('session 写操作 POST 等效路由（sidecar v4.3.0 契约 §16 POST 
           current: 4,
           available: [4],
           capabilities: {
-            '4': { globalSessions: true, readiness: { satisfied: ['session.post-actions.v4'] } },
+            '4': {
+              globalSessions: true,
+              readiness: {
+                ready: false,
+                required: READINESS_REQUIRED_ALL,
+                satisfied: ['method.boundary.v4', 'session.post-actions.v4'],
+              },
+            },
           },
         },
       }),
     ).toBe(true)
+    // C-033 ④：readiness 非对象 → 矛盾 fail-close（不回退静态键/不从 current 推断）
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(
+        sessionPostActionsEnabled({
+          selectedWireVersion: 4,
+          versions: {
+            current: 4,
+            available: [4],
+            capabilities: { '4': { globalSessions: true, readiness: 'broken' as never } },
+          },
+        }),
+      ).toBe(false)
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })
 

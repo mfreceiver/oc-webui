@@ -907,3 +907,50 @@ describe('useTokenStream R3（rev-3 F1：存量连接 resync 双清——防 par
     expect('Last-Event-ID' in h2.request.headers).toBe(false)
   })
 })
+
+describe('useTokenStream F-020（resync 分档：token_memory_limit → 主动重连）', () => {
+  it('token_memory_limit：live 清空+游标双清+断开旧连接开新连接（无 Last-Event-ID）；不上抛 onResync', async () => {
+    bundle = setup()
+    const h1 = await openFirst(bundle)
+    // 建立游标（带 id: 的帧 → parser.lastEventId 回写外层）
+    h1.push(
+      `id: 41\nevent: message.part.snapshot\ndata: ${JSON.stringify({
+        sessionID: 'sess-1',
+        messageID: 'm1',
+        partID: 'p1',
+        text: '流式中',
+      })}\n\n`,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('流式中')
+
+    h1.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 主动重连：第二条连接已发出；新连接不携旧游标（从权威基线重放）
+    expect(handles.length).toBe(2)
+    expect(handles[1]!.request.headers['Last-Event-ID']).toBeUndefined()
+    // 与通用断裂分档的差异：不上抛 onResync（恢复由重连后的重放承担）
+    expect(bundle.onResync).not.toHaveBeenCalled()
+    // 本地 live 缓存已清空
+    expect(bundle.stream.active.value).toBe(false)
+    expect(bundle.stream.liveText.value).toBe('')
+
+    // 重放的同 partID snapshot 被接纳（不标记截断——权威基线重建）
+    handles[1]!.push(
+      frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '权威重放' }),
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('权威重放')
+  })
+
+  it('对照组：reconnect_no_replay 等通用断裂仍走 onResync（不主动断开重连）', async () => {
+    bundle = setup()
+    const h1 = await openFirst(bundle)
+    h1.push(frame('resync', { sessionID: 'sess-1', reason: 'reconnect_no_replay' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.onResync).toHaveBeenCalledTimes(1)
+    // 未主动重连（同一连接上等待既有重试节奏）
+    expect(handles.length).toBe(1)
+  })
+})

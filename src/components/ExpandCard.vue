@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { getExpand } from '../api/endpoints'
+import { getExpand, getMessageFull, snapshotMode } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
+import { expandCapabilityGate, extractFullPartText, isThinRouteNotFound } from '../api/readiness'
 import type { ExpandFragmentResponse, ExpandRef } from '../api/protocol'
 
 const props = withDefaults(defineProps<{
@@ -16,7 +17,7 @@ const emit = defineEmits<{
   expanded: [response: ExpandFragmentResponse]
 }>()
 
-type State = 'idle' | 'loading' | 'failed' | 'exhausted' | 'expanded'
+type State = 'idle' | 'loading' | 'failed' | 'exhausted' | 'expanded' | 'unavailable'
 const state = ref<State>('idle')
 const failure = ref<string | null>(null)
 const response = ref<ExpandFragmentResponse | null>(null)
@@ -42,6 +43,12 @@ function isTooLarge(error: unknown): boolean {
 
 async function expand(): Promise<void> {
   if (props.streaming || state.value === 'loading' || state.value === 'expanded' || state.value === 'exhausted') return
+  // F-008 expand 能力门：不可用/矛盾 → 不发送 expand 请求，确定性降级（无重试）。
+  if (!expandCapabilityGate(snapshotMode()).enabled) {
+    state.value = 'unavailable'
+    failure.value = '当前服务未开放内容展开能力。'
+    return
+  }
   state.value = 'loading'
   failure.value = null
   const snapshot = refSnapshot(props.expandRef)
@@ -68,10 +75,43 @@ async function expand(): Promise<void> {
     if (isTooLarge(error)) {
       state.value = 'exhausted'
       failure.value = '内容超过可展开大小限制，暂时无法展开。'
-    } else {
-      state.value = 'failed'
-      failure.value = errorCopy(error)
+      return
     }
+    // F-008 防御分支：404 thin_route_not_found（旧 sidecar 未挂 expand 路由）
+    // → 回退 /full 整消息读取并本地提取 part 文本；提取不到走确定性降级。
+    if (isThinRouteNotFound(error)) {
+      try {
+        const full = await getMessageFull(props.sessionId, props.expandRef.messageID, props.directory)
+        if (snapshot !== refSnapshot(props.expandRef)) {
+          state.value = 'idle'
+          return
+        }
+        const text = extractFullPartText(full, props.expandRef.partID)
+        if (text !== null) {
+          response.value = {
+            category: props.expandRef.category,
+            messageID: props.expandRef.messageID,
+            partID: props.expandRef.partID,
+            data: { text },
+          } as ExpandFragmentResponse
+          state.value = 'expanded'
+          return
+        }
+        state.value = 'unavailable'
+        failure.value = '当前服务暂不支持该内容展开。'
+        return
+      } catch {
+        if (snapshot !== refSnapshot(props.expandRef)) {
+          state.value = 'idle'
+          return
+        }
+        state.value = 'failed'
+        failure.value = '展开失败（旧服务路由），请稍后重试。'
+        return
+      }
+    }
+    state.value = 'failed'
+    failure.value = errorCopy(error)
   }
 }
 
@@ -100,6 +140,10 @@ const isText = computed(() => props.expandRef.category === 'part_text' || props.
     </template>
     <template v-else-if="effectiveState === 'exhausted'">
       <span data-testid="expand-exhausted">{{ failure }}</span>
+    </template>
+    <template v-else-if="effectiveState === 'unavailable'">
+      <!-- F-008 确定性降级：能力不可用/矛盾——无重试（重试无意义）。 -->
+      <span data-testid="expand-unavailable">{{ failure }}</span>
     </template>
     <template v-else>
       <span v-if="props.streaming" data-testid="expand-skeleton">内容生成中…</span>

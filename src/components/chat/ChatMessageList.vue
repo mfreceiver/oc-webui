@@ -133,6 +133,9 @@ const props = defineProps<{
   bannerError: string | null
   /** token 流断开（generation 未终态）。 */
   streamReconnecting: boolean
+  /** F-021：服务端不支持 token 流重放（sseReplay=false）——断线期间增量
+   *  不可续传的确定性降级提示（流式期间常显）。 */
+  replayDegraded: boolean
   /** live 区块可见（token 流式中且交接未成立）。 */
   showLive: boolean
   /** 节流后的 live 展示文本（useStreamPacer.displayText）。 */
@@ -358,6 +361,15 @@ watch(
     >
       流式连接中断，重连中…
     </p>
+    <!-- F-021：sseReplay=false 用户可见降级状态（协商层 sseReplayEnabled 记录；
+         无主观关闭分支——唯一关闭途径是能力探测结果本身）。 -->
+    <p
+      v-if="replayDegraded && tokenStreaming"
+      class="chat-list__replay-degraded"
+      data-testid="message-replay-degraded"
+    >
+      当前服务不支持流式断点续传，连接中断期间的内容将在恢复后整体同步。
+    </p>
     <!-- live 流式区块（新消息在底部）：助手视觉（左装饰条）+ StreamingText。 -->
     <div v-if="showLive" class="chat-list__live" data-testid="message-live">
       <div class="chat-list__live-hint" data-testid="message-live-hint">
@@ -439,6 +451,12 @@ watch(
 .chat-list__reconnect {
   font-size: var(--fs-small);
   color: var(--state-warning-fg);
+}
+
+/* F-021：sseReplay 降级提示（弱化常显，非告警级）。 */
+.chat-list__replay-degraded {
+  font-size: var(--fs-small);
+  color: var(--on-surface-variant);
 }
 
 /* live 区块：助手视觉（§3.3 左 4px primary 装饰竖条）。 */

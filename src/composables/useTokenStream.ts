@@ -283,6 +283,20 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
             opts.onSessionIdle?.()
             return
           }
+          // F-020（V3-032 resync 分档）：token_memory_limit——服务端 token 内存
+          // 超限已弃流，本连接的增量续传不可信（与通用连续性断裂的差异：
+          // 不停留等重试，主动断开重连）。游标双清（外层 + parser）确保新
+          // 连接不携旧游标、从权威基线重放；重放的同 partID snapshot 需被
+          // 接纳（故不标记 truncatedParts）；不上抛 onResync——恢复由重连后
+          // 的权威重放承担。
+          if (str(payload.reason) === 'token_memory_limit') {
+            clearLive()
+            lastEventId = ''
+            conn.parser?.clearLastEventId()
+            stopConnection()
+            startConnection()
+            return
+          }
           // 连续性断裂（v4 冻结值域 reconnect_no_replay/replay_gap/
           // replay_expired/epoch_changed，均无 id:）：本地流缓存不可信 →
           // 清空 + 上抛权威恢复。

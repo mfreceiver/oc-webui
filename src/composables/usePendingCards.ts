@@ -97,13 +97,38 @@ export function usePendingCards(): PendingCardsState {
   let pDirErrors: QpDirectoryError[] = []
 
   /**
-   * F1 partial 应用：null → 全量替换；数组 → 仅所列目录移除+替换，其它目录旧卡片保留。
+   * F-019（V3-030）三条件自查：authoritativeDirectories===null（全量权威）
+   * 不可盲信——任一命中即退化为 partial 合并：
+   * ① envelope.truncated === true（响应截断标记，开放键）；
+   * ② envelope.errors 非空（存在 per-dir isolated 失败——全量替换会抹掉
+   *    失败目录的旧卡片，与「失败目录状态未知」矛盾）；
+   * ③ envelope.discoveryComplete === false（目录发现未完成，items 尚不完整）。
+   * 退化语义 = 以 items 实际目录集为 partial 集，集合外旧卡片保留。
+   */
+  function authoritativeDirectorySet<T extends { directory: string }>(
+    envelope: QpEnvelope<T>,
+  ): string[] | null {
+    const declared = envelope.authoritativeDirectories
+    if (declared !== null) return declared
+    if (
+      envelope['truncated'] === true ||
+      envelope.errors.length > 0 ||
+      envelope.discoveryComplete === false
+    ) {
+      return [...new Set(envelope.items.map((item) => item.directory))]
+    }
+    return null
+  }
+
+  /**
+   * F1 partial 应用：null（且 F-019 三条件自查通过）→ 全量替换；
+   * 数组/自查退化 → 仅所列目录移除+替换，其它目录旧卡片保留。
    */
   function applyEnvelope<T extends { directory: string }>(
     current: T[],
     envelope: QpEnvelope<T>,
   ): T[] {
-    const authDirs = envelope.authoritativeDirectories
+    const authDirs = authoritativeDirectorySet(envelope)
     if (authDirs === null) return envelope.items
     const dirs = new Set(authDirs)
     const kept = current.filter((card) => !dirs.has(card.directory))

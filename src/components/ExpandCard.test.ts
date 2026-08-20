@@ -3,9 +3,28 @@ import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ExpandCard from './ExpandCard.vue'
 
-const { getExpand } = vi.hoisted(() => ({ getExpand: vi.fn() }))
-vi.mock('../api/endpoints', () => ({ getExpand }))
+const { getExpand, getMessageFull, snapshotMode } = vi.hoisted(() => ({
+  getExpand: vi.fn(),
+  getMessageFull: vi.fn(),
+  snapshotMode: vi.fn(),
+}))
+vi.mock('../api/endpoints', () => ({ getExpand, getMessageFull, snapshotMode }))
 vi.mock('../api/errorCopy', () => ({ errorCopy: () => '网络错误，请重试。' }))
+
+/** F-008 能力门开启的 v4 协商快照（["3"].expand 探测合法 + ["4"] 无矛盾）。 */
+function modeV4(): unknown {
+  return {
+    selectedWireVersion: 4,
+    versions: {
+      current: 4,
+      available: [3, 4],
+      capabilities: {
+        '3': { expand: { categories: ['part_text', 'part_reasoning'], fragmentMaxBytes: 65_536 } },
+        '4': { globalSessions: true },
+      },
+    },
+  }
+}
 
 const expandRef = {
   category: 'part_text',
@@ -21,7 +40,11 @@ function card(streaming = false) {
 }
 
 describe('ExpandCard', () => {
-  beforeEach(() => getExpand.mockReset())
+  beforeEach(() => {
+    getExpand.mockReset()
+    getMessageFull.mockReset()
+    snapshotMode.mockReset().mockReturnValue(modeV4() as never)
+  })
 
   it('流式中显示不可点击 skeleton', () => {
     const wrapper = card(true)
@@ -134,6 +157,43 @@ describe('ExpandCard', () => {
     await wrapper.get('[data-testid="expand-action"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="expand-result-text"]').text()).toBe('新内容')
+    wrapper.unmount()
+  })
+
+  it('F-008 能力门不可用（snapshotMode=null）→ 不发请求，确定性降级无重试', async () => {
+    snapshotMode.mockReturnValue(null)
+    const wrapper = card()
+    await wrapper.get('[data-testid="expand-action"]').trigger('click')
+    await flushPromises()
+    expect(getExpand).not.toHaveBeenCalled()
+    expect(getMessageFull).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="expand-unavailable"]').text()).toContain('未开放内容展开能力')
+    expect(wrapper.find('[data-testid="expand-retry"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('F-008 404 thin_route_not_found → /full 回退提取 part 文本', async () => {
+    getExpand.mockRejectedValueOnce(Object.assign(new Error('route'), { code: 'thin_route_not_found' }))
+    getMessageFull.mockResolvedValueOnce({
+      info: {},
+      parts: [{ id: 'part-1', text: '从 /full 提取的完整文本' }],
+    })
+    const wrapper = card()
+    await wrapper.get('[data-testid="expand-action"]').trigger('click')
+    await flushPromises()
+    expect(getMessageFull).toHaveBeenCalledWith('ses-1', 'msg-1', '/work')
+    expect(wrapper.get('[data-testid="expand-result-text"]').text()).toBe('从 /full 提取的完整文本')
+    wrapper.unmount()
+  })
+
+  it('F-008 /full 回退提取不到文本 → 确定性降级（不 failed、无重试）', async () => {
+    getExpand.mockRejectedValueOnce(Object.assign(new Error('route'), { code: 'thin_route_not_found' }))
+    getMessageFull.mockResolvedValueOnce({ info: {}, parts: [{ id: 'part-1' }] })
+    const wrapper = card()
+    await wrapper.get('[data-testid="expand-action"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="expand-unavailable"]').text()).toContain('暂不支持')
+    expect(wrapper.find('[data-testid="expand-retry"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

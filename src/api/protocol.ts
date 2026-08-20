@@ -228,7 +228,14 @@ export const WIRE_VERSION = 4
 export const CLIENT_SUPPORTED_WIRE: readonly number[] = [4]
 
 /** v4 capabilities["4"] 能力键全集（v4-contract §3.1 四键；对齐工单 B5a-1 实现要点①）。
- *  缺键 = 该功能 fail-closed（禁用 + UI 提示，绝不发 v3 请求——[4] 无 v3 通道）。 */
+ *  缺键 = 该功能 fail-closed（禁用 + UI 提示，绝不发 v3 请求——[4] 无 v3 通道）。
+ *
+ *  F-021（2026-08 审计整改）三静态键容忍缺失注释化：4.0.0 旧 sidecar 无这些
+ *  键——缺省容忍（false 语义），不视为协商失败。消费现状：
+ *  - globalSessions：启动门闩硬键（缺 → unsupported_version fail-closed）；
+ *  - sseReplay：F-021 协商层记录 sseReplayEnabled()——false 时 token 流 UI
+ *    常显降级提示（无主观关闭分支）；
+ *  - auxiliaryFilters / qpImmediateFull：零消费容忍键（历史预留，缺省无害）。 */
 export const V4_CAPABILITY_KEYS = [
   'globalSessions',
   'auxiliaryFilters',

@@ -91,6 +91,7 @@ function mountList(props: Record<string, unknown> = {}) {
       bannerRecoveryError: null,
       bannerError: null,
       streamReconnecting: false,
+      replayDegraded: false,
       showLive: false,
       liveText: '',
       liveDone: false,
@@ -500,5 +501,14 @@ describe('ChatMessageList 需求①：卡片级展开', () => {
     expect(wrapper.find('[data-testid="thinking-full"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="part-card-line"]').text()).toHaveLength(121)
     wrapper.unmount()
+  })
+})
+
+describe('ChatMessageList F-021（sseReplay 降级提示）', () => {
+  it('replayDegraded 且流式中 → 常显弱化提示；非流式不显示', () => {
+    const streaming = mountList({ replayDegraded: true, tokenStreaming: true })
+    expect(streaming.get('[data-testid="message-replay-degraded"]').text()).toContain('不支持流式断点续传')
+    const idle = mountList({ replayDegraded: true, tokenStreaming: false })
+    expect(idle.find('[data-testid="message-replay-degraded"]').exists()).toBe(false)
   })
 })

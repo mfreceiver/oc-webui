@@ -51,7 +51,7 @@ import {
   type QuestionEntry,
   type SessionStatusEntry,
 } from '../../api/protocol'
-import { abortSession, executeCommand, parseFileContentHref, sendPrompt } from '../../api/endpoints'
+import { abortSession, executeCommand, parseFileContentHref, sendPrompt, sseReplayEnabled } from '../../api/endpoints'
 import { errorCopy } from '../../api/errorCopy'
 import {
   expandEnvelopeMatches,
@@ -1012,6 +1012,12 @@ const streamReconnecting = computed(
 const connecting = computed(() => token.status.value === 'connecting')
 
 /**
+ * F-021：sseReplay 协商层记录的用户可见降级（服务端不支持 token 流重放，
+ * 断线期间增量不可续传）。流式期间常显弱提示；非流式无增量风险不显示。
+ */
+const replayDegraded = computed(() => !sseReplayEnabled())
+
+/**
  * §3.6 Running 档（渲染位置迁移）：处理中加载指示（RunningPill）从
  * StatusSlot 独占行移入 ChatComposer 的 chip 行（左状态、右 chips，仅处理中
  * 占行）。判定与 StatusSlot 优先级链同源：retry 档压过 running；busy 或
@@ -1105,6 +1111,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         :banner-recovery-error="bannerRecoveryError"
         :banner-error="bannerError"
         :stream-reconnecting="streamReconnecting"
+        :replay-degraded="replayDegraded"
         :show-live="showLive"
         :live-text="pacer.displayText.value"
         :live-done="token.liveDone.value"

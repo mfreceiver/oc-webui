@@ -603,3 +603,68 @@ describe('usePendingCards', () => {
     expect(getPermissions).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('usePendingCards F-019（V3-030：authoritativeDirectories=null 三条件自查）', () => {
+  const newW: PermissionEntry = {
+    id: 'p_3', sessionID: 'ses_3', directory: '/w', permission: 'edit', patterns: [], metadata: {}, always: [],
+  }
+
+  async function boot() {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(cards.permissions.value.map((p) => p.id)).toEqual(['p_1', 'p_2'])
+    return cards
+  }
+
+  it('条件① truncated===true → null 不作全量：items 目录集外旧卡保留', async () => {
+    const cards = await boot()
+    vi.mocked(getPermissions).mockResolvedValueOnce({
+      items: [newW],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+      truncated: true,
+    })
+    await cards.refresh()
+    // /other 的 p_2 保留（若盲信 null 全量替换则会只剩 p_3）
+    expect(cards.permissions.value.map((p) => p.id)).toEqual(['p_2', 'p_3'])
+  })
+
+  it('条件② errors 非空 → null 不作全量：失败目录外旧卡保留', async () => {
+    const cards = await boot()
+    vi.mocked(getPermissions).mockResolvedValueOnce({
+      items: [newW],
+      errors: [{ directory: '/x', code: 'dir_offline' }],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+    })
+    await cards.refresh()
+    expect(cards.permissions.value.map((p) => p.id)).toEqual(['p_2', 'p_3'])
+    expect(cards.directoryErrors.value).toEqual([{ directory: '/x', code: 'dir_offline' }])
+  })
+
+  it('条件③ discoveryComplete===false → null 不作全量：items 目录集外旧卡保留', async () => {
+    const cards = await boot()
+    vi.mocked(getPermissions).mockResolvedValueOnce({
+      items: [newW],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: false,
+    })
+    await cards.refresh()
+    expect(cards.permissions.value.map((p) => p.id)).toEqual(['p_2', 'p_3'])
+  })
+
+  it('三条件皆不命中（truncated 缺省/明确 false）→ null 全量替换语义不变（回归锚定）', async () => {
+    const cards = await boot()
+    vi.mocked(getPermissions).mockResolvedValueOnce({
+      items: [newW],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+      truncated: false,
+    })
+    await cards.refresh()
+    expect(cards.permissions.value.map((p) => p.id)).toEqual(['p_3'])
+  })
+})
