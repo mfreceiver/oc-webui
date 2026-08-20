@@ -20,6 +20,7 @@ import ChatView from '../components/chat/ChatView.vue'
 import LeftPane from '../components/panes/LeftPane.vue'
 import ContextTab from '../components/panes/ContextTab.vue'
 import { __resetFavoritesFromStorage } from '../composables/useProjectFavorites'
+import { clearSkeletonFetchCache } from '../composables/skeletonFetchCache'
 import { checkVersionGate, getHealth, probeEndpoints } from '../api/health'
 import type {
   EndpointProbeResult,
@@ -43,6 +44,7 @@ import {
   getPermissions,
   getQuestions,
   getSessions,
+  getSessionSkeleton,
   getSessionStatus,
   permissionReply,
   questionReject,
@@ -64,6 +66,7 @@ vi.mock('../api/endpoints', async (importOriginal) => ({
   isGlobalSessionsMode: vi.fn(() => false),
   getDirectories: vi.fn(),
   getSessions: vi.fn(),
+  getSessionSkeleton: vi.fn(),
   getSessionStatus: vi.fn(),
   getMessages: vi.fn(),
   getMessageFull: vi.fn(),
@@ -278,6 +281,8 @@ beforeEach(() => {
     { directory: '/p/beta', title: 'Beta 项目', rootSessionCount: 0 },
   ])
   vi.mocked(getSessions).mockReset().mockResolvedValue(pageOf([sessionOf('sess-1', '/p/alpha')]))
+  vi.mocked(getSessionSkeleton).mockReset().mockResolvedValue(sessionOf('sess-1', '/p/alpha'))
+  clearSkeletonFetchCache() // 兜底单查走共享缓存层（1s TTL）——跨用例隔离
   vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
   vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([]))
   vi.mocked(getExpand).mockReset()
@@ -1172,5 +1177,86 @@ describe('T2 SSE epoch 恢复策略（wire=4）', () => {
     await w.get('[data-testid="rightpane-tab-context"]').trigger('click')
     await flushPromises()
     expect(w.findComponent(ContextTab).props('sessionPageDegraded')).toBe(true)
+  })
+
+  /* =====================================================================
+   * 热修：右栏上下文长度恒「—」。selectedSkeleton 精确（id+directory）miss
+   * 时回退 id-only（fullMerged，覆盖 top-N 截断/directory 变更），仍 miss
+   * （子会话等）→ 经共享缓存层单查兜底（fetchSessionSkeletonCached）。
+   * =================================================================== */
+  describe('右栏 skeleton 兜底链（热修：上下文长度恒「—」）', () => {
+    /** 列表刷新后不再含选中会话（模拟 top-N 截断/子会话不在根列表）。 */
+    async function dropSelectedFromList(w: VueWrapper): Promise<void> {
+      vi.mocked(getSessions).mockResolvedValue(pageOf([]))
+      pushFrame('resync', '{}')
+      await vi.advanceTimersByTimeAsync(6000)
+      await flushPromises()
+      expect(w.find('[data-testid="session-select"]').exists()).toBe(false)
+    }
+
+    it('选中会话跌出列表（子会话/截断）→ 经共享缓存层单查，ContextTab 拿到单查 skeleton', async () => {
+      vi.useFakeTimers()
+      vi.mocked(detectApiMode).mockReset().mockResolvedValue({ selectedWireVersion: 4 })
+      const fallback = { ...sessionOf('sess-1', '/p/alpha'), title: '单查兜底标题' }
+      vi.mocked(getSessionSkeleton).mockReset().mockResolvedValue(fallback)
+      const w = await mountShellFake()
+      await selectFirstSession(w)
+      await dropSelectedFromList(w)
+
+      // 精确与 id-only 均 miss → 兜底单查以选中目标 directory 发出。
+      expect(getSessionSkeleton).toHaveBeenCalledWith('sess-1', { directory: '/p/alpha' })
+      await flushPromises()
+      await w.get('[data-testid="rightpane-tab-context"]').trigger('click')
+      await flushPromises()
+      expect(w.findComponent(ContextTab).props('session')).toMatchObject({
+        id: 'sess-1',
+        title: '单查兜底标题',
+      })
+    })
+
+    it('单查失败 → ContextTab session 保持 null（显示「—」）且不崩溃', async () => {
+      vi.useFakeTimers()
+      vi.mocked(detectApiMode).mockReset().mockResolvedValue({ selectedWireVersion: 4 })
+      vi.mocked(getSessionSkeleton).mockReset().mockRejectedValue(new Error('单查失败'))
+      const w = await mountShellFake()
+      await selectFirstSession(w)
+      await dropSelectedFromList(w)
+      await flushPromises()
+
+      // 失败不缓存：列表再刷新会重试（有界自愈）——至少发起过一次。
+      expect(getSessionSkeleton).toHaveBeenCalled()
+      expect(w.findComponent(ContextTab).props('session')).toBeNull()
+      expect(w.find('[data-testid="rightpane-tab-context"]').exists()).toBe(true)
+    })
+
+    it('切换目标后迟到的单查结果不串台（exact 命中优先，迟到结果丢弃）', async () => {
+      vi.useFakeTimers()
+      vi.mocked(detectApiMode).mockReset().mockResolvedValue({ selectedWireVersion: 4 })
+      let late: ((value: ReturnType<typeof sessionOf>) => void) | undefined
+      vi.mocked(getSessionSkeleton).mockReset().mockImplementation(
+        () => new Promise((resolve) => (late = resolve)),
+      )
+      const w = await mountShellFake()
+      await selectFirstSession(w)
+      await dropSelectedFromList(w)
+      expect(getSessionSkeleton).toHaveBeenCalled() // sess-1 兜底挂起（可多次触发）
+
+      // 切回仍在列表内的另一会话（exact 命中）。
+      vi.mocked(getSessions).mockResolvedValue(pageOf([sessionOf('sess-2', '/p/alpha')]))
+      pushFrame('resync', '{}')
+      await vi.advanceTimersByTimeAsync(6000)
+      await flushPromises()
+      const row = w.find('[data-testid="session-select"]')
+      expect(row.exists()).toBe(true)
+      await row.trigger('click')
+      await flushPromises()
+
+      // 迟到的 sess-1 单查落地 → 不得覆盖 sess-2。
+      late?.({ ...sessionOf('sess-1', '/p/alpha'), title: '迟到结果' })
+      await flushPromises()
+      await w.get('[data-testid="rightpane-tab-context"]').trigger('click')
+      await flushPromises()
+      expect(w.findComponent(ContextTab).props('session')).toMatchObject({ id: 'sess-2' })
+    })
   })
 })

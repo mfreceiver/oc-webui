@@ -2,7 +2,7 @@
 /**
  * 聊天输入区（redesign §3.7 ChatComposer，自 MessageInput 迁移）：
  *  - 处理中状态条（RunningPill，§3.6 自 StatusSlot 移入）与 Agent / Model
- *    chip 同行：左状态、右 chips，仅 running 时占行；
+ *    chip 同行：chips 居左、「运行中」居右，仅 running 时占行；
  *  - Agent / Model chip + 共享键盘弹出层；catalog 已在数据层过滤；
  *  - textarea 自动增高，max 3 行；Enter 换行 / Ctrl(Cmd)+Enter 发送；
  *  - Send / Stop 切换（streaming 时显示 Stop）；Stop 经 StopConfirmDialog
@@ -25,7 +25,7 @@ const props = defineProps<{
   disabled?: boolean
   /** 流式进行中：显示 Stop 按钮、隐藏发送按钮。 */
   streaming?: boolean
-  /** 处理中（busy 或流式）：chip 行左端渲染 RunningPill（§3.6 自 StatusSlot
+  /** 处理中（busy 或流式）：chip 行右端渲染 RunningPill（§3.6 自 StatusSlot
    *  移入同行；仅处理中占位，空闲不占行，窄屏随行折行）。 */
   running?: boolean
   /** 中止请求在途。 */
@@ -292,14 +292,14 @@ const placeholder = computed(() => {
 
 <template>
   <div class="composer" data-testid="message-input">
-    <!-- 处理中状态条 + Agent / Model chips 同行（左状态、右 chips）：RunningPill
-         仅 running 时渲染（§3.6 自 StatusSlot 移入，空闲不占行）；chips 单开
-         弹层，共享键盘协议；窄屏整行 flex-wrap 折行。 -->
+    <!-- Agent / Model chips 与处理中状态条同行：chips 居左常驻、「运行中」
+         RunningPill 居右仅 running 时渲染（§3.6 自 StatusSlot 移入，空闲不
+         占行）；chips 尺寸规格对齐 RunningPill（小号胶囊）；单开弹层共享
+         键盘协议；窄屏整行 flex-wrap 折行。 -->
     <div
       class="composer__pickers"
       :class="{ 'composer__pickers--running': running }"
     >
-      <RunningPill v-if="running" />
       <div class="composer__chips">
       <div class="composer__picker">
       <button
@@ -443,6 +443,7 @@ const placeholder = computed(() => {
         </div>
       </div>
       </div>
+      <RunningPill v-if="running" />
     </div>
 
     <div class="composer__row">
@@ -498,24 +499,20 @@ const placeholder = computed(() => {
   padding: var(--sp-2) var(--sp-4) var(--sp-3);
 }
 
-/* 处理中状态条 + Agent / Model chips（同一行；§3.6 RunningPill 移入） */
+/* Agent / Model chips 常驻左侧；处理中「运行中」RunningPill 居右（同一行） */
 .composer__pickers {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
   align-self: flex-start;
   max-width: 100%;
-  flex-wrap: wrap; /* 窄屏：状态条与 chips 允许折行 */
+  flex-wrap: wrap; /* 窄屏：chips 与「运行中」允许折行 */
 }
 
-/* 处理中：行撑满宽度，左状态、右 chips 分列。 */
+/* 处理中：行撑满宽度，左 chips、右「运行中」分列。 */
 .composer__pickers--running {
   align-self: stretch;
   justify-content: space-between;
-}
-
-.composer__pickers--running :deep(.running-pill) {
-  align-self: center;
 }
 
 .composer__chips {
@@ -529,21 +526,26 @@ const placeholder = computed(() => {
   position: relative;
 }
 
+/*
+ * chip 尺寸规格对齐 RunningPill（用户要求两者样式/大小一致）：同字号
+ * （--fs-small）、同 padding（--sp-1 × --sp-3）、同圆角（--r-pill）、
+ * 同底色（--surface-c-high）与 --elev-1 投影；仅保留可点击的 hover 反馈，
+ * 交互与键盘协议不受影响。
+ */
 .composer__picker-btn {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
-  padding: 2px var(--sp-2);
-  font-size: var(--fs-caption);
-  color: var(--on-surface-variant);
-  border: 1px solid var(--outline-variant);
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-small);
+  color: var(--on-surface);
   border-radius: var(--r-pill);
-  background: var(--surface);
+  background: var(--surface-c-high);
+  box-shadow: var(--elev-1);
 }
 
 .composer__picker-btn:not(:disabled):hover {
-  background: var(--surface-c);
-  color: var(--on-surface);
+  background: var(--surface-c-highest);
 }
 
 .composer__picker-overlay {

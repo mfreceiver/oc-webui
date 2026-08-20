@@ -1,8 +1,10 @@
 <script setup lang="ts">
 /**
- * 运行指示（redesign §3.6 RunningPill）：右下 pill 胶囊——脉冲圆点 + 「运行中」
- * + mm:ss 计时（useElapsedTimer）。组件由 StatusSlot v-if 门控挂载，挂载即
- * active=true 起计时；卸载即停。
+ * 运行指示（redesign §3.6 RunningPill）：小号胶囊——脉冲圆点 + 「运行中」
+ * + mm:ss 计时（useElapsedTimer）。现由 ChatComposer chip 行 v-if 门控挂载
+ * （chips 居左、「运行中」居右），挂载即 active=true 起计时；卸载即停。
+ * 本组件样式即 chip 行的尺寸基准（ChatComposer 的 agent/model chip 对齐
+ * 此规格：同字号/padding/圆角/底色）。
  */
 import { toRef } from 'vue'
 import { useElapsedTimer } from '../../composables/useElapsedTimer'
@@ -26,7 +28,6 @@ const { elapsedLabel } = useElapsedTimer(toRef(props, 'active'))
 
 <style scoped>
 .running-pill {
-  align-self: flex-end;
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);

@@ -273,7 +273,7 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
     wrapper.unmount()
   })
 
-  it('running 时 chip 行左端渲染 RunningPill；空闲不渲染（不占行）', async () => {
+  it('running 时 chips 居左、「运行中」RunningPill 居右同行；空闲不渲染（不占行）', async () => {
     const idle = mountComposer({ providers: PROVIDERS })
     await flushPromises()
     expect(idle.find('[data-testid="running-pill"]').exists()).toBe(false)
@@ -281,11 +281,15 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
 
     const busy = mountComposer({ providers: PROVIDERS, running: true })
     await flushPromises()
+    const row = busy.get('.composer__pickers')
     const pill = busy.get('[data-testid="running-pill"]')
-    // 与 agent/model chips 同行：位于 .composer__pickers 内、chips 容器之前。
+    // 与 agent/model chips 同行：chips 为行内首子节点（左），RunningPill 为
+    // 末子节点（右），位于 .composer__pickers 内。
     expect(pill.element.closest('.composer__pickers')).not.toBeNull()
+    expect(row.element.firstElementChild?.classList.contains('composer__chips')).toBe(true)
     expect(busy.find('.composer__pickers .composer__chips').exists()).toBe(true)
-    expect(pill.element.nextElementSibling?.classList.contains('composer__chips')).toBe(true)
+    expect(pill.element.previousElementSibling?.classList.contains('composer__chips')).toBe(true)
+    expect(pill.element.nextElementSibling).toBeNull()
     busy.unmount()
   })
 })

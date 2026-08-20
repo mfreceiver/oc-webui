@@ -15,12 +15,19 @@ export interface UsageTokenDetails {
 export interface ContextUsage {
   tokens: UsageTokenDetails
   limit: number
+  /**
+   * 分母为估算值（临时兜底：sidecar 4.2.0 providers v4 投影剥掉 limit 字段——
+   * 同 provider max / 200k 常量兜底）→ tooltip/title/aria 对估算值显示「约」。
+   */
+  estimated?: boolean
 }
 
 const props = defineProps<{
   usage?: UsageTokenDetails | null
   limit?: number | null
   compact?: boolean
+  /** 分母为估算值 → 无障碍文案/悬浮提示带「约」前缀（ChatView 兜底路径透传）。 */
+  estimated?: boolean
 }>()
 
 const formatter = new Intl.NumberFormat('en-US')
@@ -81,12 +88,12 @@ function formatDetail(label: string, value: number): string {
     :role="hasValidUsage ? 'meter' : undefined"
     :title="
       hasValidUsage
-        ? `上下文 ${formatter.format(usage!.total)} / ${formatter.format(limit!)} (${percentage}%)`
+        ? `上下文 ${formatter.format(usage!.total)} / ${formatter.format(limit!)}${estimated ? '（约' : ' ('}${percentage}%${estimated ? '，估算分母）' : ')'}`
         : '上下文用量不可用'
     "
     :aria-label="
       hasValidUsage
-        ? `上下文用量 ${percentage}%`
+        ? `上下文用量 ${estimated ? '约 ' : ''}${percentage}%`
         : '上下文用量不可用'
     "
     aria-valuemin="0"

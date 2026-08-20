@@ -4,7 +4,7 @@
  * （点击→full 文本、失败→独立错误+重试成功）、加载更早（前插+游标尽隐藏）、
  * loading/empty/error 态（含重试）、directory 透传、back 预留 emit。
  */
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatView from './ChatView.vue'
 import type { MessageRow } from './ChatMessageList.vue'
@@ -1905,6 +1905,88 @@ describe('ChatView Wave 2：模型选择器', () => {
       },
     })
     expect(exposed.sessionMessageSkeletons).toEqual([source])
+  })
+})
+
+/* =========================================================================
+ * 热修：右栏上下文圆环无比例。sidecar providers v4 投影剥掉全部 limit
+ * 字段 → contextUsage 分母回退链：own limit → 同 provider 任意模型 limit
+ * （取 max）→ 常量 200_000；兜底产出带 estimated 标记（圆环「约」前缀）。
+ * ======================================================================= */
+
+describe('ChatView 上下文圆环兜底：providers limit 缺失时的回退链', () => {
+  /** 带 tokens + provider/model 的 assistant 消息（contextUsage 数据源）。 */
+  function usageMsg(id: string, providerID: string, modelID: string, total = 30_000): MessageSkeleton {
+    return {
+      info: {
+        id,
+        role: 'assistant',
+        providerID,
+        modelID,
+        tokens: {
+          total,
+          input: 20_000,
+          output: 8_000,
+          reasoning: 2_000,
+          cache: { read: 1_500, write: 500 },
+        },
+      },
+      parts: [{ id: `${id}-p0`, type: 'text', text: 'done' }],
+    }
+  }
+
+  function readUsage(wrapper: VueWrapper) {
+    const vm = wrapper.vm as unknown as {
+      contextUsage: { tokens: { total: number }; limit: number; estimated?: boolean } | null
+    }
+    return vm.contextUsage
+  }
+
+  it('无任何 limit（sidecar 投影剥字段）→ 常量 200_000 兜底 + estimated 标记 + 圆环「约」前缀', async () => {
+    vi.mocked(getProviders).mockResolvedValue([
+      { id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-5', name: 'GPT-5' }] },
+    ])
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([usageMsg('u1', 'openai', 'gpt-5')]))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(readUsage(wrapper)).toMatchObject({ tokens: { total: 30_000 }, limit: 200_000, estimated: true })
+    const title = wrapper.find('[data-testid="chat-topbar-right"]').attributes('title')
+    expect(title).toContain('约')
+    expect(title).toContain('估算')
+  })
+
+  it('own limit miss → 回退同 provider 任意模型 limit（取 max）+ estimated 标记', async () => {
+    vi.mocked(getProviders).mockResolvedValue([
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        models: [
+          { id: 'gpt-5', name: 'GPT-5' },
+          { id: 'gpt-5-mini', name: 'Mini', limit: { context: 60_000 } },
+          { id: 'gpt-4o', name: '4o', limit: { context: 100_000 } },
+        ],
+      },
+    ])
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([usageMsg('u1', 'openai', 'gpt-5')]))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(readUsage(wrapper)).toMatchObject({ limit: 100_000, estimated: true })
+  })
+
+  it('own limit 在场 → 精确分母，无 estimated 标记（圆环无「约」前缀）', async () => {
+    vi.mocked(getProviders).mockResolvedValue([
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        models: [{ id: 'gpt-5', name: 'GPT-5', limit: { context: 120_000 } }],
+      },
+    ])
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([usageMsg('u1', 'openai', 'gpt-5')]))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(readUsage(wrapper)).toMatchObject({ limit: 120_000 })
+    expect(readUsage(wrapper)?.estimated).toBeFalsy()
+    expect(wrapper.find('[data-testid="chat-topbar-right"]').attributes('title')).not.toContain('约')
   })
 })
 

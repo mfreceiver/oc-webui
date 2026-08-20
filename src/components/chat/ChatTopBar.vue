@@ -68,6 +68,7 @@ const emit = defineEmits<{
         <UsageRing
           :usage="contextUsage?.tokens"
           :limit="contextUsage?.limit"
+          :estimated="contextUsage?.estimated === true"
           data-testid="chat-topbar-right"
           compact
         />

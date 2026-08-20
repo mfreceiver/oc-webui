@@ -83,6 +83,8 @@ export interface UseRecentSessionsOptions {
 
 export interface UseRecentSessionsReturn {
   sessions: Ref<SessionSkeleton[]>
+  /** 截断前全量快照（N2/projectGroups 数据源；MainShell id-only 兜底匹配消费）。 */
+  fullMerged: Ref<SessionSkeleton[]>
   /** 跨目录状态表：键 `directory\0sid`（M4A-003；用 item 自身 directory）。 */
   statuses: Ref<Record<string, SessionStatusEntry>>
   loading: Ref<boolean>
@@ -693,6 +695,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
 
   return {
     sessions,
+    fullMerged,
     statuses,
     loading,
     error,

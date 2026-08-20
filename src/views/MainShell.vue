@@ -53,6 +53,7 @@ import { useRecentSessions } from '../composables/useRecentSessions'
 import { useSessionList } from '../composables/useSessionList'
 import { useSessionSubtree } from '../composables/useSessionSubtree'
 import { recordSidDirectory } from '../composables/sidDirectoryCache'
+import { fetchSessionSkeletonCached } from '../composables/skeletonFetchCache'
 import { onDigestTurnEdge, resetTurnEdges } from '../composables/useTurnEdges'
 import { narrowSessionModel } from '../utils/model'
 import { useControlSse } from '../sse/connect'
@@ -320,15 +321,65 @@ const ReadyShell = defineComponent({
       return recent.statuses.value[cardKey(selected.value.directory, selected.value.id)] ?? null
     })
 
-    /** 右栏 ContextTab 会话卡 / DiffTab 统计条数据源（左栏骨架列表复用，零新请求）。 */
-    const selectedSkeleton = computed(() => {
+    /** 右栏 ContextTab 会话卡 / DiffTab 统计条数据源（左栏骨架列表复用，零新请求）。
+     *  精确（id+directory）→ id-only 两级匹配：recent.sessions 是 parent=none 根会话
+     *  的 top-N 截断视图——选中子会话 / 被截断 / directory 已变更的会话会 miss
+     *  精确匹配；id-only 兜底覆盖 fullMerged（截断前全量快照）。仍 miss →
+     *  skeletonFallback 异步单查（watch 见下）。 */
+    const selectedSkeletonExact = computed<SessionSkeleton | null>(() => {
       if (selected.value === null) return null
+      const id = selected.value.id
+      const directory = selected.value.directory
       return (
-        recent.sessions.value.find(
-          (s) => s.id === selected.value!.id && s.directory === selected.value!.directory,
-        ) ?? null
+        recent.sessions.value.find((s) => s.id === id && s.directory === directory) ??
+        recent.fullMerged.value.find((s) => s.id === id) ??
+        null
       )
     })
+
+    /** 单查兜底结果（锚定 selected.id；迟到/切换丢弃——见 watch）。 */
+    const skeletonFallback = ref<SessionSkeleton | null>(null)
+
+    const selectedSkeleton = computed<SessionSkeleton | null>(
+      () => selectedSkeletonExact.value ?? skeletonFallback.value,
+    )
+
+    // 兜底单查：精确命中即清空（回列表数据源）；miss（子会话/被 top-N 截断/
+    // directory 变更）经共享去重层单查（changed 定向刷新同入口，勿裸调
+    // getSessionSkeleton）。结果锚定当前 selected.id——迟到/切换不串台。
+    // 触发源除 selected 外还含精确命中态：列表刷新使会话跌出（hit→miss）
+    // 同样要补兜底，不能只盯选中切换。
+    watch(
+      () => {
+        if (selected.value === null) return null
+        return {
+          id: selected.value.id,
+          directory: selected.value.directory,
+          exact: selectedSkeletonExact.value !== null,
+        }
+      },
+      (target) => {
+        if (target === null || selectedSkeletonExact.value !== null) {
+          skeletonFallback.value = null
+          return
+        }
+        const sid = target.id
+        void fetchSessionSkeletonCached(sid, target.directory).then(
+          (skeleton) => {
+            if (selected.value?.id !== sid) return // 迟到丢弃
+            if (selectedSkeletonExact.value !== null) return // 期间列表已覆盖
+            skeletonFallback.value = skeleton
+          },
+          () => {
+            // 单查失败：保持 null（ContextTab 按 session===null 显示「—」，不崩溃）。
+            if (selected.value?.id === sid && selectedSkeletonExact.value === null) {
+              skeletonFallback.value = null
+            }
+          },
+        )
+      },
+      { immediate: true },
+    )
 
     /** P2 遗留项落地（P3）：cards 全局 loading/error/directoryErrors 同步横幅。
      *  挂载点决策：中栏 reconnect 横幅之下——这些错误作用于中栏 q/p 卡片

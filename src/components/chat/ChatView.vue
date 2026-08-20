@@ -534,18 +534,43 @@ const rows = computed<MessageRow[]>(() => {
   })
 })
 
+/**
+ * 上下文上限兜底分母（临时）：live sidecar 4.2.0 的 providers v4 投影剥掉了
+ * 全部 limit 字段（已反馈 sidecar，等恢复）。行内模型与同 provider 均无 limit
+ * 时以 200k 估算——ContextUsage.estimated=true 标记，圆环 tooltip 显示「约」。
+ */
+const FALLBACK_CONTEXT_LIMIT = 200_000
+
+/** 行内 limit 解析：精确模型 → 同 provider 任意模型（取 max）→ 200k 常量。 */
+function resolveContextLimit(
+  provider: { models: Array<{ id: string; limit?: { context: number } }> } | undefined,
+  modelId: string,
+): { limit: number; estimated: boolean } {
+  const own = provider?.models.find((entry) => entry.id === modelId)?.limit?.context
+  if (typeof own === 'number' && Number.isFinite(own) && own > 0) {
+    return { limit: own, estimated: false }
+  }
+  let providerMax = 0
+  for (const entry of provider?.models ?? []) {
+    const context = entry.limit?.context
+    if (typeof context === 'number' && Number.isFinite(context) && context > providerMax) {
+      providerMax = context
+    }
+  }
+  if (providerMax > 0) return { limit: providerMax, estimated: true }
+  return { limit: FALLBACK_CONTEXT_LIMIT, estimated: true }
+}
+
 const contextUsage = computed<ContextUsage | null>(() => {
   for (let index = rows.value.length - 1; index >= 0; index -= 1) {
     const row = rows.value[index]
     if (row.role !== 'assistant' || row.tokens === null || row.tokens.total <= 0) continue
     if (row.providerID === null || row.model === null) continue
     const provider = modelProviders.value.find((entry) => entry.id === row.providerID)
-    const model = provider?.models.find((entry) => entry.id === row.model)
-    // v4 投影模型元数据可不带 limit（上下文上限未知）→ 无百分比圆环。
-    const limit = model?.limit?.context
-    if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
-      return { tokens: row.tokens, limit }
-    }
+    // v4 投影模型元数据可不带 limit（上下文上限未知）→ 同 provider max → 200k
+    // 兜底（estimated 标记；圆环 tooltip 对估算值显示「约」前缀）。
+    const { limit, estimated } = resolveContextLimit(provider, row.model)
+    return { tokens: row.tokens, limit, estimated }
   }
   return null
 })
