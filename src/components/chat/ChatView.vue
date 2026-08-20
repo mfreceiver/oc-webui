@@ -134,7 +134,7 @@ const emit = defineEmits<{
 const directoryRef = computed<string>(() => props.directory)
 
 /* --------------------------------------------------------------------------
- * M3（Wave 1）：agent 选择器接线（M5 起 command 清单移除——仅 agent）
+ * M3（Wave 1）：agent 选择器接线（v4.5.2 起 command 清单回归——/command 补全）
  * ------------------------------------------------------------------------ */
 
 /** 选中 agent（会话内状态；null = 默认不指定）。选中态持有在本组件——
@@ -153,6 +153,7 @@ const modelTouched = ref(false)
 /** catalog 按需加载（§6.1 红线：directory 跟随会话资源目录；目录切换重拉）。 */
 const {
   agents: catalogAgents,
+  commands: catalogCommands,
   loading: catalogsLoading,
   error: catalogsError,
   loaded: catalogsLoaded,
@@ -1148,9 +1149,10 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
           {{ aborting ? '重试中…' : '重试中止' }}
         </button>
       </p>
-      <!-- agent catalog 失败横幅（错误不缓存：重试强制重拉）。 -->
+      <!-- agent/command 双清单失败横幅（v4.5.2：错误可能来自任一侧——中性
+            文案；错误不缓存：重试强制重拉）。 -->
       <p v-if="catalogsError" class="chat-view__banner" data-testid="message-catalog-error">
-        agent 目录加载失败：{{ catalogsError }}
+        目录清单加载失败：{{ catalogsError }}
         <button type="button" data-testid="message-catalog-retry" @click="refreshCatalogs()">重试</button>
       </p>
       <p v-if="modelsError" class="chat-view__banner" data-testid="message-model-catalog-error">
@@ -1182,6 +1184,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         :agent-name="selectedAgent"
         :agents="catalogAgents"
         :agents-loading="catalogsLoading"
+        :commands="catalogCommands"
         :selected-model="selectedModel"
         :providers="modelProviders"
         :models-loading="modelsLoading"

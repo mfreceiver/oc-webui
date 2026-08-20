@@ -1,16 +1,18 @@
 /**
  * useCatalogs 测试：mock @/api/endpoints 的 getAgents/getCommands。
- * M5 起 command 清单移除——load 不再请求 getCommands（/slimapi/command）。
+ * v4.5.2：command 清单回归（/command 自动补全数据源）——load 并行拉取
+ * agent + command（GET /slimapi/command），两者独立落地互不拖累。
  * 覆盖：惰性（创建不拉取/load 才拉取）、同目录幂等 + refresh 强制、
  * 目录切换重拉（含未 load 前不跟随）、代次守卫（旧响应丢弃）、
  * 失败不缓存（可重试；旧数据保留）、在途去重、
  * F4（rev-sgpt）：初次失败后切目录自动重拉（started 持久）、
- * 跨目录数据所有权（A 数据在 B 在途/失败期间不可见、失败不复活）。
+ * 跨目录数据所有权（A 数据在 B 在途/失败期间不可见、失败不复活）、
+ * v4.5.2：单侧失败独立落地语义 + loaded 需双成功。
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { nextTick, ref } from 'vue'
 import { getAgents, getCommands } from '../api/endpoints'
-import type { AgentEntry } from '../api/protocol'
+import type { AgentEntry, CommandEntry as ApiCommandEntry } from '../api/protocol'
 import { useCatalogs } from './useCatalogs'
 
 vi.mock('../api/endpoints', () => ({
@@ -33,13 +35,20 @@ const VISIBLE_AGENTS_A = [
 ]
 const AGENTS_B: AgentEntry[] = [{ name: 'plan' }]
 
+const COMMANDS_A: ApiCommandEntry[] = [
+  { name: 'compact', description: '压缩上下文', hints: { args: true } },
+  { name: 'new' },
+  { name: 'bad-desc', description: 42 }, // description 非 string → typeof 窄化剔除
+]
+
 beforeEach(() => {
   vi.mocked(getAgents).mockReset().mockResolvedValue(AGENTS_A)
   vi.mocked(getCommands).mockReset().mockResolvedValue([])
 })
 
 describe('useCatalogs', () => {
-  it('惰性：创建 composable 不拉取；首次 load() 才拉取 agent 并落地（不再请求 command）', async () => {
+  it('惰性：创建 composable 不拉取；首次 load() 才并行拉取 agent + command 并落地', async () => {
+    vi.mocked(getCommands).mockResolvedValue(COMMANDS_A)
     const dir = ref('/work')
     const c = useCatalogs(dir)
     expect(getAgents).not.toHaveBeenCalled()
@@ -48,12 +57,61 @@ describe('useCatalogs', () => {
 
     await c.load()
     expect(getAgents).toHaveBeenCalledWith('/work')
-    // M5：command 清单移除——load 不再发起 /slimapi/command 请求。
-    expect(getCommands).not.toHaveBeenCalled()
+    // v4.5.2：command 清单回归——load 同目录并行发起 /slimapi/command 请求。
+    expect(getCommands).toHaveBeenCalledWith('/work')
     expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A)
+    expect(c.commands.value).toStrictEqual([
+      { name: 'compact', description: '压缩上下文', hints: { args: true } },
+      { name: 'new' },
+      { name: 'bad-desc' },
+    ])
     expect(c.loaded.value).toBe(true)
     expect(c.loading.value).toBe(false)
     expect(c.error.value).toBeNull()
+  })
+
+  it('v4.5.2：command 失败 agent 成功 → agents 独立落地 + error 置位 + loaded=false（双成功才 loaded）；load() 可重试恢复', async () => {
+    vi.mocked(getCommands)
+      .mockRejectedValueOnce(new Error('command 503'))
+      .mockResolvedValue(COMMANDS_A)
+    const c = useCatalogs(ref('/work'))
+    await c.load()
+    expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A) // 成功侧不拖累
+    expect(c.commands.value).toEqual([])
+    expect(c.error.value).toBe('command 503')
+    expect(c.loaded.value).toBe(false) // 半落地不算 loaded（load 幂等守卫可重试）
+
+    await c.load() // loaded=false → 非 refresh 也可重试
+    expect(c.error.value).toBeNull()
+    expect(c.loaded.value).toBe(true)
+    expect(c.commands.value).toHaveLength(3)
+  })
+
+  it('v4.5.2：agent 失败 command 成功 → commands 独立落地 + error 置位 + loaded=false', async () => {
+    vi.mocked(getAgents).mockRejectedValueOnce(new Error('agent 503'))
+    vi.mocked(getCommands).mockResolvedValue(COMMANDS_A)
+    const c = useCatalogs(ref('/work'))
+    await c.load()
+    expect(c.agents.value).toEqual([])
+    expect(c.commands.value).toHaveLength(3) // 成功侧不拖累
+    expect(c.error.value).toBe('agent 503')
+    expect(c.loaded.value).toBe(false)
+  })
+
+  it('v4.5.2：跨目录切换 commands 同规清空（F4 所有权——B 在途期间 A 数据不可见）', async () => {
+    vi.mocked(getCommands).mockResolvedValue(COMMANDS_A)
+    const dir = ref('/a')
+    const c = useCatalogs(dir)
+    await c.load()
+    expect(c.commands.value).toHaveLength(3)
+
+    vi.mocked(getAgents).mockImplementationOnce(() => new Promise(() => {}))
+    vi.mocked(getCommands).mockImplementationOnce(() => new Promise(() => {}))
+    dir.value = '/b'
+    await nextTick()
+    expect(c.commands.value).toEqual([]) // A 目录数据清空不可见
+    expect(c.agents.value).toEqual([])
+    expect(c.loading.value).toBe(true)
   })
 
   it('同目录 load() 幂等（已落地不重拉）；refresh() 强制重拉', async () => {
@@ -121,18 +179,62 @@ describe('useCatalogs', () => {
     expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A)
   })
 
-  it('refresh 失败保留旧数据 + error（可重试恢复）', async () => {
+  it('refresh 半失败保留旧数据 + error + loaded 失效（rev-sgpt 门控修复：双成功才 loaded）；再 refresh 恢复', async () => {
     const c = useCatalogs(ref('/work'))
     await c.load()
     vi.mocked(getAgents).mockRejectedValueOnce(new Error('刷新失败'))
-    await c.refresh()
+    await c.refresh() // agents 失败、commands 成功（base mock）→ 半失败
     expect(c.error.value).toBe('刷新失败')
-    expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A) // 旧数据兜底保留
-    expect(c.loaded.value).toBe(true)
+    expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A) // 失败侧旧数据兜底保留
+    // ← 原断言 loaded===true 固化了错误行为（同目录 refresh 半失败后
+    //   loadedDirectory 未失效 → loaded 仍 true → load() 幂等跳过不重试）。
+    expect(c.loaded.value).toBe(false)
 
     await c.refresh()
     expect(c.error.value).toBeNull()
     expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A)
+    expect(c.loaded.value).toBe(true)
+  })
+
+  it('BLOCKER（rev-sgpt 门控）：初次双成功后同目录 refresh 半失败 → loaded 失效但数据保留；再次 load() 发起双端点重试且期间数据不清空', async () => {
+    vi.mocked(getCommands).mockResolvedValue(COMMANDS_A)
+    const c = useCatalogs(ref('/work'))
+    await c.load()
+    expect(c.loaded.value).toBe(true)
+    expect(getAgents).toHaveBeenCalledTimes(1)
+    expect(getCommands).toHaveBeenCalledTimes(1)
+
+    vi.mocked(getAgents).mockRejectedValueOnce(new Error('agents 刷新失败'))
+    await c.refresh() // commands 成功、agents 失败 → 半失败
+    expect(c.error.value).toBe('agents 刷新失败')
+    expect(c.loaded.value).toBe(false) // 修复点：半失败不得停留 loaded=true
+    expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A) // 旧数据兜底保留
+    expect(c.commands.value).toHaveLength(3) // 成功侧照常落地
+
+    // loaded=false → load() 幂等守卫失效，双端点重试（非只有 refresh 可重试）。
+    await c.load()
+    expect(getAgents).toHaveBeenCalledTimes(3)
+    expect(getCommands).toHaveBeenCalledTimes(3)
+    expect(c.loaded.value).toBe(true)
+    expect(c.error.value).toBeNull()
+    expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A)
+  })
+
+  it('同目录 refresh 双侧失败 → loaded 同样失效（完整性以最近一次结算为准）+ 旧数据保留；重试恢复', async () => {
+    vi.mocked(getCommands).mockResolvedValue(COMMANDS_A)
+    const c = useCatalogs(ref('/work'))
+    await c.load()
+    vi.mocked(getAgents).mockRejectedValueOnce(new Error('a 失败'))
+    vi.mocked(getCommands).mockRejectedValueOnce(new Error('c 失败'))
+    await c.refresh()
+    expect(c.error.value).toBe('a 失败') // error 取最先失败侧（agents 优先）
+    expect(c.loaded.value).toBe(false)
+    expect(c.agents.value).toStrictEqual(VISIBLE_AGENTS_A) // 双侧旧数据均保留
+    expect(c.commands.value).toHaveLength(3)
+
+    await c.refresh()
+    expect(c.loaded.value).toBe(true)
+    expect(c.error.value).toBeNull()
   })
 
   it('同目录在途 load() 去重（只发一次请求）', async () => {

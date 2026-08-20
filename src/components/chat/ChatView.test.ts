@@ -1627,11 +1627,11 @@ describe('ChatView M2：assistant markdown（需求①：卡片级展开）', ()
 })
 
 /* =========================================================================
- * M3（Wave 1）：agent 选择器接线（M5 起 command 清单移除——仅 agent）
+ * M3（Wave 1）：agent 选择器接线（v4.5.2 起 command 清单回归——/command 补全）
  * ======================================================================= */
 
 describe('ChatView M3：agent 选择器', () => {
-  it('挂载即按需加载当前目录 agent catalog；只展示显式 allowlist agent；不再请求 command', async () => {
+  it('挂载即按需加载当前目录 agent + command catalog；只展示显式 allowlist agent', async () => {
     vi.mocked(getAgents).mockResolvedValue([
       { name: 'build', mode: 'subagent', native: true, description: '构建代理' },
       { name: 'ghost', hidden: true },
@@ -1639,12 +1639,13 @@ describe('ChatView M3：agent 选择器', () => {
       { name: 'general', mode: 'all' },
       { name: 'future', mode: 'future' },
     ])
+    vi.mocked(getCommands).mockResolvedValue([{ name: 'compact' }, { name: 'new' }])
     const wrapper = mountView()
     await flushPromises()
 
     expect(getAgents).toHaveBeenCalledWith('/work')
-    // M5：command 清单移除——UI 挂载不再发起 /slimapi/command 请求。
-    expect(getCommands).not.toHaveBeenCalled()
+    // v4.5.2：command 清单回归——挂载即随 catalog 并行发起 /slimapi/command 请求。
+    expect(getCommands).toHaveBeenCalledWith('/work')
     // §3.7：[Agent] 弹出层（旧 picker-agent-select → composer-agent-* 链）。
     await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
     await flushPromises()
@@ -1656,6 +1657,28 @@ describe('ChatView M3：agent 选择器', () => {
     expect(wrapper.find('[data-testid="composer-agent-option-general"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="composer-agent-option-future"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="picker-command-item"]').exists()).toBe(false)
+  })
+
+  it('v4.5.2：command catalog 传递接线——输入 / 前缀出现建议面板，点选回填草稿', async () => {
+    vi.mocked(getCommands).mockResolvedValue([
+      { name: 'compact', description: '压缩上下文' },
+      { name: 'new' },
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+
+    const ta = wrapper.get('[data-testid="message-input-text"]')
+    await ta.setValue('/c')
+    await flushPromises()
+    // /c → 前缀匹配 compact（new 不匹配），面板渲染于 composer。
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="composer-command-item"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="composer-command-item"]').text()).toContain('compact')
+
+    await wrapper.get('[data-testid="composer-command-item"]').trigger('click')
+    // ChatView v-model 草稿所有权：点选回填 → draft 更新 → textarea 受控同步。
+    expect((ta.element as HTMLTextAreaElement).value).toBe('/compact ')
+    wrapper.unmount()
   })
 
   it('选择 agent → 按钮标签展示；发送透传 agent；「默认（不指定）」清除后再发送不带 agent', async () => {
@@ -1725,7 +1748,10 @@ describe('ChatView M3：agent 选择器', () => {
       .mockResolvedValue([{ name: 'build' }])
     const wrapper = mountView()
     await flushPromises()
-    expect(wrapper.get('[data-testid="message-catalog-error"]').text()).toContain('catalog 503')
+    // 中性文案：错误可能来自 agents 或 commands 任一侧（v4.5.2 双清单）。
+    const banner = wrapper.get('[data-testid="message-catalog-error"]').text()
+    expect(banner).toContain('目录清单加载失败')
+    expect(banner).toContain('catalog 503')
 
     await wrapper.get('[data-testid="message-catalog-retry"]').trigger('click')
     await flushPromises()

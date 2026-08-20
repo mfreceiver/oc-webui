@@ -9,9 +9,10 @@
  */
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
+import { nextTick } from 'vue'
 import ChatComposer from './ChatComposer.vue'
 import StopConfirmDialog from './StopConfirmDialog.vue'
-import type { AgentEntry } from '../../composables/useCatalogs'
+import type { AgentEntry, CommandEntry } from '../../composables/useCatalogs'
 import type { ProviderEntry } from '../../api/protocol'
 
 function agent(name: string, hidden = false): AgentEntry {
@@ -480,6 +481,210 @@ describe('StopConfirmDialog：焦点圈闭与还焦（批次 A3 §四.1b）', ()
     await flushPromises()
     expect(document.activeElement).toBe(cancel)
 
+    wrapper.unmount()
+  })
+})
+
+/* =========================================================================
+ * v4.5.2：/command 自动补全建议面板（对照 ocdroid ComposerStateInputs 匹配算法）
+ * ======================================================================= */
+
+const CMDS: CommandEntry[] = [
+  { name: 'compact', description: '压缩上下文' },
+  { name: 'new', description: '新建会话' },
+]
+
+describe('ChatComposer：命令建议面板（v4.5.2）', () => {
+  it('输入以 / 开头且无空格 → 显示面板；普通文本不显示', async () => {
+    const wrapper = mountComposer({ modelValue: '/c', commands: CMDS })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="composer-command-item"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="composer-command-item"]').text()).toContain('compact')
+
+    await wrapper.setProps({ modelValue: '普通消息' })
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('裸 / 显示全部命令（前缀过滤 startsWith）', async () => {
+    const wrapper = mountComposer({ modelValue: '/', commands: CMDS })
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="composer-command-item"]')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('完全匹配排除：/compact（已输完整）不再打扰 → 面板隐藏', async () => {
+    const wrapper = mountComposer({ modelValue: '/compact', commands: CMDS })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('输入含空格（已在输参数）→ 面板隐藏', async () => {
+    const wrapper = mountComposer({ modelValue: '/compact f', commands: CMDS })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('点击条目回填 /name + 尾随空格（进入参数输入态，面板自然隐藏）', async () => {
+    const wrapper = mountComposer({ modelValue: '/c', commands: CMDS })
+    await flushPromises()
+    await wrapper.get('[data-testid="composer-command-item"]').trigger('click')
+    const emittedValues = wrapper.emitted('update:modelValue')
+    expect(emittedValues?.at(-1)).toEqual(['/compact '])
+    // 受控回填后（父级更新 modelValue）面板因含空格隐藏。
+    await wrapper.setProps({ modelValue: '/compact ' })
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('键盘协议：↑↓ 循环移动高亮；Enter 选中回填（不 emit send）', async () => {
+    const wrapper = mountComposer({ modelValue: '/', commands: CMDS })
+    await flushPromises()
+    const ta = wrapper.get('[data-testid="message-input-text"]')
+    const items = () => wrapper.findAll('[data-testid="composer-command-item"]')
+
+    expect(items()[0]!.attributes('aria-selected')).toBe('true')
+    await ta.trigger('keydown', { key: 'ArrowDown' })
+    expect(items()[1]!.attributes('aria-selected')).toBe('true')
+    await ta.trigger('keydown', { key: 'ArrowUp' }) // 循环回绕
+    expect(items()[0]!.attributes('aria-selected')).toBe('true')
+
+    await ta.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['/compact '])
+    expect(wrapper.emitted('send')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('Esc 只关面板不清输入；面板关闭期间 Enter 照常发送', async () => {
+    const wrapper = mountComposer({ modelValue: '/c', commands: CMDS })
+    await flushPromises()
+    const ta = wrapper.get('[data-testid="message-input-text"]')
+    await ta.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(false)
+    // 输入未被清除：Esc 后 Enter 直接发送当前草稿（无面板 → 维持现状）。
+    expect((ta.element as HTMLTextAreaElement).value).toBe('/c')
+    await ta.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('send')).toEqual([['/c']])
+    wrapper.unmount()
+  })
+
+  it('无面板时 Enter 照常 emit send（完全匹配 /compact 直接发送）', async () => {
+    const wrapper = mountComposer({ modelValue: '/compact', commands: CMDS })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-text"]').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('send')).toEqual([['/compact']])
+    wrapper.unmount()
+  })
+
+  it('可见条数封顶（8 条）+ 计数提示', async () => {
+    const many: CommandEntry[] = Array.from({ length: 10 }, (_, i) => ({ name: `x${i}` }))
+    const wrapper = mountComposer({ modelValue: '/x', commands: many })
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="composer-command-item"]')).toHaveLength(8)
+    const count = wrapper.get('[data-testid="composer-command-count"]')
+    expect(count.text()).toContain('10')
+    wrapper.unmount()
+  })
+
+  it('sessionId 变化关闭面板（对齐 agent picker 行为）', async () => {
+    const wrapper = mountComposer({ modelValue: '/c', commands: CMDS, sessionId: 's1' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(true)
+    await wrapper.setProps({ sessionId: 's2' })
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('commands 缺省（未传入）→ 不显示面板', async () => {
+    const wrapper = mountComposer({ modelValue: '/c' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  /* ---- rev-sgpt 门控修复回归 ---- */
+
+  it('BLOCKER：高亮索引越界防护——清单缩短后 clamp 到末位，Enter 选中修正项不抛错', async () => {
+    const many: CommandEntry[] = Array.from({ length: 10 }, (_, i) => ({ name: `c${i}` }))
+    const wrapper = mountComposer({ modelValue: '/c', commands: many })
+    await flushPromises()
+    const ta = wrapper.get('[data-testid="message-input-text"]')
+    const items = () => wrapper.findAll('[data-testid="composer-command-item"]')
+
+    // 10 条匹配（封顶可见 8）→ ↓×7 高亮索引 7。
+    for (let i = 0; i < 7; i++) await ta.trigger('keydown', { key: 'ArrowDown' })
+    expect(items()[7]!.attributes('aria-selected')).toBe('true')
+
+    // catalog 刷新/落地后同 token 仅剩 1 条 → 索引 clamp 到 0（不越界）。
+    await wrapper.setProps({ commands: [{ name: 'c0', description: '唯一' }] })
+    await flushPromises()
+    expect(items()).toHaveLength(1)
+    expect(items()[0]!.attributes('aria-selected')).toBe('true')
+
+    await ta.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['/c0 '])
+    expect(wrapper.emitted('send')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('IME 组合期不拦截不导航：isComposing 的 ArrowDown/Escape 不 preventDefault、高亮不动、面板不关', async () => {
+    const wrapper = mountComposer({ modelValue: '/', commands: CMDS })
+    await flushPromises()
+    const ta = wrapper.get('[data-testid="message-input-text"]')
+    const items = () => wrapper.findAll('[data-testid="composer-command-item"]')
+
+    const composingKey = (key: string): KeyboardEvent => {
+      const ev = new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true })
+      Object.defineProperty(ev, 'isComposing', { value: true })
+      return ev
+    }
+
+    // 组合期 ArrowDown：交给 IME（选候选）——不 preventDefault、不移动高亮。
+    const down = composingKey('ArrowDown')
+    ta.element.dispatchEvent(down)
+    expect(down.defaultPrevented).toBe(false)
+    expect(items()[0]!.attributes('aria-selected')).toBe('true')
+
+    // 组合期 Escape：关候选层而非建议面板——不 preventDefault、面板仍开。
+    const esc = composingKey('Escape')
+    ta.element.dispatchEvent(esc)
+    expect(esc.defaultPrevented).toBe(false)
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(true)
+
+    // 对照组：非组合期 ArrowDown 正常拦截导航（preventDefault + 高亮下移；
+    // 原生 dispatch 不触发 VTU 的 nextTick 刷新，断言 DOM 前手动 flush）。
+    const plainDown = new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true, bubbles: true })
+    ta.element.dispatchEvent(plainDown)
+    expect(plainDown.defaultPrevented).toBe(true)
+    await nextTick()
+    expect(items()[1]!.attributes('aria-selected')).toBe('true')
+    wrapper.unmount()
+  })
+
+  it('应修4 互斥：命令建议面板打开时打开 agent picker → 建议面板关闭', async () => {
+    const wrapper = mountComposer({ modelValue: '/c', commands: CMDS, agents: [agent('build')] })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="composer-agent-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('应修4 互斥：agent picker 打开时命令建议出现 → picker 关闭（反向亦然单开）', async () => {
+    const wrapper = mountComposer({ modelValue: '', commands: CMDS, agents: [agent('build')] })
+    await flushPromises()
+    await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="composer-agent-panel"]').exists()).toBe(true)
+
+    // 输入变为 / 前缀命令态（受控 modelValue 由父级更新）→ 建议层出现 → picker 关。
+    await wrapper.setProps({ modelValue: '/c' })
+    expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="composer-agent-panel"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

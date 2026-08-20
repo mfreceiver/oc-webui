@@ -5,6 +5,13 @@
  *    chip 同行：chips 居左、「运行中」居右，仅 running 时占行；
  *  - Agent / Model chip + 共享键盘弹出层；catalog 已在数据层过滤；
  *  - textarea 自动增高，max 3 行；Enter 发送 / Shift+Enter 换行；
+ *  - v4.5.2：/command 自动补全建议面板（对照 ocdroid ComposerStateInputs
+ *    匹配算法）——输入以 / 开头且无空格时在输入行上方渲染建议；↑↓ 移动
+ *    高亮、Enter 选中回填（不发送）、Esc 关闭面板；选中回填 `/name `（尾随
+ *    空格进入参数输入态，面板自然隐藏）；清单只来自服务端 catalog（不做
+ *    本地命令合并）；rev-sgpt 门控修复：高亮索引随清单缩短 clamp 防越界、
+ *    IME 组合期建议分支不接管（方向键/Esc 归输入法）、与 agent/model
+ *    picker 弹层互斥单开；
  *  - Send / Stop 切换（streaming 时显示 Stop）；Stop 经 StopConfirmDialog
  *    确认后 emit abort（abortError 存在时跳过确认直接重试——语义自
  *    MessageInput 保留）；占位文本随 disabled/streaming 状态变化。
@@ -12,7 +19,7 @@
  */
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import type { ProviderEntry } from '../../api/protocol'
-import type { AgentEntry } from '../../composables/useCatalogs'
+import type { AgentEntry, CommandEntry } from '../../composables/useCatalogs'
 import type { SelectedModel } from '../../composables/useModelCatalog'
 import StopConfirmDialog from './StopConfirmDialog.vue'
 import RunningPill from './RunningPill.vue'
@@ -40,6 +47,8 @@ const props = defineProps<{
   agents?: AgentEntry[]
   /** catalog 加载中。 */
   agentsLoading?: boolean
+  /** v4.5.2：command catalog（/command 补全建议数据源；已按会话目录加载）。 */
+  commands?: CommandEntry[]
   /** 当前选中模型（null/undefined = provider 自动选择）。 */
   selectedModel?: SelectedModel | null
   /** 目录级 provider/model catalog。 */
@@ -161,6 +170,8 @@ function focusOption(kind: PickerKind): void {
 
 function open(kind: PickerKind, index = selectedIndex(kind)): void {
   if (props.disabled) return
+  // 应修4 互斥：打开 picker 时关命令建议层（两个 listbox 单开）。
+  resetCommandPanel()
   openPicker.value = kind
   activeOptionIndex.value = Math.min(Math.max(index, 0), optionCount(kind) - 1)
   void nextTick(() => focusOption(kind))
@@ -243,6 +254,86 @@ function onPanelKeydown(kind: PickerKind, event: KeyboardEvent): void {
 
 watch(() => props.sessionId, () => closePicker(false))
 
+/* ---- v4.5.2：/command 自动补全建议（对照 ocdroid ComposerStateInputs.kt） ---- */
+/** 可见条数封顶（ocdroid 模式：长清单截断 + 计数提示）。 */
+const COMMAND_SUGGESTION_CAP = 8
+
+/** 用户已 Esc 关闭（仅对当前输入态生效——继续输入即重新出现）。 */
+const commandPanelDismissed = ref(false)
+/** 键盘高亮索引（焦点留在 textarea，roving 高亮而非 DOM focus）。 */
+const activeCommandIndex = ref(0)
+
+/**
+ * 正在输入命令名的 token：输入以 / 开头且不含空格（含空格 = 已在输参数，
+ * 面板隐藏）。token = 斜杠后、首个空格前的小写化文本（'/' 单字符 → ''，匹配
+ * 全部）。非命令输入态为 null。
+ */
+const commandToken = computed<string | null>(() => {
+  const value = text.value
+  if (!value.startsWith('/') || value.includes(' ')) return null
+  return value.slice(1).toLowerCase()
+})
+
+/** 前缀匹配 + 排除完全匹配（已输完整不再打扰，Enter 直接发送）。 */
+const commandMatches = computed<CommandEntry[]>(() => {
+  const token = commandToken.value
+  if (token === null) return []
+  return (props.commands ?? []).filter((command) => {
+    const name = command.name.toLowerCase()
+    return name.startsWith(token) && name !== token
+  })
+})
+
+const visibleCommandMatches = computed(() => commandMatches.value.slice(0, COMMAND_SUGGESTION_CAP))
+const suggestionsOpen = computed(
+  () => !commandPanelDismissed.value && visibleCommandMatches.value.length > 0,
+)
+
+/** 输入变化 → 高亮复位 + Esc 关闭态解除（继续输入即重新出现）。 */
+watch(commandToken, () => {
+  commandPanelDismissed.value = false
+  activeCommandIndex.value = 0
+})
+
+/**
+ * 匹配清单缩短（catalog 刷新/落地后同 token 匹配骤减）→ 高亮索引 clamp
+ * 防越界（rev-sgpt 门控 BLOCKER：索引 7 + 清单缩为 1 → Enter 取值越界）。
+ * 空清单归零；watch 在渲染前触发，Enter 取值时索引恒有效。
+ */
+watch(visibleCommandMatches, (list) => {
+  if (activeCommandIndex.value >= list.length) {
+    activeCommandIndex.value = list.length === 0 ? 0 : list.length - 1
+  }
+})
+
+/** 关闭命令建议层（互斥/sessionId 边界共用：dismiss 对当前输入态生效，
+ *  继续输入即重新出现）。 */
+function resetCommandPanel(): void {
+  commandPanelDismissed.value = true
+  activeCommandIndex.value = 0
+}
+
+/**
+ * 应修4 互斥（rev-sgpt 门控）：命令建议层出现时关 agent/model picker——
+ * 两个 listbox 同 z-index 叠放互相覆盖，任一时刻只单开一个。
+ */
+watch(suggestionsOpen, (open) => {
+  if (open) closePicker(false)
+})
+
+/** 会话边界关层（对齐 agent picker；draft 通常随会话切换，状态不复用）。 */
+watch(() => props.sessionId, () => {
+  resetCommandPanel()
+})
+
+/** 选中回填 `/name `（尾随空格：进入参数输入态，含空格 → 面板自然隐藏）。 */
+function chooseCommand(command: CommandEntry): void {
+  commandPanelDismissed.value = false
+  activeCommandIndex.value = 0
+  emit('update:modelValue', `/${command.name} `)
+  void nextTick(() => textareaEl.value?.focus())
+}
+
 /* ---- textarea 自动增高（max 3 行） ---- */
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 
@@ -274,8 +365,37 @@ onScopeDispose(() => {
  * 键盘协议（需求⑧）：裸 Enter 发送（空闲即时、streaming 排队）；
  * Shift+Enter 换行（默认行为）；Ctrl/Cmd+Enter 不再是发送键——纯忽略
  * （不拦截默认行为、不插入换行）；IME 组字中（isComposing）不发送。
+ * v4.5.2：建议面板打开时 ↑↓ 移动高亮、Enter 选中回填（不发送）、Esc 只关
+ * 面板不清输入；面板未开（无匹配/已输完整/已输参数）维持既有发送行为。
+ * rev-sgpt 应修3：IME 组合期（isComposing）**整个建议分支不接管**——
+ * 方向键归 IME 选候选、Esc 归关候选层（不 preventDefault、不导航）。
  */
 function onKeydown(e: KeyboardEvent): void {
+  if (suggestionsOpen.value && !e.isComposing) {
+    const count = visibleCommandMatches.value.length
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const delta = e.key === 'ArrowDown' ? 1 : -1
+      activeCommandIndex.value = (activeCommandIndex.value + delta + count) % count
+      return
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      commandPanelDismissed.value = true
+      return
+    }
+    if (e.key === 'Enter') {
+      if (e.isComposing || e.shiftKey || e.ctrlKey || e.metaKey) return
+      // 越界防御（正常路径由 visibleCommandMatches watch clamp 保证）：
+      // 取不到条目时不动作（面板声称打开时不意外走发送路径）。
+      const command = visibleCommandMatches.value[activeCommandIndex.value]
+      if (command !== undefined) {
+        e.preventDefault()
+        chooseCommand(command)
+      }
+      return
+    }
+  }
   if (e.key !== 'Enter' || e.isComposing || e.shiftKey || e.ctrlKey || e.metaKey) return
   e.preventDefault()
   send()
@@ -446,6 +566,42 @@ const placeholder = computed(() => {
     </div>
 
     <div class="composer__row">
+      <!-- v4.5.2：命令建议面板——渲染在输入行上方（视觉/结构对齐 agent/model
+           picker 弹层）；listbox 语义 + roving 高亮（↑↓ 移动 aria-selected，
+           焦点留在 textarea）；点击条目回填 `/name `（@mousedown.prevent 保住
+           textarea 焦点，光标随受控回填落于末尾）。 -->
+      <div
+        v-if="suggestionsOpen"
+        class="composer__picker-panel composer__commands"
+        data-testid="composer-command-suggestions"
+        role="listbox"
+        aria-label="命令建议"
+      >
+        <button
+          v-for="(command, index) in visibleCommandMatches"
+          :key="command.name"
+          type="button"
+          class="composer__picker-option"
+          :class="{ 'composer__picker-option--active': index === activeCommandIndex }"
+          data-testid="composer-command-item"
+          role="option"
+          :aria-selected="index === activeCommandIndex"
+          @mousedown.prevent
+          @click="chooseCommand(command)"
+        >
+          <span class="composer__commands-name">/{{ command.name }}</span>
+          <span v-if="command.description" class="composer__commands-desc">
+            {{ command.description }}
+          </span>
+        </button>
+        <p
+          v-if="commandMatches.length > visibleCommandMatches.length"
+          class="composer__picker-message"
+          data-testid="composer-command-count"
+        >
+          共 {{ commandMatches.length }} 条，仅显示前 {{ visibleCommandMatches.length }} 条
+        </p>
+      </div>
       <!-- 焦点稳定性（UI 修复）：textarea 不绑 disabled——持有焦点的元素一旦
            变 disabled，浏览器会强制把焦点丢给 body（HTML 规范行为；jsdom 不
            模拟，仅真实浏览器可见）。authority 在途（refreshing/recovering——
@@ -619,14 +775,33 @@ const placeholder = computed(() => {
   font-weight: 600;
 }
 
-/* 输入行 */
+/* 输入行（命令建议面板的定位锚：面板 absolute 于行上方） */
 .composer__row {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: var(--sp-2);
   background: var(--surface-c);
   border-radius: var(--r-lg);
   padding: var(--sp-2);
+}
+
+/* v4.5.2：命令建议面板——视觉复用 picker 弹层，锚定输入行上方。 */
+.composer__commands {
+  min-width: 260px;
+}
+
+.composer__commands-name {
+  flex: none;
+  font-weight: 600;
+}
+
+.composer__commands-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--on-surface-variant);
+  font-size: var(--fs-caption);
 }
 
 /* 焦点态：背景升档 + focus-ring（批次 A3 §四.1） */
