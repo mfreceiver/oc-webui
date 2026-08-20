@@ -51,6 +51,18 @@ export interface FoldAnchorContext {
 }
 export const FOLD_ANCHOR_KEY: InjectionKey<FoldAnchorContext> = Symbol('chat-fold-anchor')
 
+/**
+ * 框架注入通知展开态上下文（需求 1：折叠态外部持有——ChatMessageList 级
+ * Record，key = 消息 id；UserMessageRow/FrameworkNoticeCard 消费）。不在消息
+ * 数据上存 UI 态。
+ */
+export interface NoticeExpandContext {
+  isNoticeExpanded: (messageId: string) => boolean
+  toggleNotice: (messageId: string) => void
+}
+export const NOTICE_EXPAND_KEY: InjectionKey<NoticeExpandContext> =
+  Symbol('chat-notice-expand')
+
 /** markdown 正文点击委托（file 链接拦截；ChatView provide，行/流式组件 inject）。 */
 export const BODY_CLICK_KEY: InjectionKey<(event: MouseEvent) => void> =
   Symbol('chat-body-click')
@@ -141,7 +153,28 @@ const emit = defineEmits<{
   retryRefresh: []
   expand: [id: string]
   expanded: [ref: ExpandRef, response: ExpandFragmentResponse]
+  /** 需求 2：SubAgentCard 点击导航（转发到 ChatView，携当前会话 directory）。 */
+  selectSubagent: [sessionId: string]
 }>()
+
+/* --------------------------------------------------------------------------
+ * 框架注入通知展开态（需求 1）：本组件级持有（Record，key = 消息 id），
+ * 行组件经 NOTICE_EXPAND_KEY inject 读写——与 Fold 展开记忆同模式。
+ * ------------------------------------------------------------------------ */
+const noticeExpanded = ref<Record<string, boolean>>({})
+
+function isNoticeExpanded(messageId: string): boolean {
+  return noticeExpanded.value[messageId] === true
+}
+
+function toggleNotice(messageId: string): void {
+  noticeExpanded.value = {
+    ...noticeExpanded.value,
+    [messageId]: !noticeExpanded.value[messageId],
+  }
+}
+
+provide(NOTICE_EXPAND_KEY, { isNoticeExpanded, toggleNotice })
 
 /* --------------------------------------------------------------------------
  * 滚动锚定（自 MessageView 原样迁移；容器从 .message-view__scroll 挪进本组件）
@@ -264,6 +297,7 @@ watch(
     cancelFoldAnchorCompensation()
     foldToggleGeneration += 1
     resetFoldState()
+    noticeExpanded.value = {}
     atBottom.value = true
     prependAnchor = null
     pendingSessionJump = true
@@ -315,6 +349,19 @@ watch(expandedFoldSignature, (next, previous) => {
     if (atBottom.value) scrollToBottom()
   })
 })
+
+/** 通知卡展开同样改变布局高度：锁底时跟底（与 fold 签名 watcher 同策略）。 */
+watch(
+  () => Object.keys(noticeExpanded.value)
+    .filter((key) => noticeExpanded.value[key])
+    .join('|'),
+  (next, previous) => {
+    if (next === previous || !atBottom.value) return
+    void nextTick().then(() => {
+      if (atBottom.value) scrollToBottom()
+    })
+  },
+)
 </script>
 
 <template>
@@ -352,6 +399,7 @@ watch(expandedFoldSignature, (next, previous) => {
         :authority-busy="authorityBusy"
         @expand="emit('expand', $event)"
         @expanded="(ref, response) => emit('expanded', ref, response)"
+        @select-subagent="(sessionId: string) => emit('selectSubagent', sessionId)"
       />
     </template>
     <p v-else-if="!recovering" class="chat-list__empty" data-testid="message-empty">暂无消息</p>

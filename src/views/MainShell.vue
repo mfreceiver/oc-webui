@@ -793,6 +793,11 @@ const ReadyShell = defineComponent({
                 onDismissStaleNotice: () => {
                   staleNotice.value = false
                 },
+                // 需求 2：子 agent 派发卡导航——directory 用 ChatView 传入的
+                // 当前会话资源目录（子会话与父同目录是常态），复用左栏选择链。
+                onSelectSubagent: (sessionId: string, directory: string) => {
+                  onSelectSession({ id: sessionId, directory })
+                },
               })
             : [
                 // 空态（§3.1）：非 three 档保留抽屉入口顶栏（图标体系 icons.ts）。
@@ -853,6 +858,7 @@ const ReadyShell = defineComponent({
                   contextMessages: msgView.value?.sessionMessages ?? [],
                   providers: msgView.value?.modelProviders ?? [],
                   contextUsage: msgView.value?.contextUsage ?? null,
+                  lastRequestTokens: msgView.value?.lastRequestTokens ?? null,
                 }),
               ],
             ),

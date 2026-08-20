@@ -1,0 +1,54 @@
+/**
+ * FrameworkNoticeCard 组件测试（需求 1）：
+ *  - 折叠态单行（title+subtitle，无 body）；
+ *  - 点击标题栏 emit toggle(messageId)（受控展开，不在组件内翻转）；
+ *  - expanded=true → 正文 markdown 渲染（renderMarkdown 同管线）；
+ *  - subtitle 缺省不渲染副标题。
+ */
+import { mount } from '@vue/test-utils'
+import { describe, expect, it } from 'vitest'
+import FrameworkNoticeCard from './FrameworkNoticeCard.vue'
+
+function mountCard(props: Record<string, unknown> = {}) {
+  return mount(FrameworkNoticeCard, {
+    props: {
+      messageId: 'msg_1',
+      kind: 'task',
+      title: '修好登录 bug',
+      subtitle: '已修复并跑通用例',
+      body: '已修复并跑通 **3** 个用例',
+      ...props,
+    },
+  })
+}
+
+describe('FrameworkNoticeCard', () => {
+  it('折叠态：单行 title+subtitle，正文不渲染', () => {
+    const wrapper = mountCard()
+    expect(wrapper.get('[data-testid="framework-notice-toggle"]').text()).toContain('修好登录 bug')
+    expect(wrapper.get('[data-testid="framework-notice-subtitle"]').text()).toBe('已修复并跑通用例')
+    expect(wrapper.find('[data-testid="framework-notice-body"]').exists()).toBe(false)
+  })
+
+  it('点击标题栏 → emit toggle 携带 messageId（受控：组件内不翻转）', async () => {
+    const wrapper = mountCard()
+    await wrapper.get('[data-testid="framework-notice-toggle"]').trigger('click')
+    expect(wrapper.emitted('toggle')).toEqual([['msg_1']])
+    // 未传 expanded → 仍折叠（外部持有态）
+    expect(wrapper.find('[data-testid="framework-notice-body"]').exists()).toBe(false)
+  })
+
+  it('expanded=true：浅底展开 + 正文 markdown 渲染（**加粗** → strong）', async () => {
+    const wrapper = mountCard({ expanded: true })
+    const body = wrapper.get('[data-testid="framework-notice-body"]')
+    expect(body.find('strong').text()).toBe('3')
+    await wrapper.get('[data-testid="framework-notice-toggle"]').trigger('click')
+    expect(wrapper.emitted('toggle')).toEqual([['msg_1']])
+  })
+
+  it('subtitle 为空不渲染副标题；notify kind 正常渲染', () => {
+    const wrapper = mountCard({ subtitle: '', kind: 'notify' })
+    expect(wrapper.find('[data-testid="framework-notice-subtitle"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="framework-notice"]').attributes('data-kind')).toBe('notify')
+  })
+})

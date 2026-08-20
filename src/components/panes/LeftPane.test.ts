@@ -179,3 +179,83 @@ describe('LeftPane：recent__notice 提示条（degraded 驱动）', () => {
     expect(wrapper.find('.recent__notice').text()).toBe('列表可能不完整')
   })
 })
+
+/* ---------------- 需求 1：已关联项目排序（组内最新活动降序） ---------------- */
+
+describe('LeftPane：已关联项目列表按组内最新会话活动降序', () => {
+  function mountWithProjects(
+    favorites: string[],
+    activityByKey: Record<string, number>,
+    projectGroups: Record<string, { id: string; directory: string; title: string }[]> = {},
+  ) {
+    return mount(LeftPane, {
+      props: {
+        sse: {
+          connected: true,
+          status: 'connected',
+          lastEventAt: null,
+          lastHeartbeatAt: null,
+          heartbeatCount: 0,
+          epoch: null,
+          lastError: null,
+          frames: [],
+        },
+        tokenDiagnostics: null,
+        drawerOpen: true,
+        sessions: [],
+        projectGroups,
+        statuses: {},
+        activityByKey,
+        partial: [],
+        hasMore: false,
+        recentLoading: false,
+        recentError: null,
+        pendingSids: new Set<string>(),
+        favorites,
+        directories: null,
+        selectedId: null,
+      },
+    })
+  }
+
+  function projectNames(wrapper: ReturnType<typeof mountWithProjects>): string[] {
+    return wrapper
+      .findAll('[data-testid="linked-project-row"]')
+      .map((row) => row.get('.project-row__name').text())
+  }
+
+  it('项目顺序随组内最新会话活动降序（不随 favorites MRU 序）', async () => {
+    const wrapper = mountWithProjects(
+      ['/proj/old-first', '/proj/new-second'],
+      { 'proj/old-first': 1_000, 'proj/new-second': 2_000 },
+      {
+        'proj/old-first': [{ id: 's1', directory: '/proj/old-first', title: 's1' }],
+        'proj/new-second': [{ id: 's2', directory: '/proj/new-second', title: 's2' }],
+      },
+    )
+    await flushPromises()
+    expect(projectNames(wrapper)).toEqual(['new-second', 'old-first'])
+  })
+
+  it('activityByKey 更新（模拟 changed upsert 后跨项目顺序变化）→ 列表即时重排', async () => {
+    const wrapper = mountWithProjects(
+      ['/proj/a', '/proj/b'],
+      { 'proj/a': 2_000, 'proj/b': 1_000 },
+    )
+    await flushPromises()
+    expect(projectNames(wrapper)).toEqual(['a', 'b'])
+
+    // /p/b 组内会话 digest changed upsert 后 activityByKey 随动 → b 组更新跃居首位。
+    await wrapper.setProps({ activityByKey: { 'proj/a': 2_000, 'proj/b': 9_000 } })
+    expect(projectNames(wrapper)).toEqual(['b', 'a'])
+  })
+
+  it('无活动/平局项目沉底并保持 favorites 原序（稳定排序）', async () => {
+    const wrapper = mountWithProjects(
+      ['/proj/none-a', '/proj/act', '/proj/none-b'],
+      { 'proj/act': 5_000 },
+    )
+    await flushPromises()
+    expect(projectNames(wrapper)).toEqual(['act', 'none-a', 'none-b'])
+  })
+})

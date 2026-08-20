@@ -447,6 +447,12 @@ const placeholder = computed(() => {
     </div>
 
     <div class="composer__row">
+      <!-- 焦点稳定性（UI 修复）：textarea 不绑 disabled——持有焦点的元素一旦
+           变 disabled，浏览器会强制把焦点丢给 body（HTML 规范行为；jsdom 不
+           模拟，仅真实浏览器可见）。authority 在途（refreshing/recovering——
+           新消息 digest 权威刷新的常态）只禁发送/chip 切换（canSend/open 守
+           卫），不得锁输入：草稿是纯本地状态，刷新不碰它；loading 态下本组
+           件经 ChatView v-if 整体不在 DOM，故输入框恒不禁用。 -->
       <textarea
         ref="textareaEl"
         v-model="text"
@@ -454,7 +460,6 @@ const placeholder = computed(() => {
         data-testid="message-input-text"
         rows="1"
         :placeholder="placeholder"
-        :disabled="disabled"
         @keydown="onKeydown"
       ></textarea>
       <!-- streaming：Stop 与 Send 并存（Send 排队发送，恒居最右）。 -->

@@ -125,3 +125,35 @@ describe('SessionRow 行内容与事件', () => {
     expect(wrapper.find('.session-row__subtitle').text()).toContain('foo')
   })
 })
+
+describe('SessionRow 展开子会话 chevron（左栏改造需求 2）', () => {
+  it('默认（未启用 expandable）不渲染 chevron，保留 chat 图标与两按钮布局', () => {
+    const wrapper = mount(SessionRow, { props: { session: makeSession() } })
+    expect(wrapper.find('[data-testid="session-expand"]').exists()).toBe(false)
+    expect(wrapper.find('.session-row__glyph').exists()).toBe(true)
+    expect(wrapper.findAll('button')).toHaveLength(2)
+  })
+
+  it('点击行本体只 select 不触发展开；点击 chevron 只 toggleExpand 不误选', async () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession(), expandable: true, expanded: false },
+    })
+    await wrapper.get('[data-testid="session-select"]').trigger('click')
+    expect(wrapper.emitted('select')).toHaveLength(1)
+    expect(wrapper.emitted('toggleExpand')).toBeUndefined()
+
+    await wrapper.get('[data-testid="session-expand"]').trigger('click')
+    expect(wrapper.emitted('toggleExpand')).toHaveLength(1)
+    expect(wrapper.emitted('select')).toHaveLength(1)
+  })
+
+  it('expanded 控制 chevron 方向与 aria-expanded；expandable 行隐藏 chat 图标', async () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession(), expandable: true, expanded: false },
+    })
+    expect(wrapper.get('[data-testid="session-expand"]').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.session-row__glyph').exists()).toBe(false)
+    await wrapper.setProps({ expanded: true })
+    expect(wrapper.get('[data-testid="session-expand"]').attributes('aria-expanded')).toBe('true')
+  })
+})

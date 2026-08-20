@@ -6,7 +6,7 @@
 //
 // 数据源全部经 props 下传（MainShell 统一装配）；FilesTab 自行加载目录/文件。
 import type { MessageSkeleton, ProviderEntry, SessionSkeleton } from '../../api/protocol'
-import type { MessageRow } from '../chat/ChatMessageList.vue'
+import type { MessageRow, MessageTokenUsage } from '../chat/ChatMessageList.vue'
 import { useRightPane, type RightPaneTab } from '../../composables/useRightPane'
 import FilesTab from './FilesTab.vue'
 import DiffTab from './DiffTab.vue'
@@ -27,6 +27,12 @@ const props = defineProps<{
   contextMessages: MessageRow[]
   providers: ProviderEntry[]
   contextUsage: ContextUsage | null
+  /** 最近一次请求的 token 分解（ChatView lastRequestTokens expose）。 */
+  lastRequestTokens?: {
+    tokens: MessageTokenUsage
+    model: string | null
+    providerID: string | null
+  } | null
 }>()
 
 const { tab, setTab } = useRightPane()
@@ -64,6 +70,7 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
         v-if="tab === 'context'"
         :session="session"
         :context-usage="contextUsage"
+        :last-request-tokens="lastRequestTokens"
         :session-page-degraded="sessionPageDegraded"
       />
 

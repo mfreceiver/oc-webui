@@ -5,7 +5,14 @@ import { directoryColor } from '../../composables/useDirectoryColor'
 import { dirBasename } from '../../utils/path'
 import { formatRelativeTime } from '../../utils/time'
 import SessionActionMenu from './SessionActionMenu.vue'
-import { IconChat, IconErrorOutline, IconHelpOutline, IconMoreVert } from '../chat/icons'
+import {
+  IconChat,
+  IconChevronRight,
+  IconErrorOutline,
+  IconExpandMore,
+  IconHelpOutline,
+  IconMoreVert,
+} from '../chat/icons'
 
 /**
  * 近期会话行（redesign §2.2）：56px 高、10px 目录色点、标题 + dirBasename·相对时间
@@ -25,11 +32,17 @@ const props = defineProps<{
   busy?: boolean
   /** 窄屏抽屉关闭时收起 Teleport 菜单。 */
   drawerOpen?: boolean
+  /** 左栏改造需求 2：根会话行左侧图标换成展开/收起子会话的 chevron。 */
+  expandable?: boolean
+  /** 子会话清单当前展开态（状态由父层持有——展开记忆不在本组件）。 */
+  expanded?: boolean
 }>()
 
 const emit = defineEmits<{
   /** 选中事件必须携带 directory（用于中栏资源目录绑定）。 */
   select: [payload: { id: string; directory: string }]
+  /** 点击展开/收起 chevron（行本体点击仍只 select，不触发展开）。 */
+  toggleExpand: []
   archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   toast: [message: string]
@@ -79,6 +92,21 @@ function requestAction(action: 'archive' | 'delete'): void {
     class="session-row"
     :class="{ 'session-row--selected': selected }"
   >
+    <!-- 左栏改造需求 2：根会话行左侧色点/图标位置改为独立展开/收起 chevron 按钮
+         （与 select 按钮 sibling，点击互不串扰）。 -->
+    <button
+      v-if="expandable"
+      type="button"
+      class="session-row__expand"
+      data-testid="session-expand"
+      :aria-expanded="expanded ? 'true' : 'false'"
+      :aria-label="expanded ? '收起子会话' : '展开子会话'"
+      :title="expanded ? '收起子会话' : '展开子会话'"
+      @click="emit('toggleExpand')"
+    >
+      <IconExpandMore v-if="expanded" :size="18" />
+      <IconChevronRight v-else :size="18" />
+    </button>
     <button
       type="button"
       class="session-row__select"
@@ -86,8 +114,9 @@ function requestAction(action: 'archive' | 'delete'): void {
       :aria-pressed="selected ? 'true' : 'false'"
       @click="onClick"
     >
-      <!-- Wave 3 F4：前缀 Material `chat`，沿用目录色 tint（原 10px 色点升级）。 -->
-      <IconChat class="session-row__glyph" :size="18" :style="{ color }" />
+      <!-- Wave 3 F4：前缀 Material `chat`，沿用目录色 tint（原 10px 色点升级）。
+           expandable 行此前缀让位给 chevron，避免双图标。 -->
+      <IconChat v-if="!expandable" class="session-row__glyph" :size="18" :style="{ color }" />
       <span class="session-row__text">
         <span class="session-row__title">{{ title }}</span>
         <span class="session-row__subtitle">{{ subtitle }}</span>
@@ -146,6 +175,24 @@ function requestAction(action: 'archive' | 'delete'): void {
 .session-row--selected,
 .session-row--selected:hover {
   background: var(--secondary-container);
+}
+
+.session-row__expand {
+  flex: none;
+  align-self: stretch;
+  width: 28px;
+  margin-left: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--on-surface-variant);
+}
+
+.session-row__expand:hover,
+.session-row__expand:focus-visible {
+  background: var(--surface-c);
+  outline: none;
 }
 
 .session-row__select {

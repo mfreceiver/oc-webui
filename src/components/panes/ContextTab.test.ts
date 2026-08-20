@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ContextTab from './ContextTab.vue'
 import type { SessionSkeleton } from '../../api/protocol'
+import type { MessageTokenUsage } from '../chat/ChatMessageList.vue'
 import { getProviders, getSessionSkeleton } from '../../api/endpoints'
 
 vi.mock('../../api/endpoints', () => ({
@@ -277,5 +278,112 @@ describe('ContextTab T3 tokens 权威化', () => {
     expect(getSessionSkeleton).not.toHaveBeenCalled()
     expect(totalOf(w)).toBe('—')
     expect(w.find('[data-testid="context-token-partial"]').exists()).toBe(false)
+  })
+})
+
+describe('「最近请求」token 分解区（lastRequestTokens prop）', () => {
+  interface SampleShape {
+    tokens: MessageTokenUsage
+    model: string | null
+    providerID: string | null
+  }
+
+  function sampleOf(
+    tokens: MessageTokenUsage,
+    model: string | null = 'gpt-5',
+    providerID: string | null = 'openai',
+  ): SampleShape {
+    return { tokens, model, providerID }
+  }
+
+  function mountRequest(sample: SampleShape | null) {
+    return mount(ContextTab, { props: { session: baseSession, lastRequestTokens: sample } })
+  }
+
+  const fullTokens: MessageTokenUsage = {
+    total: 31_500,
+    input: 20_000,
+    output: 8_000,
+    reasoning: 2_000,
+    cache: { read: 1_500, write: 500 },
+  }
+
+  const labelsOf = (wrapper: ReturnType<typeof mountRequest>) =>
+    wrapper
+      .get('[data-testid="context-request-card"]')
+      .findAll('.context-kv-grid > span')
+      .map((label) => label.text())
+
+  it('全字段样本：六行 kv 全渲染、中文 label 顺序固定、值千分位格式化、模型名标注', async () => {
+    const w = mountRequest(sampleOf(fullTokens))
+    await flushPromises()
+    expect(labelsOf(w)).toEqual(['输入', '缓存读', '缓存写', '推理', '输出', '合计'])
+    expect(w.get('[data-testid="context-request-input"]').text()).toBe('20,000')
+    expect(w.get('[data-testid="context-request-cache-read"]').text()).toBe('1,500')
+    expect(w.get('[data-testid="context-request-cache-write"]').text()).toBe('500')
+    expect(w.get('[data-testid="context-request-reasoning"]').text()).toBe('2,000')
+    expect(w.get('[data-testid="context-request-output"]').text()).toBe('8,000')
+    expect(w.get('[data-testid="context-request-total"]').text()).toBe('31,500')
+    expect(w.get('[data-testid="context-request-model"]').text()).toBe('gpt-5')
+  })
+
+  it('0 值行隐藏：reasoning=0 且 cache.write=0 → 对应行不渲染，其余行保留', async () => {
+    const w = mountRequest(
+      sampleOf({ ...fullTokens, reasoning: 0, cache: { read: 1_500, write: 0 } }),
+    )
+    await flushPromises()
+    expect(w.find('[data-testid="context-request-reasoning"]').exists()).toBe(false)
+    expect(w.find('[data-testid="context-request-cache-write"]').exists()).toBe(false)
+    expect(labelsOf(w)).toEqual(['输入', '缓存读', '输出', '合计'])
+    expect(w.get('[data-testid="context-request-cache-read"]').text()).toBe('1,500')
+  })
+
+  it('cacheWrite=0 隐藏但 cacheRead>0 显示（缓存维度不对称展示）', async () => {
+    const w = mountRequest(
+      sampleOf({ ...fullTokens, cache: { read: 9_999, write: 0 } }),
+    )
+    await flushPromises()
+    expect(w.find('[data-testid="context-request-cache-write"]').exists()).toBe(false)
+    expect(w.get('[data-testid="context-request-cache-read"]').text()).toBe('9,999')
+  })
+
+  it('恒显行：input/output 缺省 → 输入与合计仍渲染并显示 —（其余缺省行隐藏）', async () => {
+    const w = mountRequest(sampleOf({ total: 5_000 }, null, null))
+    await flushPromises()
+    expect(labelsOf(w)).toEqual(['输入', '合计'])
+    expect(w.get('[data-testid="context-request-input"]').text()).toBe('—')
+    expect(w.get('[data-testid="context-request-total"]').text()).toBe('5,000')
+    expect(w.find('[data-testid="context-request-output"]').exists()).toBe(false)
+    expect(w.find('[data-testid="context-request-model"]').exists()).toBe(false)
+  })
+
+  it('无样本（null / 不传 prop）：显示「暂无请求数据」占位，不渲染分区卡', async () => {
+    const w = mountRequest(null)
+    await flushPromises()
+    expect(w.get('[data-testid="context-request-empty"]').text()).toBe('暂无请求数据')
+    expect(w.find('[data-testid="context-request-card"]').exists()).toBe(false)
+
+    const w2 = mount(ContextTab, { props: { session: baseSession } })
+    await flushPromises()
+    expect(w2.get('[data-testid="context-request-empty"]').text()).toBe('暂无请求数据')
+  })
+
+  it('样本更新：setProps 换新样本后各行值替换（旧样本不再显示）', async () => {
+    const w = mountRequest(sampleOf(fullTokens))
+    await flushPromises()
+    expect(w.get('[data-testid="context-request-total"]').text()).toBe('31,500')
+
+    await w.setProps({
+      lastRequestTokens: sampleOf(
+        { total: 1_000, input: 600, output: 400, cache: undefined },
+        'glm-5.3',
+        'zhipuai-coding-plan',
+      ),
+    })
+    expect(w.get('[data-testid="context-request-input"]').text()).toBe('600')
+    expect(w.get('[data-testid="context-request-output"]').text()).toBe('400')
+    expect(w.get('[data-testid="context-request-total"]').text()).toBe('1,000')
+    expect(w.find('[data-testid="context-request-cache-read"]').exists()).toBe(false)
+    expect(w.get('[data-testid="context-request-model"]').text()).toBe('glm-5.3')
   })
 })

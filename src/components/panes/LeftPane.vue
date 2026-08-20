@@ -9,6 +9,7 @@ import FolderPickerDialog from './FolderPickerDialog.vue'
 import LinkProjectDialog from './LinkProjectDialog.vue'
 import LinkedProjectsSection from './LinkedProjectsSection.vue'
 import RecentSessionsSection from './RecentSessionsSection.vue'
+import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import { APP_DISPLAY_NAME } from '../../version'
 import logoUrl from '../../assets/logo.svg'
 
@@ -100,6 +101,19 @@ const SSE_LABEL: Record<string, string> = {
 
 const sseStatus = computed(() => props.sse.status)
 
+/**
+ * 已关联项目列表排序（左栏改造需求 1）：项目按「组内会话 max(time.updated)」
+ * 降序——数据源 activityByKey（useRecentSessions 从 fullMerged 全量快照派生的
+ * per-normalizeDirKey 最新活动毫秒数，语义已核实正确）。无活动/平局 → 0 沉底并
+ * 保持 favorites 原 MRU 序（Array#sort 稳定排序）。digest changed 定向 upsert →
+ * fullMerged 更新 → activityByKey computed 随动 → 本 computed 自动重排。
+ * FolderPickerDialog 的 linked-directories 仍用原始 favorites（排除集语义，顺序无关）。
+ */
+const sortedFavorites = computed(() => {
+  const activityOf = (dir: string): number => props.activityByKey[normalizeDirKey(dir)] ?? 0
+  return [...props.favorites].sort((a, b) => activityOf(b) - activityOf(a))
+})
+
 watch(() => props.drawerOpen, (open) => {
   if (open === false) connectionOpen.value = false
 })
@@ -151,7 +165,7 @@ watch(() => props.drawerOpen, (open) => {
     />
 
     <LinkedProjectsSection
-      :favorites="favorites"
+      :favorites="sortedFavorites"
       :directories="directories"
       :project-groups="projectGroups"
       :partial="partial"

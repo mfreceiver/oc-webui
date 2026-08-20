@@ -17,6 +17,7 @@ import {
 } from '../../chat/blocks'
 import PartCards from './PartCards.vue'
 import ToolFoldBar from './ToolFoldBar.vue'
+import SubAgentCard from './SubAgentCard.vue'
 import ExpandCard from '../ExpandCard.vue'
 import {
   BODY_CLICK_KEY,
@@ -39,6 +40,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   expand: [id: string]
   expanded: [ref: ExpandRef, response: ExpandFragmentResponse]
+  /** 需求 2：SubAgentCard 导航（向上转发到 ChatMessageList → ChatView）。 */
+  selectSubagent: [sessionId: string]
 }>()
 
 const fold = inject(FOLD_ANCHOR_KEY, {
@@ -159,7 +162,16 @@ function footerLabel(): string {
             @expanded="emit('expanded', requiredOmittedRef(block.part, row.expandRefs), $event)"
           />
         </template>
-        <template v-else>
+        <!-- 需求 2：task 派发 → SubAgentCard（整行可点 = 导航子会话）。 -->
+        <SubAgentCard
+          v-else-if="block.kind === 'subagent'"
+          :agent-name="block.agentName"
+          :description="block.description"
+          :session-id="block.sessionId"
+          :running="block.running"
+          @select="block.sessionId !== null && emit('selectSubagent', block.sessionId)"
+        />
+        <template v-else-if="block.kind === 'fold'">
           <!-- Fold：折叠条（类别 icon+计数）；展开态记忆在模块级 Map。 -->
           <div :ref="(element) => fold.setFoldAnchor(block.foldKey, element)">
             <ToolFoldBar

@@ -7,7 +7,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatView from './ChatView.vue'
-import type { MessageRow } from './ChatMessageList.vue'
+import type { MessageRow, MessageTokenUsage } from './ChatMessageList.vue'
 import RightPane from '../panes/RightPane.vue'
 import { useRightPane } from '../../composables/useRightPane'
 import { abortSession, getAgents, getCommands, getExpand, getMessageFull, getMessages, getProviders, sendPrompt } from '../../api/endpoints'
@@ -1454,6 +1454,52 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(getMessages).toHaveBeenCalledTimes(2) // 冷启动首页重拉
     expect(wrapper.find('[data-testid="message-recovering"]').exists()).toBe(false) // 恢复已完成
   })
+
+  it('焦点保持：新消息 digest 权威刷新（refreshing 在途）不锁输入框、焦点不被抢走', async () => {
+    // 回归根因：authorityBusy（refreshing）曾把 textarea 置 disabled——持有
+    // 焦点的元素变 disabled 时浏览器强制丢焦到 body（HTML 规范；jsdom 不模拟
+    // 该行为，故以 disabled 属性缺失为断言锚点，并附真实焦点断言双保险）。
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    const wrapper = mount(ChatView, {
+      props: { sessionId: 'sess-abcdef123456', directory: '/work' },
+      attachTo: document.body,
+    })
+    await vi.advanceTimersByTimeAsync(0) // #1 loadInitial
+
+    // 当前对话出现新消息（token 流）→ live 渲染；用户正focus在输入框打字。
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456',
+      messageID: 'lm1',
+      partID: 'p0',
+      done: false,
+      text: '流式回答',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    const ta = wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement
+    ta.focus()
+    expect(document.activeElement).toBe(ta)
+
+    // digest 权威刷新发起且在途（getMessages #2 挂起 → refreshing=true）。
+    vi.mocked(getMessages).mockImplementationOnce(
+      () => new Promise(() => {}) as ReturnType<typeof getMessages>,
+    )
+    ;(wrapper.vm as unknown as { onDigest: (p: { sessionID: string }) => void }).onDigest({
+      sessionID: 'sess-abcdef123456',
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2) // 刷新在途
+
+    // authority 门控仍生效于 chip 交互；但输入框不得被禁用。
+    expect(wrapper.get('[data-testid="composer-agent-btn"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="message-input-text"]').attributes('disabled')).toBeUndefined()
+    // 焦点保持 + 输入框 DOM 身份不变（未被卸载重挂）。
+    expect(document.activeElement).toBe(ta)
+    expect(wrapper.get('[data-testid="message-input-text"]').element).toBe(ta)
+    wrapper.unmount()
+  })
 })
 
 describe('ChatView M2：assistant 展开态 markdown', () => {
@@ -2238,5 +2284,391 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
     expect(preview.find('[data-testid="file-download"]').exists()).toBe(false) // 413 非下载
     preview.unmount()
     wrapper.unmount()
+  })
+})
+
+/* =========================================================================
+ * 右栏「最近请求」token 分解：ChatView expose lastRequestTokens——
+ * 最后一条 tokens.total>0 的 assistant 消息的完整 tokens（ocdroid
+ * AppStateDerived.kt:233 同源扫描语义），含 model/providerID 供标注；
+ * 无合格样本 = null。既有 contextUsage（limit 圆环）链不受影响。
+ * ======================================================================= */
+
+describe('ChatView lastRequestTokens expose：最近请求 token 分解样本', () => {
+  interface ExposedSample {
+    tokens: MessageTokenUsage
+    model: string | null
+    providerID: string | null
+  }
+
+  /** assistant 消息，tokens 可定制（role/user 消息请直接用 textMsg 等构造）。 */
+  function assistantWithTokens(
+    id: string,
+    providerID: string,
+    modelID: string,
+    tokens: MessageTokenUsage,
+  ): MessageSkeleton {
+    return {
+      info: { id, role: 'assistant', providerID, modelID, tokens },
+      parts: [{ id: `${id}-p0`, type: 'text', text: 'done' }],
+    }
+  }
+
+  function readSample(wrapper: VueWrapper): ExposedSample | null {
+    return (wrapper.vm as unknown as { lastRequestTokens: ExposedSample | null }).lastRequestTokens
+  }
+
+  it('完整分解暴露：最后一条合格 assistant 的 tokens 原样传递（含 cache 嵌套/缺省字段）+ model 标注', async () => {
+    const tokens: MessageTokenUsage = {
+      total: 31_500,
+      input: 20_000,
+      output: 8_000,
+      reasoning: 2_000,
+      cache: { read: 1_500, write: 500 },
+    }
+    vi.mocked(getMessages).mockReset().mockResolvedValue(
+      pageOf([
+        textMsg('u1', '问题', 'user'),
+        assistantWithTokens('a1', 'openai', 'gpt-5', tokens),
+      ]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    expect(readSample(wrapper)).toEqual({ tokens, model: 'gpt-5', providerID: 'openai' })
+    // tokens 对象按引用传递（右栏直接消费同一窄化结果，不复制不改形）
+    expect(readSample(wrapper)?.tokens.cache).toEqual({ read: 1_500, write: 500 })
+  })
+
+  it('倒序扫描：total=0 的 assistant 与 user 消息跳过，命中更早的合格样本', async () => {
+    vi.mocked(getMessages).mockReset().mockResolvedValue(
+      pageOf([
+        assistantWithTokens('a-old', 'openai', 'gpt-4', {
+          total: 10_000,
+          input: 8_000,
+          output: 2_000,
+        }),
+        assistantWithTokens('a-zero', 'zhipuai-coding-plan', 'glm-5.3', {
+          total: 0,
+          input: 0,
+          output: 0,
+        }),
+        textMsg('u-last', '追问', 'user'),
+      ]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    expect(readSample(wrapper)).toMatchObject({
+      model: 'gpt-4',
+      providerID: 'openai',
+      tokens: { total: 10_000 },
+    })
+  })
+
+  it('无合格样本（仅 user 消息 / assistant 无 tokens）→ null', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValue(pageOf([textMsg('u1', '只有用户'), textMsg('u2', '仍无样本', 'user')]))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(readSample(wrapper)).toBeNull()
+  })
+
+  it('digest 后新 assistant 消息到达 → 样本被替换（旧模型/数值不再显示）', async () => {
+    vi.useFakeTimers()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(
+        pageOf([
+          textMsg('u1', '问题一', 'user'),
+          assistantWithTokens('a1', 'openai', 'gpt-4', {
+            total: 10_000,
+            input: 8_000,
+            output: 2_000,
+          }),
+        ]),
+      )
+      .mockResolvedValueOnce(
+        pageOf([
+          textMsg('u1', '问题一', 'user'),
+          assistantWithTokens('a1', 'openai', 'gpt-4', {
+            total: 10_000,
+            input: 8_000,
+            output: 2_000,
+          }),
+          textMsg('u2', '问题二', 'user'),
+          assistantWithTokens('a2', 'zhipuai-coding-plan', 'glm-5.3', {
+            total: 42_000,
+            input: 30_000,
+            output: 10_000,
+            reasoning: 2_000,
+            cache: { read: 5_000, write: 1_000 },
+          }),
+        ]),
+      )
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(readSample(wrapper)).toMatchObject({ model: 'gpt-4', tokens: { total: 10_000 } })
+
+    // MainShell 收到 session digest → onDigest 刷新窗口 → 新 assistant 样本生效
+    ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({
+      sessionID: 'sess-abcdef123456',
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(readSample(wrapper)).toEqual({
+      tokens: {
+        total: 42_000,
+        input: 30_000,
+        output: 10_000,
+        reasoning: 2_000,
+        cache: { read: 5_000, write: 1_000 },
+      },
+      model: 'glm-5.3',
+      providerID: 'zhipuai-coding-plan',
+    })
+  })
+})
+
+/* ---------------------------------------------------------------------------
+ * 需求 1/2 接线：框架注入通知卡（user 消息非气泡）+ SubAgentCard 导航链。
+ * ------------------------------------------------------------------------- */
+
+describe('框架注入通知与子会话跳转', () => {
+  const TASK_XML = [
+    '<task id="ses_sub123456" state="completed">',
+    '<summary>修好登录 bug</summary>',
+    '<task_result>已修复并跑通 **3** 个用例</task_result>',
+    '</task>',
+  ].join('\n')
+
+  /** assistant 消息（单个 tool part）骨架。 */
+  function toolMsg(id: string, part: Record<string, unknown>): MessageSkeleton {
+    return {
+      info: {
+        id,
+        role: 'assistant',
+        time: { created: isoAgo(3 * 60_000), updated: isoAgo(3 * 60_000) },
+      },
+      parts: [part],
+    }
+  }
+
+  it('user task 通知 XML → 条目卡而非用户气泡正文（toggle 可见，无 message-text）', async () => {
+    vi.mocked(getMessages).mockResolvedValue(pageOf([textMsg('m9', TASK_XML)]))
+    const wrapper = await mountAndView()
+    expect(wrapper.find('[data-testid="message-text"]').exists()).toBe(false)
+    const toggle = wrapper.get('[data-testid="framework-notice-toggle"]')
+    expect(toggle.text()).toContain('修好登录 bug')
+    expect(wrapper.get('[data-testid="framework-notice-subtitle"]').text()).toContain('已修复并跑通')
+  })
+
+  it('通知卡点击展开：外部持有态翻转后 markdown 正文可见', async () => {
+    vi.mocked(getMessages).mockResolvedValue(pageOf([textMsg('m9', TASK_XML)]))
+    const wrapper = await mountAndView()
+    expect(wrapper.find('[data-testid="framework-notice-body"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="framework-notice-toggle"]').trigger('click')
+    const body = wrapper.get('[data-testid="framework-notice-body"]')
+    expect(body.find('strong').text()).toBe('3')
+    // 再点折叠
+    await wrapper.get('[data-testid="framework-notice-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="framework-notice-body"]').exists()).toBe(false)
+  })
+
+  it('notify 多行通知 → 条目卡副标题=正文首行；普通 user 消息照旧气泡', async () => {
+    const notify = [
+      '[session_notify v=1 from=ses_src789 ts=2026-08-20T10:00:00Z]',
+      '跨会话提醒第一行',
+      '第二行',
+    ].join('\n')
+    vi.mocked(getMessages).mockResolvedValue(pageOf([textMsg('m8', notify), textMsg('m7', '普通输入')]))
+    const wrapper = await mountAndView()
+    expect(wrapper.get('[data-testid="framework-notice-subtitle"]').text()).toBe('跨会话提醒第一行')
+    expect(wrapper.get('[data-testid="message-text"]').text()).toBe('普通输入')
+  })
+
+  it('task tool part → SubAgentCard；点击 → emit selectSubagent(sessionId, 当前 directory)', async () => {
+    vi.mocked(getMessages).mockResolvedValue(pageOf([
+      toolMsg('m6', {
+        id: 'm6-p0',
+        type: 'tool',
+        tool: 'task',
+        state: {
+          status: 'success',
+          input: { subagent_type: 'fixer', description: '修登录 bug' },
+          metadata: { sessionId: 'ses_sub123456' },
+        },
+      }),
+    ]))
+    const wrapper = await mountAndView()
+    expect(wrapper.get('[data-testid="subagent-agent"]').text()).toBe('fixer')
+    expect(wrapper.get('[data-testid="subagent-desc"]').text()).toBe('修登录 bug')
+    await wrapper.get('[data-testid="subagent-card"]').trigger('click')
+    expect(wrapper.emitted('selectSubagent')).toEqual([['ses_sub123456', '/work']])
+  })
+
+  it('无 sessionId 的 task part：卡显示但不可点（无 selectSubagent emit）', async () => {
+    vi.mocked(getMessages).mockResolvedValue(pageOf([
+      toolMsg('m5', {
+        id: 'm5-p0',
+        type: 'tool',
+        tool: 'task',
+        state: { status: 'success', input: { subagent_type: 'fixer' } },
+      }),
+    ]))
+    const wrapper = await mountAndView()
+    const card = wrapper.get('[data-testid="subagent-card"]')
+    expect(card.attributes('disabled')).toBeDefined()
+    await card.trigger('click')
+    expect(wrapper.emitted('selectSubagent')).toBeUndefined()
+  })
+
+  async function mountAndView() {
+    const wrapper = mountView()
+    await flushPromises()
+    return wrapper
+  }
+})
+
+describe('ChatView 会话级草稿暂存', () => {
+  /** 模块级暂存 Map 跨用例存活——本 describe 全部使用 dr-/evict- 前缀独占会话
+   *  id，与文件内其余用例（sess-abcdef123456 等）互不污染。 */
+
+  function inputText(wrapper: VueWrapper): string {
+    return (wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement).value
+  }
+
+  /** 切会话：setProps 后 useMessages 重置+冷启动（loading 态短暂卸载 composer），
+   *  flushPromises 等加载落定、composer 回挂，方可继续读写输入框。 */
+  async function switchSession(wrapper: VueWrapper, sessionId: string): Promise<void> {
+    await wrapper.setProps({ sessionId })
+    await flushPromises()
+  }
+
+  it('切出暂存非空草稿；切回恢复（草稿是 session 属性）', async () => {
+    const wrapper = mountView({ sessionId: 'sess-dr1-a' })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-text"]').setValue('未发送的构思')
+
+    await switchSession(wrapper, 'sess-dr1-b')
+    expect(inputText(wrapper)).toBe('') // 已切走，当前框属于会话 B
+
+    await switchSession(wrapper, 'sess-dr1-a')
+    expect(inputText(wrapper)).toBe('未发送的构思') // 切回即恢复
+  })
+
+  it('空稿切出：既有暂存被清除（手动清空后切走不复活旧稿）', async () => {
+    const wrapper = mountView({ sessionId: 'sess-dr2-a' })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-text"]').setValue('旧稿')
+    await switchSession(wrapper, 'sess-dr2-b')
+    await switchSession(wrapper, 'sess-dr2-a')
+    expect(inputText(wrapper)).toBe('旧稿') // 暂存生效
+
+    await wrapper.get('[data-testid="message-input-text"]').setValue('') // 手动清空
+    await switchSession(wrapper, 'sess-dr2-b')
+    await switchSession(wrapper, 'sess-dr2-a')
+    expect(inputText(wrapper)).toBe('') // 空稿切出 → 暂存已清除
+  })
+
+  it('切入无暂存的会话 → 空串', async () => {
+    const wrapper = mountView({ sessionId: 'sess-dr3-a' })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-text"]').setValue('留在 A')
+
+    await switchSession(wrapper, 'sess-dr3-b') // B 从未暂存过
+    expect(inputText(wrapper)).toBe('')
+  })
+
+  it('发送成功即出暂存：切走再切回不复活已发送文本', async () => {
+    const wrapper = mountView({ sessionId: 'sess-dr4-a' })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-text"]').setValue('待发文本')
+    // 先经一轮切换让暂存落袋（构造「发送前该会话已有暂存」的回归形态——
+    // 若实现退化为「空稿不覆盖既有暂存」，缺发送清除即在此暴露）。
+    await switchSession(wrapper, 'sess-dr4-b')
+    await switchSession(wrapper, 'sess-dr4-a')
+    expect(inputText(wrapper)).toBe('待发文本')
+
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    expect(sendPrompt).toHaveBeenCalledWith(
+      'sess-dr4-a',
+      { parts: [{ type: 'text', text: '待发文本' }] },
+      '/work',
+    )
+    await flushPromises()
+    expect(inputText(wrapper)).toBe('') // F6 乐观清空
+
+    await switchSession(wrapper, 'sess-dr4-b')
+    await switchSession(wrapper, 'sess-dr4-a')
+    expect(inputText(wrapper)).toBe('') // 发送即出暂存，不复活
+  })
+
+  it('A→B→A 连续切换：双会话草稿往返保真', async () => {
+    const wrapper = mountView({ sessionId: 'sess-dr5-a' })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-text"]').setValue('甲稿')
+
+    await switchSession(wrapper, 'sess-dr5-b')
+    expect(inputText(wrapper)).toBe('')
+    await wrapper.get('[data-testid="message-input-text"]').setValue('乙稿')
+
+    await switchSession(wrapper, 'sess-dr5-a')
+    expect(inputText(wrapper)).toBe('甲稿')
+    await switchSession(wrapper, 'sess-dr5-b')
+    expect(inputText(wrapper)).toBe('乙稿') // 双向保真，互不串稿
+  })
+
+  it('暂存上限 100：第 101 个会话暂存按插入序淘汰最旧', async () => {
+    const ids = Array.from({ length: 101 }, (_, i) => `sess-evict-${i}`)
+    const wrapper = mountView({ sessionId: ids[0]! })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-text"]').setValue('d0')
+    for (let i = 1; i <= 100; i++) {
+      await switchSession(wrapper, ids[i]!)
+      await wrapper.get('[data-testid="message-input-text"]').setValue(`d${i}`)
+    }
+    // 回到 s0：save(s100) 使 Map 达 101 → 淘汰最旧的 s0 → s0 无草稿。
+    await switchSession(wrapper, ids[0]!)
+    expect(inputText(wrapper)).toBe('')
+    // 次旧 s1 与中位 s50 仍在。
+    await switchSession(wrapper, ids[50]!)
+    expect(inputText(wrapper)).toBe('d50')
+    await switchSession(wrapper, ids[1]!)
+    expect(inputText(wrapper)).toBe('d1')
+  })
+
+  it('切换不抢焦：加载草稿不 focus()、textarea 无 disabled、activeElement 不被程序改', async () => {
+    // spy 挂 prototype：composer 切会话会短暂卸载重挂（loading 态），元素级
+    // spy 会随卸载失效；prototype 级覆盖任意实例的 focus 调用。
+    const focusSpy = vi.spyOn(HTMLTextAreaElement.prototype, 'focus')
+    const wrapper = mount(ChatView, {
+      props: { sessionId: 'sess-dr7-a', directory: '/work' },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-text"]').setValue('聚焦态草稿')
+
+    await switchSession(wrapper, 'sess-dr7-b')
+    await wrapper.get('[data-testid="message-input-text"]').setValue('乙会话新稿')
+    await switchSession(wrapper, 'sess-dr7-a')
+
+    const input = wrapper.get('[data-testid="message-input-text"]')
+    const ta = input.element as HTMLTextAreaElement
+    expect(ta.value).toBe('聚焦态草稿') // 草稿在未聚焦状态下恢复（受控值更新）
+    expect(input.attributes('disabled')).toBeUndefined() // 无 disabled 翻转（焦点修复约束）
+    expect(focusSpy).not.toHaveBeenCalled() // 全程零程序 focus()
+    expect(document.activeElement).not.toBe(ta) // 未被自动聚焦（activeElement 保持 body）
+    wrapper.unmount()
+    focusSpy.mockRestore()
+  })
+
+  it('卸载不丢：unmount 前暂存当前会话文本，重挂同会话恢复', async () => {
+    const first = mountView({ sessionId: 'sess-dr8-a' })
+    await flushPromises()
+    await first.get('[data-testid="message-input-text"]').setValue('卸载前未发送')
+    first.unmount()
+
+    const second = mountView({ sessionId: 'sess-dr8-a' })
+    await flushPromises()
+    expect(inputText(second)).toBe('卸载前未发送') // 模块级 Map 跨实例存活
   })
 })

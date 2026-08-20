@@ -61,12 +61,8 @@ describe('classifyPart', () => {
     })
   })
 
-  it('task → OTHER 不折叠（独立 ToolRun）', () => {
-    expect(classifyPart(toolPart('p1', 'task'))).toEqual({
-      kind: 'tool',
-      category: 'OTHER',
-      foldable: false,
-    })
+  it('task → subagent（独立块，不折叠）', () => {
+    expect(classifyPart(toolPart('p1', 'task'))).toEqual({ kind: 'subagent' })
   })
 
   it('未知工具 → OTHER 折叠（保守默认）', () => {
@@ -202,10 +198,22 @@ describe('buildRenderBlocks', () => {
     expect(blocks[0]!.counts).toEqual({ READS: 1, SHELL: 1 })
   })
 
-  it('task 独立 ToolRun：打断折叠段', () => {
+  it('task 独立 SubAgent 块：打断折叠段（硬分界）', () => {
     const parts = [toolPart('p0', 'read'), toolPart('p1', 'task'), toolPart('p2', 'bash')]
     const blocks = buildRenderBlocks(parts, opts)
-    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'tool-run', 'tool-run'])
+    expect(blocks.map((b) => b.kind)).toEqual(['tool-run', 'subagent', 'tool-run'])
+  })
+
+  it('task 两侧各 ≥2 可折叠工具：fold | subagent | fold（不进相邻折叠组）', () => {
+    const parts = [
+      toolPart('p0', 'read'),
+      toolPart('p1', 'glob'),
+      toolPart('p2', 'task'),
+      toolPart('p3', 'bash'),
+      toolPart('p4', 'edit'),
+    ]
+    const blocks = buildRenderBlocks(parts, opts)
+    expect(blocks.map((b) => b.kind)).toEqual(['fold', 'subagent', 'fold'])
   })
 
   it('text 夹缝在两条 Fold 之间：顺序与块类型保持 part 顺序', () => {
@@ -380,5 +388,209 @@ describe('折叠展开记忆（模块级）', () => {
     expect(isFoldExpanded('m|p0')).toBe(true)
     buildRenderBlocks(running.map((part) => ({ ...part, state: { status: 'success' } })), { messageId: 'm' })
     expect(isFoldExpanded('m|p0')).toBe(true)
+  })
+})
+
+/* ---------------------------------------------------------------------------
+ * 需求 1：框架注入通知（user text → FrameworkNotice 块；不命中严格回退）。
+ * ------------------------------------------------------------------------- */
+
+describe('框架注入通知解析', () => {
+  const noticeOpts = { messageId: 'm1', role: 'user' }
+
+  const TASK_XML = [
+    '<task id="ses_sub123456" state="completed">',
+    '<summary>修好登录 bug</summary>',
+    '<task_result>已修复并跑通 3 个用例，详见 `tests/login.spec.ts`。</task_result>',
+    '</task>',
+  ].join('\n')
+
+  it('task XML 完整：id/state/summary/task_result 全提取，body=task_result', () => {
+    const blocks = buildRenderBlocks([textPart('p0', TASK_XML)], noticeOpts)
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]).toMatchObject({
+      kind: 'framework-notice',
+      noticeKind: 'task',
+      refId: 'ses_sub123456',
+      state: 'completed',
+      title: '修好登录 bug',
+      subtitle: '已修复并跑通 3 个用例，详见 `tests/login.spec.ts`。',
+      body: '已修复并跑通 3 个用例，详见 `tests/login.spec.ts`。',
+    })
+  })
+
+  it('task XML 缺 task_result：body 回退 summary，subtitle=summary 首行', () => {
+    const xml = '<task id="ses_a" state="completed"><summary>只有摘要</summary></task>'
+    const blocks = buildRenderBlocks([textPart('p0', xml)], noticeOpts)
+    expect(blocks[0]).toMatchObject({
+      kind: 'framework-notice',
+      noticeKind: 'task',
+      body: '只有摘要',
+      subtitle: '只有摘要',
+      title: '只有摘要',
+    })
+  })
+
+  it('task XML 缺 summary：title 回退「任务完成」，body=task_result', () => {
+    const xml = '<task id="ses_b" state="completed"><task_result>结果正文</task_result></task>'
+    const blocks = buildRenderBlocks([textPart('p0', xml)], noticeOpts)
+    expect(blocks[0]).toMatchObject({
+      kind: 'framework-notice',
+      title: '任务完成',
+      body: '结果正文',
+      subtitle: '结果正文',
+    })
+  })
+
+  it('notify 首行单行（无正文）：body 空、refId=from、ts 提取', () => {
+    const text = '[session_notify v=1 from=ses_src789 ts=2026-08-20T10:00:00Z]'
+    const blocks = buildRenderBlocks([textPart('p0', text)], noticeOpts)
+    expect(blocks[0]).toMatchObject({
+      kind: 'framework-notice',
+      noticeKind: 'notify',
+      refId: 'ses_src789',
+      ts: '2026-08-20T10:00:00Z',
+      title: '跨会话通知',
+      subtitle: '',
+      body: '',
+    })
+  })
+
+  it('notify 多行正文：body=首行后全部（trim），subtitle=首非空行截 80 字符', () => {
+    const text = [
+      '[session_notify v=1 from=ses_src789 ts=2026-08-20T10:00:00Z]',
+      '',
+      '第一行正文 **加粗**',
+      '第二行正文',
+    ].join('\n')
+    const blocks = buildRenderBlocks([textPart('p0', text)], noticeOpts)
+    expect(blocks[0]).toMatchObject({
+      noticeKind: 'notify',
+      subtitle: '第一行正文 **加粗**',
+      body: '第一行正文 **加粗**\n第二行正文',
+    })
+  })
+
+  it('subtitle 超 80 字符截断（80 字 + 省略号）', () => {
+    const long = 'x'.repeat(100)
+    const xml = `<task id="ses_c" state="completed"><summary>s</summary><task_result>${long}</task_result></task>`
+    const blocks = buildRenderBlocks([textPart('p0', xml)], noticeOpts)
+    const notice = blocks[0]
+    if (notice!.kind !== 'framework-notice') throw new Error('expected framework-notice')
+    expect(notice.subtitle).toBe(`${'x'.repeat(80)}…`)
+    expect(notice.body).toBe(long)
+  })
+
+  it('非框架 user 文本严格回退 conversation（普通文本 / 未闭合 XML / from 非 ses_）', () => {
+    const cases = [
+      '普通用户输入',
+      '<task id="ses_x" state="completed"><summary>截断', // 未闭合
+      '<task state="completed"><summary>缺 id</summary></task>', // 缺 id 属性
+      '[session_notify v=1 from=not_ses ts=x]', // from 非 ses_*
+      '正文里出现 <task id="ses_y" state="completed"></task> 不在开头', // 非开头
+    ]
+    for (const text of cases) {
+      const blocks = buildRenderBlocks([textPart('p0', text)], noticeOpts)
+      expect(blocks[0]).toMatchObject({ kind: 'conversation', placeholder: false })
+    }
+  })
+
+  it('role 门控：assistant / 未传 role 的同形 XML 保持 conversation（零回归）', () => {
+    for (const opts of [{ messageId: 'm1', role: 'assistant' }, { messageId: 'm1' }]) {
+      const blocks = buildRenderBlocks([textPart('p0', TASK_XML)], opts)
+      expect(blocks[0]).toMatchObject({ kind: 'conversation' })
+    }
+  })
+
+  it('通知块是硬缝：打断相邻工具折叠段', () => {
+    const parts = [
+      toolPart('p0', 'read'),
+      toolPart('p1', 'bash'),
+      textPart('p2', '[session_notify v=1 from=ses_z ts=t]'),
+      toolPart('p3', 'read'),
+      toolPart('p4', 'glob'),
+    ]
+    const blocks = buildRenderBlocks(parts, noticeOpts)
+    expect(blocks.map((b) => b.kind)).toEqual(['fold', 'framework-notice', 'fold'])
+  })
+})
+
+/* ---------------------------------------------------------------------------
+ * 需求 2：task tool part → SubAgent 块字段（agentName/sessionId/running）。
+ * ------------------------------------------------------------------------- */
+
+describe('SubAgent 字段提取', () => {
+  function taskTool(extra: Record<string, unknown> = {}): RawPart {
+    return toolPart('p0', 'task', extra)
+  }
+
+  it('sessionId：metadata.sessionId（camelCase）优先于 sessionID', () => {
+    const part = taskTool({
+      state: { status: 'success', metadata: { sessionId: 'ses_camel', sessionID: 'ses_upper' } },
+    })
+    expect(buildRenderBlocks([part], { messageId: 'm1' })[0]).toMatchObject({
+      kind: 'subagent',
+      sessionId: 'ses_camel',
+    })
+  })
+
+  it('sessionId：仅 sessionID（snake 形）也可提取', () => {
+    const part = taskTool({
+      state: { status: 'success', metadata: { sessionID: 'ses_upper' } },
+    })
+    expect(buildRenderBlocks([part], { messageId: 'm1' })[0]).toMatchObject({
+      sessionId: 'ses_upper',
+    })
+  })
+
+  it('sessionId fallback：output XML `<task id=...>` 提取；两者都有 metadata 优先', () => {
+    const outputOnly = taskTool({
+      state: { status: 'success', output: '<task id="ses_from_output" state="completed"><summary>s</summary></task>' },
+    })
+    expect(buildRenderBlocks([outputOnly], { messageId: 'm1' })[0]).toMatchObject({
+      sessionId: 'ses_from_output',
+    })
+    const both = taskTool({
+      state: {
+        status: 'success',
+        metadata: { sessionId: 'ses_meta' },
+        output: '<task id="ses_output" state="completed"></task>',
+      },
+    })
+    expect(buildRenderBlocks([both], { messageId: 'm1' })[0]).toMatchObject({
+      sessionId: 'ses_meta',
+    })
+  })
+
+  it('无 sessionId（metadata/output 均缺）：sessionId=null，卡仍产出', () => {
+    const part = taskTool({ state: { status: 'success' } })
+    expect(buildRenderBlocks([part], { messageId: 'm1' })[0]).toMatchObject({
+      kind: 'subagent',
+      sessionId: null,
+    })
+  })
+
+  it('agentName：input.subagent_type 优先于 input.agent；description 透传', () => {
+    const both = taskTool({
+      state: { status: 'success', input: { subagent_type: 'fixer', agent: 'generic', description: '修 bug' } },
+    })
+    expect(buildRenderBlocks([both], { messageId: 'm1' })[0]).toMatchObject({
+      agentName: 'fixer',
+      description: '修 bug',
+    })
+    const agentOnly = taskTool({
+      state: { status: 'success', input: { agent: 'generic' } },
+    })
+    expect(buildRenderBlocks([agentOnly], { messageId: 'm1' })[0]).toMatchObject({
+      agentName: 'generic',
+      description: null,
+    })
+  })
+
+  it('running：state.status === "running" → running=true；success → false', () => {
+    const running = taskTool({ state: { status: 'running', input: { subagent_type: 'x' } } })
+    expect(buildRenderBlocks([running], { messageId: 'm1' })[0]).toMatchObject({ running: true })
+    const done = taskTool({ state: { status: 'success', input: { subagent_type: 'x' } } })
+    expect(buildRenderBlocks([done], { messageId: 'm1' })[0]).toMatchObject({ running: false })
   })
 })

@@ -82,7 +82,10 @@ describe('ChatComposer：受控输入与发送（MessageInput 迁移）', () => 
     const disabled = mountComposer({ modelValue: '文本', disabled: true })
     await flushPromises()
     const ta = disabled.get('[data-testid="message-input-text"]')
-    expect(ta.attributes('disabled')).toBeDefined()
+    // 焦点稳定性：输入框不因 authority 在途而禁用（disabled 会强制丢焦，见
+    // 专项用例）；门控改由 canSend/Send 按钮承担。
+    expect(ta.attributes('disabled')).toBeUndefined()
+    expect(disabled.get('[data-testid="message-input-send"]').attributes('disabled')).toBeDefined()
     await ta.trigger('keydown', { key: 'Enter', ctrlKey: true })
     expect(disabled.emitted('send')).toBeUndefined()
     expect(ta.attributes('placeholder')).toBe('会话数据加载中…')
@@ -291,5 +294,24 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
     expect(pill.element.previousElementSibling?.classList.contains('composer__chips')).toBe(true)
     expect(pill.element.nextElementSibling).toBeNull()
     busy.unmount()
+  })
+
+  it('disabled（authority 刷新在途）不锁输入框：textarea 无 disabled 属性、可聚焦可编辑', async () => {
+    const wrapper = mountComposer({ providers: PROVIDERS, disabled: true })
+    await flushPromises()
+    const ta = wrapper.get('[data-testid="message-input-text"]')
+    // 焦点稳定性回归锚点：持有焦点的元素变 disabled 会被浏览器强制丢焦到
+    // body（jsdom 不模拟，真实环境即「新消息到达焦点被抢」的根因）——输入框
+    // 必须永远不因 authority 在途而禁用。
+    expect(ta.attributes('disabled')).toBeUndefined()
+    // 对照：authority 门控仍生效于 chips 与发送（禁输入不禁发送以外的交互）。
+    expect(wrapper.get('[data-testid="composer-agent-btn"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="message-input-send"]').attributes('disabled')).toBeDefined()
+    // 可聚焦 + 可编辑（草稿本地状态不受刷新影响）。
+    ;(ta.element as HTMLTextAreaElement).focus()
+    expect(document.activeElement).toBe(ta.element)
+    await ta.setValue('刷新期间继续输入')
+    expect(wrapper.emitted('update:modelValue')).toEqual([['刷新期间继续输入']])
+    wrapper.unmount()
   })
 })

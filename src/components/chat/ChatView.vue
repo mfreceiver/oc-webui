@@ -1,3 +1,35 @@
+<script lang="ts">
+/**
+ * 会话草稿暂存（模块级，跨 ChatView 实例存活）：未发送的输入框内容是
+ * session 的属性——切走暂存、切回恢复、发送成功即出暂存。仅内存态，
+ * 不落 localStorage（用户未要求跨刷新，刷新即弃）。空稿不占坑：
+ * saveSessionDraft('') 语义 = 删除既有暂存（手动清空后切走不得复活旧稿）。
+ * 上限 100 条：超限按插入序淘汰最旧；save 先删后插，最近暂存的最迟
+ * 淘汰（LRU 语义）。普通 script 块 = 真模块作用域（script setup 顶层
+ * 是每实例 setup 作用域，放这里无法跨实例存活）。
+ */
+const SESSION_DRAFT_LIMIT = 100
+const sessionDrafts = new Map<string, string>()
+
+function saveSessionDraft(sessionId: string, text: string): void {
+  if (text === '') {
+    sessionDrafts.delete(sessionId)
+    return
+  }
+  sessionDrafts.delete(sessionId) // 已存在时重置插入序（LRU）
+  sessionDrafts.set(sessionId, text)
+  while (sessionDrafts.size > SESSION_DRAFT_LIMIT) {
+    const oldest = sessionDrafts.keys().next().value
+    if (oldest === undefined) break
+    sessionDrafts.delete(oldest)
+  }
+}
+
+function loadSessionDraft(sessionId: string): string {
+  return sessionDrafts.get(sessionId) ?? ''
+}
+</script>
+
 <script setup lang="ts">
 // 中栏聊天主视图（redesign §3，自 MessageView 迁移）。
 // 行为正确性关键逻辑一行不改地迁移：
@@ -41,7 +73,7 @@ import { dirBasename } from '../../utils/path'
 import { narrowSessionModel } from '../../utils/model'
 import { buildRenderBlocks, omittedRefForPart, isFoldExpanded } from '../../chat/blocks'
 import ChatTopBar from './ChatTopBar.vue'
-import ChatMessageList, { BODY_CLICK_KEY, formatClock, type MessageRow } from './ChatMessageList.vue'
+import ChatMessageList, { BODY_CLICK_KEY, formatClock, type MessageRow, type MessageTokenUsage } from './ChatMessageList.vue'
 import ChatComposer from './ChatComposer.vue'
 import StatusSlot from './StatusSlot.vue'
 import { useRightPane, type TokenStreamDiagnostics } from '../../composables/useRightPane'
@@ -84,6 +116,9 @@ const emit = defineEmits<{
   questionReject: [card: QuestionEntry]
   permissionReply: [card: PermissionEntry, value: PermissionReplyValue, message?: string]
   dismissStaleNotice: []
+  /** 需求 2：SubAgentCard 导航子会话（directory = 当前会话资源目录——
+   *  子会话与父同目录是常态；MainShell 接 onSelectSession 选择链）。 */
+  selectSubagent: [sessionId: string, directory: string]
 }>()
 
 // F2（rev-sgpt 终审）：directory 必填非空——会话资源按目录绑定，缺失属编程错误。
@@ -208,6 +243,9 @@ onMounted(() => {
   void refreshModels()
 })
 onUnmounted(() => {
+  // 草稿暂存：卸载前最后落袋当前会话文本（模块级 Map 跨实例存活，
+  // 重挂/新实例经 draft 初始化恢复；空稿走 save 的删除语义）。
+  saveSessionDraft(props.sessionId, draft.value)
   cancelIdleFreshReadRetry()
   token.close()
 })
@@ -483,7 +521,12 @@ const rows = computed<MessageRow[]>(() => {
     // 纯文本插值（{{ }} 天然转义）。
     const mdEnabled = role === 'assistant'
     const messageRefs = Array.isArray(m.info?.expandRefs) ? m.info.expandRefs : []
-    const blocks = buildRenderBlocks(partsOf(m), { messageId: id, expandRefs: messageRefs }).map((block) => {
+    const blocks = buildRenderBlocks(partsOf(m), {
+      messageId: id,
+      expandRefs: messageRefs,
+      // 需求 1：框架注入通知检测按角色门控（user 才尝试，assistant 零改动）。
+      role,
+    }).map((block) => {
       if (block.kind === 'conversation') {
         const ref = block.omitted
         const cached = ref === undefined ? undefined : expandedFragments.value.get(refKey(ref))
@@ -575,6 +618,25 @@ const contextUsage = computed<ContextUsage | null>(() => {
   return null
 })
 
+/**
+ * 最近一次请求的 token 分解样本（右栏 ContextTab「最近请求」区数据源）：
+ * 最后一条 tokens.total>0 的 assistant 消息（ocdroid AppStateDerived 同判据）。
+ * 与 contextUsage 的差异：不要求 providerID/model——那是 limit 分母解析的前置，
+ * 与输入/输出分解无关；model 随样本透出供右栏标注。无样本=null。
+ */
+const lastRequestTokens = computed<{
+  tokens: MessageTokenUsage
+  model: string | null
+  providerID: string | null
+} | null>(() => {
+  for (let index = rows.value.length - 1; index >= 0; index -= 1) {
+    const row = rows.value[index]
+    if (row.role !== 'assistant' || row.tokens === null || row.tokens.total <= 0) continue
+    return { tokens: row.tokens, model: row.model, providerID: row.providerID }
+  }
+  return null
+})
+
 defineExpose({
   onDigest,
   onResync,
@@ -584,6 +646,7 @@ defineExpose({
   messageCount,
   diagnostics,
   contextUsage,
+  lastRequestTokens,
 })
 
 /** Fold 高度变化不会必然改变 rows.length；把展开态与运行态组成签名，
@@ -634,8 +697,24 @@ const sendError = ref<string | null>(null)
  * F6 草稿所有权在父级：ChatComposer 受控（v-model）。发送乐观清空；
  * 失败恢复 merge 策略——仅当用户未在发送期间重新输入（当前框为空）才回填，
  * 用户已重新输入则不打扰（新草稿优先，失败原因仍可见于横幅）。
+ * 草稿是 session 属性：初始化即恢复本会话暂存（ChatView 以 remount 方式
+ * 切会话时由此接续；模块级暂存见普通 script 块）。
  */
-const draft = ref('')
+const draft = ref(loadSessionDraft(props.sessionId))
+
+/**
+ * 草稿随会话切换（仅 sessionId 维度；directory 变化是同会话，不动草稿）：
+ * 切出暂存当前文本（空稿 = 清除该会话暂存）；切入恢复目标会话暂存
+ * （无则空串）。焦点语义保持：只改受控值——无 disabled 翻转、无显式
+ * focus()（textarea disabled 根因修复约束不变，切会话不抢焦/不还焦）。
+ */
+watch(
+  () => props.sessionId,
+  (next, previous) => {
+    saveSessionDraft(previous, draft.value)
+    draft.value = loadSessionDraft(next)
+  },
+)
 
 async function send(text: string): Promise<void> {
   const trimmed = text.trim()
@@ -643,9 +722,12 @@ async function send(text: string): Promise<void> {
   sending.value = true
   sendError.value = null
   draft.value = '' // 乐观清空：成功路径即时爽快（F6）
+  // 捕获发送时的会话 id：发送在途用户可能已切走，成功清除暂存不得
+  // 误删新会话的暂存（props.sessionId 此时可能已变）。
+  const sentSessionId = props.sessionId
   try {
     await sendPrompt(
-      props.sessionId,
+      sentSessionId,
       {
         parts: [{ type: 'text', text: trimmed }],
         // M3：选中 agent 随发送透传。catalog 未就绪（跨目录切换在途/失败）时
@@ -664,6 +746,8 @@ async function send(text: string): Promise<void> {
       },
       props.directory,
     )
+    // 发送即出暂存：成功后该会话草稿清除（切回不复活已发送文本）。
+    sessionDrafts.delete(sentSessionId)
     // 终态不在此处落地：流式渲染由 token 流驱动，权威列表由 digest → refresh 覆盖。
   } catch (err) {
     sendError.value = errorCopy(err)
@@ -1040,6 +1124,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         @retry-refresh="retryMessageRefresh()"
         @expand="expand"
         @expanded="onExpanded"
+        @select-subagent="(sessionId) => emit('selectSubagent', sessionId, directory)"
       />
 
       <!-- abort 失败横幅（重试走 abort 的 generation 守卫逻辑）。 -->

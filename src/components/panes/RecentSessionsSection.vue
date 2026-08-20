@@ -1,14 +1,22 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
+import { getChildren } from '../../api/endpoints'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
+import { formatRelativeTime } from '../../utils/time'
 import SessionRow from './SessionRow.vue'
-import { IconAdd, IconChevronRight, IconExpandMore, IconSearchOff } from '../chat/icons'
+import { IconAdd, IconChevronRight, IconExpandMore, IconHelpOutline, IconSearchOff } from '../chat/icons'
 
 /**
  * 近期会话分区（redesign §2.2）：sticky 标题行 + 刷新指示、独立滚动列表、
  * degraded/partial 提示细条、loadMore 按钮；数据源 useRecentSessions 零改动复用。
+ *
+ * 左栏改造需求 2：根会话行可展开子会话清单——展开时懒加载
+ * getChildren(sid, directory)（v4 global 列表 parent=none 只有根，子会话须按
+ * parent 查询）；首次拉取结果与展开态组件内缓存（Map/Set，不持久化），digest
+ * status 变化不强求刷新子树（简单先行）。子行点击走既有 select 链直达子会话。
  */
-defineProps<{
+const props = defineProps<{
   sessions: SessionSkeleton[]
   /** 键：`directory\0sid`。 */
   statuses: Record<string, SessionStatusEntry>
@@ -40,6 +48,60 @@ const emit = defineEmits<{
   delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   toast: [message: string]
 }>()
+
+/* ---------------- 需求 2：子会话展开态（组件内缓存，不持久化） ---------------- */
+
+const expandedSids = ref(new Set<string>())
+const childrenBySid = ref(new Map<string, SessionSkeleton[]>())
+const loadingSids = ref(new Set<string>())
+const errorSids = ref(new Set<string>())
+
+function childUpdatedMs(s: SessionSkeleton): number {
+  const t = Date.parse(s.time?.updated ?? '')
+  return Number.isFinite(t) ? t : 0
+}
+
+/** 展开/收起：首次展开拉 getChildren；此后仅切换展示（含失败态——一次失败不自动重试）。 */
+async function toggleExpand(s: SessionSkeleton): Promise<void> {
+  if (expandedSids.value.has(s.id)) {
+    expandedSids.value.delete(s.id)
+    return
+  }
+  expandedSids.value.add(s.id)
+  if (childrenBySid.value.has(s.id) || errorSids.value.has(s.id)) return
+  loadingSids.value.add(s.id)
+  try {
+    const children = await getChildren(s.id, s.directory)
+    childrenBySid.value.set(
+      s.id,
+      [...children].sort((a, b) => childUpdatedMs(b) - childUpdatedMs(a)),
+    )
+  } catch {
+    errorSids.value.add(s.id)
+  } finally {
+    loadingSids.value.delete(s.id)
+  }
+}
+
+function childMeta(c: SessionSkeleton): string {
+  const agent = c.agent?.trim()
+  const rel = formatRelativeTime(c.time?.updated, Date.now())
+  return agent ? `${agent} · ${rel}` : rel
+}
+
+/** 子行徽标：与 SessionRow 同优先级（pending > retry > busy）。 */
+function childBadge(c: SessionSkeleton): 'pending' | 'retry' | 'busy' | null {
+  if (props.pendingSids.has(c.id)) return 'pending'
+  const status = props.statuses[`${c.directory}\0${c.id}`]
+  if (status?.type === 'retry') return 'retry'
+  if (status?.type === 'busy') return 'busy'
+  return null
+}
+
+function childTitle(c: SessionSkeleton): string {
+  const t = c.title?.trim()
+  return t && t.length > 0 ? t : c.id.slice(0, 8)
+}
 </script>
 
 <template>
@@ -86,21 +148,85 @@ const emit = defineEmits<{
         <!-- Wave 3 F4：空态 Material `search_off`。 -->
         <IconSearchOff :size="16" />暂无会话
       </p>
-      <SessionRow
-        v-for="s in sessions"
-        :key="s.id"
-        :session="s"
-        :activity="activityByKey[normalizeDirKey(s.directory)] ?? null"
-        :status="statuses[`${s.directory}\0${s.id}`] ?? null"
-        :has-pending="pendingSids.has(s.id)"
-        :selected="selectedId === s.id"
-        :busy="busySessionIds?.has(s.id)"
-        :drawer-open="drawerOpen"
-        @select="emit('select', $event)"
-        @archive="emit('archive', $event)"
-        @delete="emit('delete', $event)"
-        @toast="emit('toast', $event)"
-      />
+      <template v-for="s in sessions" :key="s.id">
+        <SessionRow
+          :session="s"
+          :activity="activityByKey[normalizeDirKey(s.directory)] ?? null"
+          :status="statuses[`${s.directory}\0${s.id}`] ?? null"
+          :has-pending="pendingSids.has(s.id)"
+          :selected="selectedId === s.id"
+          :busy="busySessionIds?.has(s.id)"
+          :drawer-open="drawerOpen"
+          :expandable="!s.parentID"
+          :expanded="expandedSids.has(s.id)"
+          @select="emit('select', $event)"
+          @toggle-expand="toggleExpand(s)"
+          @archive="emit('archive', $event)"
+          @delete="emit('delete', $event)"
+          @toast="emit('toast', $event)"
+        />
+        <!-- 需求 2：展开态子会话清单（懒加载，三态：加载中/失败/空）。 -->
+        <div
+          v-if="!s.parentID && expandedSids.has(s.id)"
+          class="recent__children"
+          data-testid="session-children"
+        >
+          <p v-if="loadingSids.has(s.id)" class="recent__child-note" data-testid="session-children-loading">
+            加载子会话中…
+          </p>
+          <p
+            v-else-if="errorSids.has(s.id)"
+            class="recent__child-note recent__child-note--error"
+            data-testid="session-children-error"
+          >
+            子会话加载失败
+          </p>
+          <template v-else>
+            <p
+              v-if="(childrenBySid.get(s.id) ?? []).length === 0"
+              class="recent__child-note"
+              data-testid="session-children-empty"
+            >
+              无子会话
+            </p>
+            <button
+              v-for="c in childrenBySid.get(s.id) ?? []"
+              :key="c.id"
+              type="button"
+              class="recent__child-row"
+              data-testid="session-child-row"
+              :aria-label="`进入子会话 ${childTitle(c)}`"
+              @click="emit('select', { id: c.id, directory: c.directory })"
+            >
+              <span class="recent__child-title">{{ childTitle(c) }}</span>
+              <span class="recent__child-meta">{{ childMeta(c) }}</span>
+              <span
+                v-if="childBadge(c) === 'pending'"
+                class="recent__child-badge"
+                data-testid="child-badge-pending"
+                title="有待处理项"
+                aria-label="有待处理项"
+              >
+                <IconHelpOutline :size="14" />
+              </span>
+              <span
+                v-else-if="childBadge(c) === 'retry'"
+                class="recent__child-badge recent__child-badge--retry"
+                data-testid="child-badge-retry"
+              >
+                重试中
+              </span>
+              <span
+                v-else-if="childBadge(c) === 'busy'"
+                class="recent__child-badge"
+                data-testid="child-badge-busy"
+              >
+                <span class="spinner" title="忙碌中" aria-label="忙碌中" />
+              </span>
+            </button>
+          </template>
+        </div>
+      </template>
       <div v-if="hasMore" class="recent__more">
         <button type="button" class="recent__more-btn" :disabled="loading" @click="emit('loadMore')">
           加载更多
@@ -232,5 +358,66 @@ const emit = defineEmits<{
 
 .recent__more-btn:disabled {
   color: var(--on-surface-variant);
+}
+
+/* ---------------- 需求 2：子会话清单（缩进轻量子行） ---------------- */
+
+.recent__children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 var(--sp-1) 30px;
+  padding-right: var(--sp-2);
+}
+
+.recent__child-note {
+  margin: 0;
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-caption);
+  color: var(--on-surface-variant);
+}
+
+.recent__child-note--error {
+  color: var(--error);
+}
+
+.recent__child-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-xs);
+  text-align: left;
+}
+
+.recent__child-row:hover {
+  background: var(--surface-c);
+}
+
+.recent__child-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-small);
+  color: var(--on-surface);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent__child-meta {
+  flex: none;
+  font-size: var(--fs-caption);
+  color: var(--on-surface-variant);
+  white-space: nowrap;
+}
+
+.recent__child-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-caption);
+  color: var(--state-warning-fg);
 }
 </style>

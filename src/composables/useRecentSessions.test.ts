@@ -894,6 +894,29 @@ describe('useRecentSessions 任务 2：global changed 定向精拉 upsert（wire
     expect(getSessions).toHaveBeenCalledTimes(0)
   })
 
+  it('需求 1：changed upsert 更新 activityByKey → 跨项目最新活动随动（项目排序数据源；既有 groupsByKey 链路不受扰）', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValue(
+      sess('s1', '/p/b', '2026-08-22T10:00:00Z'),
+    )
+    const { api } = await setupGlobal(['/p/a', '/p/b'], [
+      sess('s1', '/p/b', '2026-08-16T10:00:00Z'),
+      sess('a1', '/p/a', '2026-08-20T10:00:00Z'),
+    ])
+    // 初始：/p/a 组内更新 > /p/b → 按 activity 排序 a 在前。
+    expect(api.activityByKey.value['p/a']).toBe(Date.parse('2026-08-20T10:00:00Z'))
+    expect(api.activityByKey.value['p/b']).toBe(Date.parse('2026-08-16T10:00:00Z'))
+
+    api.onDigest({ sessionID: 's1', directory: '/p/b', changed: ['s1'], updatedAt: 12 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(getSessionSkeleton).toHaveBeenCalledWith('s1', { directory: '/p/b' })
+    // upsert 后 /p/b 组内最新更新跃升；/p/a 组与 groupsByKey 不受扰。
+    expect(api.activityByKey.value['p/b']).toBe(Date.parse('2026-08-22T10:00:00Z'))
+    expect(api.activityByKey.value['p/a']).toBe(Date.parse('2026-08-20T10:00:00Z'))
+    expect(api.groupsByKey.value['p/a'].map((s) => s.id)).toEqual(['a1'])
+    expect(getSessions).toHaveBeenCalledTimes(0)
+  })
+
   it('收藏域内新 sid 插入 fullMerged + groupsByKey（目录解析走帧 directory）', async () => {
     vi.mocked(getSessionSkeleton).mockResolvedValue(
       sess('n1', '/p/a', '2026-08-19T10:00:00Z'),

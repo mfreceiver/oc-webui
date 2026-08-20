@@ -14,9 +14,15 @@
  * oc-slimapi skeleton.py：tool part 的工具名在顶层 `tool` 字段，输入在
  * `state.input`（path/filePath/file_path/command/... 白名单），状态在
  * `state.status`）：read/glob/grep→READS；write/edit→EDITS；bash→SHELL；
- * todowrite→CONTROL；task→OTHER（独立 ToolRun 不折叠）；未知 tool→OTHER
- * （保守折叠，防时间线爆炸）；patch part（apply_patch 投影，files[]+
- * state.metadata.diffStats）→EDITS。
+ * todowrite→CONTROL；task→SubAgent（独立块不折叠，携带 agentName/
+ * sessionId/running）；未知 tool→OTHER（保守折叠，防时间线爆炸）；
+ * patch part（apply_patch 投影，files[]+ state.metadata.diffStats）→EDITS。
+ *
+ * 框架注入通知（需求 1）：user 角色 text part 命中 task 完成通知 XML
+ * （`<task id=.. state=..>` 开头且闭合）或跨会话通知首行
+ * （`[session_notify v=N from=ses_.. ts=..]`）→ FrameworkNotice 块
+ * （不再渲染成用户气泡正文）；不命中则严格回退 conversation（零回归）。
+ * 检测由 opts.role === 'user' 门控（服务器只注入 user 消息）。
  *
  * user 轮硬缝天然成立：不同消息是不同 parts 流，grouper 只在单消息内分组；
  * 消息内硬缝 = text part 与 reasoning part（flush 折叠段）。
@@ -119,17 +125,208 @@ export interface TagBlock {
   text: string
 }
 
-export type RenderBlock = ConversationBlock | ReasoningBlock | ToolRunBlock | FoldBlock | TagBlock
+/**
+ * 框架注入通知块（需求 1）：user 消息里的 task 完成通知 XML / 跨会话通知
+ * 首行标记折叠成条目卡（FrameworkNoticeCard 渲染；展开态在 ChatMessageList
+ * 级 Map 持有，不在消息数据上）。
+ */
+export interface FrameworkNoticeBlock {
+  kind: 'framework-notice'
+  key: string
+  /** 'task'（完成通知 XML）| 'notify'（跨会话通知首行标记）。 */
+  noticeKind: 'task' | 'notify'
+  /** task：XML id 属性；notify：from 字段（关联会话 id；缺失 → null）。 */
+  refId: string | null
+  /** task：state 属性（如 completed）；notify 恒 null。 */
+  state: string | null
+  /** notify：首行 ts 字段；task 恒 null。 */
+  ts: string | null
+  /** 折叠态标题（task=summary 首行 / notify=「跨会话通知」）。 */
+  title: string
+  /** 折叠态副标题 = 正文首非空行截 80 字符。 */
+  subtitle: string
+  /** 展开态 markdown 正文（task=task_result，缺省回退 summary；notify=首行后全部）。 */
+  body: string
+}
+
+/**
+ * 子 agent 派发块（需求 2）：tool 名 === 'task' 的 part 独立成块（不与相邻
+ * 工具折叠组合），携带 SubAgentCard 所需字段。sessionId 提取链：
+ * state.metadata.sessionId（camelCase）→ sessionID → state.output 内
+ * `<task id="...">` XML。
+ */
+export interface SubAgentBlock {
+  kind: 'subagent'
+  key: string
+  part: RawPart
+  /** state.input.subagent_type ?? state.input.agent（skeleton 白名单投影）。 */
+  agentName: string | null
+  /** state.input.description。 */
+  description: string | null
+  /** 子会话 id（提取链见类型注释）；无 → null（卡仍显示但不可点）。 */
+  sessionId: string | null
+  /** state.status === 'running'。 */
+  running: boolean
+}
+
+export type RenderBlock =
+  | ConversationBlock
+  | ReasoningBlock
+  | ToolRunBlock
+  | FoldBlock
+  | TagBlock
+  | FrameworkNoticeBlock
+  | SubAgentBlock
 
 export type PartClass =
   | { kind: 'conversation'; omitted?: ExpandRef }
   | { kind: 'reasoning'; omitted?: ExpandRef }
   | { kind: 'tool'; category: FoldCategory; foldable: boolean }
+  | { kind: 'subagent' }
   | { kind: 'hidden' }
   | { kind: 'tag' }
 
 const READ_TOOLS = new Set(['read', 'glob', 'grep'])
 const EDIT_TOOLS = new Set(['write', 'edit'])
+
+/* ---------------------------------------------------------------------------
+ * 框架注入通知解析（需求 1）——纯函数，role 门控在 buildRenderBlocks。
+ * ------------------------------------------------------------------------- */
+
+/** 折叠态副标题截断长度（ocdroid CompletedTaskCard 规格）。 */
+export const NOTICE_SUBTITLE_LIMIT = 80
+
+/** task 通知 XML 开标签（`<task id=".." state="..">`；id/state 属性可乱序）。 */
+const TASK_OPEN_TAG_RE = /^<task\b([^>]*)>/
+const TASK_CLOSE_TAG = '</task>'
+const TASK_SUMMARY_RE = /<summary>([\s\S]*?)<\/summary>/
+const TASK_RESULT_RE = /<task_result>([\s\S]*?)<\/task_result>/
+/** 跨会话通知首行：`[session_notify v=1 from=ses_... ts=...]`。 */
+const SESSION_NOTIFY_RE = /^\[session_notify v=\d+ from=(ses_\S+) ts=(\S+)\]/
+/** task tool part 的 output XML 中的子会话 id。 */
+const TASK_XML_ID_RE = /<task\b[^>]*\bid="([^"]+)"/
+
+function attrValue(attrs: string, name: string): string | null {
+  const match = attrs.match(new RegExp(`\\s${name}="([^"]*)"`))
+  return match === null ? null : match[1]!
+}
+
+function firstNonEmptyLine(text: string): string {
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed !== '') return trimmed
+  }
+  return ''
+}
+
+/** 首非空行截 80 字符（折叠态副标题/标题共用）。 */
+function clipLine(text: string): string {
+  const line = firstNonEmptyLine(text)
+  return line.length <= NOTICE_SUBTITLE_LIMIT
+    ? line
+    : `${line.slice(0, NOTICE_SUBTITLE_LIMIT)}…`
+}
+
+/** FrameworkNoticeBlock 的净荷字段（key 由 buildRenderBlocks 分配）。 */
+export interface FrameworkNoticeFields {
+  noticeKind: 'task' | 'notify'
+  refId: string | null
+  state: string | null
+  ts: string | null
+  title: string
+  subtitle: string
+  body: string
+}
+
+/**
+ * user text → 框架通知字段（纯函数）。两类模式（均要求文本以标记开头）：
+ *  - task 完成通知 XML：需开标签（含 id+state 属性）与闭合标签；summary /
+ *    task_result 均可缺省（body = task_result ?? summary）。
+ *  - 跨会话通知首行：from 必须形如 ses_*；正文 = 首行后全部。
+ * 不命中 → null（调用方严格回退普通渲染，零回归）。
+ */
+export function parseFrameworkNoticeText(text: string): FrameworkNoticeFields | null {
+  const open = text.match(TASK_OPEN_TAG_RE)
+  if (open !== null) {
+    // 未闭合（截断/伪造）→ 回退普通渲染。
+    if (!text.includes(TASK_CLOSE_TAG)) return null
+    const id = attrValue(open[1]!, 'id')
+    const state = attrValue(open[1]!, 'state')
+    if (id === null || state === null) return null
+    const summary = text.match(TASK_SUMMARY_RE)?.[1]?.trim() ?? ''
+    const result = text.match(TASK_RESULT_RE)?.[1]?.trim() ?? ''
+    const body = result !== '' ? result : summary
+    return {
+      noticeKind: 'task',
+      refId: id,
+      state,
+      ts: null,
+      title: summary !== '' ? clipLine(summary) : '任务完成',
+      subtitle: clipLine(body),
+      body,
+    }
+  }
+  const notify = text.match(SESSION_NOTIFY_RE)
+  if (notify !== null) {
+    const newline = text.indexOf('\n')
+    const body = newline === -1 ? '' : text.slice(newline + 1).trim()
+    return {
+      noticeKind: 'notify',
+      refId: notify[1]!,
+      state: null,
+      ts: notify[2]!,
+      title: '跨会话通知',
+      subtitle: clipLine(body),
+      body,
+    }
+  }
+  return null
+}
+
+/* ---------------------------------------------------------------------------
+ * 子 agent 派发字段提取（需求 2）。
+ * ------------------------------------------------------------------------- */
+
+function recordOf(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+function strOf(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+/** SubAgentBlock 的净荷字段（key 由 buildRenderBlocks 分配）。 */
+export interface SubAgentFields {
+  agentName: string | null
+  description: string | null
+  sessionId: string | null
+  running: boolean
+}
+
+/** task tool part 的子会话 id：metadata.sessionId（camelCase 优先）→ sessionID
+ *  → state.output 内 `<task id="...">` XML（服务器在 task 启动后写回）。 */
+export function sessionRefOf(part: RawPart): string | null {
+  const state = recordOf(part['state'])
+  const metadata = recordOf(state['metadata'])
+  const fromMeta = strOf(metadata['sessionId']) ?? strOf(metadata['sessionID'])
+  if (fromMeta !== null) return fromMeta
+  const output = strOf(state['output'])
+  if (output === null) return null
+  const match = output.match(TASK_XML_ID_RE)
+  return match === null ? null : match[1]!
+}
+
+/** task tool part → SubAgentCard 字段（agentName：subagent_type 优先于 agent）。 */
+export function subAgentFieldsOf(part: RawPart): SubAgentFields {
+  const state = recordOf(part['state'])
+  const input = recordOf(state['input'])
+  return {
+    agentName: strOf(input['subagent_type']) ?? strOf(input['agent']),
+    description: strOf(input['description']),
+    sessionId: sessionRefOf(part),
+    running: state['status'] === 'running',
+  }
+}
 
 function usablePartExpandRef(candidate: unknown, category: ExpandCategory): candidate is ExpandRef {
   const item = candidate as Partial<ExpandRef>
@@ -167,7 +364,7 @@ export function classifyPart(part: RawPart): PartClass {
   if (type === 'tool') {
     const tool = typeof part['tool'] === 'string' ? (part['tool'] as string) : ''
     if (tool === 'question') return { kind: 'hidden' }
-    if (tool === 'task') return { kind: 'tool', category: 'OTHER', foldable: false }
+    if (tool === 'task') return { kind: 'subagent' }
     if (READ_TOOLS.has(tool)) return { kind: 'tool', category: 'READS', foldable: true }
     if (EDIT_TOOLS.has(tool)) return { kind: 'tool', category: 'EDITS', foldable: true }
     if (tool === 'bash') return { kind: 'tool', category: 'SHELL', foldable: true }
@@ -186,6 +383,12 @@ export interface BuildBlocksOptions {
   messageId: string | null
   /** Message-level references (for categories projected on info). */
   expandRefs?: ExpandRef[]
+  /**
+   * 所属消息角色（'user' | 'assistant' | ...）。'user' 时启用框架注入通知
+   * 检测（task XML / session_notify 首行）；其余角色跳过（assistant 同形
+   * 文本保持 conversation，零回归）。
+   */
+  role?: string
 }
 
 function refsOf(part: RawPart, messageRefs: ExpandRef[] = []): ExpandRef[] {
@@ -301,6 +504,16 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
       return
     }
     const omitted = omittedRefForPart(part, opts.expandRefs)
+    // 需求 1：user 角色 text part 命中框架注入模式 → FrameworkNotice 块
+    // （硬缝，flush 折叠段）。不命中/非 user 角色 → 走下方原分类（严格回退）。
+    if (opts.role === 'user' && part['type'] === 'text' && typeof part['text'] === 'string') {
+      const notice = parseFrameworkNoticeText(part['text'] as string)
+      if (notice !== null) {
+        flush()
+        blocks.push({ kind: 'framework-notice', key: `notice-${i}`, ...notice })
+        return
+      }
+    }
     const classified = classifyPart(part)
     // Message-level refs are also valid for thin projections; let the build
     // stage promote the otherwise fail-closed text tag when the ref proves it.
@@ -344,6 +557,13 @@ export function buildRenderBlocks(parts: RawPart[], opts: BuildBlocksOptions): R
         }
         if (buffer.length === 0) bufferStart = i
         buffer.push({ part, category: cls.category })
+        return
+      }
+      case 'subagent': {
+        // 需求 2：task 派发独立成块（硬分界，不与相邻工具折叠组），携带
+        // SubAgentCard 字段（agentName/sessionId 提取链/running）。
+        flush()
+        blocks.push({ kind: 'subagent', key: `agent-${i}`, part, ...subAgentFieldsOf(part) })
         return
       }
     }

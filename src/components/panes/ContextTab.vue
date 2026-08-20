@@ -2,15 +2,29 @@
 import { computed, ref, watch } from 'vue'
 import type { SessionSkeleton } from '../../api/protocol'
 import type { ContextUsage } from './UsageRing.vue'
+import type { MessageTokenUsage } from '../chat/ChatMessageList.vue'
 import { narrowSessionModel } from '../../utils/model'
 import { getSessionSkeleton } from '../../api/endpoints'
 import { useModelCatalog } from '../../composables/useModelCatalog'
+
+/**
+ * ChatView lastRequestTokens expose 的镜像形状（结构一致；MainShell/RightPane
+ * 透传链接线在独立车道）。tokens=最后一条 tokens.total>0 的 assistant 消息
+ * 的完整 MessageTokenUsage 分解；model 供分区标注。
+ */
+interface LastRequestTokensSample {
+  tokens: MessageTokenUsage
+  model: string | null
+  providerID: string | null
+}
 
 const props = defineProps<{
   session: SessionSkeleton | null
   contextUsage?: ContextUsage | null
   /** 会话列表页级降级（v4-adoption T1：MainShell→RightPane 透传；T3 ContextTab 权威化消费）。 */
   sessionPageDegraded?: boolean
+  /** 最近一次请求的 token 分解（右栏明细区数据源）；缺省/null → 显示占位提示。 */
+  lastRequestTokens?: LastRequestTokensSample | null
 }>()
 
 function stringField(source: Record<string, unknown> | null, key: string): string | null {
@@ -185,6 +199,55 @@ const tokenTotalText = computed(() => {
   if (limit === null || !Number.isFinite(limit) || limit <= 0) return formatNumber(total)
   return `${formatNumber(total)} / ${formatNumber(limit)}（${Math.round((total / limit) * 100)}%）`
 })
+
+/* ------------------------------------------------------------------------- *
+ * 「最近请求」token 分解区（ocdroid ListItem kv 风格：label 灰、value 加粗
+ * 右对齐）。六行=输入/缓存读/缓存写/推理/输出/合计；值为 0 或缺省的行隐藏，
+ * 唯输入与合计恒显（无数据显示 —）。样本缺省 → 整区显示「暂无请求数据」。
+ * ------------------------------------------------------------------------- */
+interface RequestBreakdownRow {
+  key: string
+  label: string
+  testid: string
+  /** undefined=字段缺失；恒显行缺失时显示 —。 */
+  value: number | undefined
+  text: string
+}
+
+const requestBreakdownRows = computed<RequestBreakdownRow[] | null>(() => {
+  const sample = props.lastRequestTokens ?? null
+  if (sample === null) return null
+  const tokens = sample.tokens
+  const defs: Array<{
+    key: string
+    label: string
+    testid: string
+    value: number | undefined
+    /** 恒显行：值为 0/缺省也保留（缺省显示 —）；其余行 0/缺省即隐藏。 */
+    always: boolean
+  }> = [
+    { key: 'input', label: '输入', testid: 'context-request-input', value: tokens.input, always: true },
+    { key: 'cache-read', label: '缓存读', testid: 'context-request-cache-read', value: tokens.cache?.read, always: false },
+    { key: 'cache-write', label: '缓存写', testid: 'context-request-cache-write', value: tokens.cache?.write, always: false },
+    { key: 'reasoning', label: '推理', testid: 'context-request-reasoning', value: tokens.reasoning, always: false },
+    { key: 'output', label: '输出', testid: 'context-request-output', value: tokens.output, always: false },
+    { key: 'total', label: '合计', testid: 'context-request-total', value: tokens.total, always: true },
+  ]
+  return defs
+    .filter((row) => row.always || (row.value !== undefined && row.value > 0))
+    .map((row) => ({
+      key: row.key,
+      label: row.label,
+      testid: row.testid,
+      value: row.value,
+      text: row.value === undefined ? '—' : formatNumber(row.value),
+    }))
+})
+
+const requestBreakdownModelText = computed(() => {
+  const model = props.lastRequestTokens?.model ?? null
+  return model !== null && model !== '' ? model : null
+})
 </script>
 
 <template>
@@ -209,6 +272,28 @@ const tokenTotalText = computed(() => {
         <strong data-testid="context-token-total">{{ tokenTotalText }}<span v-if="tokenIncompleteMarker" data-testid="context-token-partial">（数据不完整）</span></strong>
       </div>
     </section>
+
+    <section
+      v-if="requestBreakdownRows !== null"
+      class="context-card context-request-card"
+      data-testid="context-request-card"
+    >
+      <h3>
+        最近请求
+        <span
+          v-if="requestBreakdownModelText !== null"
+          class="context-request-model"
+          data-testid="context-request-model"
+        >{{ requestBreakdownModelText }}</span>
+      </h3>
+      <div class="context-kv-grid context-request-grid">
+        <template v-for="row in requestBreakdownRows" :key="row.key">
+          <span>{{ row.label }}</span>
+          <strong :data-testid="row.testid" class="context-request-value">{{ row.text }}</strong>
+        </template>
+      </div>
+    </section>
+    <p v-else class="context-request-empty" data-testid="context-request-empty">暂无请求数据</p>
   </div>
 </template>
 
@@ -254,5 +339,26 @@ const tokenTotalText = computed(() => {
 .context-usage-label {
   align-self: start;
   padding-top: 4px;
+}
+
+/* 「最近请求」分区（ocdroid ListItem kv 风格）：model 标注灰、小号；
+ * 值等宽数字（同 UsageRing tabular-nums 惯例）右对齐加粗。 */
+.context-request-model {
+  margin-left: 6px;
+  color: var(--on-surface-variant);
+  font-size: var(--fs-small);
+  font-weight: normal;
+  overflow-wrap: anywhere;
+}
+
+.context-request-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.context-request-empty {
+  margin: 0;
+  padding: 0 2px;
+  color: var(--on-surface-variant);
+  font-size: var(--fs-small);
 }
 </style>

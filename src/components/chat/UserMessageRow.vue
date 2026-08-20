@@ -10,8 +10,10 @@ import type {
   ExpandRef,
 } from '../../api/protocol'
 import ExpandCard from '../ExpandCard.vue'
+import FrameworkNoticeCard from './FrameworkNoticeCard.vue'
 import {
   BODY_CLICK_KEY,
+  NOTICE_EXPAND_KEY,
   summarize,
   type MessageRow,
 } from './ChatMessageList.vue'
@@ -33,6 +35,25 @@ const emit = defineEmits<{
 
 const onBodyClick = inject(BODY_CLICK_KEY, () => {})
 
+/** 展开态外部持有（ChatMessageList 级；隔离挂载时回退惰性默认）。 */
+const notices = inject(NOTICE_EXPAND_KEY, {
+  isNoticeExpanded: () => false,
+  toggleNotice: () => {},
+})
+
+/**
+ * 需求 1：整行均为框架注入通知（task XML / session_notify）→ 不再显示成
+ * 用户气泡，透明条目卡直接渲染在消息列（右对齐保持 user 视觉锚位）。
+ * 混合行（通知 + 普通文本，协议上不出现）走气泡内降级分支，零路径丢失。
+ */
+const isNoticeOnlyRow = computed(() =>
+  props.row.blocks.length > 0 &&
+  props.row.blocks.every((block) => block.kind === 'framework-notice'),
+)
+
+/** 通知展开态键：消息 id（无 id 回退行 key——仅本行内稳定）。 */
+const noticeKey = computed(() => props.row.id ?? props.row.key)
+
 /** footer（§3.3）：`agent·model hh:mm` 右对齐；缺段自动省略。 */
 const footerLabel = computed(() => {
   const meta = [props.row.agent, props.row.model].filter((s): s is string => s !== null)
@@ -44,7 +65,22 @@ const footerLabel = computed(() => {
 
 <template>
   <article class="msg-u" data-testid="message-item">
-    <div class="msg-u__bubble">
+    <!-- 需求 1：框架注入通知整行非气泡——透明条目卡直接渲染（展开态外部持有）。 -->
+    <template v-if="isNoticeOnlyRow">
+      <template v-for="block in row.blocks" :key="block.key">
+        <FrameworkNoticeCard
+          v-if="block.kind === 'framework-notice'"
+          :message-id="noticeKey"
+          :kind="block.noticeKind"
+          :title="block.title"
+          :subtitle="block.subtitle"
+          :body="block.body"
+          :expanded="notices.isNoticeExpanded(noticeKey)"
+          @toggle="notices.toggleNotice(noticeKey)"
+        />
+      </template>
+    </template>
+    <div v-else class="msg-u__bubble">
       <template v-for="block in row.blocks" :key="block.key">
         <template v-if="block.kind === 'conversation'">
           <ExpandCard
@@ -89,6 +125,17 @@ const footerLabel = computed(() => {
             >{{ summarize(block.text, row.isExpanded) }}</p
           >
         </template>
+        <!-- 需求 1：混合行的框架通知块降级渲染在气泡内（协议上不出现，防御）。 -->
+        <FrameworkNoticeCard
+          v-else-if="block.kind === 'framework-notice'"
+          :message-id="noticeKey"
+          :kind="block.noticeKind"
+          :title="block.title"
+          :subtitle="block.subtitle"
+          :body="block.body"
+          :expanded="notices.isNoticeExpanded(noticeKey)"
+          @toggle="notices.toggleNotice(noticeKey)"
+        />
         <!-- 非文本块（罕见）：弱标签降级，不丢信息。 -->
         <p
           v-else-if="block.kind === 'tag'"
@@ -112,7 +159,9 @@ const footerLabel = computed(() => {
         </button>
       </p>
     </div>
-    <footer class="msg-u__footer" data-testid="message-time">{{ footerLabel }}</footer>
+    <footer v-if="!isNoticeOnlyRow" class="msg-u__footer" data-testid="message-time"
+      >{{ footerLabel }}</footer
+    >
   </article>
 </template>
 
