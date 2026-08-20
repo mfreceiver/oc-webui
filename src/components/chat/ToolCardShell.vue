@@ -62,7 +62,7 @@ function onClick(): void {
     @click="onClick"
   >
     <div class="tool-card__head">
-      <span class="tool-card__icon" aria-hidden="true">
+      <span class="tool-card__icon tool-card__icon--fixed" aria-hidden="true">
         <component v-if="typeof icon !== 'string'" :is="icon" :size="14" />
         <template v-else>{{ icon }}</template>
       </span>
@@ -122,14 +122,16 @@ function onClick(): void {
 }
 .tool-card__head {
   display: flex;
-  align-items: center;
+  /* 标题换行只能撑高文本区；icon 始终从标题行顶端开始，避免展开时跳动。 */
+  align-items: flex-start;
   gap: var(--sp-2);
   min-width: 0;
 }
 .tool-card__icon {
-  flex: none;
+  flex: 0 0 var(--icon-xs);
   width: var(--icon-xs);
   height: var(--icon-xs);
+  align-self: flex-start;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -145,7 +147,6 @@ function onClick(): void {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tool-card--expanded .tool-card__head { align-items: flex-start; }
 .tool-card--expanded .tool-card__title {
   white-space: normal;
   overflow-wrap: anywhere;

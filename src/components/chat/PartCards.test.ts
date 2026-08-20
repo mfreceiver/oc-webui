@@ -5,6 +5,7 @@
  * （state.input 白名单字段 / state.metadata.diffStats / files[]）。
  */
 import { flushPromises, mount } from '@vue/test-utils'
+import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RawPart } from '../../chat/blocks'
 import PartCards from './PartCards.vue'
@@ -236,9 +237,12 @@ describe('PartCards 需求①：思考卡展开门槛', () => {
     expect(wrapper.find('.tool-card__chevron').exists()).toBe(true)
   })
 
-  it('省略思考由网络展开主导，不把 shell 变成嵌套 button 或切换标题状态', async () => {
-    getExpand.mockResolvedValueOnce({ data: { text: '从网络取得的完整思考' } })
-    const toggleCard = vi.fn()
+  it('省略思考以标题 chevron 展开：内联拉取全文且没有嵌套 button', async () => {
+    getExpand.mockResolvedValueOnce({
+      category: 'part_reasoning', messageID: 'm1', partID: 'p0', data: { text: '从网络取得的完整思考' },
+    })
+    const expanded = ref(false)
+    const toggleCard = vi.fn(() => { expanded.value = !expanded.value })
     const wrapper = mount(PartCards, {
       props: {
         part: { id: 'p0', type: 'reasoning', text: null },
@@ -248,30 +252,33 @@ describe('PartCards 需求①：思考卡展开门槛', () => {
         directory: '/work',
         expandRefs: [{ category: 'part_reasoning', messageID: 'm1', partID: 'p0', href: '/expand/m1/p0' }],
       },
-      global: { provide: { [CARD_EXPAND_KEY as symbol]: { isCardExpanded: () => false, toggleCard } } },
+      global: { provide: { [CARD_EXPAND_KEY as symbol]: { isCardExpanded: () => expanded.value, toggleCard } } },
     })
 
     const shell = wrapper.get('[data-testid="part-card"]')
-    expect(shell.element.tagName).toBe('DIV')
-    expect(shell.findAll('button')).toHaveLength(1)
-    expect(wrapper.find('.tool-card__chevron').exists()).toBe(false)
-
-    // A title-area click is intentionally inert for an omitted fragment;
-    // only the nested network action may begin its first expansion.
+    expect(shell.element.tagName).toBe('BUTTON')
+    expect(shell.findAll('button')).toHaveLength(0)
+    expect(wrapper.find('.tool-card__chevron').exists()).toBe(true)
     await shell.trigger('click')
-    expect(toggleCard).not.toHaveBeenCalled()
-    await wrapper.get('[data-testid="expand-action"]').trigger('click')
     await flushPromises()
-    expect(toggleCard).not.toHaveBeenCalled()
+    expect(toggleCard).toHaveBeenCalledTimes(1)
     expect(getExpand).toHaveBeenCalledWith('ses-1', 'part_reasoning', 'm1', 'p0', {
       directory: '/work',
     })
-    expect(wrapper.get('[data-testid="expand-result-text"]').text()).toBe('从网络取得的完整思考')
+    expect(wrapper.get('[data-testid="thinking-full"]').text()).toBe('从网络取得的完整思考')
+
+    // 收起再展开只读取本地/父级 expandCache 的已获取文本，不再次请求。
+    await shell.trigger('click')
+    await shell.trigger('click')
+    expect(getExpand).toHaveBeenCalledTimes(1)
   })
 
-  it('省略思考网络失败后重试不串联标题展开，并在 streaming 时保持不可展开', async () => {
-    getExpand.mockRejectedValueOnce(new Error('nope')).mockResolvedValueOnce({ data: { text: '重试完成' } })
-    const toggleCard = vi.fn()
+  it('省略思考拉取失败显示纯文本错误；再次展开重试，streaming 保持不可点击', async () => {
+    getExpand.mockRejectedValueOnce(new Error('nope')).mockResolvedValueOnce({
+      category: 'part_reasoning', messageID: 'm1', partID: 'p0', data: { text: '重试完成' },
+    })
+    const expanded = ref(false)
+    const toggleCard = vi.fn(() => { expanded.value = !expanded.value })
     const props = {
       part: { id: 'p0', type: 'reasoning', text: null },
       category: 'THINKING' as const,
@@ -282,23 +289,26 @@ describe('PartCards 需求①：思考卡展开门槛', () => {
     }
     const wrapper = mount(PartCards, {
       props,
-      global: { provide: { [CARD_EXPAND_KEY as symbol]: { isCardExpanded: () => false, toggleCard } } },
+      global: { provide: { [CARD_EXPAND_KEY as symbol]: { isCardExpanded: () => expanded.value, toggleCard } } },
     })
 
-    await wrapper.get('[data-testid="expand-action"]').trigger('click')
+    await wrapper.get('[data-testid="part-card"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-testid="expand-retry"]').exists()).toBe(true)
-    await wrapper.get('[data-testid="expand-retry"]').trigger('click')
+    expect(wrapper.get('[data-testid="thinking-network-error"]').text()).toContain('加载失败')
+    expect(wrapper.findAll('button')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="part-card"]').attributes('aria-expanded')).toBe('false')
+    await wrapper.get('[data-testid="part-card"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="expand-result-text"]').text()).toBe('重试完成')
-    expect(toggleCard).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="thinking-full"]').text()).toBe('重试完成')
+    expect(getExpand).toHaveBeenCalledTimes(2)
 
     const streaming = mount(PartCards, {
       props: { ...props, streaming: true },
       global: { provide: { [CARD_EXPAND_KEY as symbol]: { isCardExpanded: () => false, toggleCard } } },
     })
     expect(streaming.get('[data-testid="part-card"]').element.tagName).toBe('DIV')
-    expect(streaming.find('[data-testid="expand-action"]').exists()).toBe(false)
+    expect(streaming.find('.tool-card__chevron').exists()).toBe(false)
+    expect(streaming.findAll('button')).toHaveLength(0)
     expect(streaming.get('[data-testid="expand-skeleton"]').text()).toContain('生成中')
   })
 })

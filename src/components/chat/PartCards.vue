@@ -6,8 +6,9 @@
 // path/filePath/file_path/command/agent/description/subagent_type/todos；
 // diffStats 在 `state.metadata`；小 output/error 阈值内联），全部做运行时
 // 类型守卫，异常形状降级为类别 label + 工具名，不抛错。
-import { computed, inject, type Component } from 'vue'
+import { computed, inject, ref, type Component } from 'vue'
 import type { ExpandFragmentResponse, ExpandRef } from '../../api/protocol'
+import { getExpand } from '../../api/endpoints'
 import {
   CATEGORY_ICONS,
   CATEGORY_LABELS,
@@ -18,6 +19,7 @@ import {
 import ToolCardShell from './ToolCardShell.vue'
 import ExpandCard from '../ExpandCard.vue'
 import { CARD_EXPAND_KEY } from './ChatMessageList.vue'
+import { expandEnvelopeMatches } from '../../chat/expandCache'
 import {
   IconAccountTree,
   IconBuild,
@@ -130,31 +132,29 @@ function clip(text: string, max: number): string {
 
 /* ---------------------------------------------------------------------------
  * 卡片级展开：标题默认单行截断，展开后完整换行。思考正文同时从 120 字摘要
- * 展开为全文——纯文本折叠，无 expand-ref 网络请求；每卡独立展开态
- * （ChatMessageList 级 Record，key = cardKey）。文本被骨架 omitted
- * （text === null）时无可折叠正文：卡内嵌 ExpandCard 拉取片段（合法展开）。
+ * 展开为全文。text 被骨架 omitted 时，标题 chevron 触发内联网络拉取；响应仍
+ * emit 给 ChatView 写 expandCache。每卡独立展开态由 ChatMessageList 持有。
  * ------------------------------------------------------------------------- */
 const THINKING_COLLAPSE_LIMIT = 120
 
 const thinkingText = computed(() => asString(props.part['text']))
-/**
- * An omitted reasoning fragment owns its first expansion: its nested
- * ExpandCard performs the network request. Keeping the outer shell static
- * prevents a button inside a button and keeps that request independent from
- * the local title/text toggle used once text is available.
- */
-const omittedThinkingUsesNetwork = computed(
+const fetchedThinkingText = ref<string | undefined>()
+const thinkingFetchState = ref<'idle' | 'loading' | 'error'>('idle')
+const omittedThinkingNeedsFetch = computed(
   () =>
     props.category === 'THINKING' &&
     omitted.value !== undefined &&
+    omitted.value.category === 'part_reasoning' &&
+    thinkingText.value === undefined &&
+    fetchedThinkingText.value === undefined &&
     props.sessionId !== undefined &&
     props.directory !== undefined,
 )
 const cardExpandable = computed(
   () =>
-    !omittedThinkingUsesNetwork.value &&
     props.cardKey !== undefined &&
-    props.cardKey !== '',
+    props.cardKey !== '' &&
+    !(props.category === 'THINKING' && props.streaming === true),
 )
 const cardExpanded = computed(
   () => cardExpandable.value && cards.isCardExpanded(props.cardKey!),
@@ -163,15 +163,56 @@ const thinkingExpandable = computed(
   () =>
     props.category === 'THINKING' &&
     cardExpandable.value &&
-    thinkingText.value !== undefined &&
-    thinkingText.value.length > THINKING_COLLAPSE_LIMIT,
+    visibleThinkingText.value !== undefined &&
+    visibleThinkingText.value.length > THINKING_COLLAPSE_LIMIT,
 )
 const thinkingExpanded = computed(
-  () => thinkingExpandable.value && cardExpanded.value,
+  () =>
+    props.category === 'THINKING' &&
+    cardExpanded.value &&
+    (thinkingExpandable.value || fetchedThinkingText.value !== undefined),
 )
+const visibleThinkingText = computed(() => thinkingText.value ?? fetchedThinkingText.value)
+
+async function fetchOmittedThinking(): Promise<void> {
+  const expandRef = omitted.value
+  if (
+    expandRef === undefined ||
+    expandRef.category !== 'part_reasoning' ||
+    props.sessionId === undefined ||
+    props.directory === undefined ||
+    thinkingFetchState.value === 'loading'
+  ) return
+
+  thinkingFetchState.value = 'loading'
+  try {
+    const response = await getExpand(
+      props.sessionId,
+      expandRef.category,
+      expandRef.messageID,
+      expandRef.partID,
+      { directory: props.directory },
+    )
+    if (!expandEnvelopeMatches(expandRef, response) || typeof response.data.text !== 'string') {
+      throw new Error('思考展开响应不匹配')
+    }
+    fetchedThinkingText.value = response.data.text
+    thinkingFetchState.value = 'idle'
+    emit('expanded', response)
+  } catch {
+    thinkingFetchState.value = 'error'
+    if (cards.isCardExpanded(props.cardKey!)) cards.toggleCard(props.cardKey!)
+  }
+}
 
 function onCardSelect(): void {
   if (!cardExpandable.value) return
+  if (thinkingFetchState.value === 'loading') return
+  if (omittedThinkingNeedsFetch.value && !cardExpanded.value) {
+    cards.toggleCard(props.cardKey!)
+    void fetchOmittedThinking()
+    return
+  }
   cards.toggleCard(props.cardKey!)
 }
 
@@ -250,7 +291,7 @@ const subtitle = computed<string>(() => {
     case 'CONTROL':
       return toolName.value
     case 'THINKING':
-      return thinkingExpandable.value ? (thinkingExpanded.value ? '收起完整思考' : '展开完整思考') : ''
+      return ''
     case 'OTHER':
       return toolName.value
   }
@@ -282,7 +323,7 @@ const bodyLines = computed<string[]>(() => {
       if (command.value !== undefined) lines.push(`$ ${firstLine(command.value)}`)
       break
     case 'THINKING': {
-      const text = asString(props.part['text'])
+      const text = visibleThinkingText.value
       if (text !== undefined && clip(text, 1) !== '') lines.push(clip(text, 120))
       break
     }
@@ -334,24 +375,23 @@ const bodyLines = computed<string[]>(() => {
         −{{ diffDeletions }}
       </span>
     </template>
-    <!-- 需求①：思考卡展开态全文（纯文本折叠，无网络请求）。 -->
+    <!-- 思考统一由标题 chevron 展开；省略文本首次展开时在此内联拉取。 -->
     <p
       v-if="thinkingExpanded"
       class="part-card__thinking-full"
       data-testid="thinking-full"
     >
-      {{ thinkingText }}
+      {{ visibleThinkingText }}
     </p>
-    <!-- 需求①：思考文本被骨架 omitted（text === null）——卡内嵌 ExpandCard
-         拉取片段（拉取后经父级缓存落地，卡内直显全文），不再消息顶部裸按钮。 -->
-    <ExpandCard
-      v-else-if="omitted && sessionId && directory"
-      :session-id="sessionId"
-      :directory="directory"
-      :expand-ref="omitted"
-      :streaming="streaming"
-      @expanded="emit('expanded', $event)"
-    />
+    <p v-else-if="category === 'THINKING' && streaming" class="part-card__line" data-testid="expand-skeleton">
+      生成中…
+    </p>
+    <p v-else-if="thinkingFetchState === 'loading'" class="part-card__line" data-testid="thinking-network-loading">
+      正在加载完整思考…
+    </p>
+    <p v-else-if="thinkingFetchState === 'error'" class="part-card__line" data-testid="thinking-network-error">
+      加载失败，再次点击标题重试
+    </p>
     <template v-else>
       <p
         v-for="(line, k) in bodyLines"

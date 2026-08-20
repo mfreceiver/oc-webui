@@ -47,7 +47,7 @@ describe('ToolCardShell', () => {
     expect(wrapper.find('.tool-card__chevron').exists()).toBe(false)
   })
 
-  it('chevron=true 时显示且随 expanded 切换旋转及标题换行 class', async () => {
+  it('chevron=true 时显示且随 expanded 切换旋转；icon 槽尺寸稳定', async () => {
     const wrapper = mount(ToolCardShell, {
       props: { icon: '⚙', title: 'x', chevron: true, expanded: false },
     })
@@ -57,6 +57,7 @@ describe('ToolCardShell', () => {
     expect(wrapper.find('svg.tool-card__chevron').exists()).toBe(true)
     expect(wrapper.find('.tool-card--expanded').exists()).toBe(true)
     expect(wrapper.get('[data-testid="tool-card-title"]').classes()).toContain('tool-card__title')
+    expect(wrapper.get('.tool-card__icon').classes()).toContain('tool-card__icon--fixed')
   })
 
   it('interactive=false（缺省）：根节点为 div，无 select emit', async () => {

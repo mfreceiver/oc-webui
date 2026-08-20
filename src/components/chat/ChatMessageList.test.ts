@@ -456,15 +456,15 @@ describe('ChatMessageList 需求①：卡片级展开', () => {
     expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
     expect(item.get('[data-testid="part-card-line"]').text()).toHaveLength(121)
     expect(item.get('[data-testid="part-card-line"]').text().endsWith('…')).toBe(true)
-    // 点击卡片 → 展开全文 + 副标题切换为收起提示。
+    // 点击卡片 → 展开全文；chevron 是唯一提示。
     await card.trigger('click')
     expect(item.get('[data-testid="thinking-full"]').text()).toBe(LONG_THINK)
     expect(item.find('[data-testid="part-card-line"]').exists()).toBe(false)
-    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toBe('收起完整思考')
+    expect(item.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
     // 再点 → 折叠复位（纯本地折叠，全程序零 expand 网络请求——无 ExpandCard 渲染）。
     await card.trigger('click')
     expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
-    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toBe('展开完整思考')
+    expect(item.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
