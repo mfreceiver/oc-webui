@@ -552,6 +552,10 @@ const placeholder = computed(() => {
   background: var(--surface-c-highest);
 }
 
+.composer__picker-btn:focus-visible {
+  box-shadow: var(--elev-1), 0 0 0 2px var(--focus-ring-color);
+}
+
 .composer__picker-overlay {
   position: fixed;
   inset: 0;
@@ -623,6 +627,19 @@ const placeholder = computed(() => {
   background: var(--surface-c);
   border-radius: var(--r-lg);
   padding: var(--sp-2);
+}
+
+/* 焦点态：背景升档 + focus-ring（批次 A3 §四.1） */
+.composer__row:focus-within {
+  background: var(--surface-c-high);
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+
+/* 输入行的父环是唯一焦点指示；避免 textarea / send / stop 叠加全局焦点阴影。
+   picker 与其他独立控件仍使用各自的可见焦点态。 */
+.composer__row .composer__textarea:focus-visible,
+.composer__row .composer__btn:focus-visible {
+  box-shadow: none;
 }
 
 .composer__textarea {

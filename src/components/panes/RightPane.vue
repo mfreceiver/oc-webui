@@ -107,7 +107,7 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--surface);
+  background: var(--surface-c-low);
   border-left: 1px solid var(--outline-variant);
 }
 

@@ -101,6 +101,6 @@ onBeforeUnmount(uninstall)
 </template>
 
 <style scoped>
-.connection-popover { position: fixed; z-index: 1200; max-height: calc(100vh - 16px); overflow: auto; padding: 10px; border: 1px solid var(--outline-variant); border-radius: 12px; background: var(--surface); color: var(--on-surface); box-shadow: 0 14px 38px rgb(0 0 0 / 24%); }
+.connection-popover { position: fixed; z-index: var(--z-popover); max-height: calc(100vh - 16px); overflow: auto; padding: 8px; border: 1px solid var(--outline-variant); border-radius: 8px; background: var(--surface); color: var(--on-surface); box-shadow: var(--shadow-popover); }
 .connection-popover__reconnect { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 8px; padding: 9px 12px; border-radius: 8px; background: var(--primary); color: var(--on-primary); font-weight: 600; }
 </style>

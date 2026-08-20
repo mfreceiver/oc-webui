@@ -42,16 +42,28 @@
   --error: #b82d35;
   --error-container: #fceceb;
   --on-error-container: #410002;
+  --on-error: #ffffff;
+  /* toast（仅 token 地基；四种视觉变体留待批次 C 消费） */
+  --toast-bg: var(--on-surface);
+  --toast-fg: var(--bg);
+  --toast-success-container: color-mix(in srgb, var(--state-success-fg) 12%, var(--surface));
+  --toast-warning-container: color-mix(in srgb, var(--state-warning-fg) 12%, var(--surface));
+  --toast-error-container: color-mix(in srgb, var(--error) 12%, var(--surface));
+  /* usage（资源消耗语义，本批定义不消费） */
+  --usage-low-fg: var(--primary);
+  --usage-medium-fg: var(--state-info-fg);
+  --usage-high-fg: var(--state-warning-fg);
+  --usage-critical-fg: var(--error);
   /* semantic (light values) */
   --state-success-fg: #157a3b;
   --state-info-fg: #2c47c8;
   --state-warning-fg: #8a5a00;
   --state-slim-fg: #1565c0;
-  /* diff (fixed, theme-independent) */
-  --diff-modified-fg: #ffa726;
-  --diff-added-fg: #66bb6a;
-  --diff-deleted-fg: #ef5350;
-  --diff-untracked-fg: #90a4ae;
+  /* diff（浅色主题值，深色区覆盖） */
+  --diff-modified-fg: #9a5a00;
+  --diff-added-fg: #2e7d32;
+  --diff-deleted-fg: #b3261e;
+  --diff-untracked-fg: #546e7a;
   /* inverse */
   --inverse-surface: #242424;
   --inverse-primary: #9db5f5;
@@ -89,11 +101,27 @@
   --error: #f17471;
   --error-container: #461516;
   --on-error-container: #ffdad6;
+  --on-error: #0f1a4e;
+  /* toast（显式暗色与系统暗色必须保持同值） */
+  --toast-bg: var(--on-surface);
+  --toast-fg: var(--bg);
+  --toast-success-container: color-mix(in srgb, var(--state-success-fg) 12%, var(--surface));
+  --toast-warning-container: color-mix(in srgb, var(--state-warning-fg) 12%, var(--surface));
+  --toast-error-container: color-mix(in srgb, var(--error) 12%, var(--surface));
   --state-success-fg: #6bd586;
   --state-info-fg: #9db5ff;
   --state-warning-fg: #ffb74d;
   --state-slim-fg: #64b5f6;
-  /* diff fixed 同 light（不随主题变，上方 light 块已定义） */
+  /* diff（深色值保持高饱和） */
+  --diff-modified-fg: #ffa726;
+  --diff-added-fg: #66bb6a;
+  --diff-deleted-fg: #ef5350;
+  --diff-untracked-fg: #90a4ae;
+  /* usage（资源消耗语义，本批定义不消费） */
+  --usage-low-fg: var(--primary);
+  --usage-medium-fg: var(--state-info-fg);
+  --usage-high-fg: var(--state-warning-fg);
+  --usage-critical-fg: var(--error);
   --inverse-surface: #5c5c5c;
   --inverse-primary: #1b5fd3;
 
@@ -132,11 +160,27 @@
     --error: #f17471;
     --error-container: #461516;
     --on-error-container: #ffdad6;
+    --on-error: #0f1a4e;
+    /* toast（显式暗色区同值） */
+    --toast-bg: var(--on-surface);
+    --toast-fg: var(--bg);
+    --toast-success-container: color-mix(in srgb, var(--state-success-fg) 12%, var(--surface));
+    --toast-warning-container: color-mix(in srgb, var(--state-warning-fg) 12%, var(--surface));
+    --toast-error-container: color-mix(in srgb, var(--error) 12%, var(--surface));
     --state-success-fg: #6bd586;
     --state-info-fg: #9db5ff;
     --state-warning-fg: #ffb74d;
     --state-slim-fg: #64b5f6;
-    /* diff fixed 同 light */
+    /* diff（深色值保持高饱和） */
+    --diff-modified-fg: #ffa726;
+    --diff-added-fg: #66bb6a;
+    --diff-deleted-fg: #ef5350;
+    --diff-untracked-fg: #90a4ae;
+    /* usage（资源消耗语义，本批定义不消费） */
+    --usage-low-fg: var(--primary);
+    --usage-medium-fg: var(--state-info-fg);
+    --usage-high-fg: var(--state-warning-fg);
+    --usage-critical-fg: var(--error);
     --inverse-surface: #5c5c5c;
     --inverse-primary: #1b5fd3;
 
@@ -185,9 +229,66 @@
   /* 字族（正文系统栈；代码 ui-monospace 栈 13px） */
   --font-sans:
     system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', 'PingFang SC',
-    'Microsoft YaHei', sans-serif;
+    'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
+  /* 批次 A1：z-index / scrim / shadow / font-weight / focus-ring / type scale 新增档位 */
+  --z-popover: 1200;
+  --z-modal: 1300;
+  --z-toast: 1400;
+  --scrim: rgb(0 0 0 / 40%);
+  --shadow-popover: 0 12px 32px rgb(0 0 0 / 24%);
+  --shadow-modal: 0 18px 50px rgb(0 0 0 / 30%);
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --focus-ring-color: color-mix(in srgb, var(--primary) 55%, transparent);
+  /* 新增 type scale 档位（批次 A1：只新增不重映射；title/large 批次 C 收束） */
+  --fs-code: 13px;
+  --fs-16: 16px;
+  --fs-20: 20px;
 }
+
+/* 焦点环 fallback：不支持 color-mix 的旧引擎使用实色描边 */
+@supports not (color: color-mix(in srgb, red 50%, blue)) {
+  :root {
+    --focus-ring-color: var(--primary);
+  }
+}
+
+/* ====================== 批次 A3：焦点系统基础规则 ====================== */
+/* §四.1（rev-1 修订版）：统一 :focus-visible 形态。
+ *
+ * 基础规则（通用）：
+ *   button, [role="button"], a, input, textarea, select, [tabindex]
+ *   → box-shadow: 0 0 0 2px var(--focus-ring-color)
+ *   → outline: none（由 box-shadow 替代指示）
+ *
+ * ──── 组合阴影（已有 elevation 的组件）────
+ * 带 elevation 阴影的元素不可覆盖原阴影，须用逗号组合：
+ *   box-shadow: var(--elev-1), 0 0 0 2px var(--focus-ring-color);
+ * 或：
+ *   box-shadow: var(--elev-2), 0 0 0 2px var(--focus-ring-color);
+ *
+ * ──── overflow:hidden 裁切防御 ────
+ * 当父容器 overflow:hidden 裁切 box-shadow 时改用 outline：
+ *   outline: 2px solid var(--primary);
+ *   outline-offset: 1px;
+ *
+ * ──── outline:none 条件 ────
+ * 仅当替代视觉指示（背景变化/下划线等）实际可见时，才允许 outline:none。 */
+button:focus-visible,
+[role="button"]:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+
+/* 本批触碰组件：elevation 组合阴影已在各自 scoped CSS 中实现（见
+   ChatComposer .composer__picker-btn / StopConfirmDialog .stop-confirm）。
+   通用规则确保所有可交互元素至少有基础焦点指示。 */
 
 /* ============================ 基础 reset ============================ */
 

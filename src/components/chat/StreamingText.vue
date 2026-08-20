@@ -62,7 +62,7 @@ const html = computed(() => {
   >
     <div
       ref="bodyEl"
-      :class="props.done ? 'streaming-text__md' : 'streaming-text__plain'"
+      :class="props.done ? 'streaming-text__md markdown-content' : 'streaming-text__plain'"
       data-testid="message-live-body"
       @click="onBodyClick?.($event)"
     >
@@ -80,6 +80,7 @@ const html = computed(() => {
 
 .streaming-text__md {
   font-size: var(--fs-body);
+  line-height: 1.6;
   color: var(--on-surface);
 }
 
@@ -90,11 +91,4 @@ const html = computed(() => {
   color: var(--on-surface);
 }
 
-.streaming-text__md :deep(p) {
-  margin: 0 0 var(--sp-2);
-}
-
-.streaming-text__md :deep(p:last-child) {
-  margin-bottom: 0;
-}
 </style>

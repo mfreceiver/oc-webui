@@ -105,8 +105,8 @@ function onPick(directory: string): void {
 .dialog-overlay {
   position: fixed;
   inset: 0;
-  z-index: 40;
-  background: rgba(0, 0, 0, 0.32);
+  z-index: var(--z-modal);
+  background: var(--scrim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -119,9 +119,10 @@ function onPick(directory: string): void {
   max-height: 70dvh;
   display: flex;
   flex-direction: column;
-  background: var(--surface-c-high);
+  background: var(--surface-raised);
+  border: 1px solid var(--outline-variant);
   border-radius: var(--r-xl);
-  box-shadow: var(--elev-2);
+  box-shadow: var(--shadow-modal);
   padding: var(--sp-4);
   gap: var(--sp-3);
 }

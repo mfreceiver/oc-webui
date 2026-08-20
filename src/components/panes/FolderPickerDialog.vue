@@ -113,7 +113,7 @@ onBeforeUnmount(() => {
         </header>
 
         <form class="folder-picker__manual" @submit.prevent="load(manual)">
-          <input v-model="manual" data-testid="folder-picker-manual" aria-label="手动路径" />
+          <input v-model="manual" data-testid="folder-picker-manual" aria-label="手动路径" placeholder="输入目录路径" />
           <button type="submit" data-testid="folder-picker-go">前往</button>
         </form>
 
@@ -158,16 +158,30 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.folder-picker { position: fixed; inset: 0; z-index: 1300; display: grid; place-items: center; padding: 20px; background: rgb(0 0 0 / 45%); }
-.folder-picker__panel { width: min(560px, 100%); max-height: min(620px, calc(100vh - 40px)); display: flex; flex-direction: column; gap: 12px; padding: 18px; border: 1px solid var(--outline-variant); border-radius: 14px; background: var(--surface); color: var(--on-surface); box-shadow: 0 18px 50px rgb(0 0 0 / 30%); }
+.folder-picker { position: fixed; inset: 0; z-index: var(--z-modal); display: grid; place-items: center; padding: 20px; background: var(--scrim); }
+.folder-picker__panel { width: min(560px, 100%); max-height: min(620px, calc(100vh - 40px)); display: flex; flex-direction: column; gap: 12px; padding: 18px; border: 1px solid var(--outline-variant); border-radius: 12px; background: var(--surface); color: var(--on-surface); box-shadow: var(--shadow-modal); }
 .folder-picker__panel header, .folder-picker__panel footer, .folder-picker__location, .folder-picker__manual { display: flex; align-items: center; gap: 8px; }
 .folder-picker__panel header { justify-content: space-between; }
 .folder-picker__panel h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 17px; }
-.folder-picker__manual input { min-width: 0; flex: 1; }
+.folder-picker__manual input { min-width: 0; flex: 1; border: 1px solid var(--outline-variant); border-radius: 8px; padding: 8px 12px; background: transparent; color: var(--on-surface); font-size: var(--fs-body); }
+.folder-picker__manual input::placeholder { color: var(--on-surface-variant); }
+.folder-picker__manual input:focus { border-color: var(--primary); }
+.folder-picker__manual input:disabled { opacity: 0.45; }
 .folder-picker__location code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--on-surface-variant); }
 .folder-picker__list { min-height: 140px; overflow: auto; display: grid; align-content: start; gap: 4px; }
 .folder-picker__list button { display: flex; align-items: center; gap: 8px; padding: 9px; border-radius: 8px; text-align: left; }
 .folder-picker__list button:hover { background: var(--surface-c); }
 .folder-picker__entry-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-picker__panel footer { justify-content: flex-end; }
+
+/* Button hierarchy: "连接此目录" primary, others secondary/text */
+.folder-picker__panel footer button:last-child { background: var(--primary); color: var(--on-primary); border: none; border-radius: 8px; height: 36px; padding: 0 16px; font-size: var(--fs-body); font-weight: var(--fw-medium); cursor: pointer; }
+.folder-picker__panel footer button:last-child:disabled { opacity: 0.45; cursor: not-allowed; }
+.folder-picker__panel footer button:first-child { background: transparent; color: var(--on-surface); border: none; border-radius: 8px; height: 36px; padding: 0 12px; font-size: var(--fs-body); cursor: pointer; }
+.folder-picker__panel footer button:first-child:hover { background: var(--surface-c); }
+.folder-picker__manual button { background: transparent; color: var(--on-surface-variant); border: 1px solid var(--outline-variant); border-radius: 8px; height: 36px; padding: 0 12px; font-size: var(--fs-body); cursor: pointer; }
+.folder-picker__manual button:hover { background: var(--surface-c); }
+.folder-picker__location button { background: transparent; color: var(--on-surface-variant); border: 1px solid var(--outline-variant); border-radius: 8px; height: 36px; padding: 0 12px; font-size: var(--fs-body); cursor: pointer; }
+.folder-picker__location button:hover { background: var(--surface-c); }
+.folder-picker__location button:disabled { opacity: 0.45; cursor: not-allowed; }
 </style>

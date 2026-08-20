@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// q/p 卡片之二：pending permission（mvp-plan §8 M2）。
+// q/p 卡片之二：pending permission（MVP plan §8 M2）。
 // 纯展示；应答经 emits 由父层调 permissionReply（§6.1：directory 取
 // card.directory）。拒绝支持可选补充说明（第一次点击展开输入框，再次点击提交）。
 // F4（rev-sgpt M2 终审）：disabled prop——该卡写动作在途（父层 pendingActions
@@ -125,12 +125,12 @@ function onRejectClick(): void {
 
 <style scoped>
 .pcard {
-  border: 1px solid var(--vp-border, #ccc);
-  border-left: 3px solid var(--vp-accent, #369);
+  border: 1px solid var(--outline-variant);
+  border-left: 3px solid var(--primary);
   border-radius: 8px;
   padding: 0.75rem;
   margin: 0.5rem 0;
-  background: var(--vp-bg, inherit);
+  background: inherit;
 }
 .pcard-head {
   display: flex;
@@ -139,36 +139,37 @@ function onRejectClick(): void {
   flex-wrap: wrap;
 }
 .pcard-badge {
-  font-size: 0.75rem;
+  font-size: var(--fs-caption);
   padding: 0.1rem 0.5rem;
   border-radius: 1rem;
-  background: var(--vp-accent-soft, #eef);
+  background: var(--primary-container);
+  color: var(--on-primary-container);
 }
 .pcard-type {
   font-weight: 600;
 }
 .pcard-dir {
-  font-size: 0.75rem;
+  font-size: var(--fs-caption);
   opacity: 0.7;
 }
 .pcard-patterns {
   margin: 0.5rem 0;
   padding-left: 1.2rem;
-  font-family: monospace;
-  font-size: 0.85rem;
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
 }
 .pcard-meta {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 0.15rem 0.75rem;
   margin: 0.5rem 0;
-  font-size: 0.85rem;
+  font-size: var(--fs-small);
 }
 .pcard-meta dt {
   opacity: 0.7;
 }
 .pcard-always {
-  font-size: 0.8rem;
+  font-size: var(--fs-small);
   opacity: 0.8;
 }
 .pcard-actions {
@@ -178,30 +179,32 @@ function onRejectClick(): void {
 }
 .pcard-error {
   margin: 0.5rem 0 0;
-  font-size: 0.85rem;
-  color: var(--warn, #b8860b);
+  font-size: var(--fs-small);
+  color: var(--state-warning-fg);
   white-space: pre-wrap;
 }
 .btn-primary {
-  background: var(--vp-accent, #369);
-  color: var(--vp-accent-text, #fff);
+  background: var(--primary);
+  color: var(--on-primary);
   border: none;
-  border-radius: 4px;
-  padding: 0.3rem 0.8rem;
+  border-radius: 8px;
+  height: 36px;
+  padding: 0 1rem;
   cursor: pointer;
 }
 .btn-danger {
-  background: transparent;
-  border: 1px solid var(--vp-danger, #c33);
-  color: var(--vp-danger, #c33);
-  border-radius: 4px;
-  padding: 0.3rem 0.8rem;
+  background: var(--error);
+  color: var(--on-error);
+  border: none;
+  border-radius: 8px;
+  height: 36px;
+  padding: 0 1rem;
   cursor: pointer;
 }
 .btn-primary:disabled,
 .btn-danger:disabled,
 .pcard-reject textarea:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 .pcard-reject {
@@ -212,10 +215,10 @@ function onRejectClick(): void {
 }
 .pcard-reject textarea {
   resize: vertical;
-  border: 1px solid var(--vp-border, #ccc);
-  border-radius: 4px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 8px;
   padding: 0.4rem;
-  background: var(--vp-bg, inherit);
+  background: inherit;
   color: inherit;
 }
 </style>

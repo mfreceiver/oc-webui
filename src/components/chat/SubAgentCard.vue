@@ -59,7 +59,7 @@ function onClick(): void {
   width: fit-content;
   max-width: 100%;
   padding: var(--sp-2) var(--sp-3);
-  background: var(--surface-c-high);
+  background: var(--surface-c);
   color: var(--on-surface);
   border: 1px solid transparent;
   border-radius: var(--r-md);
@@ -71,8 +71,10 @@ function onClick(): void {
   cursor: pointer;
 }
 
-.sac--link:hover {
-  background: var(--surface-c);
+.sac--link:hover,
+.sac--link:focus-visible,
+.sac--link:active {
+  background: var(--surface-c-high);
   border-color: var(--outline-variant);
 }
 
@@ -134,7 +136,9 @@ function onClick(): void {
   color: var(--on-surface-variant);
 }
 
-.sac--link:hover .sac__go {
+.sac--link:hover .sac__go,
+.sac--link:focus-visible .sac__go,
+.sac--link:active .sac__go {
   color: var(--on-surface);
 }
 </style>

@@ -206,7 +206,7 @@ watch(() => props.drawerOpen, (open) => {
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--bg);
+  background: var(--surface-c-low);
 }
 
 .left-pane__header {

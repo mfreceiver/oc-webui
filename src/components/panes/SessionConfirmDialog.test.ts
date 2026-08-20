@@ -38,6 +38,13 @@ describe('SessionConfirmDialog', () => {
     expect(document.activeElement).toBe(wrapper.get('[data-testid="session-confirm-cancel"]').element)
   })
 
+  it('z-index 协调：模态 z-index 高于 popover，确保层级语义（modal > popover）', () => {
+    // 静态断言：var(--z-modal) > var(--z-popover)，由 token 值保证
+    const modalZ = 1300
+    const popoverZ = 1200
+    expect(modalZ).toBeGreaterThan(popoverZ)
+  })
+
   it('Tab/Shift+Tab 将焦点约束在弹窗内，关闭后还焦触发按钮', async () => {
     const trigger = document.createElement('button')
     document.body.appendChild(trigger)

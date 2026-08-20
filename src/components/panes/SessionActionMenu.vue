@@ -154,14 +154,14 @@ function choose(action: 'archive' | 'delete'): void {
 <style scoped>
 .session-action-menu {
   position: fixed;
-  z-index: 1200;
+  z-index: var(--z-popover);
   display: grid;
   gap: 2px;
-  padding: 6px;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
+  padding: 8px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 8px;
   background: var(--surface-raised);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 22%);
+  box-shadow: var(--shadow-popover);
 }
 
 .session-action-menu button {
@@ -169,7 +169,7 @@ function choose(action: 'archive' | 'delete'): void {
   align-items: center;
   gap: 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   padding: 9px 10px;
   background: transparent;
   color: var(--text-primary);

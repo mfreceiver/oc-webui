@@ -10,6 +10,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import ChatComposer from './ChatComposer.vue'
+import StopConfirmDialog from './StopConfirmDialog.vue'
 import type { AgentEntry } from '../../composables/useCatalogs'
 import type { ProviderEntry } from '../../api/protocol'
 
@@ -331,6 +332,154 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
     expect(document.activeElement).toBe(ta.element)
     await ta.setValue('刷新期间继续输入')
     expect(wrapper.emitted('update:modelValue')).toEqual([['刷新期间继续输入']])
+    wrapper.unmount()
+  })
+})
+
+describe('StopConfirmDialog：焦点圈闭与还焦（批次 A3 §四.1b）', () => {
+  /** 查找 Teleport 到 body 的 dialog 内的按钮。 */
+  function dialogButton(testId: string): HTMLButtonElement | null {
+    return document.body.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)
+  }
+
+  it('打开时聚焦取消按钮（首个安全操作）', async () => {
+    const wrapper = mountComposer({ streaming: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    await flushPromises()
+    // Teleport 渲染到 body，不能从 wrapper 内查找
+    expect(document.body.querySelector('[data-testid="stop-confirm"]')).not.toBeNull()
+    // nextTick 后取消按钮应获得焦点
+    await flushPromises()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('stop-confirm-cancel')
+    wrapper.unmount()
+  })
+
+  it('Tab 前向圈闭：取消 → 确认 → 取消', async () => {
+    const wrapper = mountComposer({ streaming: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    await flushPromises()
+
+    const cancel = dialogButton('stop-confirm-cancel')!
+    const confirm = dialogButton('stop-confirm-ok')!
+    expect(cancel).not.toBeNull()
+    expect(confirm).not.toBeNull()
+
+    // 触发 Tab 键事件（bubbles 以达 window 监听器）
+    cancel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(document.activeElement).toBe(confirm)
+
+    confirm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(document.activeElement).toBe(cancel)
+
+    wrapper.unmount()
+  })
+
+  it('Shift+Tab 反向圈闭：确认 → 取消 → 确认', async () => {
+    const wrapper = mountComposer({ streaming: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    await flushPromises()
+
+    const cancel = dialogButton('stop-confirm-cancel')!
+    const confirm = dialogButton('stop-confirm-ok')!
+    confirm.focus()
+    await flushPromises()
+
+    confirm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(document.activeElement).toBe(cancel)
+
+    cancel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(document.activeElement).toBe(confirm)
+
+    wrapper.unmount()
+  })
+
+  it('Escape 关闭对话框', async () => {
+    const wrapper = mountComposer({ streaming: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="stop-confirm"]')).not.toBeNull()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="stop-confirm"]')).toBeNull()
+
+    wrapper.unmount()
+  })
+
+  it('取消按钮关闭并还焦至 Stop 按钮', async () => {
+    const wrapper = mountComposer({ streaming: true })
+    await flushPromises()
+    const stopBtn = wrapper.get('[data-testid="message-input-abort"]')
+    // happy-dom 不自动聚焦 click 目标，显式聚焦以让 previousFocus 正确捕获
+    ;(stopBtn.element as HTMLButtonElement).focus()
+    await stopBtn.trigger('click')
+    await flushPromises()
+
+    const cancel = dialogButton('stop-confirm-cancel')!
+    cancel.click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="stop-confirm"]')).toBeNull()
+    expect(document.activeElement).toBe(stopBtn.element)
+
+    wrapper.unmount()
+  })
+
+  it('确认按钮关闭并还焦至 Stop 按钮', async () => {
+    const wrapper = mountComposer({ streaming: true })
+    await flushPromises()
+    const stopBtn = wrapper.get('[data-testid="message-input-abort"]')
+    ;(stopBtn.element as HTMLButtonElement).focus()
+    await stopBtn.trigger('click')
+    await flushPromises()
+
+    const confirm = dialogButton('stop-confirm-ok')!
+    confirm.click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="stop-confirm"]')).toBeNull()
+    expect(document.activeElement).toBe(stopBtn.element)
+
+    wrapper.unmount()
+  })
+
+  it('确认按钮禁用时（aborting）Tab 圈闭仅取消（单控件循环）', async () => {
+    const wrapper = mount(StopConfirmDialog, {
+      props: { open: true, aborting: true },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    const cancel = dialogButton('stop-confirm-cancel')!
+    const confirm = dialogButton('stop-confirm-ok')!
+    expect(cancel).not.toBeNull()
+    expect(confirm).not.toBeNull()
+    expect(confirm.disabled).toBe(true)
+
+    // 确认取消按钮可聚焦
+    cancel.focus()
+    await flushPromises()
+    expect(document.activeElement).toBe(cancel)
+
+    // Tab：仅一个可用控件 → 保持焦点在取消
+    const tabEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    // happy-dom 需要直接在元素上派发并手动调用监听器逻辑
+    window.dispatchEvent(tabEvent)
+    await flushPromises()
+    expect(document.activeElement).toBe(cancel)
+
+    // Shift+Tab 同理
+    const shiftTabEvent = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    window.dispatchEvent(shiftTabEvent)
+    await flushPromises()
+    expect(document.activeElement).toBe(cancel)
+
     wrapper.unmount()
   })
 })

@@ -1,0 +1,102 @@
+/* ---------------------------------------------------------------------------
+ * 共享 Markdown 容器（design-audit §四.4 批次 B-1）。
+ * 被 AssistantMessageRow / StreamingText / FrameworkNoticeCard 通过
+ * .markdown-content class 引入。深/浅主题通过 token 引用自适应。
+ * 组件级差异（font-size / line-height）由各组件 scoped 样式覆盖。
+ * ------------------------------------------------------------------------- */
+
+.markdown-content {
+  overflow-wrap: anywhere;
+}
+
+/* ---- Headings（§四.4：1.25/1.15/1.05/1em, 600 字重, 16/8 间距） ---- */
+.markdown-content h1,
+.markdown-content h2,
+.markdown-content h3,
+.markdown-content h4 {
+  font-weight: 600;
+  margin: 16px 0 8px;
+}
+.markdown-content h1 { font-size: 1.25em; }
+.markdown-content h2 { font-size: 1.15em; }
+.markdown-content h3 { font-size: 1.05em; }
+.markdown-content h4 { font-size: 1em; }
+
+/* ---- Blockquote（3px 左边线 --primary, 弱底, 8/12 padding） ---- */
+.markdown-content blockquote {
+  border-left: 3px solid var(--primary);
+  background: var(--surface-variant);
+  padding: var(--sp-2) var(--sp-3);
+  margin: 0;
+}
+
+/* ---- Lists（1.4em 缩进, 4px 相邻间距） ---- */
+.markdown-content ul,
+.markdown-content ol {
+  padding-left: 1.4em;
+}
+.markdown-content li {
+  margin: 4px 0;
+}
+
+/* ---- Inline code（12px 等宽, 浅底, 4px 圆角） ---- */
+.markdown-content code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--surface-variant);
+  padding: 1px 4px;
+  border-radius: var(--r-xs);
+}
+
+/* ---- Code blocks（覆盖全局 pre 部分属性；继承 font-size/padding/border-radius） ---- */
+.markdown-content pre {
+  line-height: 1.5;
+}
+.markdown-content pre code {
+  /* 重置 inline code 样式：fence 内 code 应由 pre 控制 */
+  font-size: inherit;
+  background: none;
+  padding: 0;
+  border-radius: 0;
+}
+
+/* ---- Tables（无 wrapper，table 自身横向滚动） ---- */
+.markdown-content table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.markdown-content th,
+.markdown-content td {
+  border: 1px solid var(--outline-variant);
+  padding: 8px 10px;
+  text-align: left;
+}
+.markdown-content th {
+  font-weight: 600;
+  background: var(--surface-c);
+}
+
+/* ---- Links（--primary, hover 下划线） ---- */
+.markdown-content a {
+  color: var(--primary);
+  text-decoration: none;
+}
+.markdown-content a:hover {
+  text-decoration: underline;
+}
+
+/* ---- Horizontal rule ---- */
+.markdown-content hr {
+  border: none;
+  border-top: 1px solid var(--outline-variant);
+}
+
+/* ---- Paragraphs（共享规则，替换三组件各自的 :deep(p) 散规则） ---- */
+.markdown-content p {
+  margin: 0 0 var(--sp-2);
+}
+.markdown-content p:last-child {
+  margin-bottom: 0;
+}

@@ -109,21 +109,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .session-confirm {
   position: fixed;
   inset: 0;
-  z-index: 1300;
+  z-index: var(--z-modal);
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgb(0 0 0 / 45%);
+  background: var(--scrim);
 }
 
 .session-confirm__panel {
   width: min(420px, 100%);
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 12px;
   padding: 20px;
   background: var(--surface-raised);
   color: var(--text-primary);
-  box-shadow: 0 18px 50px rgb(0 0 0 / 30%);
+  box-shadow: var(--shadow-modal);
 }
 
 .session-confirm__panel h2 { margin: 0 0 12px; font-size: 17px; }
@@ -131,5 +131,5 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .session-confirm__impact { display: flex; align-items: center; gap: 4px; color: var(--warning) !important; }
 .session-confirm__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .session-confirm__actions button { border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 14px; background: var(--surface-hover); color: var(--text-primary); cursor: pointer; }
-.session-confirm__btn--danger { border-color: var(--error) !important; background: var(--error) !important; color: white !important; }
+.session-confirm__btn--danger { border-color: var(--error) !important; background: var(--error) !important; color: var(--on-error) !important; }
 </style>

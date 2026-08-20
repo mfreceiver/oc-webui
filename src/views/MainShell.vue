@@ -1198,12 +1198,13 @@ onMounted(() => {
 :deep(.shell__left) {
   min-height: 0;
   border-right: 1px solid var(--outline-variant);
+  background: var(--surface-c-low);
 }
 
 :deep(.shell__right) {
   min-height: 0;
   border-left: 1px solid var(--outline-variant);
-  background: var(--bg);
+  background: var(--surface-c-low);
 }
 
 :deep(.shell__center) {
@@ -1221,7 +1222,7 @@ onMounted(() => {
   top: 0;
   bottom: 0;
   z-index: 30;
-  background: var(--bg);
+  background: var(--surface-c-low);
   box-shadow: var(--elev-2);
   transition: transform 200ms ease-out;
 }
@@ -1352,11 +1353,11 @@ onMounted(() => {
   left: 50%;
   bottom: var(--sp-8);
   transform: translateX(-50%);
-  z-index: 60;
+  z-index: var(--z-toast);
   padding: var(--sp-2) var(--sp-4);
   border-radius: var(--r-pill);
-  background: var(--on-surface);
-  color: var(--bg);
+  background: var(--toast-bg);
+  color: var(--toast-fg);
   font-size: var(--fs-small);
   box-shadow: var(--elev-1);
 }

@@ -98,7 +98,7 @@ function footerLabel(): string {
             <!-- eslint-disable-next-line vue/no-v-html -->
             <div
               v-if="cards.isCardExpanded(block.cardKey) && block.html !== undefined"
-              class="msg-a__md"
+              class="msg-a__md markdown-content"
               data-testid="message-md"
               v-html="block.html"
               @click="onBodyClick"
@@ -125,7 +125,7 @@ function footerLabel(): string {
           <!-- eslint-disable-next-line vue/no-v-html -->
           <div
             v-else-if="block.html !== undefined"
-            class="msg-a__md"
+            class="msg-a__md markdown-content"
             data-testid="message-md"
             v-html="block.html"
             @click="onBodyClick"
@@ -254,15 +254,8 @@ function footerLabel(): string {
 
 .msg-a__md {
   font-size: var(--fs-body);
+  line-height: 1.6;
   color: var(--on-surface);
-}
-
-.msg-a__md :deep(p) {
-  margin: 0 0 var(--sp-2);
-}
-
-.msg-a__md :deep(p:last-child) {
-  margin-bottom: 0;
 }
 
 /* footer 左对齐 hh:mm（§3.3）。 */

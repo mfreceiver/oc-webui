@@ -71,6 +71,25 @@ describe('FolderPickerDialog', () => {
     expect(listDir).toHaveBeenLastCalledWith('/allowed', '/allowed')
   })
 
+  it('手输框具备输入规格：存在、可输入且有 placeholder', async () => {
+    const wrapper = mountPicker()
+    await flushPromises()
+    const inputEl = wrapper.get<HTMLInputElement>('[data-testid="folder-picker-manual"]')
+    expect(inputEl.element instanceof HTMLInputElement).toBe(true)
+    expect(inputEl.element.placeholder).toBe('输入目录路径')
+  })
+
+  it('「连接此目录」为 primary 主按钮，「取消」为次级按钮', async () => {
+    const wrapper = mountPicker()
+    await flushPromises()
+    const confirm = wrapper.get('[data-testid="folder-picker-confirm"]')
+    const footerButtons = wrapper.findAll('footer button')
+    expect(footerButtons.length).toBe(2)
+    // 确认按钮是 footer 中最后一个 button，取消是第一个
+    expect(footerButtons[1].element).toBe(confirm.element)
+    expect(footerButtons[0].text()).toContain('取消')
+  })
+
   it('确认连接通过 addFavorite 幂等添加，已收藏不反取消', async () => {
     localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/work']))
     __resetFavoritesFromStorage()

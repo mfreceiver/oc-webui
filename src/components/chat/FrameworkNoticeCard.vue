@@ -62,7 +62,7 @@ const bodyHtml = computed(() => renderMarkdown(props.body))
     </button>
     <div v-if="expanded" class="notice__body" data-testid="framework-notice-body">
       <!-- eslint-disable-next-line vue/no-v-html -->
-      <div class="notice__md" v-html="bodyHtml"></div>
+      <div class="notice__md markdown-content" v-html="bodyHtml"></div>
     </div>
   </div>
 </template>
@@ -152,14 +152,7 @@ const bodyHtml = computed(() => renderMarkdown(props.body))
 
 .notice__md {
   font-size: var(--fs-small);
+  line-height: 1.55;
   color: var(--on-surface);
-}
-
-.notice__md :deep(p) {
-  margin: 0 0 var(--sp-2);
-}
-
-.notice__md :deep(p:last-child) {
-  margin-bottom: 0;
 }
 </style>

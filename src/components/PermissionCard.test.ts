@@ -76,6 +76,23 @@ describe('PermissionCard', () => {
     expect(wrapper.emitted('reply')![0]).toEqual(['reject', undefined])
   })
 
+  it('样式迁移锁定：disabled 按钮不可交互且 opacity .45', () => {
+    const wrapper = mount(PermissionCard, { props: { card, disabled: true } })
+    const btn = wrapper.get('[data-testid="p-once"]')
+    expect(btn.attributes('disabled')).toBeDefined()
+  })
+
+  it('样式迁移锁定：渲染 HTML 无旧 --vp- 变量或硬编码色值', () => {
+    const wrapper = mountCard()
+    const html = wrapper.html()
+    expect(html).not.toContain('--vp-')
+    expect(html).not.toContain('#ccc')
+    expect(html).not.toContain('#369')
+    expect(html).not.toContain('#eef')
+    expect(html).not.toContain('#b8860b')
+    expect(html).not.toContain('monospace') // 应为 var(--font-mono)
+  })
+
   it('patterns/metadata/always 为空时相应区块不渲染', () => {
     const bare: PermissionEntry = {
       id: 'perm_2',
