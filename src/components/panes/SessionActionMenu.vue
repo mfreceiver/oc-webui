@@ -157,21 +157,23 @@ function onForceAbort(): void {
   position: fixed;
   z-index: var(--z-popover);
   display: grid;
-  gap: 2px;
-  padding: 8px;
+  gap: var(--sp-0);
+  padding: var(--sp-2);
   border: 1px solid var(--outline-variant);
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
   background: var(--surface-raised);
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--shadow-menu);
+  /* B3：菜单入场（menu-enter 供菜单类复用） */
+  animation: menu-enter var(--dur-fast) var(--ease-out);
 }
 
 .session-action-menu button {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   border: 0;
   border-radius: var(--r-sm);
-  padding: 9px 10px;
+  padding: var(--sp-3) var(--sp-3);
   background: transparent;
   color: var(--on-surface);
   text-align: left;

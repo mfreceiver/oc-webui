@@ -130,7 +130,7 @@ function formatDetail(label: string, value: number): string {
   --usage-color: var(--primary);
   display: grid;
   grid-template-columns: 3.25rem minmax(0, 1fr);
-  gap: 12px;
+  gap: var(--sp-3);
   align-items: center;
   width: 100%;
 }
@@ -199,7 +199,7 @@ function formatDetail(label: string, value: number): string {
 
 .usage-ring__details {
   display: grid;
-  gap: 4px;
+  gap: var(--sp-1);
   min-width: 0;
   margin: 0;
 }
@@ -207,7 +207,7 @@ function formatDetail(label: string, value: number): string {
 .usage-ring__detail {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-2);
   font-size: var(--fs-caption);
 }
 

@@ -216,3 +216,41 @@ describe('B1 theme contracts: 三主题块形状与关键值（P0 对比度 + �
     expect(css).not.toMatch(/^\s*--text-secondary:/m)
   })
 })
+
+describe('B3 质感层契约：滚动条结构属性归属', () => {
+  it('scrollbar-width/scrollbar-color 仅存在于 @supports not selector(::-webkit-scrollbar) 块内（块归属解析，非字符串计数）', async () => {
+    const css = await source('../src/style.css')
+    // 收集全部 @supports not selector(::-webkit-scrollbar) 块的字符区间
+    const spans: Array<[number, number]> = []
+    const blockRe = /@supports not selector\(::-webkit-scrollbar\)\s*\{/g
+    for (let m = blockRe.exec(css); m !== null; m = blockRe.exec(css)) {
+      // 从块开括号起做深度配平找到配对闭括号
+      let depth = 0
+      let end = -1
+      for (let i = m.index + m[0].length - 1; i < css.length; i++) {
+        if (css[i] === '{') depth++
+        else if (css[i] === '}') {
+          depth--
+          if (depth === 0) {
+            end = i
+            break
+          }
+        }
+      }
+      expect(end, '未闭合的 @supports 块').toBeGreaterThan(-1)
+      spans.push([m.index, end])
+    }
+    expect(spans.length, 'style.css 应至少有一个 @supports not selector 滚动条降级块').toBeGreaterThanOrEqual(1)
+    // 标准滚动条属性的所有出现位置都必须落在某个 @supports 块区间内
+    for (const prop of ['scrollbar-width', 'scrollbar-color']) {
+      const propRe = new RegExp(`${prop}\\s*:`, 'g')
+      for (let m = propRe.exec(css); m !== null; m = propRe.exec(css)) {
+        const inside = spans.some(([start, end]) => m!.index >= start && m!.index < end)
+        expect(inside, `${prop} 出现在 @supports 块外（Chromium 会因此忽略 webkit 定制）：offset ${m!.index}`).toBe(true)
+      }
+    }
+    // webkit 定制全局兜底存在且 .chat-list 全系排除
+    expect(css).toMatch(/:not\(\.chat-list\)::-webkit-scrollbar\s*\{/)
+    expect(css).toMatch(/:not\(\.chat-list\)::-webkit-scrollbar-thumb\s*\{/)
+  })
+})

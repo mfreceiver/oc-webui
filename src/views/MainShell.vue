@@ -1461,7 +1461,7 @@ onMounted(() => {
 .startup__badge {
   display: inline-block;
   min-width: 3rem;
-  padding: 1px var(--sp-2);
+  padding: var(--sp-0) var(--sp-2);
   border-radius: var(--r-sm);
   font-size: var(--fs-caption);
   font-weight: var(--fw-semibold);
@@ -1686,7 +1686,7 @@ onMounted(() => {
   position: fixed;
   top: 0;
   bottom: 0;
-  z-index: 30;
+  z-index: var(--z-drawer);
   background: var(--surface-c-low);
   box-shadow: var(--elev-2);
   transition: transform 200ms ease-out;
@@ -1712,7 +1712,7 @@ onMounted(() => {
 :deep(.shell__overlay) {
   position: fixed;
   inset: 0;
-  z-index: 20;
+  z-index: var(--z-pane);
   background: var(--scrim);
 }
 
@@ -1802,7 +1802,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--sp-2);
   color: var(--on-surface-variant);
   font-size: var(--fs-body);
 }
@@ -1827,6 +1827,15 @@ onMounted(() => {
   text-align: center;
   max-width: min(92vw, 480px);
   box-shadow: var(--elev-1);
+  /* B3：toast 入场 slide-up + fade（保持 -50% 水平居中） */
+  animation: toast-in var(--dur-base) var(--ease-out);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
 }
 
 :deep(.shell__toast--success) {

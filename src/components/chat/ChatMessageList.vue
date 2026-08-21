@@ -514,7 +514,7 @@ watch(
 .chat-list__recovering button,
 .chat-list__banner button {
   margin-left: var(--sp-2);
-  padding: 2px var(--sp-2);
+  padding: var(--sp-0) var(--sp-2);
   font-size: var(--fs-caption);
   color: var(--on-surface);
   border: 1px solid var(--outline-variant);

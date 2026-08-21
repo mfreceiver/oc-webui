@@ -122,7 +122,7 @@ onUnmounted(() => {
 .stop-confirm__title {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
   font-size: var(--fs-title);
   font-weight: var(--fw-semibold);
   color: var(--state-warning-fg);

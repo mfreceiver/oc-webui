@@ -163,7 +163,8 @@ describe('ToolCardShell T4-C2：CSS 源码契约', () => {
   it('折叠与展开背景均为白色实底（var(--surface)，不透 hash 底色）', () => {
     expect(toolCardShellSource).toMatch(/\.tool-card\s*\{[^}]*background:\s*var\(--surface\)/)
     expect(toolCardShellSource).toMatch(/\.tool-card--expanded\s*\{[^}]*background:\s*var\(--surface\)/)
-    expect(toolCardShellSource).not.toContain('color-mix')
+    // B3 起 hover 边框使用 color-mix 加深；契约收紧为「背景声明不混色」（原整文件禁 color-mix 过宽）
+    expect(toolCardShellSource).not.toMatch(/background:[^;]*color-mix/)
   })
 
   it('chevron margin-left:auto 且展开旋转 90° 保留', () => {

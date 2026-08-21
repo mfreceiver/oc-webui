@@ -250,7 +250,7 @@ watch(() => props.drawerOpen, (open) => {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 8px;
+  gap: var(--sp-2);
   height: 48px;
   padding: 0 var(--sp-4);
   border-bottom: 1px solid var(--outline-variant);

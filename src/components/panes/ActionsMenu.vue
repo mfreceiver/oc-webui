@@ -281,16 +281,18 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 
 <style scoped>
 .actions-menu {
-  margin-top: 8px;
-  padding-top: 8px;
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-2);
   border-top: 1px solid var(--outline-variant);
+  /* B3：内嵌菜单区随连接浮层出场滑入（浮层本体在 ConnectionPopover，不属本批写域） */
+  animation: menu-enter var(--dur-fast) var(--ease-out);
 }
 
 .actions-menu__loading,
 .actions-menu__disabled,
 .actions-menu__empty {
-  margin: 4px 8px;
-  padding: 8px 0;
+  margin: var(--sp-1) var(--sp-2);
+  padding: var(--sp-2) 0;
   color: var(--on-surface-variant);
   font-size: var(--fs-code);
   text-align: center;
@@ -299,8 +301,8 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 .actions-menu__error {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 8px;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
 }
 
 .actions-menu__error p {
@@ -311,7 +313,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 
 .actions-menu__error button {
   align-self: flex-end;
-  padding: 6px 12px;
+  padding: var(--sp-2) var(--sp-3);
   border: 1px solid var(--border-color);
   border-radius: var(--r-md);
   background: var(--surface-hover);
@@ -322,7 +324,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 .actions-menu__list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-0);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -331,9 +333,9 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 .actions-menu__list li button {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   width: 100%;
-  padding: 8px 10px;
+  padding: var(--sp-2) var(--sp-3);
   border: 0;
   border-radius: var(--r-md);
   background: transparent;
@@ -355,7 +357,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 .actions-menu__item-text {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-0);
   min-width: 0;
 }
 
@@ -385,26 +387,26 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 }
 
 .actions-menu__dialog-description {
-  margin: 8px 0 0;
+  margin: var(--sp-2) 0 0;
   color: var(--on-surface-variant);
   font-size: var(--fs-code);
   line-height: var(--lh-body);
 }
 
 .actions-menu__dialog-prompt {
-  margin: 12px 0 0;
+  margin: var(--sp-3) 0 0;
   font-size: var(--fs-body);
 }
 
 .actions-menu__dialog-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  margin-top: 20px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-5);
 }
 
 .actions-menu__dialog-actions button {
-  padding: 6px 14px;
+  padding: var(--sp-2) var(--sp-4);
   border: 1px solid var(--border-color);
   border-radius: var(--r-md);
   background: var(--surface-hover);
@@ -426,12 +428,12 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
 }
 
 .actions-menu__result-header button {
-  padding: 2px 8px;
+  padding: var(--sp-0) var(--sp-2);
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
@@ -450,9 +452,9 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--sp-2);
   margin: 0;
-  padding: 16px 0;
+  padding: var(--sp-4) 0;
   color: var(--on-surface-variant);
   font-size: var(--fs-code);
   text-align: center;
@@ -482,7 +484,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 }
 
 .actions-menu__result-truncated {
-  margin: 8px 0 0;
+  margin: var(--sp-2) 0 0;
   color: var(--on-surface-variant);
   font-size: var(--fs-small);
   text-align: center;

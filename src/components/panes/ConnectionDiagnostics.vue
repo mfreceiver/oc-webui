@@ -74,11 +74,11 @@ const sseStateLabel = computed(() => {
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-md);
   background: var(--surface);
-  padding: 12px;
+  padding: var(--sp-3);
 }
 
 .connection-diagnostics h3 {
-  margin: 0 0 10px;
+  margin: 0 0 var(--sp-3);
   color: var(--on-surface);
   font-size: var(--fs-small);
 }
@@ -86,7 +86,7 @@ const sseStateLabel = computed(() => {
 .connection-diagnostics__grid {
   display: grid;
   grid-template-columns: minmax(5rem, auto) minmax(0, 1fr);
-  gap: 8px 12px;
+  gap: var(--sp-2) var(--sp-3);
   align-items: baseline;
   font-size: var(--fs-small);
 }
@@ -106,7 +106,7 @@ const sseStateLabel = computed(() => {
   display: inline-block;
   width: 8px;
   height: 8px;
-  margin-right: 6px;
+  margin-right: var(--sp-2);
   border-radius: 50%;
   background: var(--on-surface-variant);
   vertical-align: 1px;

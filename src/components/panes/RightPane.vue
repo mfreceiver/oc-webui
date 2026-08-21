@@ -146,7 +146,7 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
   position: relative;
   flex: 1;
   min-width: 0;
-  padding: var(--sp-3) var(--sp-2) calc(var(--sp-3) - 2px);
+  padding: var(--sp-3) var(--sp-2) calc(var(--sp-3) - var(--sp-0));
   border: none;
   border-bottom: 2px solid transparent;
   background: transparent;

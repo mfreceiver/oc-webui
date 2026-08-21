@@ -221,7 +221,7 @@ const showTopologyUnknown = computed(() =>
 
 .status-slot__retry {
   margin-left: var(--sp-2);
-  padding: 2px var(--sp-2);
+  padding: var(--sp-0) var(--sp-2);
   font-size: var(--fs-caption);
   color: var(--on-surface);
   border: 1px solid var(--outline-variant);
@@ -244,7 +244,7 @@ const showTopologyUnknown = computed(() =>
 
 /* T8：拓扑「?」——弱化色细行。 */
 .status-slot__topology-unknown {
-  padding: 2px var(--sp-2);
+  padding: var(--sp-0) var(--sp-2);
   font-size: var(--fs-caption);
   color: var(--on-surface-variant);
 }

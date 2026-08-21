@@ -359,22 +359,22 @@ const todoCompletedText = computed(() => {
 .context-tab {
   --context-kv-line-height: var(--lh-body);
   --context-kv-row-min-height: 30px;
-  --context-kv-row-gap: 6px;
+  --context-kv-row-gap: var(--sp-2);
 
   display: grid;
-  gap: 10px;
-  padding: 12px;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
 }
 
 .context-card {
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-md);
   background: var(--surface);
-  padding: 12px;
+  padding: var(--sp-3);
 }
 
 .context-card h3 {
-  margin: 0 0 10px;
+  margin: 0 0 var(--sp-3);
   color: var(--on-surface);
   font-size: var(--fs-small);
 }
@@ -382,7 +382,7 @@ const todoCompletedText = computed(() => {
 .context-kv-grid {
   display: grid;
   grid-template-columns: minmax(5rem, auto) minmax(0, 1fr);
-  column-gap: 10px;
+  column-gap: var(--sp-3);
   row-gap: var(--context-kv-row-gap);
   align-items: center;
   font-size: var(--fs-small);
@@ -419,7 +419,7 @@ const todoCompletedText = computed(() => {
 
 .context-request-empty {
   margin: 0;
-  padding: 0 2px;
+  padding: 0 var(--sp-0);
   color: var(--on-surface-variant);
   font-size: var(--fs-small);
 }
@@ -428,7 +428,7 @@ const todoCompletedText = computed(() => {
 .context-session-id-label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 
 .context-copy-btn {
@@ -457,13 +457,13 @@ const todoCompletedText = computed(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 
 .context-todo-item {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: var(--sp-2);
   font-size: var(--fs-small);
   line-height: var(--lh-body);
 }
@@ -480,7 +480,7 @@ const todoCompletedText = computed(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-top: 2px;
+  margin-top: var(--sp-0);
 }
 
 .context-todo-check {

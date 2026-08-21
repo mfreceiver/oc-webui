@@ -264,7 +264,7 @@ function onFork(): void {
 
 .msg-u__toggle {
   align-self: flex-start;
-  padding: 2px var(--sp-2);
+  padding: var(--sp-0) var(--sp-2);
   font-size: var(--fs-caption);
   border: 1px solid currentColor;
   border-radius: var(--r-sm);
@@ -336,7 +336,7 @@ function onFork(): void {
 .msg-u__action {
   display: inline-flex;
   align-items: center;
-  padding: 2px;
+  padding: var(--sp-0);
   color: var(--on-surface-variant);
   background: transparent;
   border: none;

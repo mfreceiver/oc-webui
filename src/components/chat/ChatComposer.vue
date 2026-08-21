@@ -767,7 +767,7 @@ const placeholder = computed(() => {
 }
 
 .composer__running-stop:disabled {
-  opacity: 0.45;
+  opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
 
@@ -811,14 +811,14 @@ const placeholder = computed(() => {
 .composer__picker-overlay {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  z-index: var(--z-composer);
 }
 
 .composer__picker-panel {
   position: absolute;
   bottom: calc(100% + var(--sp-1));
   left: 0;
-  z-index: 41;
+  z-index: var(--z-composer-pop);
   min-width: 200px;
   max-width: min(360px, calc(100vw - 32px));
   max-height: 240px;
@@ -828,7 +828,9 @@ const placeholder = computed(() => {
   padding: var(--sp-1);
   background: var(--surface-c-high);
   border-radius: var(--r-lg);
-  box-shadow: var(--elev-2);
+  box-shadow: var(--shadow-menu);
+  /* B3：弹层入场（菜单类统一） */
+  animation: menu-enter var(--dur-fast) var(--ease-out);
 }
 
 .composer__picker-panel--model {
@@ -916,7 +918,7 @@ const placeholder = computed(() => {
 .composer__textarea {
   flex: 1;
   min-height: 36px;
-  padding: 9px var(--sp-3);
+  padding: var(--sp-3);
   font-size: var(--fs-body);
   color: var(--on-surface);
   background: transparent;
@@ -961,7 +963,7 @@ const placeholder = computed(() => {
 }
 
 .composer__btn--send:disabled {
-  opacity: 0.45;
+  opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
 
@@ -975,7 +977,7 @@ const placeholder = computed(() => {
 }
 
 .composer__btn--stop:disabled {
-  opacity: 0.45;
+  opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
 </style>

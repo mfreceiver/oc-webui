@@ -311,7 +311,7 @@ const STATUS_LABEL: Record<DiffFileEntry['status'], string> = {
 }
 .diff-tab__retry {
   margin-left: var(--sp-2);
-  padding: 2px 10px;
+  padding: var(--sp-0) var(--sp-3);
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-pill);
   background: transparent;
@@ -337,7 +337,7 @@ const STATUS_LABEL: Record<DiffFileEntry['status'], string> = {
   align-items: center;
   gap: var(--sp-2);
   width: 100%;
-  padding: 6px 10px;
+  padding: var(--sp-2) var(--sp-3);
   border: none;
   background: transparent;
   color: var(--on-surface);

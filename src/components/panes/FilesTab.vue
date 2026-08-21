@@ -245,7 +245,7 @@ onMounted(() => {
 <style scoped>
 .files-tab {
   min-height: 0;
-  padding: 10px;
+  padding: var(--sp-3);
 }
 
 .files-tab--preview {
@@ -263,8 +263,8 @@ onMounted(() => {
   align-items: center;
   min-width: 0;
   min-height: var(--file-title-height);
-  margin: -10px -10px 8px;
-  padding: 0 10px;
+  margin: calc(var(--sp-3) * -1) calc(var(--sp-3) * -1) var(--sp-2);
+  padding: 0 var(--sp-3);
   border-bottom: 1px solid var(--outline-variant);
   background: var(--surface-band);
 }
@@ -317,7 +317,7 @@ onMounted(() => {
 }
 
 .files-breadcrumb {
-  padding: 4px 7px;
+  padding: var(--sp-1) var(--sp-2);
   font-family: var(--file-title-font-family);
   font-size: var(--file-title-font-size);
 }
@@ -329,7 +329,7 @@ onMounted(() => {
 
 .files-list {
   display: grid;
-  gap: 2px;
+  gap: var(--sp-0);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -338,10 +338,10 @@ onMounted(() => {
 .files-entry {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   width: 100%;
   min-height: 34px;
-  padding: 6px 8px;
+  padding: var(--sp-2) var(--sp-2);
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
@@ -379,7 +379,7 @@ onMounted(() => {
 }
 
 .files-state {
-  margin: 20px 8px;
+  margin: var(--sp-5) var(--sp-2);
   color: var(--on-surface-variant);
   font-size: var(--fs-small);
   text-align: center;
@@ -387,7 +387,7 @@ onMounted(() => {
 
 .files-error button {
   min-height: 30px;
-  padding: 4px 12px;
+  padding: var(--sp-1) var(--sp-3);
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-sm);
   background: var(--surface);
@@ -397,7 +397,7 @@ onMounted(() => {
 
 .files-skeleton {
   display: grid;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 
 .files-skeleton span {

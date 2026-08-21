@@ -83,10 +83,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </template>
 
 <style scoped>
-.session-confirm__title { margin: 0 0 12px; font-size: var(--fs-title); }
-.session-confirm__text { margin: 8px 0; color: var(--on-surface-variant); }
-.session-confirm__impact { display: flex; align-items: center; gap: 4px; color: var(--state-warning-fg) !important; }
-.session-confirm__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
-.session-confirm__actions button { border: 1px solid var(--border-color); border-radius: var(--r-md); padding: 8px 14px; background: var(--surface-hover); color: var(--on-surface); cursor: pointer; }
+.session-confirm__title { margin: 0 0 var(--sp-3); font-size: var(--fs-title); }
+.session-confirm__text { margin: var(--sp-2) 0; color: var(--on-surface-variant); }
+.session-confirm__impact { display: flex; align-items: center; gap: var(--sp-1); color: var(--state-warning-fg) !important; }
+.session-confirm__actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-5); }
+.session-confirm__actions button { border: 1px solid var(--border-color); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-4); background: var(--surface-hover); color: var(--on-surface); cursor: pointer; }
 .session-confirm__btn--danger { border-color: var(--error) !important; background: var(--error) !important; color: var(--on-error) !important; }
 </style>

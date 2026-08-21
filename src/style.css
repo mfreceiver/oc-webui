@@ -276,6 +276,21 @@
   --focus-ring-color: color-mix(in srgb, var(--primary) 55%, transparent);
   /* 新增 type scale 档位（批次 A1：只新增不重映射；title/large 批次 C 收束） */
   --fs-code: 13px;
+  /* B3 质感层：阴影分级（elev-1 → menu → popover → modal）/ 动效时长与缓动 /
+   * 透明度档 / 内容层级阶梯（z-base..composer-pop；1200+ 浮层档不变）。 */
+  --shadow-menu: 0 6px 20px rgb(0 0 0 / 18%);
+  --dur-fast: 120ms; /* 菜单/hover */
+  --dur-base: 200ms; /* 对话框/抽屉 */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --opacity-disabled: 0.45;
+  --opacity-muted: 0.65;
+  --z-base: 0;
+  --z-raised: 1;
+  --z-sticky: 10;
+  --z-pane: 20;
+  --z-drawer: 30;
+  --z-composer: 40;
+  --z-composer-pop: 41;
 }
 
 /* 焦点环 fallback：不支持 color-mix 的旧引擎使用实色描边 */
@@ -407,4 +422,53 @@ code {
   border-top-color: var(--spin-tint, var(--primary));
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
+}
+
+/* ====================== B3：全局滚动条兜底（.chat-list 全系排除） ======================
+ * 结构对齐 ChatMessageList 既有实现：标准属性 scrollbar-width/scrollbar-color
+ * 只能出现在 @supports not selector(::-webkit-scrollbar) 内——Chromium 121+
+ * 一旦命中标准滚动条属性就会整体忽略 ::-webkit-scrollbar 定制；且
+ * scrollbar-color 是继承属性，全局裸置会污染 .chat-list 的组件级定制。
+ * 所有选择器带 :not(.chat-list)（含伪元素），确保 .chat-list 内不命中；
+ * 组件自身的滚动条规则不动。 */
+:not(.chat-list)::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+:not(.chat-list)::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:not(.chat-list)::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--on-surface) 20%, transparent);
+  border-radius: var(--r-pill);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  :not(.chat-list) {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--on-surface) 20%, transparent) auto;
+  }
+}
+
+/* ====================== B3：入场动效（仅入场；组件 v-if 立即卸载无退场） ====================== */
+@keyframes menu-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* 全局 reduce-motion：时长压到 0.01ms 且 iteration-count:1（防 infinite
+ * spinner 被压成超高速频闪）。QuestionCard/FilesTab/ActionsMenu 内既有
+ * 散装 reduce-motion 规则保留（组件级微调豁免，不回改）。 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

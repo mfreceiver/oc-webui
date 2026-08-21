@@ -414,7 +414,7 @@ defineExpose({ load })
 .file-viewer button {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
   font: inherit;
   cursor: pointer;
   color: var(--primary);

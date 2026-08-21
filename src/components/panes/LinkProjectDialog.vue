@@ -161,7 +161,7 @@ function onPick(directory: string): void {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-0);
 }
 
 .dialog__row {
@@ -187,7 +187,7 @@ function onPick(directory: string): void {
 .dialog__text {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--sp-0);
   min-width: 0;
 }
 

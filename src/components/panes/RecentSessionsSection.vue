@@ -453,7 +453,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
 .recent__children {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-0);
   margin: 0 0 var(--sp-1) 30px;
   padding-right: var(--sp-2);
 }

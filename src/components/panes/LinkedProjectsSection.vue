@@ -396,7 +396,7 @@ function onUnlink(directory: string): void {
 .project-row__text {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--sp-0);
   min-width: 0;
   flex: 1;
 }
@@ -435,15 +435,15 @@ function onUnlink(directory: string): void {
 
 .project-sessions {
   display: grid;
-  gap: 2px;
-  margin: -2px 0 var(--sp-1) var(--sp-5);
+  gap: var(--sp-0);
+  margin: calc(var(--sp-0) * -1) 0 var(--sp-1) var(--sp-5);
   padding: 0 var(--sp-2) var(--sp-1);
   border-left: 1px solid var(--outline-variant);
 }
 
 .project-session {
   display: grid;
-  gap: 1px;
+  gap: var(--sp-0);
   min-width: 0;
   padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-sm);

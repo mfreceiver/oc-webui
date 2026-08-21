@@ -100,8 +100,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   z-index: var(--z-modal);
   display: grid;
   place-items: center;
-  padding: 20px;
+  padding: var(--sp-5);
   background: var(--scrim);
+  /* B3：scrim 淡入（仅入场；v-if 立即卸载无退场） */
+  animation: dialog-scrim-in var(--dur-base) var(--ease-out);
 }
 
 .dialog-shell__panel {
@@ -109,14 +111,29 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   max-width: 420px;
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-xl);
-  padding: 20px;
+  padding: var(--sp-5);
   background: var(--surface-raised);
   color: var(--on-surface);
   box-shadow: var(--shadow-modal);
+  /* B3：面板入场（上升 8px + 微放大） */
+  animation: dialog-panel-in var(--dur-base) var(--ease-out);
 }
 
 /* 焦点环：组合 modal 阴影 + focus-ring（沿用批次 A3 模态规范） */
 .dialog-shell__panel:focus-visible {
   box-shadow: var(--shadow-modal), 0 0 0 2px var(--focus-ring-color);
+}
+
+@keyframes dialog-scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes dialog-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
 }
 </style>

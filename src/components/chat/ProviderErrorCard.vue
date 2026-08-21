@@ -91,8 +91,8 @@ function formatReset(value: number | string): string {
 <style scoped>
 .provider-error { padding: var(--sp-2) var(--sp-3); font-size: var(--fs-small); color: var(--on-error-container); background: var(--error-container); border-radius: var(--r-md); }
 .provider-error__retry-after { margin-left: var(--sp-2); }
-.provider-error button { margin-left: var(--sp-2); padding: 2px var(--sp-2); font-size: var(--fs-caption); color: var(--on-surface); border: 1px solid var(--outline-variant); border-radius: var(--r-sm); background: var(--surface); }
-.provider-error__details { display: grid; grid-template-columns: auto 1fr; gap: 2px var(--sp-2); margin: var(--sp-2) 0 0; }
+.provider-error button { margin-left: var(--sp-2); padding: var(--sp-0) var(--sp-2); font-size: var(--fs-caption); color: var(--on-surface); border: 1px solid var(--outline-variant); border-radius: var(--r-sm); background: var(--surface); }
+.provider-error__details { display: grid; grid-template-columns: auto 1fr; gap: var(--sp-0) var(--sp-2); margin: var(--sp-2) 0 0; }
 .provider-error__details dt { color: var(--on-error-container); opacity: .75; }
 .provider-error__details dd { margin: 0; overflow-wrap: anywhere; }
 </style>

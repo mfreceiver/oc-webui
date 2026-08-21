@@ -298,7 +298,7 @@ function requestAction(action: 'archive' | 'delete'): void {
   flex: 1;
   /* 左内边距 6px：标题文字左缘与已关联项目行名称对齐（chevron 24px + 6px ==
    * 色点行 12px padding + 10px dot + 8px gap），同时收敛三角与文字间隙。 */
-  padding: var(--sp-2) 4px var(--sp-2) 6px;
+  padding: var(--sp-2) var(--sp-1) var(--sp-2) var(--sp-2);
   text-align: left;
 }
 
@@ -306,7 +306,7 @@ function requestAction(action: 'archive' | 'delete'): void {
   flex: none;
   width: 34px;
   height: 34px;
-  margin-right: 4px;
+  margin-right: var(--sp-1);
   border-radius: var(--r-md);
   color: var(--on-surface-variant);
   font-size: var(--icon-sm);
@@ -328,7 +328,7 @@ function requestAction(action: 'archive' | 'delete'): void {
 .session-row__text {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-0);
   min-width: 0;
   flex: 1;
 }
@@ -349,7 +349,7 @@ function requestAction(action: 'archive' | 'delete'): void {
 .session-row__subtitle {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--sp-1);
   min-width: 0;
   font-size: var(--fs-small);
   color: var(--on-surface-variant);

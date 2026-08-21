@@ -121,13 +121,14 @@ function onClick(): void {
   background: var(--surface);
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-md);
-  padding: 6px 10px;
+  padding: var(--sp-2) var(--sp-3);
   color: var(--on-surface);
   text-align: left;
   font-size: inherit;
   font-family: inherit;
   cursor: default;
-  transition: background 160ms ease-out, border-color 160ms ease-out;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
 }
 .tool-card--collapsed { width: 100%; }
 .tool-card--expanded { width: 100%; }
@@ -140,6 +141,9 @@ function onClick(): void {
 }
 .tool-card--interactive:hover {
   background: var(--surface-c);
+  /* B3：hover 浮起 + 边框加深（0.94 份额保持 outline-variant 主导） */
+  box-shadow: var(--elev-1);
+  border-color: color-mix(in srgb, var(--outline-variant) 94%, var(--on-surface));
 }
 .tool-card--interactive:focus-visible {
   outline: none;
@@ -185,9 +189,9 @@ function onClick(): void {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--sp-1);
   font-size: var(--fs-caption);
-  padding: 1px 6px;
+  padding: var(--sp-0) var(--sp-2);
   border-radius: var(--r-pill);
   background: var(--surface-c-high);
   color: var(--on-surface-variant);
@@ -218,11 +222,11 @@ function onClick(): void {
 /* T4：折叠 preview / 展开 detail 双区（取代原 .tool-card__body）。 */
 .tool-card__preview,
 .tool-card__detail {
-  margin-top: 4px;
+  margin-top: var(--sp-1);
   font-size: var(--fs-small);
   color: var(--on-surface-variant);
   display: grid;
-  gap: 2px;
+  gap: var(--sp-0);
   min-width: 0;
 }
 .tool-card__subtitle {

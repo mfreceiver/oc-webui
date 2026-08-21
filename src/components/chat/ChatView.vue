@@ -1501,7 +1501,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
   inset: 0;
   display: grid;
   place-items: center;
-  z-index: 0;
+  z-index: var(--z-base);
   padding: var(--sp-8);
   overflow: hidden;
   font-size: var(--wm-size, var(--fs-display));
@@ -1521,7 +1521,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
 
 .chat-view__topbar-band {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-raised);
   flex: none;
   width: 100%;
   background: var(--surface-band);
@@ -1530,7 +1530,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
 .chat-view__measure,
 .chat-view__content {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-raised);
   width: min(100%, var(--chat-measure));
   align-self: center;
 }
@@ -1569,7 +1569,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
 .chat-view__state button,
 .chat-view__banner button {
   margin-left: var(--sp-2);
-  padding: 2px var(--sp-3);
+  padding: var(--sp-0) var(--sp-3);
   font-size: var(--fs-small);
   color: var(--on-surface);
   border: 1px solid var(--outline-variant);
