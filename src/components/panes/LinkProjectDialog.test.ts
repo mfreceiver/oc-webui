@@ -117,6 +117,17 @@ describe('LinkProjectDialog', () => {
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
 
+  it('open=true 直接挂载也立即拉取目录（watch immediate 兜底）', async () => {
+    const wrapper = mount(LinkProjectDialog, {
+      attachTo: document.body,
+      props: { open: true },
+      global: { stubs: { Teleport: true } },
+    })
+    expect(getDirectories).toHaveBeenCalledTimes(1)
+    await flushPromises()
+    expect(wrapper.find('.dialog__state--error').exists()).toBe(false)
+  })
+
   it('点击遮罩空白处仅 emit close（不收藏、不 emit linked）', async () => {
     vi.mocked(getDirectories).mockResolvedValue([{ directory: '/work/beta' }])
     const wrapper = mountDialog()

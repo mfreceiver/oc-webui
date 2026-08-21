@@ -50,6 +50,7 @@ watch(
   (open) => {
     if (open) void load()
   },
+  { immediate: true },
 )
 
 function onPick(directory: string): void {
