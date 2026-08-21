@@ -33,7 +33,8 @@
   --surface-raised: #ffffff;
   --surface-hover: #eaeaea;
   --surface-container-high: var(--surface-c-high);
-  --border-color: rgba(20, 0, 0, 0.12);
+  /* B4：scrim 迁入主题块（表面体系自闭合；原全局定义删除） */
+  --scrim: rgb(0 0 0 / 40%);
   /* lines */
   --outline: #808080;
   --outline-variant: rgba(20, 0, 0, 0.08); /* #14000000 */
@@ -96,7 +97,8 @@
   --surface-raised: #252525;
   --surface-hover: #353535;
   --surface-container-high: var(--surface-c-high);
-  --border-color: rgba(255, 255, 255, 0.12);
+  /* B4：scrim 迁入主题块（表面体系自闭合；原全局定义删除） */
+  --scrim: rgb(0 0 0 / 40%);
   --outline: #808080;
   --outline-variant: rgba(255, 255, 255, 0.08); /* #14ffffff */
   --error: #f17471;
@@ -167,7 +169,8 @@
     --surface-raised: #252525;
     --surface-hover: #353535;
     --surface-container-high: var(--surface-c-high);
-    --border-color: rgba(255, 255, 255, 0.12);
+    /* B4：scrim 迁入主题块（表面体系自闭合；原全局定义删除） */
+    --scrim: rgb(0 0 0 / 40%);
     --outline: #808080;
     --outline-variant: rgba(255, 255, 255, 0.08); /* #14ffffff */
     --error: #f17471;
@@ -240,12 +243,10 @@
   --fs-title: 16px;
   --fs-large: 20px;
   --fs-display: clamp(2.5rem, 8vw, 7rem); /* 水印默认档 */
-  /* 图标 */
+  /* 图标（B4：lg/xl 零消费死档删除，保留 xs/sm/md） */
   --icon-xs: 14px;
   --icon-sm: 18px;
   --icon-md: 24px;
-  --icon-lg: 28px;
-  --icon-xl: 32px;
   /* 阴影（仅 FAB/对话框/抽屉） */
   --elev-1: 0 1px 3px rgba(0, 0, 0, 0.12);
   --elev-2: 0 4px 16px rgba(0, 0, 0, 0.16);
@@ -258,7 +259,6 @@
   --z-popover: 1200;
   --z-modal: 1300;
   --z-toast: 1400;
-  --scrim: rgb(0 0 0 / 40%);
   --shadow-popover: 0 12px 32px rgb(0 0 0 / 24%);
   --shadow-modal: 0 18px 50px rgb(0 0 0 / 30%);
   /* 字重（B2 补齐 400/700 档） */

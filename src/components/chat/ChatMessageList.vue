@@ -536,11 +536,14 @@ watch(
   border-radius: var(--r-md);
 }
 
+/* B4 空态精修：单元素空态按标题级处理（fs-large + fw-medium；
+ * 现有 DOM 无副文行，不加元素不加图标；色保持 on-surface-variant 弱化语义）。 */
 .chat-list__empty {
   padding: var(--sp-8) 0;
   text-align: center;
   color: var(--on-surface-variant);
-  font-size: var(--fs-small);
+  font-size: var(--fs-large);
+  font-weight: var(--fw-medium);
 }
 
 .chat-list__reconnect {

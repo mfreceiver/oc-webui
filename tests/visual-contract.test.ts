@@ -254,3 +254,29 @@ describe('B3 质感层契约：滚动条结构属性归属', () => {
     expect(css).toMatch(/:not\(\.chat-list\)::-webkit-scrollbar-thumb\s*\{/)
   })
 })
+
+describe('B4 别名收尾契约：--border-color 删除、--scrim 迁入三块', () => {
+  it('--border-color 全文件无定义无消费；--scrim 三块各有一份且仅块内定义', async () => {
+    const css = await source('../src/style.css')
+    expect(css).not.toMatch(/--border-color\s*:/)
+    expect(css).not.toMatch(/var\(--border-color\)/)
+    const blocks = [
+      ['light', /:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\}/],
+      ['dark', /:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\}/],
+      ['system dark', /@media \(prefers-color-scheme: dark\)\s*\{[\s\S]*?:root\s*\{([\s\S]*?)\n\s*\}\n\}/],
+    ] as const
+    for (const [name, re] of blocks) {
+      const block = css.match(re)?.[1] ?? ''
+      const count = [...block.matchAll(/--scrim\s*:/g)].length
+      expect(count, `${name} 块应恰有一个 --scrim 定义`).toBe(1)
+      expect(block).toMatch(/--scrim:\s*rgb\(0 0 0 \/ 40%\)/)
+    }
+    // 全文件 --scrim 定义总数 = 3（块外无全局定义残留）
+    expect([...css.matchAll(/--scrim\s*:/g)].length).toBe(3)
+    // 死档 icon lg/xl 删除，xs/sm/md 保留
+    expect(css).not.toMatch(/--icon-(lg|xl)\s*:/)
+    for (const t of ['--icon-xs', '--icon-sm', '--icon-md']) {
+      expect(css).toMatch(new RegExp(`${t}\\s*:`))
+    }
+  })
+})

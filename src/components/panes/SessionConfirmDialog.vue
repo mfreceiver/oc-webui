@@ -87,6 +87,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .session-confirm__text { margin: var(--sp-2) 0; color: var(--on-surface-variant); }
 .session-confirm__impact { display: flex; align-items: center; gap: var(--sp-1); color: var(--state-warning-fg) !important; }
 .session-confirm__actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-5); }
-.session-confirm__actions button { border: 1px solid var(--border-color); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-4); background: var(--surface-hover); color: var(--on-surface); cursor: pointer; }
+.session-confirm__actions button { border: 1px solid var(--outline-variant); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-4); background: var(--surface-hover); color: var(--on-surface); cursor: pointer; }
 .session-confirm__btn--danger { border-color: var(--error) !important; background: var(--error) !important; color: var(--on-error) !important; }
 </style>

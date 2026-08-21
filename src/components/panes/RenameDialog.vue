@@ -125,7 +125,7 @@ function cancel(): void {
 }
 
 .rename-dialog__actions button {
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--outline-variant);
   border-radius: var(--r-md);
   padding: var(--sp-2) var(--sp-4);
   background: var(--surface-hover);

@@ -314,7 +314,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 .actions-menu__error button {
   align-self: flex-end;
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--outline-variant);
   border-radius: var(--r-md);
   background: var(--surface-hover);
   color: var(--on-surface);
@@ -407,7 +407,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 
 .actions-menu__dialog-actions button {
   padding: var(--sp-2) var(--sp-4);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--outline-variant);
   border-radius: var(--r-md);
   background: var(--surface-hover);
   color: var(--on-surface);
