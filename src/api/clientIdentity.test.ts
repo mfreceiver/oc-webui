@@ -160,6 +160,34 @@ describe('clientIdentity: getClientId()', () => {
     expect(getClientId()).toBe('00010203-0405-4607-8809-0a0b0c0d0e0f')
   })
 
+  it('randomUUID 抛异常 → 降级 getRandomValues（固定字节确定性结果）', async () => {
+    const randomUUID = vi.fn(() => {
+      throw new DOMException('denied', 'SecurityError')
+    })
+    const getRandomValues = vi.fn(<T extends Uint8Array>(arr: T): T => {
+      for (let i = 0; i < arr.length; i += 1) arr[i] = i
+      return arr
+    })
+    stubCrypto({ randomUUID, getRandomValues })
+    const { getClientId } = await loadIdentity()
+    expect(getClientId()).toBe('00010203-0405-4607-8809-0a0b0c0d0e0f')
+    expect(randomUUID).toHaveBeenCalledTimes(1)
+    expect(getRandomValues).toHaveBeenCalledTimes(1)
+  })
+
+  it('crypto 双路径均抛异常 → null（不崩溃，不写 localStorage）', async () => {
+    const randomUUID = vi.fn(() => {
+      throw new Error('boom')
+    })
+    const getRandomValues = vi.fn(() => {
+      throw new Error('boom')
+    })
+    stubCrypto({ randomUUID, getRandomValues })
+    const { getClientId } = await loadIdentity()
+    expect(getClientId()).toBeNull()
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+  })
+
   it('crypto 完全不可用 → null（不崩溃，不写 localStorage）', async () => {
     stubCrypto(undefined)
     const { getClientId } = await loadIdentity()

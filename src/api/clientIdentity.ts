@@ -39,20 +39,28 @@ function isValidClientId(value: unknown): value is string {
 function generateUuidV4(): string | null {
   const c = globalThis.crypto
   if (c !== undefined && c !== null && typeof c.randomUUID === 'function') {
-    return c.randomUUID()
+    try {
+      return c.randomUUID()
+    } catch {
+      // 怪异实现/权限态主动抛异常 → 降级 getRandomValues。
+    }
   }
   if (c !== undefined && c !== null && typeof c.getRandomValues === 'function') {
-    const bytes = c.getRandomValues(new Uint8Array(16))
-    bytes[6] = (bytes[6] & 0x0f) | 0x40 // version 4
-    bytes[8] = (bytes[8] & 0x3f) | 0x80 // variant {8,9,a,b}
-    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-    return [
-      hex.slice(0, 8),
-      hex.slice(8, 12),
-      hex.slice(12, 16),
-      hex.slice(16, 20),
-      hex.slice(20, 32),
-    ].join('-')
+    try {
+      const bytes = c.getRandomValues(new Uint8Array(16))
+      bytes[6] = (bytes[6] & 0x0f) | 0x40 // version 4
+      bytes[8] = (bytes[8] & 0x3f) | 0x80 // variant {8,9,a,b}
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+      return [
+        hex.slice(0, 8),
+        hex.slice(8, 12),
+        hex.slice(12, 16),
+        hex.slice(16, 20),
+        hex.slice(20, 32),
+      ].join('-')
+    } catch {
+      // 双路径均失败 → null（调用方省略头，ocdroid 容忍语义）。
+    }
   }
   return null
 }
