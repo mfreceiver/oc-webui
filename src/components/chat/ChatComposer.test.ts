@@ -297,16 +297,18 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
     wrapper.unmount()
   })
 
-  it('running 时 chips 居左、「运行中」与右侧停止按钮同行；空闲不渲染（不占行）', async () => {
+  it('子代理 pill 仅 busyChildCount>0 显示，并位于运行中 pill 左侧', async () => {
     const idle = mountComposer({ providers: PROVIDERS })
     await flushPromises()
     expect(idle.find('[data-testid="running-pill"]').exists()).toBe(false)
+    expect(idle.find('[data-testid="subagents-pill"]').exists()).toBe(false)
     idle.unmount()
 
-    const busy = mountComposer({ providers: PROVIDERS, running: true })
+    const busy = mountComposer({ providers: PROVIDERS, running: true, busyChildCount: 3 })
     await flushPromises()
     const row = busy.get('.composer__pickers')
     const pill = busy.get('[data-testid="running-pill"]')
+    const subagents = busy.get('[data-testid="subagents-pill"]')
     const stop = busy.get('[data-testid="running-pill-abort"]')
     // 与 agent/model chips 同行：chips 为行内首子节点（左），运行组
     // （RunningPill + 停止按钮，.composer__running）为末子节点（右），
@@ -316,7 +318,9 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
     expect(busy.find('.composer__pickers .composer__chips').exists()).toBe(true)
     const group = pill.element.closest('.composer__running')
     expect(group).not.toBeNull()
-    expect(group?.previousElementSibling?.classList.contains('composer__chips')).toBe(true)
+    expect(subagents.text()).toBe('subagent 3')
+    expect(subagents.element.previousElementSibling?.classList.contains('composer__chips')).toBe(true)
+    expect(subagents.element.nextElementSibling).toBe(group)
     expect(row.element.lastElementChild).toBe(group)
     expect(stop.element.closest('.composer__running')).toBe(group)
     expect(stop.element.previousElementSibling).toBe(pill.element)

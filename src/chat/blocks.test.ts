@@ -271,8 +271,8 @@ describe('框架注入通知解析', () => {
       noticeKind: 'task',
       refId: 't1',
       state: 'completed',
-      title: '修好登录 bug',
-      subtitle: '已修复并跑通',
+      title: 'task complete',
+      subtitle: '修好登录 bug',
       body: '已修复并跑通',
     })
   })
@@ -283,11 +283,11 @@ describe('框架注入通知解析', () => {
     expect(blocks[0]).toMatchObject({ body: '修好登录 bug' })
   })
 
-  it('task 通知缺 summary 和 task_result → 标题回退「任务完成」、body 空', () => {
+  it('task 通知缺 summary 和 task_result → 固定英文标题、空副标题和正文', () => {
     const xml = '<task id="t1" state="completed"></task>'
     const blocks = buildRenderBlocks([textPart('p0', xml)], noticeOpts)
     expect(blocks[0]).toMatchObject({
-      title: '任务完成',
+      title: 'task complete',
       subtitle: '',
       body: '',
     })

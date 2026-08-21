@@ -51,6 +51,27 @@ beforeEach(() => {
 })
 
 describe('LeftPane：分区折叠持久化', () => {
+  it('以单一中轨管理四种 section 折叠布局', async () => {
+    const wrapper = mountPane()
+    const sections = () => wrapper.get('[data-testid="left-pane-sections"]')
+
+    expect(sections().classes()).toContain('left-pane__sections--both-open')
+    expect(wrapper.getComponent({ name: 'RecentSessionsSection' }).classes()).toContain('recent--content')
+    expect(wrapper.getComponent({ name: 'LinkedProjectsSection' }).classes()).toContain('linked--content')
+
+    await wrapper.get('[data-testid="recent-collapse-toggle"]').trigger('click')
+    expect(sections().classes()).toContain('left-pane__sections--recent-collapsed')
+    expect(wrapper.getComponent({ name: 'LinkedProjectsSection' }).classes()).toContain('linked--fill')
+
+    await wrapper.get('[data-testid="recent-collapse-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="projects-collapse-toggle"]').trigger('click')
+    expect(sections().classes()).toContain('left-pane__sections--projects-collapsed')
+    expect(wrapper.getComponent({ name: 'RecentSessionsSection' }).classes()).toContain('recent--fill')
+
+    await wrapper.get('[data-testid="recent-collapse-toggle"]').trigger('click')
+    expect(sections().classes()).toContain('left-pane__sections--both-collapsed')
+  })
+
   it('连接指示灯可点击打开诊断浮窗，重连按钮向上转发', async () => {
     const wrapper = mountPane()
     await wrapper.get('[data-testid="connection-trigger"]').trigger('click')

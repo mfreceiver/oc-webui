@@ -3,7 +3,7 @@
  *  - 整卡可点触发展开（原独立按钮已删除）；
  *  - 成功/失败重试/413 终态/能力门降级/404 /full 回退；
  *  - 在途竞态（ref 变化丢弃旧响应）；
- *  - T5-C2 源码契约：折叠态 max-width:min(100%,500px)、展开态 width:100%；
+ *  - T5-C2 源码契约：折叠与展开态均为正文列全宽；
  *  - T5-C1：源码零旧展开按钮文案；加载中文案保留。
  */
 import { flushPromises, mount } from '@vue/test-utils'
@@ -250,9 +250,10 @@ describe('ExpandCard T5 源码契约', () => {
     expect(source).not.toContain('expand-action')
   })
 
-  it('T5-C2：折叠态 max-width:min(100%,500px)，展开态 width:100%', async () => {
+  it('T5-C2：折叠态与展开态均填满正文列', async () => {
     const source = await readSource()
-    expect(source).toMatch(/\.expand-card\s*\{[^}]*max-width:\s*min\(100%,\s*500px\)/)
+    expect(source).toMatch(/\.expand-card\s*\{[^}]*width:\s*100%/)
     expect(source).toMatch(/\[data-state=['"]expanded['"]\]\s*\{[^}]*width:\s*100%/)
+    expect(source).not.toContain('500px')
   })
 })

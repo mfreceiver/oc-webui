@@ -5,6 +5,7 @@ import type { ContextUsage } from './UsageRing.vue'
 import type { MessageTokenUsage } from '../chat/ChatMessageList.vue'
 import type { TodoSnapshot } from '../../chat/todoState'
 import { getSessionSkeleton } from '../../api/endpoints'
+import { directoryColor } from '../../composables/useDirectoryColor'
 import { copyText } from '../../utils/clipboard'
 import { formatTokens } from '../../utils/formatTokens'
 import { IconContentCopy } from '../chat/icons'
@@ -39,20 +40,17 @@ const emit = defineEmits<{
   toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
 }>()
 
-function stringField(source: Record<string, unknown> | null, key: string): string | null {
-  const value = source?.[key]
-  return typeof value === 'string' && value.trim() ? value.trim() : null
-}
-
-const sessionRecord = computed<Record<string, unknown> | null>(() => props.session ?? null)
-const sessionName = computed(() => {
-  const title = stringField(sessionRecord.value, 'title')
-  return title ?? props.session?.id.slice(0, 8) ?? '-'
-})
-
 const contextUsage = computed(() => props.contextUsage ?? null)
 const numberFormatter = new Intl.NumberFormat('en-US')
 const formatNumber = (value: number) => numberFormatter.format(value)
+
+/** 项目 hash 色注入（待办 busy 环 ✓ 高亮同源；目录缺省回退默认色）。 */
+const hashStyle = computed(() => {
+  const dir = props.session?.directory?.trim()
+  if (!dir) return undefined
+  const hash = directoryColor(dir)
+  return { '--spin-tint': hash, '--todo-accent': hash }
+})
 
 /* ------------------------------------------------------------------------- *
  * T3（v4-adoption Task 3 / B3）：tokens 权威化。
@@ -246,6 +244,15 @@ const requestBreakdownModelText = computed(() => {
   return model !== null && model !== '' ? model : null
 })
 
+/** 最近消息的模型标识优先采用完整 modelID，否则由 providerID/model 组成。 */
+const requestProviderModelText = computed(() => {
+  const sample = props.lastRequestTokens
+  const model = sample?.model?.trim() || null
+  const providerID = sample?.providerID?.trim() || null
+  if (model?.includes('/')) return model
+  return [providerID, model].filter((value): value is string => value !== null).join('/') || null
+})
+
 /* ------------------------------------------------------------------------- *
  * 复制会话 ID（需求⑤b）
  * ------------------------------------------------------------------------- */
@@ -275,15 +282,12 @@ const requestBreakdownAgentText = computed(() => {
 </script>
 
 <template>
-  <div class="context-tab">
+  <div class="context-tab" :style="hashStyle">
     <section class="context-card context-session-card">
       <h3>会话信息</h3>
       <div class="context-kv-grid">
-        <span>会话名称</span>
-        <strong data-testid="context-session-name">{{ sessionName }}</strong>
-        <span>会话 ID</span>
-        <span class="context-session-id-cell">
-          <strong data-testid="context-session-id">{{ session?.id ?? '-' }}</strong>
+        <span class="context-session-id-label">
+          会话 ID
           <button
             v-if="session?.id"
             type="button"
@@ -296,6 +300,7 @@ const requestBreakdownAgentText = computed(() => {
             <IconContentCopy :size="14" />
           </button>
         </span>
+        <strong data-testid="context-session-id">{{ session?.id ?? '-' }}</strong>
         <span class="context-usage-label">上下文长度</span>
         <strong v-if="contextUsage" data-testid="context-usage-text">
           {{ formatTokens(contextUsage.tokens.total) }} / {{ formatTokens(contextUsage.limit) }}
@@ -358,6 +363,11 @@ const requestBreakdownAgentText = computed(() => {
           data-testid="context-request-model"
         >{{ requestBreakdownModelText }}</span>
       </h3>
+      <p
+        v-if="requestProviderModelText !== null"
+        class="context-request-provider-model"
+        data-testid="context-request-provider-model"
+      >{{ requestProviderModelText }}</p>
       <div class="context-kv-grid context-request-grid">
         <template v-for="row in requestBreakdownRows" :key="row.key">
           <span>{{ row.label }}</span>
@@ -371,6 +381,10 @@ const requestBreakdownAgentText = computed(() => {
 
 <style scoped>
 .context-tab {
+  --context-kv-line-height: 1.5;
+  --context-kv-row-min-height: 30px;
+  --context-kv-row-gap: 6px;
+
   display: grid;
   gap: 10px;
   padding: 12px;
@@ -392,9 +406,18 @@ const requestBreakdownAgentText = computed(() => {
 .context-kv-grid {
   display: grid;
   grid-template-columns: minmax(5rem, auto) minmax(0, 1fr);
-  gap: 7px 10px;
-  align-items: baseline;
+  column-gap: 10px;
+  row-gap: var(--context-kv-row-gap);
+  align-items: center;
   font-size: var(--fs-small);
+}
+
+.context-kv-grid > span,
+.context-kv-grid > strong {
+  display: flex;
+  align-items: center;
+  min-height: var(--context-kv-row-min-height);
+  line-height: var(--context-kv-line-height);
 }
 
 .context-kv-grid > span {
@@ -407,15 +430,11 @@ const requestBreakdownAgentText = computed(() => {
   color: var(--on-surface);
   text-align: right;
   font-variant-numeric: tabular-nums;
+  justify-content: flex-end;
 }
 
 [data-testid='context-session-id'] {
   font-family: var(--font-mono);
-}
-
-.context-usage-label {
-  align-self: start;
-  padding-top: 4px;
 }
 
 /* #11：token 分项列表——挂在 kv 网格内、跨双列，与 tokens 总量同区块。 */
@@ -426,9 +445,18 @@ const requestBreakdownAgentText = computed(() => {
 .ctx-tokens__rows {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 2px var(--sp-2);
+  column-gap: var(--sp-2);
+  row-gap: var(--context-kv-row-gap);
   font-size: 12px;
   margin: 0;
+}
+
+.ctx-tokens__rows dt,
+.ctx-tokens__rows dd {
+  display: flex;
+  align-items: center;
+  min-height: var(--context-kv-row-min-height);
+  line-height: var(--context-kv-line-height);
 }
 
 .ctx-tokens__rows dt {
@@ -440,6 +468,7 @@ const requestBreakdownAgentText = computed(() => {
   text-align: right;
   color: var(--on-surface);
   font-variant-numeric: tabular-nums;
+  justify-content: flex-end;
 }
 
 /* 「最近请求」分区（ocdroid ListItem kv 风格）：model 标注灰、小号；
@@ -449,6 +478,17 @@ const requestBreakdownAgentText = computed(() => {
   color: var(--on-surface-variant);
   font-size: var(--fs-small);
   font-weight: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 最近消息正文首行：用标签色轻度强调实际使用的供应商/模型。 */
+.context-request-provider-model {
+  min-height: var(--context-kv-row-min-height);
+  margin: 0 0 var(--context-kv-row-gap);
+  color: var(--on-surface-variant);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  line-height: var(--context-kv-line-height);
   overflow-wrap: anywhere;
 }
 
@@ -463,13 +503,11 @@ const requestBreakdownAgentText = computed(() => {
   font-size: var(--fs-small);
 }
 
-/* 会话 ID 单元格：ID + 复制按钮行内排列 */
-.context-session-id-cell {
+/* 会话 ID 标签和复制按钮共享统一行高。 */
+.context-session-id-label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  justify-content: flex-end;
-  min-width: 0;
 }
 
 .context-copy-btn {
@@ -525,7 +563,7 @@ const requestBreakdownAgentText = computed(() => {
 }
 
 .context-todo-check {
-  color: var(--state-success-fg);
+  color: var(--todo-accent, var(--state-success-fg));
   font-size: 14px;
   font-weight: bold;
 }

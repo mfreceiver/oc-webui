@@ -67,6 +67,16 @@ function apiError(init: { code: string; message?: string; httpStatus: number }):
 }
 
 describe('FilePreview：分类① type=text', () => {
+  it('标题左侧的返回按钮发出 close 事件', async () => {
+    const wrapper = viewer({ autoLoad: false })
+
+    const back = wrapper.get('[data-testid="file-preview-back"]')
+    expect(back.attributes('aria-label')).toBe('返回文件列表')
+    expect(back.attributes('title')).toBe('返回文件列表')
+    await back.trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
   it('纯文本节点展示裸 content（非 JSON 包装），文件名取 path 末段，emit loaded', async () => {
     const body: LegacyContent = { type: 'text', content: 'hello\n文件内容' }
     getFileContent.mockResolvedValue(body)

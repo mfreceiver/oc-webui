@@ -25,7 +25,7 @@ beforeEach(() => {
 })
 
 describe('ContextTab：会话信息与当前加载窗口用量', () => {
-  it('显示共享的上下文用量，并保留完整会话 ID；⑥⑦ 会话卡不再含 agent/模型行', () => {
+  it('显示共享的上下文用量，并将复制按钮放在会话 ID 标签后', () => {
     const wrapper = mount(ContextTab, {
       props: {
         session: baseSession,
@@ -33,8 +33,11 @@ describe('ContextTab：会话信息与当前加载窗口用量', () => {
       },
     })
 
-    expect(wrapper.get('[data-testid="context-session-name"]').text()).toBe('sess-abc')
     expect(wrapper.get('[data-testid="context-session-id"]').text()).toBe('sess-abcdef123456')
+    expect(wrapper.find('[data-testid="context-session-name"]').exists()).toBe(false)
+    const sessionIdLabel = wrapper.get('.context-session-id-label')
+    expect(sessionIdLabel.text()).toContain('会话 ID')
+    expect(sessionIdLabel.find('[data-testid="context-session-id-copy"]').exists()).toBe(true)
     // ⑥⑦：agent/模型移出会话信息卡（归属「最近消息」区）。
     expect(wrapper.find('[data-testid="context-session-agent"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="context-session-model"]').exists()).toBe(false)
@@ -53,7 +56,7 @@ describe('ContextTab：会话信息与当前加载窗口用量', () => {
         contextUsage: null,
       },
     })
-    expect(wrapper.get('[data-testid="context-session-name"]').text()).toBe('命名会话')
+    expect(wrapper.find('[data-testid="context-session-name"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="context-usage-missing"]').text()).toBe('-')
 
     await wrapper.setProps({ contextUsage: null })
@@ -317,7 +320,7 @@ describe('「最近消息」token 分解区（lastRequestTokens prop；⑥⑦ ag
       .findAll('.context-kv-grid > span')
       .map((label) => label.text())
 
-  it('全字段样本：六行 kv 全渲染、中文 label 顺序固定、值千分位格式化、agent/模型标注', async () => {
+  it('全字段样本：首行显示供应商/模型，六行 kv 全渲染、中文 label 顺序固定、值千分位格式化、agent/模型标注', async () => {
     const w = mountRequest(sampleOf(fullTokens, 'gpt-5', 'openai', 'builder'))
     await flushPromises()
     // ⑥⑦：卡片标题改「最近消息」（agent/模型 = 最近一次消息属性，标题区标注）。
@@ -330,8 +333,19 @@ describe('「最近消息」token 分解区（lastRequestTokens prop；⑥⑦ ag
     expect(w.get('[data-testid="context-request-reasoning"]').text()).toBe('2,000')
     expect(w.get('[data-testid="context-request-output"]').text()).toBe('8,000')
     expect(w.get('[data-testid="context-request-total"]').text()).toBe('31,500')
+    expect(w.get('[data-testid="context-request-provider-model"]').text()).toBe('openai/gpt-5')
     expect(w.get('[data-testid="context-request-model"]').text()).toBe('gpt-5')
     expect(w.get('[data-testid="context-request-agent"]').text()).toBe('builder')
+  })
+
+  it('model 已含供应商时优先拆分完整 modelID；供应商和模型均缺省时不渲染首行', async () => {
+    const qualified = mountRequest(sampleOf(fullTokens, 'anthropic/claude-opus-4', 'ignored-provider'))
+    await flushPromises()
+    expect(qualified.get('[data-testid="context-request-provider-model"]').text()).toBe('anthropic/claude-opus-4')
+
+    const missing = mountRequest(sampleOf(fullTokens, null, null))
+    await flushPromises()
+    expect(missing.find('[data-testid="context-request-provider-model"]').exists()).toBe(false)
   })
 
   it('⑥⑦ agent 标注：agent 缺省/null/空串不渲染标注（车道 A 接线前的兼容形态）', async () => {

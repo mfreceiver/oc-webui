@@ -7,18 +7,16 @@
 // diffStats 在 `state.metadata`；小 output/error 阈值内联），全部做运行时
 // 类型守卫，异常形状降级为类别 label + 工具名，不抛错。
 import { computed, inject, ref, type Component } from 'vue'
-import type { ExpandFragmentResponse, ExpandRef } from '../../api/protocol'
+import type { ExpandCategory, ExpandFragmentResponse, ExpandRef } from '../../api/protocol'
 import { getExpand, getMessageFull, snapshotMode } from '../../api/endpoints'
 import { expandCapabilityGate, extractFullPartText, isThinRouteNotFound } from '../../api/readiness'
 import {
   CATEGORY_ICONS,
-  CATEGORY_LABELS,
   type ToolCategory,
   type RawPart,
   omittedRefForPart,
 } from '../../chat/blocks'
 import ToolCardShell from './ToolCardShell.vue'
-import ExpandCard from '../ExpandCard.vue'
 import { CARD_EXPAND_KEY } from './ChatMessageList.vue'
 import { expandEnvelopeMatches } from '../../chat/expandCache'
 import {
@@ -86,7 +84,6 @@ const path = computed(
     asString(input.value['file_path']),
 )
 const command = computed(() => asString(input.value['command']))
-const description = computed(() => asString(input.value['description']))
 /** patch part：files[] 白名单投影 {path, additions, deletions, status}。 */
 const files = computed(() => {
   const raw = props.part['files']
@@ -120,6 +117,7 @@ const todos = computed(() => {
 })
 /** 阈值内联的小 error 残留（大 error 被 omitted——/full 展开）。 */
 const errorText = computed(() => asString(state.value['error']))
+const outputText = computed(() => asString(state.value['output']))
 
 function firstLine(text: string): string {
   const idx = text.indexOf('\n')
@@ -136,7 +134,6 @@ function clip(text: string, max: number): string {
  * 展开为全文。text 被骨架 omitted 时，标题 chevron 触发内联网络拉取；响应仍
  * emit 给 ChatView 写 expandCache。每卡独立展开态由 ChatMessageList 持有。
  * ------------------------------------------------------------------------- */
-const THINKING_COLLAPSE_LIMIT = 120
 
 const thinkingText = computed(() => asString(props.part['text']))
 const fetchedThinkingText = ref<string | undefined>()
@@ -160,18 +157,11 @@ const cardExpandable = computed(
 const cardExpanded = computed(
   () => cardExpandable.value && cards.isCardExpanded(props.cardKey!),
 )
-const thinkingExpandable = computed(
-  () =>
-    props.category === 'THINKING' &&
-    cardExpandable.value &&
-    visibleThinkingText.value !== undefined &&
-    visibleThinkingText.value.length > THINKING_COLLAPSE_LIMIT,
-)
 const thinkingExpanded = computed(
   () =>
     props.category === 'THINKING' &&
     cardExpanded.value &&
-    (thinkingExpandable.value || fetchedThinkingText.value !== undefined),
+    visibleThinkingText.value !== undefined,
 )
 const visibleThinkingText = computed(() => thinkingText.value ?? fetchedThinkingText.value)
 
@@ -230,12 +220,125 @@ async function fetchOmittedThinking(): Promise<void> {
   }
 }
 
+/** 工具详情只在首次展开时按 expandRefs 精确补齐；小片段始终零请求。 */
+const fetchedOutput = ref<string | undefined>()
+const fetchedError = ref<string | undefined>()
+const fetchedInput = ref<Record<string, unknown> | undefined>()
+const fetchedMetadata = ref<Record<string, unknown> | undefined>()
+const toolFetchState = ref<'idle' | 'loading' | 'error'>('idle')
+const detailOutput = computed(() => outputText.value ?? fetchedOutput.value)
+const detailError = computed(() => errorText.value ?? fetchedError.value)
+const detailInput = computed(() => fetchedInput.value ?? input.value)
+const detailMetadata = computed(() => fetchedMetadata.value ?? metadata.value)
+const detailTodos = computed(() => {
+  const raw = detailInput.value['todos']
+  return Array.isArray(raw) ? raw.map(asRecord) : []
+})
+function toFiles(value: unknown): Array<{ path: string; additions: number; deletions: number }> {
+  return Array.isArray(value) ? value.flatMap((item) => {
+    const record = asRecord(item)
+    const filePath = asString(record['path'])
+    return filePath === undefined ? [] : [{
+      path: filePath,
+      additions: asNumber(record['additions']) ?? 0,
+      deletions: asNumber(record['deletions']) ?? 0,
+    }]
+  }) : []
+}
+const detailFiles = computed(() => {
+  const full = toFiles(detailMetadata.value['files'])
+  return full.length > 0 ? full : files.value
+})
+
+function expandRefFor(category: ExpandCategory): ExpandRef | undefined {
+  return (props.expandRefs ?? []).find(
+    (ref) => ref.category === category && (ref.partID === undefined || ref.partID === props.part.id),
+  )
+}
+
+const toolDetailRefs = computed(() => {
+  if (props.category === 'THINKING' || status.value === 'error') {
+    return detailError.value === undefined ? [expandRefFor('part_state_error')].filter(Boolean) as ExpandRef[] : []
+  }
+  const refs: ExpandRef[] = []
+  if ((props.category === 'SHELL' || props.category === 'READS' || props.category === 'OTHER' || props.category === 'EDITS') && detailOutput.value === undefined) {
+    const output = expandRefFor('part_state_output')
+    if (output !== undefined) refs.push(output)
+  }
+  if (props.category === 'EDITS' && fetchedMetadata.value === undefined) {
+    const fullMetadata = expandRefFor('part_state_metadata_full')
+    if (fullMetadata !== undefined) refs.push(fullMetadata)
+  }
+  if (props.category === 'CONTROL' && !Array.isArray(input.value['todos'])) {
+    const fullInput = expandRefFor('part_state_input_full')
+    if (fullInput !== undefined) refs.push(fullInput)
+  }
+  return refs
+})
+
+function readFullField(full: unknown, ref: ExpandRef): unknown {
+  const parts = Array.isArray(asRecord(full)['parts']) ? asRecord(full)['parts'] as unknown[] : []
+  const target = parts.find((part) => asRecord(part)['id'] === ref.partID)
+  const fullState = asRecord(asRecord(target)['state'])
+  if (ref.category === 'part_state_output') return asString(fullState['output']) ?? asString(asRecord(target)['output'])
+  if (ref.category === 'part_state_error') return asString(fullState['error']) ?? asString(asRecord(target)['error'])
+  if (ref.category === 'part_state_input_full') return fullState['input'] ?? asRecord(target)['input']
+  if (ref.category === 'part_state_metadata_full') return fullState['metadata'] ?? asRecord(target)['metadata']
+  return undefined
+}
+
+function applyDetailFragment(ref: ExpandRef, response: ExpandFragmentResponse): boolean {
+  if (!expandEnvelopeMatches(ref, response)) return false
+  const data = asRecord(response.data)
+  if (ref.category === 'part_state_output') fetchedOutput.value = asString(data['output'])
+  if (ref.category === 'part_state_error') fetchedError.value = asString(data['error'])
+  if (ref.category === 'part_state_input_full') fetchedInput.value = asRecord(data['input'])
+  if (ref.category === 'part_state_metadata_full') fetchedMetadata.value = asRecord(data['metadata'])
+  return true
+}
+
+async function fetchToolDetails(): Promise<void> {
+  if (toolDetailRefs.value.length === 0 || toolFetchState.value === 'loading') return
+  if (!expandCapabilityGate(snapshotMode()).enabled) return
+  toolFetchState.value = 'loading'
+  try {
+    for (const expandRef of toolDetailRefs.value) {
+      try {
+        const response = await getExpand(
+          props.sessionId!, expandRef.category, expandRef.messageID, expandRef.partID, { directory: props.directory! },
+        )
+        if (!applyDetailFragment(expandRef, response)) throw new Error('工具展开响应不匹配')
+        emit('expanded', response)
+      } catch (error) {
+        if (!isThinRouteNotFound(error)) throw error
+        const full = await getMessageFull(props.sessionId!, expandRef.messageID, props.directory!)
+        const value = readFullField(full, expandRef)
+        if (expandRef.category === 'part_state_output' && typeof value === 'string') fetchedOutput.value = value
+        else if (expandRef.category === 'part_state_error' && typeof value === 'string') fetchedError.value = value
+        else if (expandRef.category === 'part_state_input_full' && typeof value === 'object' && value !== null) fetchedInput.value = asRecord(value)
+        else if (expandRef.category === 'part_state_metadata_full' && typeof value === 'object' && value !== null) fetchedMetadata.value = asRecord(value)
+        else throw new Error('完整消息未包含请求的工具详情')
+      }
+    }
+    toolFetchState.value = 'idle'
+  } catch {
+    toolFetchState.value = 'error'
+    if (cards.isCardExpanded(props.cardKey!)) cards.toggleCard(props.cardKey!)
+  }
+}
+
 function onCardSelect(): void {
   if (!cardExpandable.value) return
   if (thinkingFetchState.value === 'loading') return
   if (omittedThinkingNeedsFetch.value && !cardExpanded.value) {
     cards.toggleCard(props.cardKey!)
     void fetchOmittedThinking()
+    return
+  }
+  if (props.category !== 'THINKING' && toolFetchState.value === 'loading') return
+  if (props.category !== 'THINKING' && !cardExpanded.value && toolDetailRefs.value.length > 0) {
+    cards.toggleCard(props.cardKey!)
+    void fetchToolDetails()
     return
   }
   cards.toggleCard(props.cardKey!)
@@ -285,40 +388,40 @@ const diffDeletions = computed(() => diffStats.value?.deletions ?? null)
 const title = computed<string>(() => {
   switch (props.category) {
     case 'READS':
-      return path.value ?? stateTitle.value ?? CATEGORY_LABELS.READS
     case 'EDITS':
-      if (files.value.length > 0) return files.value[0]!.path
-      return path.value ?? stateTitle.value ?? CATEGORY_LABELS.EDITS
     case 'SHELL':
-      return (
-        firstLine(command.value ?? '') ||
-        stateTitle.value ||
-        CATEGORY_LABELS.SHELL
-      )
-    case 'THINKING':
-      return CATEGORY_LABELS.THINKING
     case 'CONTROL':
-      return `${todos.value.length} 项待办`
     case 'OTHER':
-      return (
-        stateTitle.value ||
-        description.value ||
-        toolName.value
-      )
+      return toolName.value
+    case 'THINKING':
+      return 'reasoning'
   }
 })
 
 const subtitle = computed<string>(() => {
   switch (props.category) {
     case 'READS':
+      return path.value ?? asString(input.value['pattern']) ?? ''
     case 'EDITS':
+      if (files.value.length > 0) {
+        const first = files.value[0]!.path
+        return files.value.length > 1 ? `${first} 等 ${files.value.length - 1} 个文件` : first
+      }
+      return path.value ?? ''
     case 'SHELL':
+      return command.value === undefined ? '' : firstLine(command.value)
+    case 'THINKING': {
+      const text = visibleThinkingText.value
+      return text === undefined ? '' : clip(firstLine(text), 80)
+    }
     case 'CONTROL':
-      return toolName.value
-    case 'THINKING':
-      return ''
+      return `${todos.value.length} 项待办`
     case 'OTHER':
-      return toolName.value
+      if (toolName.value === 'cancel_task') {
+        const summary = outputText.value ?? asString(input.value['description'])
+        return summary === undefined ? '' : clip(firstLine(summary), 80)
+      }
+      return stateTitle.value ?? asString(input.value['description']) ?? ''
   }
 })
 
@@ -331,31 +434,13 @@ const bodyLines = computed<string[]>(() => {
       }
       break
     case 'EDITS':
-      if (files.value.length > 0) {
-        const shown = files.value.slice(0, 3).map((f) => f.path)
-        if (files.value.length > 3) shown.push(`等 ${files.value.length} 个文件`)
-        lines.push(...shown)
-        if (!hasDiffStats.value) {
-          const sum = files.value.reduce(
-            (acc, f) => ({ a: acc.a + f.additions, d: acc.d + f.deletions }),
-            { a: 0, d: 0 },
-          )
-          lines.push(`+${sum.a} −${sum.d}`)
-        }
-      }
+      if (files.value.length > 0) lines.push(`${files.value.length} 个文件`)
       break
     case 'SHELL':
-      if (command.value !== undefined) lines.push(`$ ${firstLine(command.value)}`)
       break
-    case 'THINKING': {
-      const text = visibleThinkingText.value
-      if (text !== undefined && clip(text, 1) !== '') lines.push(clip(text, 120))
+    case 'THINKING':
       break
-    }
     case 'CONTROL': {
-      const first = todos.value.find((t) => asString(t['content']) !== undefined)
-      const content = first !== undefined ? asString(first['content']) : undefined
-      if (content !== undefined) lines.push(clip(content, 120))
       break
     }
     case 'OTHER':
@@ -366,20 +451,42 @@ const bodyLines = computed<string[]>(() => {
   }
   return lines
 })
+
+const detailLines = computed<string[]>(() => {
+  if (status.value === 'error') return detailError.value === undefined ? [] : [detailError.value]
+  switch (props.category) {
+    case 'SHELL':
+      return [command.value, detailOutput.value].filter((line): line is string => line !== undefined)
+    case 'READS':
+    case 'OTHER':
+      return detailOutput.value === undefined ? [] : [detailOutput.value]
+    case 'EDITS': {
+      const result = detailFiles.value.map((file) => file.path)
+      if (diffStats.value !== null) {
+        const parts = [
+          diffStats.value.fileCount === null ? undefined : `${diffStats.value.fileCount} 个文件`,
+          diffStats.value.additions === null ? undefined : `+${diffStats.value.additions}`,
+          diffStats.value.deletions === null ? undefined : `−${diffStats.value.deletions}`,
+        ].filter((value): value is string => value !== undefined)
+        if (parts.length > 0) result.push(parts.join(' '))
+      }
+      if (detailOutput.value !== undefined) result.push(detailOutput.value)
+      return result
+    }
+    case 'CONTROL':
+      return detailTodos.value.map((todo) => {
+        const content = asString(todo['content']) ?? '未命名待办'
+        const todoStatus = asString(todo['status'])
+        return todoStatus === undefined ? content : `${content} · ${todoStatus}`
+      })
+    case 'THINKING':
+      return []
+  }
+})
 </script>
 
 <template>
-  <!-- 非 THINKING 类别：omitted 片段保持裸 ExpandCard（骨架截断合法展开）。 -->
-  <ExpandCard
-    v-if="omitted && sessionId && directory && category !== 'THINKING'"
-    :session-id="sessionId"
-    :directory="directory"
-    :expand-ref="omitted"
-    :streaming="streaming"
-    @expanded="emit('expanded', $event)"
-  />
   <ToolCardShell
-    v-else
     :icon="icon"
     :title="title"
     :status="status"
@@ -424,8 +531,7 @@ const bodyLines = computed<string[]>(() => {
         </p>
       </template>
     </template>
-    <!-- T5：展开详情区（#detail）——长思考全文 / 拉取态 / 摘要行。
-         内容计算逻辑零改动，仅从旧默认插槽迁移渲染位置。 -->
+    <!-- 展开详情按类别延迟补齐，不复用折叠摘要。 -->
     <template #detail>
       <p
         v-if="thinkingExpanded"
@@ -443,13 +549,19 @@ const bodyLines = computed<string[]>(() => {
       <p v-else-if="thinkingFetchState === 'error'" class="part-card__line" data-testid="thinking-network-error">
         加载失败，再次点击标题重试
       </p>
+      <p v-else-if="toolFetchState === 'loading'" class="part-card__line" data-testid="tool-network-loading">
+        正在加载…
+      </p>
+      <p v-else-if="toolFetchState === 'error'" class="part-card__line" data-testid="tool-network-error">
+        加载失败，点击重试
+      </p>
       <template v-else>
         <p
-          v-for="(line, k) in bodyLines"
+          v-for="(line, k) in category === 'THINKING' ? bodyLines : detailLines"
           :key="k"
           class="part-card__line"
-          :class="{ 'part-card__line--mono': category === 'SHELL' }"
-          data-testid="part-card-line"
+          :class="{ 'part-card__line--mono': category === 'SHELL' || category === 'READS' || category === 'OTHER' || status === 'error' }"
+          data-testid="part-card-detail-line"
         >
           {{ line }}
         </p>
@@ -469,5 +581,15 @@ const bodyLines = computed<string[]>(() => {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--on-surface);
+}
+.part-card__line {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.part-card__line--mono {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
 }
 </style>

@@ -4,7 +4,7 @@
  *  - 四态徽标（success/error/running/pending）
  *  - interactive 形态（button 根节点 + emit select）
  *  - T4（#3/#10）：#preview/#detail 双区结构、CSS 源码契约（?raw：
- *    title 恒 nowrap + 折叠 min(100%,500px)/展开 width:100%）、
+ *    title 恒 nowrap + 折叠/展开均填满正文列）、
  *    旧 API（subtitle prop + 默认插槽）两态回归、chevron 唯一。
  */
 import { mount } from '@vue/test-utils'
@@ -146,7 +146,7 @@ describe('ToolCardShell T4-C1：#preview/#detail 结构', () => {
 
 /* =========================================================================
  * T4-C2 CSS 源码契约（?raw）：title 恒定 nowrap（删除两态切换）、折叠宽度
- * min(100%,500px) / 展开宽度 100%、chevron margin-left:auto。
+ * 折叠与展开均为正文列全宽、chevron margin-left:auto。
  * ======================================================================= */
 describe('ToolCardShell T4-C2：CSS 源码契约', () => {
   it('.tool-card__title 恒定 nowrap，全文件无 white-space:normal 两态切换', () => {
@@ -154,9 +154,19 @@ describe('ToolCardShell T4-C2：CSS 源码契约', () => {
     expect(toolCardShellSource).not.toContain('white-space:normal')
   })
 
-  it('折叠类 width:min(100%,500px) / 展开类 width:100%', () => {
-    expect(toolCardShellSource).toMatch(/\.tool-card--collapsed\s*\{[^}]*width:\s*min\(100%,\s*500px\)/)
+  it('折叠类与展开类均填满正文列宽度', () => {
+    expect(toolCardShellSource).toMatch(/\.tool-card--collapsed\s*\{[^}]*width:\s*100%/)
     expect(toolCardShellSource).toMatch(/\.tool-card--expanded\s*\{[^}]*width:\s*100%/)
+    expect(toolCardShellSource).not.toContain('500px')
+  })
+
+  it('折叠与展开背景均为对应 surface token 的 50% 透明混合', () => {
+    expect(toolCardShellSource).toMatch(
+      /\.tool-card\s*\{[^}]*background:\s*color-mix\(in srgb, var\(--surface-c-low\) 50%, transparent\)/,
+    )
+    expect(toolCardShellSource).toMatch(
+      /\.tool-card--expanded\s*\{[^}]*background:\s*color-mix\(in srgb, var\(--surface-c\) 50%, transparent\)/,
+    )
   })
 
   it('chevron margin-left:auto 且展开旋转 90° 保留', () => {

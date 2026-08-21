@@ -71,6 +71,7 @@ import {
 } from '../../composables/useModelCatalog'
 import { useStreamPacer } from '../../composables/useStreamPacer'
 import { dirBasename } from '../../utils/path'
+import { directoryColor } from '../../composables/useDirectoryColor'
 import { resolveContextLimit } from './contextLimit'
 import { isLiveHandoverSettled } from './handover'
 import { narrowSessionModel } from '../../utils/model'
@@ -1242,6 +1243,23 @@ const topbarTitleFull = computed(() => {
 })
 const topbarSubtitle = computed(() => dirBasename(props.directory))
 
+/** 目录水印：basename 文本 + 半透明 hash 色（仅水印着色，画布背景不染色）。
+ *  字号按文本长度阶梯缩放——长名自动缩小直至在聊天列宽度内完整显示。 */
+const directoryWatermark = computed(() => {
+  if (props.directory.trim() === '') return null
+  const name = dirBasename(props.directory)
+  const len = name.length
+  // 视觉宽度估算：CJK/全角按 2 计，其余 1；阶梯阈值按 chat 列（1080px）目测校准。
+  const width = [...name].reduce((w, ch) => w + (ch.charCodeAt(0) > 0x2e7f ? 2 : 1), 0)
+  const size =
+    width <= 10 ? 'clamp(2.5rem, 8vw, 7rem)' :
+    width <= 16 ? 'clamp(2rem, 6.5vw, 5.5rem)' :
+    width <= 24 ? 'clamp(1.6rem, 5vw, 4.2rem)' :
+    width <= 36 ? 'clamp(1.25rem, 4vw, 3.2rem)' :
+    'clamp(1rem, 3vw, 2.4rem)'
+  return { name, color: `${directoryColor(props.directory)}59`, size, len }
+})
+
 /* StatusSlot 事件转发（模板内不构造多参 emit 调用）。 */
 function onQuestionReply(card: QuestionEntry, answers: string[][]): void {
   emit('questionReply', card, answers)
@@ -1256,18 +1274,32 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
 
 <template>
   <section class="chat-view" data-testid="chat-view">
-    <ChatTopBar
-      :title="topbarTitle"
-      :full-title="topbarTitleFull"
-      :subtitle="topbarSubtitle"
-      :connected="sseConnected === true"
-      :show-left-toggle="showLeftToggle"
-      :show-right-toggle="showRightToggle"
-      :context-usage="contextUsage"
-      @toggle-left="emit('toggleLeft')"
-      @toggle-right="emit('toggleRight')"
-    />
+    <div
+      v-if="directoryWatermark"
+      class="chat-view__directory-watermark"
+      data-testid="chat-directory-watermark"
+      aria-hidden="true"
+      :style="{ color: directoryWatermark.color, fontSize: directoryWatermark.size }"
+    >
+      <span class="chat-view__directory-watermark-text">{{ directoryWatermark.name }}</span>
+    </div>
+    <div class="chat-view__topbar-band">
+      <div class="chat-view__measure">
+        <ChatTopBar
+          :title="topbarTitle"
+          :full-title="topbarTitleFull"
+          :subtitle="topbarSubtitle"
+          :connected="sseConnected === true"
+          :show-left-toggle="showLeftToggle"
+          :show-right-toggle="showRightToggle"
+          :context-usage="contextUsage"
+          @toggle-left="emit('toggleLeft')"
+          @toggle-right="emit('toggleRight')"
+        />
+      </div>
+    </div>
 
+    <div class="chat-view__content">
     <p v-if="initialLoading" class="chat-view__state" data-testid="message-loading">加载中…</p>
     <div v-else-if="initialError && !recovering" class="chat-view__state" data-testid="message-error">
       <span>{{ initialError }}</span>
@@ -1380,6 +1412,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         :disabled="authorityBusy || revertSendBlocked"
         :streaming="tokenStreaming"
         :running="composerRunning"
+        :busy-child-count="sessionComposite?.busyChildCount ?? 0"
         :aborting="aborting"
         :abort-error="abortError?.message"
         @send="send"
@@ -1394,32 +1427,88 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         子 agent 会话为只读，不支持发送消息
       </p>
     </template>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .chat-view {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
   height: 100%;
+  width: 100%;
   background: var(--bg);
 }
 
-/* 与消息列（ChatMessageList 的 --chat-measure 居中）对齐：状态条、横幅、撤回卡、
-   StatusSlot 与 composer 等直接子元素同宽居中，宽窗口下不与消息列错位；
-   ChatTopBar 保持通栏。 */
-.chat-view > :deep(.chat-view__state),
-.chat-view > :deep(.chat-view__banner),
-.chat-view > :deep(.chat-view__pending-revert),
-.chat-view > :deep(.status-slot),
-.chat-view > :deep(.composer),
-.chat-view > :deep(.chat-view__readonly) {
+/* 目录水印：basename 居中，半透明 hash 色（内联注入）；长名自适应收缩到
+ * 聊天列宽度并留边，不横向溢出。仅水印着色，画布背景不染色。 */
+.chat-view__directory-watermark {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  z-index: 0;
+  padding: var(--sp-8);
+  overflow: hidden;
+  font-size: clamp(2.5rem, 8vw, 7rem);
+  font-weight: 600;
+  line-height: 1.15;
+  text-align: center;
+  pointer-events: none;
+  user-select: none;
+}
+
+.chat-view__directory-watermark-text {
+  max-width: min(100%, var(--chat-measure));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-view__topbar-band {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 100%;
+  background: var(--surface-band);
+}
+
+.chat-view__measure,
+.chat-view__content {
+  position: relative;
+  z-index: 1;
   width: min(100%, var(--chat-measure));
   align-self: center;
 }
 
+.chat-view__content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* 标题带横跨中轨；其余内容仍收束在 --chat-measure 中。 */
+.chat-view__content > :deep(.chat-view__state),
+.chat-view__content > :deep(.chat-view__banner),
+.chat-view__content > :deep(.chat-view__pending-revert),
+.chat-view__content > :deep(.status-slot),
+.chat-view__content > :deep(.composer),
+.chat-view__content > :deep(.chat-view__readonly) {
+  width: 100%;
+  align-self: stretch;
+}
+
+/* 保持输入与状态操作区使用基础底色；消息列表仍可透出目录底色。 */
+.chat-view__content > :deep(.status-slot),
+.chat-view__content > :deep(.composer) {
+  background: var(--bg);
+}
+
 .chat-view__state {
+  width: calc(100% - var(--sp-8));
   margin: var(--sp-4);
   font-size: var(--fs-body);
   color: var(--on-surface-variant);
@@ -1438,6 +1527,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
 
 .chat-view__banner {
   flex: none;
+  width: calc(100% - var(--sp-8));
   margin: 0 var(--sp-4) var(--sp-2);
   padding: var(--sp-2) var(--sp-3);
   font-size: var(--fs-small);
@@ -1449,6 +1539,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
 /* T10（#13）：撤回挂起卡片（弱化提示行 + 取消钮键盘可达）。 */
 .chat-view__pending-revert {
   flex: none;
+  width: calc(100% - var(--sp-8));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1471,6 +1562,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
 /* 需求④：subagent 会话只读提示条（复用 hint 视觉：muted 小字 + 图标）。 */
 .chat-view__readonly {
   flex: none;
+  width: calc(100% - var(--sp-8));
   display: flex;
   align-items: center;
   gap: var(--sp-2);

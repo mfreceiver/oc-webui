@@ -1006,7 +1006,7 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     expect(w.get('[data-testid="shell"]').classes()).toContain('shell--three-no-right')
   })
 
-  it('three 档点击圆环 → shell--three-no-right + 右栏消失；再点恢复', async () => {
+  it('three 档点击圆环 → shell--three-no-right + 右栏从右缘视觉收起；再点恢复', async () => {
     breakpointRef.value = 'three'
     const w = await mountShell()
     await selectFirstSession(w)
@@ -1017,13 +1017,15 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     await nextTick()
     await flushPromises()
     expect(w.find('[data-testid="shell"]').classes()).toContain('shell--three-no-right')
-    expect(w.find('[data-testid="right-pane"]').exists()).toBe(false)
+    expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
+    expect(w.find('.shell__right').classes()).toContain('is-collapsed')
 
     await openRightViaTopBar(w) // 再点 → 恢复
     await nextTick()
     await flushPromises()
     expect(w.find('[data-testid="shell"]').classes()).not.toContain('shell--three-no-right')
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
+    expect(w.find('.shell__right').classes()).not.toContain('is-collapsed')
   })
 
   it('three 档选择会话：右栏保持可见（不因选择收起）', async () => {
@@ -1037,10 +1039,59 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
 })
 
 describe('MainShell 聊天可用宽度', () => {
-  it('中栏是可收缩网格项，右栏隐藏时收为两列，且中栏不会承接横向溢出', async () => {
+  it('中栏位于两侧对称预留轨道之间，侧栏收起不改变聊天列水平中心', async () => {
     const source = await readFile('src/views/MainShell.vue', 'utf8')
-    expect(source).toMatch(/\.shell--three\.shell--three-no-right\)\s*\{[\s\S]*?grid-template-columns:\s*clamp\(280px,\s*22vw,\s*320px\)\s+minmax\(0,\s*1fr\)/)
+    expect(source).toMatch(/\.shell--three\)\s*\{[\s\S]*?grid-template-columns:\s*var\(--shell-three-rail\)\s+minmax\(0,\s*1fr\)\s+var\(--shell-three-rail\)/)
+    expect(source).toMatch(/\.shell--two\)\s*\{[\s\S]*?grid-template-columns:\s*var\(--shell-two-rail\)\s+minmax\(0,\s*1fr\)\s+var\(--shell-two-rail\)/)
+    expect(source).not.toMatch(/\.shell--three\.shell--three-no-(?:left|right)\)\s*\{[\s\S]*?grid-template-columns/)
+    expect(source).not.toMatch(/\.shell--two\.shell--two-no-left\)\s*\{[\s\S]*?grid-template-columns/)
     expect(source).toMatch(/\.shell__center\)\s*\{[\s\S]*?min-width:\s*0[\s\S]*?overflow-x:\s*hidden/)
+  })
+
+  it('three 档左右栏等宽（固定 400px 轨道）填满各自轨道，紧贴中栏', async () => {
+    const source = await readFile('src/views/MainShell.vue', 'utf8')
+    expect(source).toMatch(/--shell-three-rail:\s*400px/)
+    expect(source).not.toMatch(/--shell-three-left-pane/)
+    expect(source).toMatch(/\.shell--three \.shell__left\)\s*\{[^}]*width:\s*var\(--shell-three-rail\)/)
+    expect(source).toMatch(/\.shell--three \.shell__right\)\s*\{[^}]*width:\s*var\(--shell-three-rail\)/)
+  })
+
+  it('宽屏侧栏收起直接隐藏（display:none），不滑出视口产生页面滚动条', async () => {
+    const source = await readFile('src/views/MainShell.vue', 'utf8')
+    expect(source).toMatch(/\.shell--three \.shell__left\.is-collapsed[^{]*\{[^}]*display:\s*none/)
+    expect(source).toMatch(/\.shell--two \.shell__left\.is-collapsed[^{]*\{[^}]*display:\s*none/)
+    expect(source).toMatch(/\.shell--three \.shell__right\.is-collapsed[^{]*\{[^}]*display:\s*none/)
+    expect(source).not.toMatch(/\.is-collapsed[^{}]*\{[^}]*transform/)
+  })
+
+  it('Pane 显式固定列位：隐藏左栏后中栏仍占第 2 轨，不被自动放置挤入第 1 轨', async () => {
+    const source = await readFile('src/views/MainShell.vue', 'utf8')
+    expect(source).toMatch(/\.shell--three \.shell__left[^{]*\{[^}]*grid-column:\s*1/)
+    expect(source).toMatch(/\.shell--two \.shell__left[^{]*\{[^}]*grid-column:\s*1/)
+    expect(source).toMatch(/\.shell--three \.shell__center[^{]*\{[^}]*grid-column:\s*2/)
+    expect(source).toMatch(/\.shell--two \.shell__center[^{]*\{[^}]*grid-column:\s*2/)
+    expect(source).toMatch(/\.shell--three \.shell__right[^{]*\{[^}]*grid-column:\s*3/)
+  })
+
+  it('三列头部采用主题高亮带，中栏带横贯轨道而控件仍收束在聊天列', async () => {
+    const [chatView, topbar, leftPane, filesTab, filePreview, tokens] = await Promise.all([
+      readFile('src/components/chat/ChatView.vue', 'utf8'),
+      readFile('src/components/chat/ChatTopBar.vue', 'utf8'),
+      readFile('src/components/panes/LeftPane.vue', 'utf8'),
+      readFile('src/components/panes/FilesTab.vue', 'utf8'),
+      readFile('src/components/chat/FilePreview.vue', 'utf8'),
+      readFile('src/style.css', 'utf8'),
+    ])
+
+    expect(chatView).toContain('class="chat-view__topbar-band"')
+    expect(chatView).toContain('class="chat-view__content"')
+    expect(topbar).toContain('background: var(--surface-band)')
+    expect(leftPane).toMatch(/\.left-pane__header\s*\{[\s\S]*background: var\(--surface-band\)/)
+    expect(filesTab).toMatch(/\.files-toolbar\s*\{[\s\S]*background: var\(--surface-band\)/)
+    expect(filePreview).toMatch(/\.file-viewer__head\s*\{[\s\S]*background: var\(--surface-band\)/)
+    expect(tokens).toMatch(/:root,\s*:root\[data-theme='light'\][\s\S]*--surface-band: var\(--surface\)/)
+    expect(tokens).toMatch(/:root\[data-theme='dark'\]\s*\{[\s\S]*--surface-band: var\(--surface-c-high\)/)
+    expect(tokens).toMatch(/@media \(prefers-color-scheme: dark\)[\s\S]*--surface-band: var\(--surface-c-high\)/)
   })
 })
 

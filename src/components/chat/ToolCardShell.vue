@@ -8,8 +8,8 @@
 //   - #preview：折叠态摘要区；无插槽时回退渲染 subtitle prop（旧消费者
 //     SubAgentCard/FrameworkNoticeCard 零改动契约，data-testid 保留）
 //   - #detail：展开态详情区；无插槽时回退默认插槽
-//   - title 恒定单行截断（不再两态切换换行）；折叠卡 min(100%,500px)、
-//     展开卡 width:100%；chevron 在 head 内唯一（margin-left:auto）
+//   - title 恒定单行截断（不再两态切换换行）；两态均填满正文列；
+//     chevron 在 head 内唯一（margin-left:auto）
 import type { Component } from 'vue'
 import { IconCheckCircle, IconChevronRight } from './icons'
 
@@ -117,7 +117,7 @@ function onClick(): void {
 /* 所有工具类条目共用：清晰边界、低对比容器与固定信息头。 */
 .tool-card {
   width: 100%;
-  background: var(--surface-c-low);
+  background: color-mix(in srgb, var(--surface-c-low) 50%, transparent);
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-md);
   padding: 6px 10px;
@@ -128,17 +128,17 @@ function onClick(): void {
   cursor: default;
   transition: background 160ms ease-out, border-color 160ms ease-out;
 }
-.tool-card--collapsed { width: min(100%, 500px); }
+.tool-card--collapsed { width: 100%; }
 .tool-card--expanded { width: 100%; }
 .tool-card--expanded {
-  background: var(--surface-c);
+  background: color-mix(in srgb, var(--surface-c) 50%, transparent);
   border-color: var(--outline);
 }
 .tool-card--interactive {
   cursor: pointer;
 }
 .tool-card--interactive:hover {
-  background: var(--surface-c);
+  background: color-mix(in srgb, var(--surface-c) 50%, transparent);
 }
 .tool-card--interactive:focus-visible {
   outline: none;

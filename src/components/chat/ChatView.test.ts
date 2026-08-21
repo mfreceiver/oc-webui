@@ -8,6 +8,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatView from './ChatView.vue'
+import chatViewSource from './ChatView.vue?raw'
 import ChatMessageList from './ChatMessageList.vue'
 import ChatComposer from './ChatComposer.vue'
 import type { MessageRow, MessageTokenUsage } from './ChatMessageList.vue'
@@ -2579,8 +2580,8 @@ describe('框架注入通知与子会话跳转', () => {
     const wrapper = await mountAndView()
     expect(wrapper.find('[data-testid="message-text"]').exists()).toBe(false)
     const toggle = wrapper.get('[data-testid="framework-notice-toggle"]')
-    expect(toggle.text()).toContain('修好登录 bug')
-    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toContain('已修复并跑通')
+    expect(toggle.text()).toContain('task complete')
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toContain('修好登录 bug')
   })
 
   it('通知卡点击展开：外部持有态翻转后 markdown 正文可见', async () => {
@@ -2906,6 +2907,37 @@ describe('T8（ux-batch-d #6）：sessionComposite / topologyIncomplete 转发�
     })
     await flushPromises()
     expect(wrapper.findComponent(ChatComposer).props('running')).toBe(false)
+  })
+
+  it('busyChildCount 原样传给 ChatComposer，以显示子代理运行 pill', async () => {
+    const wrapper = mountView({ sessionComposite: busyComposite })
+    await flushPromises()
+    expect(wrapper.findComponent(ChatComposer).props('busyChildCount')).toBe(3)
+  })
+})
+
+describe('会话目录水印', () => {
+  it('目录存在时渲染 basename 水印，颜色为半透明 hash 色', async () => {
+    const { directoryColor } = await import('../../composables/useDirectoryColor')
+    const directory = '/home/mar/personal_projects/oc-webui'
+    const wrapper = mountView({ directory })
+    await flushPromises()
+    const watermark = wrapper.find('[data-testid="chat-directory-watermark"]')
+    expect(watermark.exists()).toBe(true)
+    expect(watermark.text()).toBe('oc-webui')
+    expect(watermark.attributes('style')).toContain(directoryColor(directory))
+  })
+
+  it('无目录时不渲染水印，画布不加染色变量', async () => {
+    const wrapper = mountView({ directory: '' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="chat-directory-watermark"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="chat-view"]').attributes('style')).toBeUndefined()
+  })
+
+  it('画布背景回归默认，水印不参与画布染色', async () => {
+    expect(chatViewSource).toMatch(/\.chat-view\s*\{[\s\S]*?background:\s*var\(--bg\)/)
+    expect(chatViewSource).not.toContain('chat-directory-surface')
   })
 })
 

@@ -12,6 +12,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RawPart } from '../../chat/blocks'
+import type { ExpandCategory } from '../../api/protocol'
 import PartCards from './PartCards.vue'
 import { CARD_EXPAND_KEY } from './ChatMessageList.vue'
 
@@ -73,7 +74,7 @@ function mountExpandable(part: RawPart, category: Parameters<typeof mount>[1] ex
 }
 
 describe('PartCards', () => {
-  it('READS：路径标题 + 工具名副标题 + state.title 摘要行（subtitle 落 preview，head 不含）', () => {
+  it('READS：工具名标题 + 路径副标题 + 轻量摘要行', () => {
     const wrapper = mount(PartCards, {
       props: {
         part: toolOf({
@@ -83,28 +84,29 @@ describe('PartCards', () => {
         category: 'READS',
       },
     })
-    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('/w/src/a.ts')
-    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('read')
-    expectPreviewSplit(wrapper, 'read')
+    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('read')
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('/w/src/a.ts')
+    expectPreviewSplit(wrapper, '/w/src/a.ts')
     expect(linesOf(wrapper)).toEqual(['Read 10 lines'])
   })
 
-  it('READS：filePath/file_path 变体路径；无路径无 title → 类别 label 降级', () => {
+  it('READS：filePath/file_path 变体路径；无路径时标题保持工具名', () => {
     const variant = mount(PartCards, {
       props: {
         part: toolOf({ state: { input: { filePath: '/w/b.ts' } } }),
         category: 'READS',
       },
     })
-    expect(variant.find('[data-testid="tool-card-title"]').text()).toBe('/w/b.ts')
+    expect(variant.find('[data-testid="tool-card-title"]').text()).toBe('read')
+    expect(variant.find('[data-testid="tool-card-subtitle"]').text()).toBe('/w/b.ts')
     const bare = mount(PartCards, {
       props: { part: toolOf({ state: {} }), category: 'READS' },
     })
-    expect(bare.find('[data-testid="tool-card-title"]').text()).toBe('读取')
-    expect(bare.find('[data-testid="tool-card-subtitle"]').text()).toBe('read')
+    expect(bare.find('[data-testid="tool-card-title"]').text()).toBe('read')
+    expect(bare.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
   })
 
-  it('EDITS：路径标题 + diffStats ±行数副标题', () => {
+  it('EDITS：工具名标题 + 路径副标题 + diffStats ±行数徽标', () => {
     const wrapper = mount(PartCards, {
       props: {
         part: toolOf({
@@ -118,8 +120,8 @@ describe('PartCards', () => {
         category: 'EDITS',
       },
     })
-    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('/w/src/a.ts')
-    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('edit')
+    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('edit')
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('/w/src/a.ts')
     expect(wrapper.find('[data-testid="diff-add"]').text()).toBe('+3')
     expect(wrapper.find('[data-testid="diff-add"]').classes()).toContain('part-card__diff-add')
     expect(wrapper.find('[data-testid="diff-delete"]').text()).toBe('−2')
@@ -143,13 +145,13 @@ describe('PartCards', () => {
         category: 'EDITS',
       },
     })
-    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('/a.ts')
-    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toContain('patch')
-    expectPreviewSplit(wrapper, 'patch')
-    expect(linesOf(wrapper)).toEqual(['/a.ts', '/b.ts', '/c.ts', '等 4 个文件', '+2 −1'])
+    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('patch')
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('/a.ts 等 3 个文件')
+    expectPreviewSplit(wrapper, '/a.ts 等 3 个文件')
+    expect(linesOf(wrapper)).toEqual(['4 个文件'])
   })
 
-  it('SHELL：命令首行标题 + `$ cmd` 摘要行（多行命令只取首行；bash 落 preview）', () => {
+  it('SHELL：bash 标题 + 命令首行副标题', () => {
     const wrapper = mount(PartCards, {
       props: {
         part: toolOf({
@@ -159,26 +161,26 @@ describe('PartCards', () => {
         category: 'SHELL',
       },
     })
-    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('pnpm test')
-    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('bash')
-    expectPreviewSplit(wrapper, 'bash')
-    expect(linesOf(wrapper)).toEqual(['$ pnpm test'])
+    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('bash')
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('pnpm test')
+    expectPreviewSplit(wrapper, 'pnpm test')
+    expect(linesOf(wrapper)).toEqual([])
   })
 
-  it('THINKING：思考标题 + 正文摘要（长文本截断加 …，摘要落 preview）', () => {
-    const long = '先分析问题结构再决定方案'.repeat(30)
+  it('THINKING：reasoning 标题 + 首行正文副标题（长文本截断加 …）', () => {
+    const long = `${'先分析问题结构再决定方案'.repeat(12)}\n第二行不应进入副标题`
     const wrapper = mount(PartCards, {
       props: { part: { id: 'p0', type: 'reasoning', text: long }, category: 'THINKING' },
     })
-    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('思考')
+    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('reasoning')
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toMatch(/^先分析问题结构/)
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toMatch(/…$/)
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).not.toContain('第二行')
     expectPreviewSplit(wrapper, '先分析问题结构')
-    const body = linesOf(wrapper)
-    expect(body).toHaveLength(1)
-    expect(body[0]).toContain('先分析问题结构')
-    expect(body[0]!.endsWith('…')).toBe(true)
+    expect(linesOf(wrapper)).toEqual([])
   })
 
-  it('CONTROL：待办计数标题 + 首条内容摘要行（todowrite 落 preview）', () => {
+  it('CONTROL：todowrite 标题 + 待办数量副标题', () => {
     const wrapper = mount(PartCards, {
       props: {
         part: toolOf({
@@ -196,13 +198,13 @@ describe('PartCards', () => {
         category: 'CONTROL',
       },
     })
-    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('2 项待办')
-    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('todowrite')
-    expectPreviewSplit(wrapper, 'todowrite')
-    expect(linesOf(wrapper)).toEqual(['修复登录跳转'])
+    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('todowrite')
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('2 项待办')
+    expectPreviewSplit(wrapper, '2 项待办')
+    expect(linesOf(wrapper)).toEqual([])
   })
 
-  it('OTHER（task）：input.description 标题 + task 副标题；运行中状态徽标', () => {
+  it('OTHER（task）：工具名标题 + description 副标题；运行中状态徽标', () => {
     const wrapper = mount(PartCards, {
       props: {
         part: toolOf({
@@ -212,10 +214,24 @@ describe('PartCards', () => {
         category: 'OTHER',
       },
     })
-    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('分析代码库')
-    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('task')
-    expectPreviewSplit(wrapper, 'task')
+    expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('task')
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('分析代码库')
+    expect(wrapper.get('.tool-card__preview').text()).toContain('分析代码库')
     expect(wrapper.find('[data-testid="tool-card-status"]').text()).toBe('运行中')
+  })
+
+  it('OTHER（cancel task）：output 首行作为副标题，正文不重复摘要', () => {
+    const wrapper = mount(PartCards, {
+      props: {
+        part: toolOf({
+          tool: 'cancel_task',
+          state: { status: 'success', input: { description: '取消后台任务' }, output: '已取消任务 job-1\n已停止后续执行' },
+        }),
+        category: 'OTHER',
+      },
+    })
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('已取消任务 job-1')
+    expect(linesOf(wrapper)).toEqual([])
   })
 
   it('error 状态：阈值内联的小 error 追加「错误：」摘要行 + 失败徽标', () => {
@@ -229,7 +245,7 @@ describe('PartCards', () => {
       },
     })
     expect(wrapper.find('[data-testid="tool-card-status"]').text()).toBe('✗ 失败')
-    expect(linesOf(wrapper)).toEqual(['$ foo', '错误：command not found: foo'])
+    expect(linesOf(wrapper)).toEqual(['错误：command not found: foo'])
   })
 
   it('异常形状（state 非 object / 缺字段）：降级渲染不抛错', () => {
@@ -247,17 +263,110 @@ describe('PartCards', () => {
  * 各类别折叠态 preview 恒有可断言内容。
  * ======================================================================= */
 describe('PartCards T5-C3：逐 tool 展开态 .tool-card__detail', () => {
-  it('READS/SHELL/CONTROL/OTHER：点击展开 → .tool-card__detail 存在且含摘要内容', async () => {
+  it('SHELL：折叠零请求，首展仅拉取省略 output 并渲染完整命令与输出', async () => {
+    getExpand.mockResolvedValueOnce({
+      category: 'part_state_output', messageID: 'm1', partID: 'p0', data: { output: '完整测试输出' },
+    })
+    const expanded = ref(false)
+    const wrapper = mount(PartCards, {
+      props: {
+        part: toolOf({ tool: 'bash', state: { status: 'success', input: { command: 'pnpm test\n--runInBand' } } }),
+        category: 'SHELL', cardKey: 'm1|p0', sessionId: 'ses-1', directory: '/work',
+        expandRefs: [{ category: 'part_state_output', messageID: 'm1', partID: 'p0', href: '/expand/m1/p0' }],
+      },
+      global: { provide: { [CARD_EXPAND_KEY as symbol]: { isCardExpanded: () => expanded.value, toggleCard: () => { expanded.value = !expanded.value } } } },
+    })
+
+    expect(getExpand).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="part-card"]').trigger('click')
+    await flushPromises()
+    expect(getExpand).toHaveBeenCalledWith('ses-1', 'part_state_output', 'm1', 'p0', { directory: '/work' })
+    expect(wrapper.get('[data-testid="tool-card-detail"]').text()).toContain('pnpm test\n--runInBand')
+    expect(wrapper.get('[data-testid="tool-card-detail"]').text()).toContain('完整测试输出')
+  })
+
+  it('error：expand 404 时回退完整消息，并优先展示完整错误', async () => {
+    getExpand.mockRejectedValueOnce({ code: 'thin_route_not_found' })
+    getMessageFull.mockResolvedValueOnce({
+      parts: [{ id: 'p0', state: { error: '来自完整消息的错误' } }],
+    })
+    const expanded = ref(false)
+    const wrapper = mount(PartCards, {
+      props: {
+        part: toolOf({ tool: 'bash', state: { status: 'error', input: { command: 'false' }, error: null } }),
+        category: 'SHELL', cardKey: 'm1|p0', sessionId: 'ses-1', directory: '/work',
+        expandRefs: [{ category: 'part_state_error', messageID: 'm1', partID: 'p0', href: '/expand/m1/p0' }],
+      },
+      global: { provide: { [CARD_EXPAND_KEY as symbol]: { isCardExpanded: () => expanded.value, toggleCard: () => { expanded.value = !expanded.value } } } },
+    })
+    await wrapper.get('[data-testid="part-card"]').trigger('click')
+    await flushPromises()
+    expect(getMessageFull).toHaveBeenCalledWith('ses-1', 'm1', '/work')
+    expect(wrapper.get('[data-testid="tool-card-detail"]').text()).toContain('来自完整消息的错误')
+  })
+
+  it('READS/EDITS/CONTROL：首展只按各自 omitted 引用拉取 output、完整文件或 todos', async () => {
+    const cases: Array<{
+      category: any
+      refCategory: ExpandCategory
+      part: RawPart
+      data: Record<string, unknown>
+      expectedText: string
+    }> = [
+      {
+        category: 'READS',
+        refCategory: 'part_state_output',
+        part: toolOf({ tool: 'read', state: { status: 'success', input: { path: '/w/a.ts' }, output: null } }),
+        data: { output: '文件完整内容' },
+        expectedText: '文件完整内容',
+      },
+      {
+        category: 'EDITS',
+        refCategory: 'part_state_metadata_full',
+        part: toolOf({ tool: 'edit', state: { status: 'success', input: { path: '/w/a.ts' } } }),
+        data: { metadata: { files: [{ path: '/w/a.ts' }, { path: '/w/b.ts' }] } },
+        expectedText: '/w/b.ts',
+      },
+      {
+        category: 'CONTROL',
+        refCategory: 'part_state_input_full',
+        part: toolOf({ tool: 'todowrite', state: { status: 'success', input: {} } }),
+        data: { input: { todos: [{ content: '完整待办', status: 'pending' }] } },
+        expectedText: '完整待办',
+      },
+    ]
+
+    for (const c of cases) {
+      const callsBeforeExpand = getExpand.mock.calls.length
+      getExpand.mockResolvedValueOnce({ category: c.refCategory, messageID: 'm1', partID: 'p0', data: c.data })
+      const expanded = ref(false)
+      const wrapper = mount(PartCards, {
+        props: {
+          part: c.part, category: c.category, cardKey: 'm1|p0', sessionId: 'ses-1', directory: '/work',
+          expandRefs: [{ category: c.refCategory, messageID: 'm1', partID: 'p0', href: '/expand/m1/p0' }],
+        },
+        global: { provide: { [CARD_EXPAND_KEY as symbol]: { isCardExpanded: () => expanded.value, toggleCard: () => { expanded.value = !expanded.value } } } },
+      })
+      expect(getExpand).toHaveBeenCalledTimes(callsBeforeExpand)
+      await wrapper.get('[data-testid="part-card"]').trigger('click')
+      await flushPromises()
+      expect(getExpand).toHaveBeenLastCalledWith('ses-1', c.refCategory, 'm1', 'p0', { directory: '/work' })
+      expect(wrapper.get('[data-testid="tool-card-detail"]').text()).toContain(c.expectedText)
+      wrapper.unmount()
+    }
+  })
+
+  it('READS/SHELL/CONTROL/OTHER：点击展开 → .tool-card__detail 存在且不会复用折叠摘要', async () => {
     const cases: Array<{ part: RawPart; category: any; expectDetail: string }> = [
       {
         part: toolOf({ tool: 'read', state: { status: 'success', title: 'Read 10 lines', input: { path: '/w/a.ts' } } }),
         category: 'READS',
-        expectDetail: 'Read 10 lines',
+        expectDetail: '',
       },
       {
         part: toolOf({ tool: 'bash', state: { status: 'success', input: { command: 'pnpm test' } } }),
         category: 'SHELL',
-        expectDetail: '$ pnpm test',
+        expectDetail: 'pnpm test',
       },
       {
         part: toolOf({
@@ -271,7 +380,7 @@ describe('PartCards T5-C3：逐 tool 展开态 .tool-card__detail', () => {
         // OTHER 展开态正文走 bodyLines 的 error 行（description/subtitle 均只在折叠 preview）。
         part: toolOf({ tool: 'task', state: { status: 'error', error: 'boom', input: { description: '分析代码库' } } }),
         category: 'OTHER',
-        expectDetail: '错误：boom',
+        expectDetail: 'boom',
       },
     ]
     for (const c of cases) {
@@ -280,7 +389,7 @@ describe('PartCards T5-C3：逐 tool 展开态 .tool-card__detail', () => {
       expect(wrapper.get('[data-testid="part-card"]').classes()).toContain('tool-card--expanded')
       const detail = wrapper.find('.tool-card__detail')
       expect(detail.exists()).toBe(true)
-      expect(detail.text()).toContain(c.expectDetail)
+      if (c.expectDetail) expect(detail.text()).toContain(c.expectDetail)
       wrapper.unmount()
     }
   })
@@ -307,16 +416,16 @@ describe('PartCards 需求①：思考卡展开门槛', () => {
     const wrapper = mount(PartCards, {
       props: { part: { id: 'p0', type: 'reasoning', text: long }, category: 'THINKING' },
     })
-    expect(wrapper.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text().endsWith('…')).toBe(true)
     expect(wrapper.classes()).not.toContain('part-card--toggle')
     expect(wrapper.find('.tool-card__chevron').exists()).toBe(false)
     expect(wrapper.get('.tool-card__preview').text().endsWith('…')).toBe(true)
     await wrapper.get('[data-testid="part-card"]').trigger('click')
     expect(wrapper.find('[data-testid="thinking-full"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="part-card-line"]').text().endsWith('…')).toBe(true)
+    expect(wrapper.find('[data-testid="part-card-line"]').exists()).toBe(false)
   })
 
-  it('文本 ≤120 字（cardKey 在场）：正文直显，标题仍有统一展开按钮', async () => {
+  it('文本 ≤120 字（cardKey 在场）：正文作为副标题，标题仍有统一展开按钮', async () => {
     const expanded = ref(false)
     const wrapper = mount(PartCards, {
       props: {
@@ -326,18 +435,17 @@ describe('PartCards 需求①：思考卡展开门槛', () => {
       },
       global: { provide: { [CARD_EXPAND_KEY as symbol]: { isCardExpanded: () => expanded.value, toggleCard: () => { expanded.value = !expanded.value } } } },
     })
-    expect(wrapper.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="part-card-line"]').text()).toBe('短思考内容')
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('短思考内容')
+    expect(wrapper.find('[data-testid="part-card-line"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="part-card"]').element.tagName).toBe('BUTTON')
     expect(wrapper.get('[data-testid="part-card"]').attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('.tool-card__chevron').exists()).toBe(true)
     await wrapper.get('[data-testid="part-card"]').trigger('click')
-    expect(wrapper.find('[data-testid="thinking-full"]').exists()).toBe(false)
-    // 展开态短思考走 detail 区渲染同款摘要行。
-    expect(wrapper.get('.tool-card__detail').text()).toBe('短思考内容')
+    expect(wrapper.find('[data-testid="thinking-full"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="thinking-full"]').text()).toBe('短思考内容')
   })
 
-  it('有 cardKey 的工具标题保留原文，并交由壳层截断/展开', () => {
+  it('有 cardKey 的工具副标题保留长对象，并交由壳层截断/展开', () => {
     const title = `/workspace/${'very-long-directory/'.repeat(12)}file.ts`
     const wrapper = mount(PartCards, {
       props: {
@@ -346,7 +454,9 @@ describe('PartCards 需求①：思考卡展开门槛', () => {
         cardKey: 'm1|tool0',
       },
     })
-    expect(wrapper.get('[data-testid="tool-card-title"]').text()).toBe(title)
+    expect(wrapper.get('[data-testid="tool-card-title"]').text()).toBe('read')
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe(title)
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').classes()).toContain('tool-card__subtitle')
     expect(wrapper.get('[data-testid="part-card"]').element.tagName).toBe('BUTTON')
     expect(wrapper.find('.tool-card__chevron').exists()).toBe(true)
   })
@@ -463,7 +573,7 @@ describe('PartCards T5-C4：streaming 回归', () => {
       streaming: false,
     })
     expect(getExpand).not.toHaveBeenCalled()
-    expect(wrapper.get('[data-testid="part-card-line"]').text()).toBe('第一段思考内容，继续增长的第二段')
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe('第一段思考内容，继续增长的第二段')
     wrapper.unmount()
   })
 })

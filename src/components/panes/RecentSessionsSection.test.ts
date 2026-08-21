@@ -6,6 +6,7 @@ import { sessionKey, type CompositeStatus } from '../../composables/useRecentSes
 import { projectColorOf } from '../../utils/projectColor'
 import RecentSessionsSection from './RecentSessionsSection.vue'
 import SessionRow from './SessionRow.vue'
+import recentSource from './RecentSessionsSection.vue?raw'
 
 vi.mock('../../api/endpoints', () => ({ getChildren: vi.fn() }))
 
@@ -42,6 +43,13 @@ beforeEach(() => {
 })
 
 describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () => {
+  it('由左栏共享中轨滚动，标题采用加高的强调栏', () => {
+    expect(recentSource).toContain('height: 44px')
+    expect(recentSource).toContain('background: var(--surface-band)')
+    expect(recentSource).toContain('overflow: visible')
+    expect(recentSource).not.toContain('overflow-y: auto')
+  })
+
   it('展开触发 getChildren(sid, directory)；收起再展开不重复拉取（组件内缓存）', async () => {
     getChildrenMock.mockResolvedValue([sess('child-1', '/p/a', { parentID: 'root-1' })])
     const wrapper = mountSection([sess('root-1', '/p/a')])
@@ -151,7 +159,7 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
 
     // 根行副标题：数字时间戳 → 相对时间（修复前 Date.parse(数字) → NaN → 占位符）
     const subtitle = wrapper.get('.session-row__subtitle').text()
-    expect(subtitle).toContain('1 小时前')
+    expect(subtitle).toContain('1h')
     expect(subtitle).not.toContain('-')
 
     await wrapper.get('[data-testid="session-expand"]').trigger('click')
@@ -162,8 +170,8 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
     expect(rows[0]!.text()).toContain('c-new')
     expect(rows[1]!.text()).toContain('c-old')
     // 子行 meta 相对时间同样正确（childMeta）
-    expect(rows[0]!.text()).toContain('刚刚')
-    expect(rows[1]!.text()).toContain('2 小时前')
+    expect(rows[0]!.text()).toContain('59s')
+    expect(rows[1]!.text()).toContain('2h')
   })
 
   it('③ 兜底：updated 相同 created 不同 → 按 created 倒序 tie-break', async () => {
@@ -204,8 +212,10 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
     expect(rows[1]!.text()).toContain('c-second')
   })
 
-  it('⑤ 活跃徽标左置：busy 徽标为子行第一个子元素（标题前）', async () => {
-    getChildrenMock.mockResolvedValue([sess('c-1', '/p/a', { parentID: 'root-1' })])
+  it('忙碌子行：agent 名保留，spinner 顶替时间位（右侧 meta）', async () => {
+    getChildrenMock.mockResolvedValue([
+      sess('c-1', '/p/a', { parentID: 'root-1', agent: 'explorer' }),
+    ])
     const wrapper = mountSection([sess('root-1', '/p/a')], {
       statuses: { '/p/a\0c-1': { type: 'busy' } },
     })
@@ -215,10 +225,13 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
       expect(wrapper.find('[data-testid="session-child-row"]').exists()).toBe(true),
     )
     const row = wrapper.get('[data-testid="session-child-row"]')
-    const badge = wrapper.get('[data-testid="child-badge-busy"]')
-    expect(row.element.firstElementChild).toBe(badge.element)
-    // 标题（含 agent·时间 meta）在徽标之后。
-    expect(row.element.children[1]!.textContent).toContain('c-1')
+    expect(wrapper.find('[data-testid="child-badge-busy"]').exists()).toBe(false)
+    expect(row.element.firstElementChild?.textContent).toContain('c-1')
+    const meta = row.get('[data-testid="child-meta-busy"]').element.parentElement
+    expect(row.element.lastElementChild).toBe(meta)
+    // agent 名保留显示，时间被 spinner 顶替（无相对时间文本）
+    expect(meta?.textContent).toContain('explorer')
+    expect(meta?.textContent).not.toMatch(/刚刚|分钟前|小时前/)
   })
 
   it('⑤ 非活跃态：idle 子行无徽标占位，标题为第一个子元素', async () => {
@@ -382,14 +395,14 @@ describe('T8（ux-batch-d #6/#8）：composite 下发与强制中止转发', () 
     busyChildOverflowCount: 0,
   }
 
-  it('指定复合键 entry 经 compositeStatuses props 到达对应 SessionRow（badge-sub 渲染）', () => {
+  it('指定复合键 entry 经 compositeStatuses props 到达对应 SessionRow（主 busy 徽标渲染）', () => {
     const map = new Map([[sessionKey('/p/a', 'root-1'), busyComposite]])
     const wrapper = mountSection([sess('root-1', '/p/a')], { compositeStatuses: map })
     const row = wrapper.getComponent(SessionRow)
     expect(row.props('composite')).toEqual(busyComposite)
-    const sub = wrapper.find('[data-testid="badge-sub"]')
-    expect(sub.exists()).toBe(true)
-    expect(sub.text()).toBe('子任务 2')
+    expect(wrapper.find('[data-testid="badge-busy"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('子任务 2')
   })
 
   it('topologyIncomplete=true → SessionRow 收到并渲染「?」；另一行不受影响', () => {
@@ -400,10 +413,11 @@ describe('T8（ux-batch-d #6/#8）：composite 下发与强制中止转发', () 
     const rows = wrapper.findAllComponents(SessionRow)
     expect(rows[0]!.props('topologyIncomplete')).toBe(true)
     expect(rows[1]!.props('topologyIncomplete')).toBe(true)
-    // root-1 无 composite 且 incomplete → ?；root-2 有 busy 子 → badge-sub
+    // root-1 无 composite 且 incomplete → ?；root-2 有 busy 子 → 主 busy。
     const badges = wrapper.findAll('[data-testid="badge-unknown"]')
     expect(badges).toHaveLength(1)
-    expect(wrapper.findAll('[data-testid="badge-sub"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="badge-busy"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="badge-sub"]')).toHaveLength(0)
   })
 
   it('topologyComplete + 无 entry → 不渲染「?」（已确认无子任务）', () => {

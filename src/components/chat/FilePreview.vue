@@ -130,7 +130,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/client'
 import { errorCopy } from '../../api/errorCopy'
 import { getFileContent } from '../../api/endpoints'
-import { IconArticle, IconOpenInNew } from './icons'
+import { IconArrowBack, IconArticle, IconOpenInNew } from './icons'
 // LegacyContent 类型复用上方 <script> 模块作用域导入（两 script 块合并为同一模块，
 // 重复 import 同名绑定会造成 TS 重复标识符）。
 
@@ -148,6 +148,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   /** 内容拉取成功（父层可据此缓存/替换展示）。 */
   loaded: [body: LegacyContent]
+  /** 返回文件列表（由 FilesTab 清除当前选中文件）。 */
+  close: []
 }>()
 
 type State = 'idle' | 'loading' | 'text' | 'image' | 'download' | 'unsupported' | 'failed'
@@ -311,6 +313,16 @@ defineExpose({ load })
 <template>
   <section class="file-viewer" data-testid="file-viewer" :data-state="state">
     <header class="file-viewer__head">
+      <button
+        class="file-viewer__back"
+        type="button"
+        data-testid="file-preview-back"
+        aria-label="返回文件列表"
+        title="返回文件列表"
+        @click="emit('close')"
+      >
+        <IconArrowBack :size="24" />
+      </button>
       <!-- Wave 3 F4：Material `article` 前缀文件名。 -->
       <span class="file-viewer__name" data-testid="file-name"><IconArticle :size="14" />{{ displayName }}</span>
     </header>
@@ -358,8 +370,32 @@ defineExpose({ load })
   font-size: var(--fs-body);
 }
 .file-viewer__head {
-  display: block;
-  margin-bottom: var(--sp-1);
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  margin: calc(var(--sp-2) * -1) calc(var(--sp-3) * -1) var(--sp-2);
+  padding: 0 var(--sp-2);
+  border-bottom: 1px solid var(--outline-variant);
+  background: var(--surface-band);
+}
+.file-viewer__back {
+  display: grid;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  margin: 0 var(--sp-1) 0 0;
+  padding: 0;
+  place-items: center;
+  color: var(--on-surface-variant);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-md);
+  cursor: pointer;
+}
+.file-viewer__back:hover { background: var(--surface-c); }
+.file-viewer__back:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
 .file-viewer__name {
   display: inline-flex;

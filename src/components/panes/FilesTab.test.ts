@@ -15,7 +15,8 @@ vi.mock('../../api/endpoints', async (importOriginal) => ({
 const FilePreviewStub = defineComponent({
   name: 'FilePreview',
   props: { directory: String, path: String },
-  template: '<div data-testid="preview-stub" :data-directory="directory" :data-path="path" />',
+  emits: ['close'],
+  template: '<div><button data-testid="files-preview-back" @click="$emit(\'close\')" /><div data-testid="preview-stub" :data-directory="directory" :data-path="path" /></div>',
 })
 
 function mountFiles(directory = '/work') {
@@ -119,6 +120,22 @@ describe('FilesTab：目录浏览', () => {
 
     expect(useRightPane().fileRequest.value).toEqual({ directory: '/work', path: 'README.md' })
     expect(wrapper.get('[data-testid="preview-stub"]').attributes('data-path')).toBe('README.md')
+  })
+
+  it('阅读文件时可返回文件列表', async () => {
+    vi.mocked(listDir).mockResolvedValue([
+      { name: 'README.md', path: 'README.md', absolute: '/work/README.md', type: 'file', ignored: false },
+    ])
+    const wrapper = mountFiles()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="files-entry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="preview-stub"]').attributes('data-path')).toBe('README.md')
+
+    await wrapper.get('[data-testid="files-preview-back"]').trigger('click')
+    expect(wrapper.find('[data-testid="preview-stub"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="files-entry"]').text()).toContain('README.md')
   })
 
   it('条件挂载时立即消费已存在的 fileRequest，路径无需出现在目录列表', async () => {

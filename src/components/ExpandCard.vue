@@ -177,9 +177,9 @@ const cardStatus = computed<'success' | 'error' | 'running' | 'pending'>(() => {
 </template>
 
 <style scoped>
-/* 折叠卡 500px 限宽，详情展开后占满正文列；容器外观由 ToolCardShell 单源提供。 */
+/* 两态均占满正文列；容器外观由 ToolCardShell 单源提供。 */
 .expand-card {
-  max-width: min(100%, 500px);
+  width: 100%;
 }
 .expand-card[data-state='idle'],
 .expand-card[data-state='loading'] {
@@ -187,7 +187,7 @@ const cardStatus = computed<'success' | 'error' | 'running' | 'pending'>(() => {
 }
 .expand-card[data-state='idle']:hover :deep(.tool-card),
 .expand-card[data-state='loading']:hover :deep(.tool-card) {
-  background: var(--surface-c);
+  background: color-mix(in srgb, var(--surface-c) 50%, transparent);
 }
 .expand-card[data-state='idle']:focus-visible {
   outline: none;
@@ -197,7 +197,6 @@ const cardStatus = computed<'success' | 'error' | 'running' | 'pending'>(() => {
 }
 .expand-card[data-state='expanded'] {
   width: 100%;
-  max-width: none;
 }
 .expand-card__hint {
   color: var(--primary);
@@ -218,7 +217,7 @@ const cardStatus = computed<'success' | 'error' | 'running' | 'pending'>(() => {
   margin: 0;
   padding: var(--sp-2);
   border-radius: var(--r-xs);
-  background: var(--surface-c);
+  background: color-mix(in srgb, var(--surface-c) 50%, transparent);
   font-family: var(--font-mono);
   font-size: var(--fs-small);
   white-space: pre-wrap;

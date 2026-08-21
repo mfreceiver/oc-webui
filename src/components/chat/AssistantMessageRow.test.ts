@@ -158,4 +158,15 @@ describe('AssistantMessageRow 宽度约束', () => {
     expect(source).toMatch(/\.msg-a__body\s*\{[\s\S]*?width:\s*100%/)
     expect(source).toMatch(/\.msg-a__md\s*\{[\s\S]*?overflow-wrap:\s*anywhere/)
   })
+
+  it('有目录时以同源 hash 色绘制左侧消息色条；缺省目录不写色条变量', () => {
+    const withDirectory = mount(AssistantMessageRow, {
+      props: { row: makeRow() as any, sessionId: 's1', directory: '/work/alpha', tokenStreaming: false },
+    })
+    expect(withDirectory.get('[data-testid="message-item"]').attributes('style')).toContain('--message-directory-color')
+    const withoutDirectory = mount(AssistantMessageRow, {
+      props: { row: makeRow() as any, sessionId: 's1', directory: '', tokenStreaming: false },
+    })
+    expect(withoutDirectory.get('[data-testid="message-item"]').attributes('style')).toBeUndefined()
+  })
 })

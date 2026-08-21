@@ -389,15 +389,29 @@ describe('ChatMessageList 渲染态与事件转发', () => {
 })
 
 describe('聊天列宽度与溢出约束', () => {
-  it('使用统一聊天度量并居中，且滚动容器不会建立横向滚动', async () => {
+  it('填满 chat-view 并保留少量正文内边距，且不会建立横向滚动', async () => {
     const source = await readFile('src/components/chat/ChatMessageList.vue', 'utf8')
-    expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?width:\s*min\(100%,\s*var\(--chat-measure\)\)/)
-    expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?align-self:\s*center/)
+    expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?width:\s*100%/)
     expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?min-width:\s*0/)
     expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?overflow-x:\s*hidden/)
     expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?scrollbar-gutter:\s*stable/)
     expect(source).toMatch(/\.chat-list\.is-scrolling::?-webkit-scrollbar-thumb/)
     expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?padding:\s*var\(--sp-3\)\s+var\(--chat-inline-gutter\)\s+var\(--sp-4\)/)
+  })
+
+  it('WebKit 滚动条默认透明，仅在滚动期间着色', async () => {
+    const source = await readFile('src/components/chat/ChatMessageList.vue', 'utf8')
+    expect(source).toMatch(/\.chat-list::?-webkit-scrollbar-thumb\s*\{[\s\S]*?background-color:\s*transparent/)
+    expect(source).toMatch(/\.chat-list\.is-scrolling::?-webkit-scrollbar-thumb\s*\{[\s\S]*?background-color:\s*color-mix/)
+  })
+
+  it('基础块不设标准 scrollbar 属性（Chromium 121+ 会因此忽略 ::-webkit-scrollbar 导致常驻）；Firefox 细滚动条仅作 @supports 降级', async () => {
+    const source = await readFile('src/components/chat/ChatMessageList.vue', 'utf8')
+    const baseBlock = source.match(/\.chat-list\s*\{[\s\S]*?\}/)![0]
+    expect(baseBlock).not.toMatch(/scrollbar-width|scrollbar-color/)
+    expect(source).toMatch(
+      /@supports not selector\(::-webkit-scrollbar\)\s*\{[\s\S]*?scrollbar-width:\s*thin/,
+    )
   })
 
   it('滚动时显示细滚动条，停止 800ms 后收起', async () => {
@@ -463,15 +477,15 @@ describe('ChatMessageList 需求①：卡片级展开', () => {
     wrapper.unmount()
   })
 
-  it('思考卡（reasoning >120 字）卡片级折叠/展开：点击卡片 toggle 全文，零 ExpandCard', async () => {
+  it('思考卡（reasoning >80 字）卡片级折叠/展开：点击卡片 toggle 全文，零 ExpandCard', async () => {
     const wrapper = mountList({ rows: [reasoningRow('m-think')] })
     await flushPromises()
     const item = wrapper.get('[data-testid="message-item"]')
-    // 默认折叠：摘要行 120 字 + …（bodyLines 路径），无 thinking-full。
+    // 默认折叠：副标题显示首行 80 字 + …，无 thinking-full。
     const card = item.get('[data-testid="part-card"]')
     expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
-    expect(item.get('[data-testid="part-card-line"]').text()).toHaveLength(121)
-    expect(item.get('[data-testid="part-card-line"]').text().endsWith('…')).toBe(true)
+    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toHaveLength(81)
+    expect(item.get('[data-testid="tool-card-subtitle"]').text().endsWith('…')).toBe(true)
     // 点击卡片 → 展开全文；chevron 是唯一提示。
     await card.trigger('click')
     expect(item.get('[data-testid="thinking-full"]').text()).toBe(LONG_THINK)
@@ -480,19 +494,19 @@ describe('ChatMessageList 需求①：卡片级展开', () => {
     // 再点 → 折叠复位（纯本地折叠，全程序零 expand 网络请求——无 ExpandCard 渲染）。
     await card.trigger('click')
     expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
-    expect(item.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
+    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toHaveLength(81)
     wrapper.unmount()
   })
 
-  it('短思考（≤120 字）保持正文直显，但仍可展开标题', async () => {
+  it('短思考显示为副标题，仍可展开标题查看全文', async () => {
     const wrapper = mountList({ rows: [reasoningRow('m-short', '短思考')] })
     await flushPromises()
     const item = wrapper.get('[data-testid="message-item"]')
+    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toBe('短思考')
     await item.get('[data-testid="part-card"]').trigger('click')
-    expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
-    expect(item.get('[data-testid="part-card-line"]').text()).toBe('短思考')
+    expect(item.get('[data-testid="thinking-full"]').text()).toBe('短思考')
     expect(item.get('[data-testid="part-card"]').classes()).toContain('tool-card--expanded')
-    // 短思考无需正文提示。
+    // 展开态不重复渲染副标题。
     expect(item.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -514,7 +528,7 @@ describe('ChatMessageList 需求①：卡片级展开', () => {
     expect(wrapper.get('[data-testid="thinking-full"]').text()).toBe(LONG_THINK)
     await wrapper.setProps({ sessionId: 'sess-other789012' })
     expect(wrapper.find('[data-testid="thinking-full"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="part-card-line"]').text()).toHaveLength(121)
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toHaveLength(81)
     wrapper.unmount()
   })
 })

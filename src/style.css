@@ -20,6 +20,8 @@
   --bg: #fafafa;
   --on-bg: #161616;
   --surface: #ffffff;
+  /* 容器标题带：浅色以最亮 surface 提起，深色区单独反转到 high。 */
+  --surface-band: var(--surface);
   --on-surface: #161616;
   --surface-variant: #f2f2f2;
   --on-surface-variant: #5c5c5c;
@@ -81,6 +83,7 @@
   --bg: #080808;
   --on-bg: #fafafa;
   --surface: #161616;
+  --surface-band: var(--surface-c-high);
   --on-surface: #fafafa;
   --surface-variant: #2e2e2e;
   --on-surface-variant: #aeaeae;
@@ -140,6 +143,7 @@
     --bg: #080808;
     --on-bg: #fafafa;
     --surface: #161616;
+    --surface-band: var(--surface-c-high);
     --on-surface: #fafafa;
     --surface-variant: #2e2e2e;
     --on-surface-variant: #aeaeae;
@@ -204,8 +208,8 @@
   --sp-6: 24px;
   --sp-8: 32px;
   --chat-inline-gutter: var(--sp-4);
-  /* 聊天内容的唯一阅读度量：列表、正文、状态与输入框共享。 */
-  --chat-measure: 768px;
+  /* 聊天列的唯一最大宽度：顶部栏、列表、状态与输入框共享。 */
+  --chat-measure: 1080px;
   /* 圆角（ocdroid Shape.kt 5 档 + pill） */
   --r-xs: 4px;
   --r-sm: 6px; /* tool 卡 */
@@ -376,7 +380,7 @@ code {
   width: 12px;
   height: 12px;
   border: 2px solid var(--outline-variant);
-  border-top-color: var(--primary);
+  border-top-color: var(--spin-tint, var(--primary));
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }

@@ -29,7 +29,7 @@ describe('SubAgentCard', () => {
     expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe('修登录 bug')
   })
 
-  it('agentName 缺省回退「子 agent」', () => {
+  it('agentName 缺省时标题回退「子 agent」', () => {
     const wrapper = mountCard({ agentName: null })
     expect(wrapper.get('[data-testid="tool-card-title"]').text()).toBe('子 agent')
   })

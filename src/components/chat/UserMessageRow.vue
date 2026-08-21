@@ -20,6 +20,7 @@ import {
   TEXT_SUMMARY_LIMIT,
   type MessageRow,
 } from './ChatMessageList.vue'
+import { directoryColor } from '../../composables/useDirectoryColor'
 
 const props = withDefaults(
   defineProps<{
@@ -44,6 +45,9 @@ const emit = defineEmits<{
 }>()
 
 const onBodyClick = inject(BODY_CLICK_KEY, () => {})
+const directoryColorValue = computed(() =>
+  props.directory.trim() === '' ? null : directoryColor(props.directory),
+)
 
 /** 卡片级展开态（需求①；隔离挂载时回退惰性默认——恒折叠）。 */
 const cards = inject(CARD_EXPAND_KEY, {
@@ -91,7 +95,13 @@ function onFork(): void {
 </script>
 
 <template>
-  <article class="msg-u" :class="{ 'msg-u--notice': isNoticeOnlyRow }" data-testid="message-item">
+  <article
+    class="msg-u"
+    :class="{ 'msg-u--notice': isNoticeOnlyRow }"
+    data-testid="message-item"
+    :tabindex="!isNoticeOnlyRow && messageID !== null ? 0 : undefined"
+    :style="directoryColorValue === null ? undefined : { '--message-directory-color': directoryColorValue }"
+  >
     <!-- 需求 1：框架注入通知整行非气泡——透明条目卡直接渲染（展开态外部持有）。 -->
     <template v-if="isNoticeOnlyRow">
       <template v-for="block in row.blocks" :key="block.key">
@@ -186,35 +196,35 @@ function onFork(): void {
         >
       </template>
     </div>
-    <!-- T10（#13）：撤回/分支操作区——hover / 键盘 focus 显示，触屏常显。 -->
-    <div v-if="!isNoticeOnlyRow && messageID !== null" class="msg-u__actions">
-      <button
-        type="button"
-        class="msg-u__action"
-        data-testid="message-revert-btn"
-        title="撤回这条及后续消息"
-        aria-label="撤回这条及后续消息"
-        :disabled="disabled"
-        @click="onRevert"
-      >
-        <IconUndo :size="14" />
-      </button>
-      <button
-        v-if="canFork"
-        type="button"
-        class="msg-u__action"
-        data-testid="message-fork-btn"
-        title="创建未发这条之前的分支"
-        aria-label="创建未发这条之前的分支"
-        :disabled="disabled"
-        @click="onFork"
-      >
-        <IconCallSplit :size="14" />
-      </button>
-    </div>
-    <footer v-if="!isNoticeOnlyRow" class="msg-u__footer" data-testid="message-time"
-      >{{ footerLabel }}</footer
-    >
+    <footer v-if="!isNoticeOnlyRow" class="msg-u__footer" data-testid="message-time">
+      <!-- T10（#13）：操作区预留在 footer 左侧，hover / 键盘 focus 显示，触屏常显。 -->
+      <div v-if="messageID !== null" class="msg-u__actions">
+        <button
+          type="button"
+          class="msg-u__action"
+          data-testid="message-revert-btn"
+          title="撤回这条及后续消息"
+          aria-label="撤回这条及后续消息"
+          :disabled="disabled"
+          @click="onRevert"
+        >
+          <IconUndo :size="14" />
+        </button>
+        <button
+          v-if="canFork"
+          type="button"
+          class="msg-u__action"
+          data-testid="message-fork-btn"
+          title="创建未发这条之前的分支"
+          aria-label="创建未发这条之前的分支"
+          :disabled="disabled"
+          @click="onFork"
+        >
+          <IconCallSplit :size="14" />
+        </button>
+      </div>
+      <span>{{ footerLabel }}</span>
+    </footer>
   </article>
 </template>
 
@@ -225,6 +235,8 @@ function onFork(): void {
   flex-direction: column;
   align-items: flex-end;
   min-width: 0;
+  padding-left: var(--sp-3);
+  border-left: 3px solid var(--message-directory-color, transparent);
 }
 
 .msg-u__bubble {
@@ -278,6 +290,10 @@ function onFork(): void {
 
 .msg-u__footer {
   margin-top: var(--sp-1);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-1);
   font-size: var(--fs-caption);
   color: var(--on-surface-variant);
   text-align: right;
@@ -288,20 +304,33 @@ function onFork(): void {
 .msg-u__actions {
   display: flex;
   gap: var(--sp-1);
-  margin-top: 2px;
+  min-width: 40px;
   opacity: 0;
-  transition: opacity 120ms ease;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms ease, visibility 0s linear 120ms;
 }
 
 .msg-u:hover .msg-u__actions,
 .msg-u:focus-within .msg-u__actions {
   opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition-delay: 0s;
 }
 
 @media (hover: none) {
   .msg-u__actions {
     opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition-delay: 0s;
   }
+}
+
+.msg-u:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
 }
 
 .msg-u__action {

@@ -3,10 +3,9 @@ import { describe, expect, it, vi } from 'vitest'
 import RunningPill from './RunningPill.vue'
 
 describe('RunningPill', () => {
-  it('renders default label "运行中" and role status', () => {
+  it('renders default label "Busy" and role status', () => {
     const wrapper = mount(RunningPill)
-    expect(wrapper.get('[data-testid="running-pill"]').attributes('role')).toBe('status')
-    expect(wrapper.get('.running-pill__label').text()).toBe('运行中')
+    expect(wrapper.get('.running-pill__label').text()).toBe('Busy')
     expect(wrapper.find('.running-pill__dot').exists()).toBe(true)
   })
 

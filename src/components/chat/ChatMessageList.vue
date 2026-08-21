@@ -425,15 +425,12 @@ watch(
 .chat-list {
   position: relative;
   flex: 1;
-  width: min(100%, var(--chat-measure));
-  align-self: center;
+  width: 100%;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-gutter: stable;
-  /* Firefox 不支持伪元素动画，保留细滚动条作为稳定降级。 */
-  scrollbar-width: thin;
   box-sizing: border-box;
   padding: var(--sp-3) var(--chat-inline-gutter) var(--sp-4);
   display: flex;
@@ -441,16 +438,30 @@ watch(
   gap: var(--sp-3);
 }
 
-/* Chromium/WebKit：仅在实际滚动时显露发丝滚动条，停止后淡出。 */
+/* Firefox 降级（无 ::-webkit-scrollbar）：细滚动条常驻可接受。
+   注意：基础块不能设 scrollbar-width/scrollbar-color——Chromium 121+ 一旦
+   设置标准滚动条属性就会整体忽略下方 ::-webkit-scrollbar 定制，导致
+   透明 thumb 失效、滚动条常驻不隐藏。 */
+@supports not selector(::-webkit-scrollbar) {
+  .chat-list {
+    scrollbar-width: thin;
+  }
+}
+
+/* Chromium/WebKit：默认透明；停止滚动后背景色和透明度同时淡出，避免部分
+   实现忽略伪元素 opacity 时滚动条常驻。 */
 .chat-list::-webkit-scrollbar { width: 6px; }
 .chat-list::-webkit-scrollbar-track { background: transparent; }
 .chat-list::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--on-surface-variant) 48%, transparent);
+  background-color: transparent;
   border-radius: var(--r-pill);
   opacity: 0;
-  transition: opacity 180ms ease-out;
+  transition: background-color 180ms ease-out, opacity 180ms ease-out;
 }
-.chat-list.is-scrolling::-webkit-scrollbar-thumb { opacity: 1; }
+.chat-list.is-scrolling::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--on-surface-variant) 48%, transparent);
+  opacity: 1;
+}
 
 .chat-list__recovering {
   font-size: var(--fs-small);

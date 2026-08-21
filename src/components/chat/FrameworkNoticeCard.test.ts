@@ -15,8 +15,8 @@ function mountCard(props: Record<string, unknown> = {}) {
     props: {
       messageId: 'msg_1',
       kind: 'task',
-      title: '修好登录 bug',
-      subtitle: '已修复并跑通用例',
+      title: 'task complete',
+      subtitle: '修好登录 bug',
       body: '已修复并跑通 **3** 个用例',
       ...props,
     },
@@ -26,8 +26,8 @@ function mountCard(props: Record<string, unknown> = {}) {
 describe('FrameworkNoticeCard', () => {
   it('折叠态：单行 title+subtitle，正文不渲染', () => {
     const wrapper = mountCard()
-    expect(wrapper.get('[data-testid="framework-notice-toggle"]').text()).toContain('修好登录 bug')
-    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe('已修复并跑通用例')
+    expect(wrapper.get('[data-testid="framework-notice-toggle"]').text()).toContain('task complete')
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe('修好登录 bug')
     expect(wrapper.find('[data-testid="framework-notice-body"]').exists()).toBe(false)
   })
 
@@ -67,10 +67,11 @@ describe('FrameworkNoticeCard', () => {
     expect(wrapper.emitted('toggle')).toEqual([['msg_1']])
   })
 
-  it('根容器内联 style 使用统一聊天度量（窄屏不溢出）', () => {
+  it('根容器填满消息列，不另设独立宽度上限', () => {
     const wrapper = mountCard()
     const root = wrapper.get('[data-testid="framework-notice"]')
-    expect(root.attributes('style')).toMatch(/min\(100%,\s*var\(--chat-measure\)\)/i)
+    expect(root.attributes('style')).toBeUndefined()
+    expect(root.classes()).toContain('notice')
   })
 
   it('T3-C6: chevron 由 ToolCardShell 提供（200ms ease-out）', async () => {

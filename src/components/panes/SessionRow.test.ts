@@ -5,6 +5,7 @@ import type { CompositeStatus } from '../../composables/useRecentSessions'
 import { projectColorOf } from '../../utils/projectColor'
 import SessionRow from './SessionRow.vue'
 import SessionActionMenu from './SessionActionMenu.vue'
+import sessionRowSource from './SessionRow.vue?raw'
 
 function makeSession(overrides: Partial<SessionSkeleton> = {}): SessionSkeleton {
   return {
@@ -78,6 +79,23 @@ describe('SessionRow 徽标优先级（question/permission > retry > busy > 无�
   })
 })
 
+describe('SessionRow 选中态展开按钮', () => {
+  it('选中行及其后代选中变体的展开按钮 hover 不覆盖 hash 色选中底', () => {
+    expect(sessionRowSource).toMatch(
+      /\.session-row--selected\s+\.session-row__expand:hover,[\s\S]*?\.session-row--selected\s+\.session-row__expand:focus-visible\s*\{[^}]*background:\s*transparent/,
+    )
+    expect(sessionRowSource).toMatch(
+      /\.session-row__expand--descendant-selected:hover,[\s\S]*?\.session-row__expand--descendant-selected:focus-visible\s*\{[^}]*background:\s*var\(--session-selected/,
+    )
+  })
+
+  it('选中高亮使用项目 hash 色：CSS 变量由 directory 色注入', () => {
+    expect(sessionRowSource).toMatch(
+      /\.session-row--selected,\s*\n\.session-row--selected:hover\s*\{[\s\S]*?background:\s*var\(--session-selected/,
+    )
+  })
+})
+
 describe('SessionRow 行内容与事件', () => {
   it('标题缺省时回退 id 前 8 位', () => {
     const wrapper = mount(SessionRow, {
@@ -133,7 +151,7 @@ describe('SessionRow 行内容与事件', () => {
       props: { session: makeSession({ time: { updated: Date.now() - 90_000 } }) },
     })
     const subtitle = wrapper.find('.session-row__subtitle').text()
-    expect(subtitle).toContain('1 分钟前')
+    expect(subtitle).toContain('1m')
     expect(subtitle).not.toContain('-')
   })
 
@@ -143,11 +161,11 @@ describe('SessionRow 行内容与事件', () => {
         session: makeSession({ time: { updated: new Date(Date.now() - 90_000).toISOString() } }),
       },
     })
-    expect(iso.find('.session-row__subtitle').text()).toContain('1 分钟前')
+    expect(iso.find('.session-row__subtitle').text()).toContain('1m')
     const digitString = mount(SessionRow, {
       props: { session: makeSession({ time: { updated: String(Date.now() - 90_000) } }) },
     })
-    expect(digitString.find('.session-row__subtitle').text()).toContain('1 分钟前')
+    expect(digitString.find('.session-row__subtitle').text()).toContain('1m')
     const missing = mount(SessionRow, { props: { session: makeSession({ time: {} }) } })
     expect(missing.find('.session-row__subtitle').text()).toContain('-')
   })
@@ -244,7 +262,7 @@ describe('SessionRow 新 SessionActionMenu API 适配', () => {
   })
 })
 
-describe('T8（ux-batch-d #6）composite 子任务徽标 + #8 强制中止转发', () => {
+describe('T8（ux-batch-d #6）composite 子树 busy 徽标 + #8 强制中止转发', () => {
   const idleRootBusyChildren: CompositeStatus = {
     selfBusy: false,
     busyChildCount: 2,
@@ -264,25 +282,27 @@ describe('T8（ux-batch-d #6）composite 子任务徽标 + #8 强制中止转发
     expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(false)
   })
 
-  it('idle 根 + busy 子树 → 「子任务 N」次要徽标（class badge--sub）；title = 样本 join + 「另 N 个」', () => {
+  it('idle 根 + busy 子树 → 与 selfBusy 相同的主 busy 旋转徽标；title 含子任务样本', () => {
     const wrapper = mount(SessionRow, {
       props: { session: makeSession(), composite: idleRootBusyChildren },
     })
-    const sub = wrapper.find('[data-testid="badge-sub"]')
-    expect(sub.exists()).toBe(true)
-    expect(sub.text()).toBe('子任务 2')
-    expect(sub.classes()).toContain('badge--sub')
-    expect(sub.attributes('title')).toBe('子任务甲、子任务乙、另 1 个')
+    const busy = wrapper.find('[data-testid="badge-busy"]')
+    expect(busy.exists()).toBe(true)
+    expect(busy.find('.spinner').attributes('title')).toBe('运行中：子任务甲、子任务乙、另 1 个')
+    expect(busy.find('.spinner').attributes('aria-label')).toBe('运行中：子任务甲、子任务乙、另 1 个')
+    expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('子任务 2')
   })
 
-  it('overflow=0 时 title 只有样本（不附「另 N 个」）', () => {
+  it('overflow=0 时主 busy 徽标 title 只有子任务样本（不附「另 N 个」）', () => {
     const wrapper = mount(SessionRow, {
       props: {
         session: makeSession(),
         composite: { selfBusy: false, busyChildCount: 1, busyChildTitleSamples: ['唯一子任务'], busyChildOverflowCount: 0 },
       },
     })
-    expect(wrapper.find('[data-testid="badge-sub"]').attributes('title')).toBe('唯一子任务')
+    expect(wrapper.find('[data-testid="badge-busy"] .spinner').attributes('title')).toBe('运行中：唯一子任务')
+    expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(false)
   })
 
   it('topologyIncomplete 且无 busy 徽标 → 独立「?」徽标（title 子任务列表不完整）', () => {
@@ -295,11 +315,12 @@ describe('T8（ux-batch-d #6）composite 子任务徽标 + #8 强制中止转发
     expect(unknown.attributes('title')).toBe('子任务列表不完整')
   })
 
-  it('topologyIncomplete + busy 子树次要徽标在场 → 不再渲染「?」', () => {
+  it('topologyIncomplete + busy 子树主徽标在场 → 不再渲染「?」或次要徽标', () => {
     const wrapper = mount(SessionRow, {
       props: { session: makeSession(), topologyIncomplete: true, composite: idleRootBusyChildren },
     })
-    expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="badge-busy"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="badge-unknown"]').exists()).toBe(false)
   })
 

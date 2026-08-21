@@ -235,7 +235,11 @@ onMounted(() => {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  margin-bottom: 8px;
+  min-height: 48px;
+  margin: -10px -10px 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--outline-variant);
+  background: var(--surface-band);
 }
 
 .files-back,

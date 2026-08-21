@@ -862,7 +862,7 @@ const ReadyShell = defineComponent({
           'shell',
           `shell--${layout.value}`,
           layout.value !== 'one' && !leftOpen.value ? `shell--${layout.value}-no-left` : null,
-          // three 档右栏隐藏：grid 收为两列（左+中）。
+          // 可见性类保留给状态与过渡；网格轨道始终对称，聊天列不位移。
           layout.value === 'three' && !rightOpen.value ? 'shell--three-no-right' : null,
         ],
         'data-testid': 'shell',
@@ -886,6 +886,8 @@ const ReadyShell = defineComponent({
               layout.value !== 'one' && !leftOpen.value ? 'is-collapsed' : null,
               layout.value === 'one' && leftOpen.value ? 'is-open' : null,
             ],
+            'aria-hidden': layout.value !== 'one' && !leftOpen.value ? 'true' : undefined,
+            inert: layout.value !== 'one' && !leftOpen.value ? '' : undefined,
           },
           [
             h(LeftPane, {
@@ -1074,35 +1076,35 @@ const ReadyShell = defineComponent({
                 ]),
               ],
         ]),
-        // 右栏（P3）：three 档为 grid 列（rightOpen=可见性，隐藏时不渲染收为两列）；
-        // two/one 档为 fixed 右抽屉（始终渲染，is-open 控制）。
-        layout.value === 'three' && !rightOpen.value
-          ? null
-          : h(
-              'div',
-              {
-                class: [
-                  'shell__right',
-                  layout.value !== 'three' ? 'shell__right--drawer' : null,
-                  layout.value !== 'three' && rightOpen.value ? 'is-open' : null,
-                ],
-              },
-              [
-                h(RightPane, {
-                  sessionId: selected.value?.id ?? null,
-                  directory: selected.value?.directory ?? null,
-                  session: selectedSkeleton.value,
-                  sessionPageDegraded: recent.pageDegraded.value,
-                  messages: msgView.value?.sessionMessageSkeletons ?? [],
-                  contextMessages: msgView.value?.sessionMessages ?? [],
-                  providers: msgView.value?.modelProviders ?? [],
-                  contextUsage: msgView.value?.contextUsage ?? null,
-                  lastRequestTokens: msgView.value?.lastRequestTokens ?? null,
-                  todos: todos.value,
-                  onToast: showToast,
-                }),
-              ],
-            ),
+        // three 档右栏保留在对称轨道内，收起时向右缘淡出；two/one 档仍为固定抽屉。
+        h(
+          'div',
+          {
+            class: [
+              'shell__right',
+              layout.value !== 'three' ? 'shell__right--drawer' : null,
+              layout.value === 'three' && !rightOpen.value ? 'is-collapsed' : null,
+              layout.value !== 'three' && rightOpen.value ? 'is-open' : null,
+            ],
+            'aria-hidden': layout.value === 'three' && !rightOpen.value ? 'true' : undefined,
+            inert: layout.value === 'three' && !rightOpen.value ? '' : undefined,
+          },
+          [
+            h(RightPane, {
+              sessionId: selected.value?.id ?? null,
+              directory: selected.value?.directory ?? null,
+              session: selectedSkeleton.value,
+              sessionPageDegraded: recent.pageDegraded.value,
+              messages: msgView.value?.sessionMessageSkeletons ?? [],
+              contextMessages: msgView.value?.sessionMessages ?? [],
+              providers: msgView.value?.modelProviders ?? [],
+              contextUsage: msgView.value?.contextUsage ?? null,
+              lastRequestTokens: msgView.value?.lastRequestTokens ?? null,
+              todos: todos.value,
+              onToast: showToast,
+            }),
+          ],
+        ),
         toast.value !== null
           ? h('div', {
               class: ['shell__toast', `shell__toast--${toast.value.variant}`],
@@ -1424,6 +1426,9 @@ onMounted(() => {
 
 /* ---- 三栏外壳（§1.3） ---- */
 :deep(.shell) {
+  /* 对称轨道锁定中栏中心；three 档左右栏等宽固定 400px，紧贴中栏。 */
+  --shell-three-rail: 400px;
+  --shell-two-rail: clamp(280px, 30vw, 320px);
   display: grid;
   height: 100dvh;
   background: var(--bg);
@@ -1433,28 +1438,11 @@ onMounted(() => {
 }
 
 :deep(.shell--three) {
-  grid-template-columns: clamp(280px, 22vw, 320px) minmax(0, 1fr) clamp(340px, 26vw, 400px);
-}
-
-/* three 档右栏隐藏（圆环切换）：收为左+中两列。 */
-:deep(.shell--three.shell--three-no-right) {
-  grid-template-columns: clamp(280px, 22vw, 320px) minmax(0, 1fr);
-}
-
-:deep(.shell--three.shell--three-no-left) {
-  grid-template-columns: minmax(0, 1fr) clamp(340px, 26vw, 400px);
-}
-
-:deep(.shell--three.shell--three-no-left.shell--three-no-right) {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: var(--shell-three-rail) minmax(0, 1fr) var(--shell-three-rail);
 }
 
 :deep(.shell--two) {
-  grid-template-columns: clamp(280px, 30vw, 320px) minmax(0, 1fr);
-}
-
-:deep(.shell--two.shell--two-no-left) {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: var(--shell-two-rail) minmax(0, 1fr) var(--shell-two-rail);
 }
 
 :deep(.shell--one) {
@@ -1462,6 +1450,7 @@ onMounted(() => {
 }
 
 :deep(.shell__left) {
+  justify-self: start;
   min-height: 0;
   box-sizing: border-box;
   border-inline-end: 1px solid var(--outline-variant);
@@ -1469,13 +1458,45 @@ onMounted(() => {
 }
 
 :deep(.shell__right) {
+  justify-self: end;
   min-height: 0;
   box-sizing: border-box;
   border-inline-start: 1px solid var(--outline-variant);
   background: var(--surface);
 }
 
-:deep(.shell__left.is-collapsed) {
+/* Pane 显式固定列位：即使左/右栏 display:none 移出网格流，
+   自动放置也不会把中栏挤进侧栏轨道——中栏永远占第 2 轨、水平居中。 */
+:deep(.shell--three .shell__left) {
+  grid-column: 1;
+  width: var(--shell-three-rail);
+}
+
+:deep(.shell--three .shell__right) {
+  grid-column: 3;
+  width: var(--shell-three-rail);
+}
+
+:deep(.shell--two .shell__left) {
+  grid-column: 1;
+  width: var(--shell-two-rail);
+}
+
+:deep(.shell--three .shell__center) {
+  grid-column: 2;
+}
+
+:deep(.shell--two .shell__center) {
+  grid-column: 2;
+}
+
+/* 宽屏栏收起直接隐藏（不滑出视口，避免产生页面级滚动条）；轨道保留、中栏不动。 */
+:deep(.shell--three .shell__left.is-collapsed),
+:deep(.shell--two .shell__left.is-collapsed) {
+  display: none;
+}
+
+:deep(.shell--three .shell__right.is-collapsed) {
   display: none;
 }
 

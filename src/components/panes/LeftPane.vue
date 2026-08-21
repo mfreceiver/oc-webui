@@ -17,7 +17,7 @@ import logoUrl from '../../assets/logo.svg'
 
 /**
  * 左栏（redesign §2.1）：48px 头部（字标 oc-webui + SSE 状态点）+
- * 两分区独立滚动（近期会话 flex 1 1 60% / 已关联项目 flex 1 1 40%，max-height 40%）。
+ * 单一中轨滚动：两 section 按折叠状态共享剩余空间。
  */
 const props = defineProps<{
   sse: SseState
@@ -100,6 +100,15 @@ function readCollapsedSections(): CollapsedSections {
 
 const collapsed = ref<CollapsedSections>(readCollapsedSections())
 
+type SectionLayout = 'both-open' | 'recent-collapsed' | 'projects-collapsed' | 'both-collapsed'
+
+const sectionLayout = computed<SectionLayout>(() => {
+  if (collapsed.value.recent && collapsed.value.projects) return 'both-collapsed'
+  if (collapsed.value.recent) return 'recent-collapsed'
+  if (collapsed.value.projects) return 'projects-collapsed'
+  return 'both-open'
+})
+
 function toggleSection(section: keyof CollapsedSections): void {
   collapsed.value = { ...collapsed.value, [section]: !collapsed.value[section] }
 }
@@ -174,49 +183,57 @@ watch(() => props.drawerOpen, (open) => {
       </button>
     </header>
 
-    <RecentSessionsSection
-      :sessions="sessions"
-      :statuses="statuses"
-      :degraded="degraded"
-      :partial="partial"
-      :has-more="hasMore"
-      :loading="recentLoading"
-      :error="recentError"
-      :pending-sids="pendingSids"
-      :selected-id="selectedId"
-      :selected-parent-id="selectedParentId ?? null"
-      :child-activity-of="childActivityOf ?? undefined"
-      :busy-session-ids="busySessionIds"
-      :create-loading="createLoading"
-      :drawer-open="drawerOpen"
-      :collapsed="collapsed.recent"
-      :composite-statuses="compositeStatuses"
-      :topology-incomplete="topologyIncomplete === true"
-      @select="emit('select', $event)"
-      @load-more="emit('loadMore')"
-      @create-session="emit('createSession')"
-      @archive="emit('archive', $event)"
-      @delete="emit('delete', $event)"
-      @toast="emit('toast', $event)"
-      @toggle-collapse="toggleSection('recent')"
-      @rename="emit('rename', $event)"
-      @force-abort="emit('forceAbort', $event)"
-    />
+    <div
+      class="left-pane__sections"
+      :class="`left-pane__sections--${sectionLayout}`"
+      data-testid="left-pane-sections"
+    >
+      <RecentSessionsSection
+        :sessions="sessions"
+        :statuses="statuses"
+        :degraded="degraded"
+        :partial="partial"
+        :has-more="hasMore"
+        :loading="recentLoading"
+        :error="recentError"
+        :pending-sids="pendingSids"
+        :selected-id="selectedId"
+        :selected-parent-id="selectedParentId ?? null"
+        :child-activity-of="childActivityOf ?? undefined"
+        :busy-session-ids="busySessionIds"
+        :create-loading="createLoading"
+        :drawer-open="drawerOpen"
+        :collapsed="collapsed.recent"
+        :fill="sectionLayout === 'projects-collapsed'"
+        :composite-statuses="compositeStatuses"
+        :topology-incomplete="topologyIncomplete === true"
+        @select="emit('select', $event)"
+        @load-more="emit('loadMore')"
+        @create-session="emit('createSession')"
+        @archive="emit('archive', $event)"
+        @delete="emit('delete', $event)"
+        @toast="emit('toast', $event)"
+        @toggle-collapse="toggleSection('recent')"
+        @rename="emit('rename', $event)"
+        @force-abort="emit('forceAbort', $event)"
+      />
 
-    <LinkedProjectsSection
-      :favorites="sortedFavorites"
-      :directories="directories"
-      :project-groups="projectGroups"
-      :partial="partial"
-      :collapsed="collapsed.projects"
-      @project-click="emit('projectClick', $event)"
-      @select-session="emit('selectProjectSession', $event)"
-      @unlink="emit('unlink', $event)"
-      @open-link-dialog="linkDialogOpen = true"
-      @open-folder-picker="folderPickerOpen = true"
-      @toggle-collapse="toggleSection('projects')"
-      @create-in-project="emit('createInProject', $event)"
-    />
+      <LinkedProjectsSection
+        :favorites="sortedFavorites"
+        :directories="directories"
+        :project-groups="projectGroups"
+        :partial="partial"
+        :collapsed="collapsed.projects"
+        :fill="sectionLayout === 'recent-collapsed'"
+        @project-click="emit('projectClick', $event)"
+        @select-session="emit('selectProjectSession', $event)"
+        @unlink="emit('unlink', $event)"
+        @open-link-dialog="linkDialogOpen = true"
+        @open-folder-picker="folderPickerOpen = true"
+        @toggle-collapse="toggleSection('projects')"
+        @create-in-project="emit('createInProject', $event)"
+      />
+    </div>
 
     <LinkProjectDialog
       :open="linkDialogOpen"
@@ -264,6 +281,19 @@ watch(() => props.drawerOpen, (open) => {
   height: 48px;
   padding: 0 var(--sp-4);
   border-bottom: 1px solid var(--outline-variant);
+  background: var(--surface-band);
+}
+
+.left-pane__sections {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.left-pane__sections--both-collapsed {
+  justify-content: space-between;
 }
 
 .left-pane__wordmark {

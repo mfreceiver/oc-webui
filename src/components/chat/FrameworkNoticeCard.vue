@@ -3,7 +3,7 @@
  * 框架注入通知条目卡（需求 1，ocdroid CompletedTaskCard 模式）：
  *  - 数据源是 blocks.ts 的 FrameworkNoticeBlock（user 消息里的 task 完成通知
  *    XML / 跨会话通知首行标记），不再显示成用户气泡；
- *  - Lane F1：头部使用 ToolCardShell，宽度 fit-content/max-width:100%，
+ *  - Lane F1：头部使用 ToolCardShell，随消息列填满可用宽度，
  *    背景统一 surface-variant 透明体系；
  *  - 折叠态：透明无边框单行（图标 + title + subtitle 截断），点击标题栏 toggle；
  *  - 展开态：浅底 + 边框，正文 markdown 渲染（复用 renderMarkdown，sanitize
@@ -46,7 +46,6 @@ watch(
   <div
     class="notice"
     :class="{ 'notice--open': expanded }"
-    :style="{ maxWidth: 'min(100%, var(--chat-measure))' }"
     data-testid="framework-notice"
     :data-kind="kind"
   >
@@ -71,12 +70,12 @@ watch(
 </template>
 
 <style scoped>
-/* Lane F1：应用卡片布局——fit-content，surface-variant 透明体系。限宽由内联 :style 单源提供。 */
+/* 通知卡与工具卡共用消息列全宽，展开态仅额外承载 Markdown。 */
 .notice {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  width: fit-content;
+  width: 100%;
   border-radius: var(--r-md);
 }
 
@@ -89,7 +88,7 @@ watch(
 
 /* 展开态：浅底 + 边框（ocdroid CompletedTaskCard 规格）。 */
 .notice--open {
-  background: var(--surface-c);
+  background: color-mix(in srgb, var(--surface-c) 50%, transparent);
   border: 1px solid var(--outline);
 }
 

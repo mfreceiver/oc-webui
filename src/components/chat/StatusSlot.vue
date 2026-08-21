@@ -104,23 +104,12 @@ const showRunning = computed(() =>
 const showConnecting = computed(() => !showRunning.value && props.connecting)
 
 /**
- * T8（ux-batch-d #6）：子代理次级行——非 selfBusy 且子树有 busy 后代时显示
- * 「子代理运行中 N」。独立于优先级链（次级行，不抢占卡片/错误提示）。
- * selfBusy 判定以 composite（T7 rollup 权威）为准。
- */
-const showSubagents = computed(() => {
-  const composite = props.sessionComposite
-  if (composite === null || composite === undefined) return false
-  if (composite.selfBusy) return false // 自身运行中 → RunningPill 已表达
-  return composite.busyChildCount > 0
-})
-
-/**
- * T8：拓扑不完整且无子代理次级行 → 独立「?」次级行（子任务列表不完整）。
+ * T8：拓扑不完整 → 独立「?」次级行（子任务列表不完整）。子代理忙碌状态已迁至
+ * ChatComposer 的 chip 行，不再以它抑制本提示。
  * rev-sgpt B1：effective self busy 在场时排除（运行中语义已表达，不显示「?」）。
  */
 const showTopologyUnknown = computed(() =>
-  props.topologyIncomplete === true && !showSubagents.value && !effectiveSelfBusy.value,
+  props.topologyIncomplete === true && !effectiveSelfBusy.value,
 )
 </script>
 
@@ -176,14 +165,10 @@ const showTopologyUnknown = computed(() =>
       连接中…
     </p>
 
-    <!-- T8（ux-batch-d #6）：子代理次级行（独立于优先级链）。 -->
-    <p v-if="showSubagents" class="status-slot__subagents" data-testid="status-subagents" role="status">
-      子代理运行中 {{ sessionComposite?.busyChildCount }}
-    </p>
     <!-- T8：拓扑不完整 → 独立「?」次级行（不显示确定性 idle 语义）。 -->
     <p
-      v-else-if="showTopologyUnknown"
-      class="status-slot__subagents"
+      v-if="showTopologyUnknown"
+      class="status-slot__topology-unknown"
       data-testid="status-topology-unknown"
       role="status"
       title="子任务列表不完整"
@@ -248,8 +233,8 @@ const showTopologyUnknown = computed(() =>
   color: var(--state-warning-fg);
 }
 
-/* T8（ux-batch-d #6）：子代理次级行/拓扑「?」——弱化色细行。 */
-.status-slot__subagents {
+/* T8：拓扑「?」——弱化色细行。 */
+.status-slot__topology-unknown {
   padding: 2px var(--sp-2);
   font-size: var(--fs-caption);
   color: var(--on-surface-variant);

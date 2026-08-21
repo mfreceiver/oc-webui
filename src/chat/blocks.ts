@@ -136,9 +136,9 @@ export interface FrameworkNoticeBlock {
   state: string | null
   /** notify：首行 ts 字段；task 恒 null。 */
   ts: string | null
-  /** 折叠态标题（task=summary 首行 / notify=「跨会话通知」）。 */
+  /** 折叠态标题（task 固定 task complete / notify=「跨会话通知」）。 */
   title: string
-  /** 折叠态副标题 = 正文首非空行截 80 字符。 */
+  /** 折叠态副标题（task=summary 首行；notify=正文首非空行，均截 80 字符）。 */
   subtitle: string
   /** 展开态 markdown 正文（task=task_result，缺省回退 summary；notify=首行后全部）。 */
   body: string
@@ -257,8 +257,8 @@ export function parseFrameworkNoticeText(text: string): FrameworkNoticeFields | 
       refId: id,
       state,
       ts: null,
-      title: summary !== '' ? clipLine(summary) : '任务完成',
-      subtitle: clipLine(body),
+      title: 'task complete',
+      subtitle: clipLine(summary),
       body,
     }
   }

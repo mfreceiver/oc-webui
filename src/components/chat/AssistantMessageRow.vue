@@ -6,7 +6,7 @@
  * 起不再门控在手动展开上；rows computed 预计算 html，sanitize 输出）；
  * footer 左对齐 hh:mm。
  */
-import { inject } from 'vue'
+import { computed, inject } from 'vue'
 import { handleCodeCopyClick } from '../../markdown/codeCopy'
 import type {
   ExpandFragmentResponse,
@@ -23,6 +23,7 @@ import {
   type MessageRow,
 } from './ChatMessageList.vue'
 import { formatDuration } from '../../composables/useTurnEdges'
+import { directoryColor } from '../../composables/useDirectoryColor'
 
 const props = defineProps<{
   row: MessageRow
@@ -39,6 +40,9 @@ const emit = defineEmits<{
 }>()
 
 const onBodyClick = inject(BODY_CLICK_KEY, () => {})
+const directoryColorValue = computed(() =>
+  props.directory.trim() === '' ? null : directoryColor(props.directory),
+)
 
 function onMarkdownClick(event: MouseEvent): void {
   if (handleCodeCopyClick(event)) return
@@ -62,7 +66,11 @@ function footerLabel(): string {
 </script>
 
 <template>
-  <article class="msg-a" data-testid="message-item">
+  <article
+    class="msg-a"
+    data-testid="message-item"
+    :style="directoryColorValue === null ? undefined : { '--message-directory-color': directoryColorValue }"
+  >
     <div class="msg-a__body">
       <template v-for="block in row.blocks" :key="block.key">
         <template v-if="block.kind === 'conversation'">
@@ -115,16 +123,7 @@ function footerLabel(): string {
           />
         </template>
         <template v-else-if="block.kind === 'tool-run'">
-          <ExpandCard
-            v-if="omittedRefForPart(block.part, row.expandRefs)"
-            :session-id="sessionId"
-            :directory="directory"
-            :expand-ref="requiredOmittedRef(block.part, row.expandRefs)"
-            :streaming="tokenStreaming"
-            @expanded="emit('expanded', omittedRefForPart(block.part, row.expandRefs)!, $event)"
-          />
           <PartCards
-            v-else
             :part="block.part"
             :category="block.category"
             :card-key="block.cardKey"
@@ -153,11 +152,11 @@ function footerLabel(): string {
 </template>
 
 <style scoped>
-/* §3.3：全宽无气泡 + 左 2px primary 装饰竖条（#2 视觉减重）。 */
+/* 每个会话以其目录 hash 色标识消息，缺省目录时色条隐去。 */
 .msg-a {
   min-width: 0;
   padding-left: var(--sp-3);
-  border-left: 2px solid var(--primary);
+  border-left: 3px solid var(--message-directory-color, transparent);
 }
 
 .msg-a__body {

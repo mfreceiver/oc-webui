@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import LinkedProjectsSection from './LinkedProjectsSection.vue'
 import type { SessionSkeleton } from '../../api/protocol'
+import linkedSource from './LinkedProjectsSection.vue?raw'
 import { projectColorOf } from '../../utils/projectColor'
 
 const session = (overrides: Record<string, unknown> = {}): SessionSkeleton =>
@@ -19,6 +20,13 @@ afterEach(() => {
 })
 
 describe('LinkedProjectsSection：Link 双入口（Wave 3 F1 拆分为直开按钮）', () => {
+  it('由左栏共享中轨滚动，标题采用加高的强调栏', () => {
+    expect(linkedSource).toContain('height: 44px')
+    expect(linkedSource).toContain('background: var(--surface-band)')
+    expect(linkedSource).toContain('overflow: visible')
+    expect(linkedSource).not.toContain('overflow-y: auto')
+  })
+
   it('加号直接发出 FolderPicker（浏览目录）事件，无中间菜单层', async () => {
     const wrapper = mount(LinkedProjectsSection, {
       props: { collapsed: false, favorites: [], directories: [] },

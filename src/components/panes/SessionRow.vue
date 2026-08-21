@@ -5,7 +5,7 @@ import type { CompositeStatus } from '../../composables/useRecentSessions'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import { projectColorOf } from '../../utils/projectColor'
 import { dirBasename } from '../../utils/path'
-import { formatRelativeTime, toTs } from '../../utils/time'
+import { formatCompactRelative, toTs } from '../../utils/time'
 import SessionActionMenu from './SessionActionMenu.vue'
 import {
   IconChat,
@@ -74,11 +74,22 @@ const subtitle = computed(() => {
   // wire v4 time.updated 为 epoch ms 数字——裸 Date.parse(数字) → NaN → 误显
   // '-'；统一经 toTs 归一（number 直取 / ISO 与纯数字字符串走解析，缺失→null）。
   const ts = props.activity ?? toTs(props.session.time?.updated)
-  const rel = formatRelativeTime(ts, Date.now())
+  const rel = formatCompactRelative(ts, Date.now())
   return rel ? `${dir} · ${rel}` : dir
 })
 
 const color = computed(() => directoryColor(props.session.directory))
+
+/** 项目 hash 色注入（始终生效）：选中高亮底 + busy 环/操作 spinner 顶色。
+ *  目录缺省时不注入——选中回退 secondary-container，spinner 回退 primary。 */
+const hashStyle = computed(() =>
+  props.session.directory.trim() === ''
+    ? undefined
+    : {
+        '--session-selected': `${directoryColor(props.session.directory)}2E`,
+        '--spin-tint': directoryColor(props.session.directory),
+      },
+)
 
 /** 左栏改造 ②：项目主题色点（目录名左侧 8px 圆点，projectColorOf 纯函数自算）。 */
 const projectDotColor = computed(() => projectColorOf(props.session.directory))
@@ -86,41 +97,33 @@ const projectDotColor = computed(() => projectColorOf(props.session.directory))
 const badge = computed<'pending' | 'retry' | 'busy' | null>(() => {
   if (props.hasPending) return 'pending'
   if (props.status?.type === 'retry') return 'retry'
-  // rev-sgpt B1：composite（T7 rollup 权威）在场时以 selfBusy 为准驱动主 busy 徽标；
+  // composite（T7 rollup 权威）在场时，自身或任一子树 busy 都复用主 busy 徽标；
   // 不可用（null/undefined）时回退 SSE status.type——两个状态源不叠加。
   if (props.composite !== undefined && props.composite !== null) {
-    return props.composite.selfBusy ? 'busy' : null
+    return props.composite.selfBusy || props.composite.busyChildCount > 0 ? 'busy' : null
   }
   if (props.status?.type === 'busy') return 'busy'
   return null
 })
 
-/**
- * T8（ux-batch-d #6）：子任务徽标。selfBusy 时现有「忙碌中」徽标已表达（不重复渲染）；
- * 否则子树有 busy 后代 → 次要徽标「子任务 N」。title 列出样本标题（溢出附「另 N 个」）。
- */
-const subBadge = computed(() => {
-  if (badge.value !== null) return null
+/** 子树忙碌沿用主徽标；样本仅作为无障碍提示，不增加次要视觉文案。 */
+const busyBadgeLabel = computed(() => {
+  if (badge.value !== 'busy') return '运行中'
   const composite = props.composite
-  if (composite === undefined || composite.selfBusy || composite.busyChildCount <= 0) return null
-  return composite
-})
-
-const subBadgeTitle = computed(() => {
-  const composite = subBadge.value
-  if (composite === null) return undefined
+  if (composite === undefined || composite.busyChildCount <= 0) return '运行中'
   const samples = composite.busyChildTitleSamples.join('、')
-  return composite.busyChildOverflowCount > 0
-    ? `${samples}、另 ${composite.busyChildOverflowCount} 个`
+  const details = composite.busyChildOverflowCount > 0
+    ? `${samples}${samples ? '、' : ''}另 ${composite.busyChildOverflowCount} 个`
     : samples
+  return details ? `运行中：${details}` : '运行中'
 })
 
 /**
  * T8：拓扑不完整且无任何 busy 徽标 → 独立「?」徽标（子任务列表不完整）。
- * rev-sgpt B1：effective self busy 在场（badge='busy'，含 composite 驱动）时排除。
+ * 主 busy 徽标在场（包含子树 busy）时排除。
  */
 const showUnknownBadge = computed(
-  () => props.topologyIncomplete === true && badge.value === null && subBadge.value === null,
+  () => props.topologyIncomplete === true && badge.value === null,
 )
 
 function onClick(): void {
@@ -138,6 +141,7 @@ function requestAction(action: 'archive' | 'delete'): void {
   <div
     class="session-row"
     :class="{ 'session-row--selected': selected }"
+    :style="hashStyle"
   >
     <!-- 左栏改造需求 2：根会话行左侧色点/图标位置改为独立展开/收起 chevron 按钮
          （与 select 按钮 sibling，点击互不串扰）。 -->
@@ -185,18 +189,11 @@ function requestAction(action: 'archive' | 'delete'): void {
         <IconErrorOutline :size="14" aria-hidden="true" />重试中
       </span>
       <span v-else-if="badge === 'busy'" class="session-row__badge" data-testid="badge-busy">
-        <span class="spinner" title="忙碌中" aria-label="忙碌中" />
+        <span class="spinner" :title="busyBadgeLabel" :aria-label="busyBadgeLabel" />
       </span>
       <span
-        v-else-if="subBadge !== null"
-        class="session-row__badge badge--sub"
-        data-testid="badge-sub"
-        :title="subBadgeTitle"
-        >子任务 {{ subBadge.busyChildCount }}</span
-      >
-      <span
         v-else-if="showUnknownBadge"
-        class="session-row__badge badge--sub"
+        class="session-row__badge session-row__badge--unknown"
         data-testid="badge-unknown"
         title="子任务列表不完整"
         aria-label="子任务列表不完整"
@@ -248,7 +245,7 @@ function requestAction(action: 'archive' | 'delete'): void {
 
 .session-row--selected,
 .session-row--selected:hover {
-  background: var(--secondary-container);
+  background: var(--session-selected, var(--secondary-container));
 }
 
 .session-row__expand {
@@ -270,10 +267,26 @@ function requestAction(action: 'archive' | 'delete'): void {
   outline: none;
 }
 
+/* 选中行已以 secondary-container 表达焦点；展开按钮悬浮时保持这层背景，
+ * focus 则用 ring 提供键盘可见性而不换底色。 */
+.session-row--selected .session-row__expand:hover,
+.session-row--selected .session-row__expand:focus-visible {
+  background: transparent;
+}
+
+.session-row--selected .session-row__expand:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+
 .session-row__expand--descendant-selected {
   background: var(--secondary-container);
   color: var(--on-secondary-container);
   border-radius: var(--r-md);
+}
+
+.session-row__expand--descendant-selected:hover,
+.session-row__expand--descendant-selected:focus-visible {
+  background: var(--session-selected, var(--secondary-container));
 }
 
 .session-row__select {
@@ -368,8 +381,8 @@ function requestAction(action: 'archive' | 'delete'): void {
   color: var(--state-warning-fg);
 }
 
-/* T8（ux-batch-d #6）：子任务/拓扑「?」次要徽标——弱化色（区别于主徽标）。 */
-.badge--sub {
+/* 拓扑「?」仅在没有忙碌信息时出现，使用弱化色。 */
+.session-row__badge--unknown {
   color: var(--on-surface-variant);
 }
 </style>

@@ -55,3 +55,24 @@ export function formatRelativeTime(
   if (days <= 7) return md
   return `${d.getFullYear()}-${md}`
 }
+
+/**
+ * 紧凑相对时间（左栏会话行等窄空间）：Ns / Nm / Nh / Nd，
+ * >7 天回退 YYYY-M-D 绝对日期（与 formatRelativeTime 同策略）。
+ */
+export function formatCompactRelative(
+  ts: string | number | Date | null | undefined,
+  now: string | number | Date = Date.now(),
+): string {
+  const t = toTs(ts)
+  if (t === null) return '-'
+  const n = toTs(now) ?? Date.now()
+  const diff = n - t
+  if (diff < 60_000) return `${Math.max(1, Math.floor(Math.max(diff, 0) / 1000))}s`
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`
+  const days = calendarDaysBetween(n, t)
+  if (days <= 7) return `${days}d`
+  const d = new Date(t)
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+}

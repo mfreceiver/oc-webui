@@ -85,7 +85,7 @@ const emit = defineEmits<{
   height: 48px;
   padding: 0 var(--sp-3);
   border-bottom: 1px solid var(--outline-variant);
-  background: var(--bg);
+  background: var(--surface-band);
 }
 
 .chat-topbar__left,

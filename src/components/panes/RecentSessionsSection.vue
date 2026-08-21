@@ -3,7 +3,8 @@ import { ref } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import { getChildren } from '../../api/endpoints'
 import { sessionKey, type CompositeStatus, type SessionKey } from '../../composables/useRecentSessions'
-import { formatRelativeTime, toTs } from '../../utils/time'
+import { formatCompactRelative, toTs } from '../../utils/time'
+import { directoryColor } from '../../composables/useDirectoryColor'
 import SessionRow from './SessionRow.vue'
 import { IconAdd, IconChevronRight, IconExpandMore, IconHelpOutline, IconSearchOff } from '../chat/icons'
 
@@ -36,6 +37,8 @@ const props = defineProps<{
   /** Lane J2：子活动时间戳查询函数——每根行副标题计算用。 */
   childActivityOf?: ((directory: string, rootSid: string) => number | null)
   collapsed?: boolean
+  /** 单一中轨中，另一个分区收起时填满剩余空间。 */
+  fill?: boolean
   busySessionIds?: ReadonlySet<string>
   createLoading?: boolean
   drawerOpen?: boolean
@@ -102,7 +105,7 @@ async function toggleExpand(s: SessionSkeleton): Promise<void> {
 
 function childMeta(c: SessionSkeleton): string {
   const agent = c.agent?.trim()
-  const rel = formatRelativeTime(c.time?.updated, Date.now())
+  const rel = formatCompactRelative(c.time?.updated, Date.now())
   return agent ? `${agent} · ${rel}` : rel
 }
 
@@ -118,6 +121,14 @@ function childBadge(c: SessionSkeleton): 'pending' | 'retry' | 'busy' | null {
 function childTitle(c: SessionSkeleton): string {
   const t = c.title?.trim()
   return t && t.length > 0 ? t : c.id.slice(0, 8)
+}
+
+/** 子行项目 hash 色注入（始终生效）：选中高亮底 + busy spinner 顶色。
+ *  目录缺省时不注入——选中回退 secondary-container，spinner 回退 primary。 */
+function childHashStyle(c: SessionSkeleton): Record<string, string> | undefined {
+  if (c.directory.trim() === '') return undefined
+  const hash = directoryColor(c.directory)
+  return { '--session-selected': `${hash}2E`, '--spin-tint': hash }
 }
 
 /** 需求⑦：selectedId 是否命中某根会话的子会话（且不是该根自身）。
@@ -146,7 +157,15 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
 </script>
 
 <template>
-  <section class="recent" :class="{ 'recent--collapsed': collapsed }" aria-label="近期会话">
+  <section
+    class="recent"
+    :class="{
+      'recent--collapsed': collapsed,
+      'recent--fill': !collapsed && fill,
+      'recent--content': !collapsed && !fill,
+    }"
+    aria-label="近期会话"
+  >
     <header class="recent__header">
       <h2 class="pane-title">
         近期会话 <span class="pane-count" data-testid="recent-section-count">{{ sessions.length }}</span>
@@ -241,12 +260,12 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
               type="button"
               class="recent__child-row"
               :class="{ 'recent__child-row--selected': selectedId === c.id }"
+              :style="childHashStyle(c)"
               data-testid="session-child-row"
               :aria-label="`进入子会话 ${childTitle(c)}`"
               @click="emit('select', { id: c.id, directory: c.directory })"
             >
-              <!-- ⑤：活跃徽标（pending>retry>busy）置于标题左侧第一位；非活跃态不渲染（不占位）。
-                   徽标互斥：childBadge 单值 → 独立 v-if 等价于链式，且互不要求相邻。 -->
+              <!-- 待处理/重试徽标置于标题左侧；busy 则在右侧 meta 用 spinner 顶替时间。 -->
               <span
                 v-if="childBadge(c) === 'pending'"
                 class="recent__child-badge"
@@ -263,15 +282,20 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
               >
                 重试中
               </span>
-              <span
-                v-if="childBadge(c) === 'busy'"
-                class="recent__child-badge"
-                data-testid="child-badge-busy"
-              >
-                <span class="spinner" title="忙碌中" aria-label="忙碌中" />
-              </span>
               <span class="recent__child-title">{{ childTitle(c) }}</span>
-              <span class="recent__child-meta">{{ childMeta(c) }}</span>
+              <span class="recent__child-meta">
+                <!-- busy：agent 名保留，spinner 顶替时间位；非 busy：agent · 相对时间。 -->
+                <template v-if="childBadge(c) === 'busy'">
+                  <span v-if="c.agent?.trim()">{{ c.agent.trim() }} ·</span>
+                  <span
+                    class="spinner"
+                    data-testid="child-meta-busy"
+                    title="忙碌中"
+                    aria-label="忙碌中"
+                  />
+                </template>
+                <template v-else>{{ childMeta(c) }}</template>
+              </span>
             </button>
           </template>
         </div>
@@ -289,31 +313,32 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
 .recent {
   display: flex;
   flex-direction: column;
-  flex: 1 1 60%;
-  min-height: 0;
+  flex: 0 0 auto;
 }
 
 .recent--collapsed {
   flex: none;
-  min-height: auto;
+}
+
+.recent--fill {
+  flex: 1 0 auto;
 }
 
 .recent__header {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-4) var(--sp-1);
-  background: var(--bg);
+  height: 44px;
+  padding: 0 var(--sp-4);
+  border-bottom: 1px solid var(--outline-variant);
+  background: var(--surface-band);
 }
 
 .pane-title {
-  font-size: var(--fs-small);
-  font-weight: 600;
-  color: var(--on-surface-variant);
+  font-size: var(--fs-body);
+  font-weight: 650;
+  color: var(--on-surface);
   letter-spacing: 0.02em;
 }
 
@@ -371,9 +396,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
 }
 
 .recent__scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+  overflow: visible;
   padding: 0 var(--sp-2) var(--sp-2);
 }
 
@@ -447,7 +470,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
 
 .recent__child-row--selected,
 .recent__child-row--selected:hover {
-  background: var(--secondary-container);
+  background: var(--session-selected, var(--secondary-container));
   border-radius: var(--r-md);
 }
 

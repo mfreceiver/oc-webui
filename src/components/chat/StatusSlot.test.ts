@@ -212,22 +212,23 @@ describe('StatusSlot：pendingKeys 禁用（PendingCards F4 迁移）', () => {
   })
 })
 
-describe('T8（ux-batch-d #6）：子代理次级行与拓扑不完整「?」', () => {
-  it('非 selfBusy 且 busyChildCount>0 → 次级行「子代理运行中 N」', () => {
+describe('T8（ux-batch-d #6）：子代理状态移至 composer 与拓扑不完整「?」', () => {
+  it('busyChildCount>0 不再由本槽渲染；拓扑不完整仍显示「?」', () => {
     const wrapper = mountSlot({
+      topologyIncomplete: true,
       sessionComposite: { selfBusy: false, busyChildCount: 3, busyChildTitleSamples: ['a'], busyChildOverflowCount: 0 },
     })
-    const line = wrapper.find('[data-testid="status-subagents"]')
-    expect(line.exists()).toBe(true)
-    expect(line.text()).toContain('子代理运行中 3')
-    expect(wrapper.find('[data-testid="status-topology-unknown"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="status-subagents"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="status-topology-unknown"]').exists()).toBe(true)
   })
 
-  it('selfBusy → 不渲染子代理次级行（运行中由 RunningPill 表达）', () => {
+  it('selfBusy 时不显示拓扑「?」', () => {
     const wrapper = mountSlot({
+      topologyIncomplete: true,
       sessionComposite: { selfBusy: true, busyChildCount: 2, busyChildTitleSamples: [], busyChildOverflowCount: 0 },
     })
     expect(wrapper.find('[data-testid="status-subagents"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="status-topology-unknown"]').exists()).toBe(false)
   })
 
   it('topologyIncomplete 且无次级行 → 独立「?」行（title 子任务列表不完整）', () => {
@@ -239,13 +240,13 @@ describe('T8（ux-batch-d #6）：子代理次级行与拓扑不完整「?」', 
     expect(wrapper.find('[data-testid="status-subagents"]').exists()).toBe(false)
   })
 
-  it('topologyIncomplete + 次级行在场 → 不渲染「?」', () => {
+  it('topologyIncomplete + 子代理忙碌 → 仍渲染「?」（子代理 pill 已迁出）', () => {
     const wrapper = mountSlot({
       topologyIncomplete: true,
       sessionComposite: { selfBusy: false, busyChildCount: 1, busyChildTitleSamples: [], busyChildOverflowCount: 0 },
     })
-    expect(wrapper.find('[data-testid="status-subagents"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="status-topology-unknown"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="status-subagents"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="status-topology-unknown"]').exists()).toBe(true)
   })
 
   it('topologyComplete + 无 composite → 两者皆不渲染（已确认无子任务，无确定性 idle 语义泄漏）', () => {

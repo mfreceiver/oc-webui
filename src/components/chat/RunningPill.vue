@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * 运行指示（redesign §3.6 RunningPill）：小号胶囊——脉冲圆点 + 「运行中」
+ * 运行指示（redesign §3.6 RunningPill）：小号胶囊——脉冲圆点 + 「Busy」
  * + mm:ss 计时（useElapsedTimer）。现由 ChatComposer chip 行 v-if 门控挂载
- * （chips 居左、「运行中」居右），挂载即 active=true 起计时；卸载即停。
+ * （chips 居左、「Busy」居右），挂载即 active=true 起计时；卸载即停。
  * 本组件样式即 chip 行的尺寸基准（ChatComposer 的 agent/model chip 对齐
  * 此规格：同字号/padding/圆角/底色）。
  */
@@ -11,9 +11,9 @@ import { useElapsedTimer } from '../../composables/useElapsedTimer'
 
 const props = withDefaults(defineProps<{
   active?: boolean
-  /** 前缀文案（缺省「运行中」）。 */
+  /** 前缀文案（缺省「Busy」）。 */
   label?: string
-}>(), { active: true, label: '运行中' })
+}>(), { active: true, label: 'Busy' })
 
 const { elapsedLabel } = useElapsedTimer(toRef(props, 'active'))
 </script>

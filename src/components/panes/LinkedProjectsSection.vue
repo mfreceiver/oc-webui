@@ -33,6 +33,8 @@ const props = defineProps<{
   /** 可能不完整目录（normalizeDirKey 键：请求失败 / 单目录分页或全局合并上限截断）。 */
   partial?: string[]
   collapsed?: boolean
+  /** 单一中轨中，另一个分区收起时填满剩余空间。 */
+  fill?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -153,7 +155,15 @@ function onUnlink(directory: string): void {
 </script>
 
 <template>
-  <section class="linked" :class="{ 'linked--collapsed': collapsed }" aria-label="已关联的项目">
+  <section
+    class="linked"
+    :class="{
+      'linked--collapsed': collapsed,
+      'linked--fill': !collapsed && fill,
+      'linked--content': !collapsed && !fill,
+    }"
+    aria-label="已关联的项目"
+  >
     <header class="linked__header">
       <h2 class="pane-title">
         已关联的项目 <span class="pane-count" data-testid="projects-section-count">{{ favorites.length }}</span>
@@ -279,34 +289,32 @@ function onUnlink(directory: string): void {
 .linked {
   display: flex;
   flex-direction: column;
-  flex: 1 1 40%;
-  max-height: 40%;
-  min-height: 0;
-  border-top: 1px solid var(--outline-variant);
+  flex: 0 0 auto;
 }
 
 .linked--collapsed {
   flex: none;
-  max-height: none;
-  min-height: auto;
+}
+
+.linked--fill {
+  flex: 1 0 auto;
 }
 
 .linked__header {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-4) var(--sp-1);
-  background: var(--bg);
+  height: 44px;
+  padding: 0 var(--sp-4);
+  border-bottom: 1px solid var(--outline-variant);
+  background: var(--surface-band);
 }
 
 .pane-title {
-  font-size: var(--fs-small);
-  font-weight: 600;
-  color: var(--on-surface-variant);
+  font-size: var(--fs-body);
+  font-weight: 650;
+  color: var(--on-surface);
   letter-spacing: 0.02em;
 }
 
@@ -352,9 +360,7 @@ function onUnlink(directory: string): void {
 }
 
 .linked__scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+  overflow: visible;
   padding: 0 var(--sp-2) var(--sp-2);
 }
 

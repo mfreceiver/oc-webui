@@ -1,10 +1,52 @@
 import { describe, expect, it } from 'vitest'
-import { formatRelativeTime } from './time'
+import { formatCompactRelative, formatRelativeTime } from './time'
 
 /** 本地时区安全的时刻构造（避免 CI 时区差异）。 */
 function at(y: number, mo: number, d: number, h = 12, mi = 0): number {
   return new Date(y, mo - 1, d, h, mi, 0, 0).getTime()
 }
+
+describe('formatCompactRelative', () => {
+  it('无效/缺失输入 → -', () => {
+    expect(formatCompactRelative(null)).toBe('-')
+    expect(formatCompactRelative(undefined)).toBe('-')
+    expect(formatCompactRelative('not-a-date')).toBe('-')
+  })
+
+  it('<60s → Ns（含轻微未来偏移）', () => {
+    const now = at(2026, 8, 17)
+    expect(formatCompactRelative(now - 59_000, now)).toBe('59s')
+    expect(formatCompactRelative(now - 1_000, now)).toBe('1s')
+    expect(formatCompactRelative(now + 30_000, now)).toBe('1s')
+  })
+
+  it('1-59 分钟 → Nm', () => {
+    const now = at(2026, 8, 17)
+    expect(formatCompactRelative(now - 60_000, now)).toBe('1m')
+    expect(formatCompactRelative(now - 6 * 60_000, now)).toBe('6m')
+    expect(formatCompactRelative(now - 59 * 60_000, now)).toBe('59m')
+  })
+
+  it('1-23 小时 → Nh', () => {
+    const now = at(2026, 8, 17)
+    expect(formatCompactRelative(now - 3_600_000, now)).toBe('1h')
+    expect(formatCompactRelative(now - 9 * 3_600_000, now)).toBe('9h')
+    expect(formatCompactRelative(now - 23 * 3_600_000, now)).toBe('23h')
+  })
+
+  it('≥1 天 → Nd（7 天内）', () => {
+    const now = at(2026, 8, 17, 12)
+    expect(formatCompactRelative(now - 24 * 3_600_000, now)).toBe('1d')
+    expect(formatCompactRelative(now - 3 * 86_400_000, now)).toBe('3d')
+    expect(formatCompactRelative(now - 6 * 86_400_000, now)).toBe('6d')
+  })
+
+  it('>7 天 → YYYY-M-D 绝对日期（与长格式一致）', () => {
+    const now = at(2026, 8, 17, 12)
+    expect(formatCompactRelative(at(2026, 8, 9, 12), now)).toBe('2026-8-9')
+    expect(formatCompactRelative(at(2025, 12, 31, 12), now)).toBe('2025-12-31')
+  })
+})
 
 describe('formatRelativeTime', () => {
   it('无效/缺失输入 → -', () => {

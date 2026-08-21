@@ -55,6 +55,13 @@ describe('UserMessageRow 渲染', () => {
     expect(wrapper.findAll('b')).toHaveLength(0)
   })
 
+  it('有目录时以同源 hash 色绘制左侧消息色条；缺省目录不写色条变量', () => {
+    const withDirectory = row({ directory: '/work/alpha' })
+    expect(withDirectory.get('[data-testid="message-item"]').attributes('style')).toContain('--message-directory-color')
+    const withoutDirectory = row({ directory: '' })
+    expect(withoutDirectory.get('[data-testid="message-item"]').attributes('style')).toBeUndefined()
+  })
+
   it('footer：agent·model + time 拼接；缺段自动省略', () => {
     const full = row({
       row: userRow([{ id: 'p0', type: 'text', text: 'hi' } as RawPart], {
@@ -107,7 +114,7 @@ describe('UserMessageRow 渲染', () => {
 })
 
 describe('T10（ux-batch-d #13）：撤回/分支操作区', () => {
-  it('气泡下渲染两图标钮（title+aria-label 语义）', () => {
+  it('footer 行内、元信息左侧渲染两图标钮（title+aria-label 语义）', () => {
     const wrapper = row({ row: userRow([RawText('普通输入')]) })
     const revertBtn = wrapper.find('[data-testid="message-revert-btn"]')
     const forkBtn = wrapper.find('[data-testid="message-fork-btn"]')
@@ -118,6 +125,10 @@ describe('T10（ux-batch-d #13）：撤回/分支操作区', () => {
     expect(revertBtn.attributes('title')).toBe('撤回这条及后续消息')
     expect(forkBtn.attributes('title')).toBe('创建未发这条之前的分支')
     expect(wrapper.find('.msg-u__actions').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="message-time"]').find('.msg-u__actions').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="message-time"]').element.firstElementChild).toBe(
+      wrapper.get('.msg-u__actions').element,
+    )
     wrapper.unmount()
   })
 
@@ -154,10 +165,12 @@ describe('T10（ux-batch-d #13）：撤回/分支操作区', () => {
     wrapper.unmount()
   })
 
-  it('hover 交互契约：默认 opacity:0，hover/focus-within 显示，触屏常显（源码断言）', () => {
+  it('hover 交互契约：默认隐藏但预留位置，hover/focus-within 显示，触屏常显（源码断言）', () => {
     const src = readFileSync('src/components/chat/UserMessageRow.vue', 'utf8')
     expect(src).toContain('.msg-u__actions')
     expect(src).toMatch(/\.msg-u__actions\s*\{[^}]*opacity:\s*0/s)
+    expect(src).toMatch(/\.msg-u__actions\s*\{[^}]*visibility:\s*hidden/s)
+    expect(src).toMatch(/\.msg-u__actions\s*\{[^}]*min-width:/s)
     expect(src).toContain('.msg-u:hover .msg-u__actions')
     expect(src).toContain('.msg-u:focus-within .msg-u__actions')
     expect(src).toContain('@media (hover: none)')

@@ -35,6 +35,8 @@ const props = defineProps<{
   /** 处理中（busy 或流式）：chip 行右端渲染 RunningPill（§3.6 自 StatusSlot
    *  移入同行；仅处理中占位，空闲不占行，窄屏随行折行）。 */
   running?: boolean
+  /** 子代理忙碌数量：不依赖当前会话是否同时运行。 */
+  busyChildCount?: number
   /** 中止请求在途。 */
   aborting?: boolean
   /** 中止失败时允许直接重试，跳过确认对话框。 */
@@ -444,7 +446,7 @@ const placeholder = computed(() => {
          键盘协议；窄屏整行 flex-wrap 折行。 -->
     <div
       class="composer__pickers"
-      :class="{ 'composer__pickers--running': running }"
+      :class="{ 'composer__pickers--running': running || (busyChildCount ?? 0) > 0 }"
     >
       <div class="composer__chips">
       <div class="composer__picker">
@@ -588,6 +590,15 @@ const placeholder = computed(() => {
           <p v-else-if="modelOptions.length === 0" class="composer__picker-message">无可用模型</p>
         </div>
       </div>
+      </div>
+      <div
+        v-if="(busyChildCount ?? 0) > 0"
+        class="composer__subagents-pill"
+        data-testid="subagents-pill"
+        role="status"
+      >
+        <span class="composer__subagents-dot" aria-hidden="true"></span>
+        subagent {{ busyChildCount }}
       </div>
       <!-- 运行组：RunningPill 与其停止按钮绑定为同一 inline 组（margin-left:auto
            居右），避免 space-between 三子元素把 pill 挤到中间。 -->
@@ -736,6 +747,38 @@ const placeholder = computed(() => {
   align-items: center;
   gap: var(--sp-1);
   margin-left: auto;
+}
+
+/* 与 RunningPill 共享相同的尺寸、底色、阴影与动效语言。独立出现时贴右；
+ * 与 RunningPill 共存时两者保持相邻。 */
+.composer__subagents-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-left: auto;
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-small);
+  color: var(--on-surface);
+  border-radius: var(--r-pill);
+  background: var(--surface-c-high);
+  box-shadow: var(--elev-1);
+}
+
+.composer__subagents-pill + .composer__running {
+  margin-left: 0;
+}
+
+.composer__subagents-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--state-success-fg);
+  animation: composer-subagents-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes composer-subagents-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
 }
 
 /* 运行时间旁的停止入口复用输入行 Stop 的确认链；仅活跃流可操作。 */
