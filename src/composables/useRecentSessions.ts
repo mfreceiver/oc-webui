@@ -977,7 +977,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
         turn: payload.turn,
       }
       if (Object.hasOwn(payload, 'lastError')) {
-        if (!(payload.status === 'busy' && payload.lastError === null)) {
+        if (payload.lastError !== null) {
           entry.lastError = payload.lastError
         }
       }

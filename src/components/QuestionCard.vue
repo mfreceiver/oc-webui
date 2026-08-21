@@ -9,6 +9,8 @@
 // （warn 色，复用全局 --warn 变量）；成功或卡片消失即清除。
 import { computed, ref, watch } from 'vue'
 import type { QuestionEntry } from '../api/protocol'
+import { directoryColor } from '../composables/useDirectoryColor'
+import { IconExpandMore } from './chat/icons'
 
 const props = defineProps<{ card: QuestionEntry; disabled?: boolean; error?: string }>()
 
@@ -29,12 +31,24 @@ const customSelected = ref<Record<number, boolean>>({})
  * label 数组里的一个字符串条目）。 */
 const customText = ref<Record<number, string>>({})
 
+const collapsed = ref(false)
+const questionTitle = computed(() => props.card.questions[0]?.header?.trim() || '提问')
+const questionPreview = computed(() => {
+  const first = props.card.questions[0]?.question?.split(/\r?\n/, 1)[0]?.trim()
+  return first || questionTitle.value
+})
+const questionStyle = computed(() => {
+  const directory = props.card.directory?.trim()
+  return directory ? { '--question-accent': directoryColor(directory) } : undefined
+})
+
 watch(
   () => props.card.id,
   () => {
     selected.value = {}
     customSelected.value = {}
     customText.value = {}
+    collapsed.value = false
   },
 )
 
@@ -161,15 +175,38 @@ function onReject(): void {
   if (props.disabled) return // F4：同上
   emit('reject')
 }
+
+function toggleCollapsed(): void {
+  collapsed.value = !collapsed.value
+}
 </script>
 
 <template>
-  <article class="qcard" data-testid="question-card">
+  <article class="qcard" data-testid="question-card" :style="questionStyle">
     <header class="qcard-head">
       <span class="qcard-badge">提问</span>
+      <span class="qcard-title">{{ questionTitle }}</span>
       <span class="qcard-dir">{{ card.directory }}</span>
+      <button
+        type="button"
+        class="qcard-collapse-toggle"
+        data-testid="question-collapse-toggle"
+        :class="{ 'qcard-collapse-toggle--collapsed': collapsed }"
+        :aria-label="collapsed ? '展开提问框' : '折叠提问框'"
+        :aria-expanded="!collapsed"
+        :title="collapsed ? '展开提问框' : '折叠提问框'"
+        @click="toggleCollapsed"
+      >
+        <IconExpandMore :size="16" />
+      </button>
     </header>
 
+    <div v-if="collapsed" class="qcard-collapsed-bar" data-testid="question-collapsed-bar">
+      <span>{{ questionPreview }}</span>
+    </div>
+
+    <Transition name="question-collapse">
+      <div v-if="!collapsed" class="qcard__body" data-testid="question-card-body">
     <fieldset v-for="(info, qi) in card.questions" :key="qi" class="qcard-field">
       <legend class="qcard-header">{{ info.header }}</legend>
       <p class="qcard-question">{{ info.question }}</p>
@@ -243,12 +280,14 @@ function onReject(): void {
         拒绝
       </button>
     </footer>
+      </div>
+    </Transition>
   </article>
 </template>
 
 <style scoped>
 .qcard {
-  border: 1px solid var(--outline-variant);
+  border: 1px solid var(--question-accent, var(--outline));
   border-radius: 8px;
   padding: 0.75rem;
   margin: 0.5rem 0;
@@ -260,6 +299,14 @@ function onReject(): void {
   align-items: center;
   margin-bottom: 0.5rem;
 }
+.qcard-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
 .qcard-badge {
   font-size: var(--fs-caption);
   padding: 0.1rem 0.5rem;
@@ -268,10 +315,54 @@ function onReject(): void {
   color: var(--on-primary-container);
 }
 .qcard-dir {
+  min-width: 0;
+  flex: 1;
   font-size: var(--fs-caption);
   opacity: 0.7;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.qcard-collapse-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  color: var(--on-surface-variant);
+  border-radius: var(--r-pill);
+}
+.qcard-collapse-toggle:hover {
+  color: var(--on-surface);
+  background: var(--surface-c-high);
+}
+.qcard-collapse-toggle:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+.qcard-collapse-toggle--collapsed svg {
+  transform: rotate(180deg);
+}
+.qcard-collapsed-bar {
+  overflow: hidden;
+  color: var(--on-surface-variant);
+  font-size: var(--fs-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qcard__body {
+  max-height: 1200px;
+  overflow: hidden;
+  opacity: 1;
+  transition: max-height 180ms ease, opacity 180ms ease;
+}
+.question-collapse-enter-active,
+.question-collapse-leave-active {
+  overflow: hidden;
+}
+.question-collapse-enter-from,
+.question-collapse-leave-to {
+  max-height: 0;
+  opacity: 0;
 }
 .qcard-field {
   border: none;
@@ -351,5 +442,10 @@ function onReject(): void {
 .qcard-custom-inline:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+@media (prefers-reduced-motion: reduce) {
+  .qcard__body {
+    transition: none;
+  }
 }
 </style>

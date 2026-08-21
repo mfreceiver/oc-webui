@@ -33,16 +33,21 @@ function props() {
 }
 
 describe('ConnectionPopover', () => {
-  it('挂载 ConnectionDiagnostics，重连按钮发出 reconnect', async () => {
+  it('挂载连接诊断和内嵌操作菜单，不再提供重连按钮', async () => {
     const wrapper = mount(ConnectionPopover, {
       attachTo: document.body,
       props: props(),
-      global: { stubs: { Teleport: true } },
+      global: {
+        stubs: {
+          Teleport: true,
+          ActionsMenu: { template: '<div data-testid="actions-menu">操作列表</div>' },
+        },
+      },
     })
     await flushPromises()
     expect(wrapper.find('[data-testid="connection-diagnostics"]').exists()).toBe(true)
-    await wrapper.get('[data-testid="connection-reconnect"]').trigger('click')
-    expect(wrapper.emitted('reconnect')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="actions-menu"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="connection-reconnect"]').exists()).toBe(false)
   })
 
   it('Escape 与外点关闭', async () => {

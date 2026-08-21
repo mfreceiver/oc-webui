@@ -399,30 +399,40 @@ const title = computed<string>(() => {
 })
 
 const subtitle = computed<string>(() => {
+  let value: string
   switch (props.category) {
     case 'READS':
-      return path.value ?? asString(input.value['pattern']) ?? ''
+      value = path.value ?? asString(input.value['pattern']) ?? ''
+      break
     case 'EDITS':
       if (files.value.length > 0) {
         const first = files.value[0]!.path
-        return files.value.length > 1 ? `${first} 等 ${files.value.length - 1} 个文件` : first
+        value = files.value.length > 1 ? `${first} 等 ${files.value.length - 1} 个文件` : first
+        break
       }
-      return path.value ?? ''
+      value = path.value ?? ''
+      break
     case 'SHELL':
-      return command.value === undefined ? '' : firstLine(command.value)
+      value = command.value === undefined ? '' : firstLine(command.value)
+      break
     case 'THINKING': {
       const text = visibleThinkingText.value
-      return text === undefined ? '' : clip(firstLine(text), 80)
+      value = text === undefined ? '' : firstLine(text)
+      break
     }
     case 'CONTROL':
-      return `${todos.value.length} 项待办`
+      value = `${todos.value.length} 项待办`
+      break
     case 'OTHER':
       if (toolName.value === 'cancel_task') {
         const summary = outputText.value ?? asString(input.value['description'])
-        return summary === undefined ? '' : clip(firstLine(summary), 80)
+        value = summary === undefined ? '' : firstLine(summary)
+        break
       }
-      return stateTitle.value ?? asString(input.value['description']) ?? ''
+      value = stateTitle.value ?? asString(input.value['description']) ?? ''
+      break
   }
+  return clip(value, 50)
 })
 
 const bodyLines = computed<string[]>(() => {

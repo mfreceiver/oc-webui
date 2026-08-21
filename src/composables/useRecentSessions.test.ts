@@ -1113,6 +1113,27 @@ describe('useRecentSessions 任务 2：global changed 定向精拉 upsert（wire
     expect(getSessions).toHaveBeenCalledTimes(0)
   })
 
+  it('digest 保留结构化 provider lastError，并在 busy null 时清除', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValue(
+      sess('s1', '/p/a', '2026-08-19T10:00:00Z'),
+    )
+    const { api } = await setupGlobal(['/p/a'], [sess('s1', '/p/a', '2026-08-18T10:00:00Z')])
+    const providerError = {
+      code: 'provider_rate_limited',
+      provider: 'openai',
+      model: 'gpt-5.2',
+      retryAfter: 12,
+    }
+
+    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'idle', lastError: providerError })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.statuses.value['/p/a\u0000s1']?.lastError).toStrictEqual(providerError)
+
+    api.onDigest({ sessionID: 's1', directory: '/p/a', status: 'busy', lastError: null })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.statuses.value['/p/a\u0000s1']?.lastError).toBeUndefined()
+  })
+
   it('同 sid 连续 changed 帧 TTL 内经共享层合并为单次精拉（幂等落地）', async () => {
     vi.mocked(getSessionSkeleton).mockResolvedValue(
       sess('s1', '/p/a', '2026-08-19T10:00:00Z'),

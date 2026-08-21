@@ -3,6 +3,7 @@ import { defineComponent, h, type PropType } from 'vue'
 import { mount } from '@vue/test-utils'
 import RightPane from './RightPane.vue'
 import { useRightPane } from '../../composables/useRightPane'
+import { directoryColor } from '../../composables/useDirectoryColor'
 
 function mountPane() {
   return mount(RightPane, {
@@ -45,6 +46,27 @@ describe('RightPane：tab 顺序', () => {
   it('按 [上下文][文件][Diff] 顺序渲染', () => {
     const wrapper = mountPane()
     expect(wrapper.findAll('[role="tab"]').map((tab) => tab.text())).toEqual(['会话信息', '文件', 'Diff'])
+  })
+
+  it('当前会话目录的 hash 色注入 tab 指示线，缺省时 CSS 回退 primary', () => {
+    const wrapper = mountPane()
+    expect(wrapper.get('[data-testid="right-pane"]').attributes('style')).toContain(
+      `--right-pane-directory-color: ${directoryColor('/work')}`,
+    )
+    expect(wrapper.html()).toContain('right-pane__tab--active')
+  })
+
+  it('active tab 指示线消费注入色并保留 primary fallback（源码契约）', async () => {
+    const source = await import('./RightPane.vue?raw')
+    expect(source.default).toMatch(
+      /border-bottom-color:\s*var\(--right-pane-directory-color, var\(--primary\)\);/,
+    )
+  })
+
+  it('三个 tab 均分整个标题条宽度（flex:1 + 宽度自适应，源码契约）', async () => {
+    const source = await import('./RightPane.vue?raw')
+    expect(source.default).toMatch(/\.right-pane__tab\s*\{[^}]*flex:\s*1/)
+    expect(source.default).toMatch(/\.right-pane__tabs\s*\{[^}]*gap:\s*0/)
   })
 })
 

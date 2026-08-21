@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * 中栏顶栏（redesign §3.2 ChatTopBar）：48px 高、1px outlineVariant 底边。
- * 左区：☰（仅 one 档，打开左栏抽屉）；中区：会话标题（14px/600）+ 副标题
- * （目录 basename + 连接状态点）；右区：会话信息（two/one 档打开右栏抽屉）。
+ * 左区：☰（仅 one 档，打开左栏抽屉）；中区：会话标题；右区：会话信息
+ * （two/one 档打开右栏抽屉）。
  * 图标体系见 ./icons.ts（内联 SVG，零依赖）。
  */
 import { IconMenu } from './icons'
@@ -14,10 +14,6 @@ defineProps<{
   /** 悬停完整标题（tooltip；缺省 = title）。无 sessionTitle 回退 id 前 8 位展示时，
    *  由父级传入完整会话 id（旧行为 MessageView message-sid :title="sessionId" 等价迁移）。 */
   fullTitle?: string
-  /** 副标题（目录 basename）。 */
-  subtitle?: string
-  /** 控制面 SSE 连接状态（副标题状态点）。 */
-  connected?: boolean
   /** 兼容旧调用方；左栏开关现于所有断点常显。 */
   showLeftToggle?: boolean
   /** two/one 档：显示右抽屉按钮。 */
@@ -46,14 +42,6 @@ const emit = defineEmits<{
     </div>
     <div class="chat-topbar__center">
       <span class="chat-topbar__title" data-testid="chat-topbar-title" :title="fullTitle ?? title">{{ title }}</span>
-      <span v-if="subtitle" class="chat-topbar__subtitle" data-testid="chat-topbar-subtitle">
-        <span
-          class="chat-topbar__dot"
-          :class="connected ? 'chat-topbar__dot--on' : 'chat-topbar__dot--off'"
-          aria-hidden="true"
-        ></span>
-        {{ subtitle }}
-      </span>
     </div>
     <div class="chat-topbar__right">
       <button
@@ -114,31 +102,9 @@ const emit = defineEmits<{
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--fs-body);
+  font-size: var(--fs-title);
   font-weight: 600;
   color: var(--on-surface);
-}
-
-.chat-topbar__subtitle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  font-size: var(--fs-caption);
-  color: var(--on-surface-variant);
-}
-
-.chat-topbar__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
-.chat-topbar__dot--on {
-  background: var(--state-success-fg);
-}
-
-.chat-topbar__dot--off {
-  background: var(--state-warning-fg);
 }
 
 .chat-topbar__btn {

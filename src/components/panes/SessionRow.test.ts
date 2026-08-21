@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import type { CompositeStatus } from '../../composables/useRecentSessions'
-import { projectColorOf } from '../../utils/projectColor'
+import { directoryColor } from '../../composables/useDirectoryColor'
 import SessionRow from './SessionRow.vue'
 import SessionActionMenu from './SessionActionMenu.vue'
 import sessionRowSource from './SessionRow.vue?raw'
@@ -89,6 +89,12 @@ describe('SessionRow 选中态展开按钮', () => {
     )
   })
 
+  it('后代选中三角基础态也用项目 hash 色选中底（进入子会话后不再是固定蓝）', () => {
+    expect(sessionRowSource).toMatch(
+      /\.session-row__expand--descendant-selected\s*\{[^}]*background:\s*var\(--session-selected, var\(--secondary-container\)\)/,
+    )
+  })
+
   it('选中高亮使用项目 hash 色：CSS 变量由 directory 色注入', () => {
     expect(sessionRowSource).toMatch(
       /\.session-row--selected,\s*\n\.session-row--selected:hover\s*\{[\s\S]*?background:\s*var\(--session-selected/,
@@ -170,12 +176,12 @@ describe('SessionRow 行内容与事件', () => {
     expect(missing.find('.session-row__subtitle').text()).toContain('-')
   })
 
-  it('② 项目主题色点：目录名左侧 8px 圆点，同目录恒同色（projectColorOf）', () => {
+  it('② 项目主题色点：目录名左侧 8px 圆点，同目录恒同色（与 hash 色同源 directoryColor）', () => {
     const a = mount(SessionRow, { props: { session: makeSession() } })
     const dot = a.find('[data-testid="session-project-dot"]')
     expect(dot.exists()).toBe(true)
     expect(dot.attributes('aria-hidden')).toBe('true')
-    expect(dot.attributes('style')).toContain(`background-color: ${projectColorOf('/home/mar/projects/foo')}`)
+    expect(dot.attributes('style')).toContain(`background-color: ${directoryColor('/home/mar/projects/foo')}`)
     // 色点为副标题（目录标注行）第一个子元素——缀在项目名左侧。
     expect(a.get('.session-row__subtitle').element.firstElementChild).toBe(dot.element)
     // 同目录另一行恒同色；样式尺寸 8px 圆形。

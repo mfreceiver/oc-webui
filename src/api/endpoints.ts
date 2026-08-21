@@ -1414,48 +1414,66 @@ function readActionCatalog(body: unknown): ActionCatalog {
 
 /**
  * invoke 结果专用 fail-closed parser（wire 键 snake_case：exit_code/duration_ms）。
- * wire 响应不回显 kind——按形状判别：exec 携带布尔 ok；query 携带 markdown；
- * 均无（未知形状）→ ApiError。可选列出现即须类型合法（exit_code 整数 /
- * duration_ms 非负有限数 / markdown 字符串 / truncated 布尔），畸形一律
- * fail-closed。
+ * 服务端（actions.py ActionResult）显式回传 kind 字段——kind 存在时优先采信：
+ * query 响应同时携带 ok/exit_code/duration_ms 与 markdown，形状判别会把 query
+ * 误判为 exec（弹窗挂死「查询中…」）。kind 缺失时回退形状判别（exec 携带布尔 ok；
+ * query 携带 markdown）；均无（未知形状）→ ApiError。可选列出现即须类型合法
+ * （exit_code 整数 / duration_ms 非负有限数 / markdown 字符串 / truncated 布尔），
+ * 畸形一律 fail-closed。
  */
 function readActionInvokeResult(body: unknown): ActionInvokeResult {
   if (!isRecord(body) || Array.isArray(body)) {
     throw malformed('invoke action 响应非对象')
   }
-  if (typeof body['ok'] === 'boolean') {
-    const result: Extract<ActionInvokeResult, { kind: 'exec' }> = { kind: 'exec', ok: body['ok'] }
-    const exitCode = body['exit_code']
-    if (exitCode !== undefined) {
-      if (typeof exitCode !== 'number' || !Number.isInteger(exitCode)) {
-        throw malformed('invoke action exec exit_code 非整数')
-      }
-      result.exitCode = exitCode
-    }
-    const durationMs = body['duration_ms']
-    if (durationMs !== undefined) {
-      if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) {
-        throw malformed('invoke action exec duration_ms 非非负有限数')
-      }
-      result.durationMs = durationMs
-    }
-    return result
+  const kind = body['kind']
+  if (kind === 'exec') return parseExecInvokeResult(body)
+  if (kind === 'query') return parseQueryInvokeResult(body)
+  if (kind !== undefined) {
+    throw malformed('invoke action 响应 kind 非法（须为 "exec" | "query"）')
   }
-  if (typeof body['markdown'] === 'string') {
-    const result: Extract<ActionInvokeResult, { kind: 'query' }> = {
-      kind: 'query',
-      markdown: body['markdown'],
-    }
-    const truncated = body['truncated']
-    if (truncated !== undefined) {
-      if (typeof truncated !== 'boolean') {
-        throw malformed('invoke action query truncated 非布尔')
-      }
-      result.truncated = truncated
-    }
-    return result
-  }
+  if (typeof body['ok'] === 'boolean') return parseExecInvokeResult(body)
+  if (typeof body['markdown'] === 'string') return parseQueryInvokeResult(body)
   throw malformed('invoke action 响应未知形状（无 exec ok / query markdown 判别键）')
+}
+
+function parseExecInvokeResult(body: Record<string, unknown>): Extract<ActionInvokeResult, { kind: 'exec' }> {
+  if (typeof body['ok'] !== 'boolean') {
+    throw malformed('invoke action exec ok 非布尔')
+  }
+  const result: Extract<ActionInvokeResult, { kind: 'exec' }> = { kind: 'exec', ok: body['ok'] }
+  const exitCode = body['exit_code']
+  if (exitCode !== undefined) {
+    if (typeof exitCode !== 'number' || !Number.isInteger(exitCode)) {
+      throw malformed('invoke action exec exit_code 非整数')
+    }
+    result.exitCode = exitCode
+  }
+  const durationMs = body['duration_ms']
+  if (durationMs !== undefined) {
+    if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) {
+      throw malformed('invoke action exec duration_ms 非非负有限数')
+    }
+    result.durationMs = durationMs
+  }
+  return result
+}
+
+function parseQueryInvokeResult(body: Record<string, unknown>): Extract<ActionInvokeResult, { kind: 'query' }> {
+  if (typeof body['markdown'] !== 'string') {
+    throw malformed('invoke action query markdown 非字符串')
+  }
+  const result: Extract<ActionInvokeResult, { kind: 'query' }> = {
+    kind: 'query',
+    markdown: body['markdown'],
+  }
+  const truncated = body['truncated']
+  if (truncated !== undefined) {
+    if (typeof truncated !== 'boolean') {
+      throw malformed('invoke action query truncated 非布尔')
+    }
+    result.truncated = truncated
+  }
+  return result
 }
 /* ---------------------------------------------------------------------------
  * M2 Wave2-Q：q/p 跨目录聚合读端点（契约 :60/:62）。

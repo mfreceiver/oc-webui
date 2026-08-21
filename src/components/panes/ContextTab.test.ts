@@ -196,7 +196,84 @@ describe('ContextTab T3 tokens 权威化', () => {
     expect(totalOf(w)).toContain('数据不完整')
   })
 
-  it('⑥⑦ 去 limit 比对：tokens 总量只显 total（catalog 即使返回 limit 也不比对）', async () => {
+  it('相同 session ID 但不同 directory 各自单查，不能复用另一目录缓存', async () => {
+    vi.mocked(getSessionSkeleton)
+      .mockResolvedValueOnce({ ...baseSession, directory: '/p/a', tokenColumns: { input: 10, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 } })
+      .mockResolvedValueOnce({ ...baseSession, directory: '/p/b', tokenColumns: { input: 20, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 } })
+    const w = mountTokens({ ...baseSession, id: 'shared', directory: '/p/a', tokenColumns: { input: 1 } })
+    await flushPromises()
+    await w.setProps({ session: { ...baseSession, id: 'shared', directory: '/p/b', tokenColumns: { input: 1 } } })
+    await flushPromises()
+
+    expect(getSessionSkeleton).toHaveBeenNthCalledWith(1, 'shared', { directory: '/p/a' })
+    expect(getSessionSkeleton).toHaveBeenNthCalledWith(2, 'shared', { directory: '/p/b' })
+    expect(totalOf(w)).toBe('20')
+  })
+
+  it('目录切换后丢弃同 ID 旧目录的迟到单查结果', async () => {
+    let resolveA!: (value: SessionSkeleton) => void
+    vi.mocked(getSessionSkeleton)
+      .mockReturnValueOnce(new Promise<SessionSkeleton>((resolve) => { resolveA = resolve }))
+      .mockResolvedValueOnce({ ...baseSession, directory: '/p/b', tokenColumns: { input: 20, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 } })
+    const w = mountTokens({ ...baseSession, id: 'shared', directory: '/p/a', tokenColumns: { input: 1 } })
+    await flushPromises()
+    await w.setProps({ session: { ...baseSession, id: 'shared', directory: '/p/b', tokenColumns: { input: 1 } } })
+    await flushPromises()
+    expect(getSessionSkeleton).toHaveBeenNthCalledWith(2, 'shared', { directory: '/p/b' })
+    expect(totalOf(w)).toBe('20')
+
+    resolveA({ ...baseSession, directory: '/p/a', tokenColumns: { input: 999, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 } })
+    await flushPromises()
+    expect(totalOf(w)).toBe('20')
+  })
+
+  it('同 key skeleton 升级为权威后，总量与分项都改用新的权威快照', async () => {
+    vi.mocked(getSessionSkeleton).mockResolvedValueOnce({
+      ...baseSession,
+      tokenColumns: { input: 100, output: 200, reasoning: 300, cache_read: 400, cache_write: 500 },
+    })
+    const w = mountTokens({ ...baseSession, partial: true, tokenColumns: { input: 1 } })
+    await flushPromises()
+    expect(totalOf(w)).toBe('1.5k')
+    expect(w.get('[data-testid="context-token-breakdown"]').text()).toBe('100 / 400 / 300 / 200')
+
+    await w.setProps({
+      session: {
+        ...baseSession,
+        tokenColumns: { input: 10, output: 20, reasoning: 30, cache_read: 40, cache_write: 50 },
+      },
+    })
+    expect(totalOf(w)).toBe('150')
+    expect(w.get('[data-testid="context-token-breakdown"]').text()).toBe('10 / 40 / 30 / 20')
+  })
+
+  it('同 key 在途单查期间升级为权威后丢弃迟到结果，分项保持权威快照', async () => {
+    let resolveSingle!: (value: SessionSkeleton) => void
+    vi.mocked(getSessionSkeleton).mockReturnValueOnce(
+      new Promise<SessionSkeleton>((resolve) => { resolveSingle = resolve }),
+    )
+    const w = mountTokens({ ...baseSession, partial: true, tokenColumns: { input: 1 } })
+    await flushPromises()
+
+    await w.setProps({
+      session: {
+        ...baseSession,
+        tokenColumns: { input: 10, output: 20, reasoning: 30, cache_read: 40, cache_write: 50 },
+      },
+    })
+    expect(totalOf(w)).toBe('150')
+    expect(w.get('[data-testid="context-token-breakdown"]').text()).toBe('10 / 40 / 30 / 20')
+
+    resolveSingle({
+      ...baseSession,
+      tokenColumns: { input: 100, output: 200, reasoning: 300, cache_read: 400, cache_write: 500 },
+    })
+    await flushPromises()
+    expect(totalOf(w)).toBe('150')
+    expect(w.get('[data-testid="context-token-breakdown"]').text()).toBe('10 / 40 / 30 / 20')
+  })
+
+  it('⑥⑦ 去 limit 比对：词元总量只显 total（catalog 即使返回 limit 也不比对）', async () => {
     vi.mocked(getProviders).mockResolvedValueOnce([
       {
         id: 'openai',
@@ -236,70 +313,62 @@ describe('ContextTab T3 tokens 权威化', () => {
 })
 
 /* ------------------------------------------------------------------------- *
- * #11（ux-batch-d Task 3）：会话信息 token 分项——五行固定顺序
- * 输入/输出/推理/缓存读/缓存写；列缺失（undefined）该行不渲染；
- * 与 tokens 总量同一区块（.ctx-tokens）；不触碰「最近消息」区。
+ * #11：会话信息词元分项——固定顺序输入/缓存读/推理/输出；
+ * 列缺失（undefined）跳过，四项均缺失时整行不渲染。
  * ------------------------------------------------------------------------- */
 describe('ContextTab #11 会话信息 token 分项（mergedRead.known）', () => {
   function mountBreakdown(session: SessionSkeleton | null) {
     return mount(ContextTab, { props: { session } })
   }
-  const labelsOf = (w: ReturnType<typeof mountBreakdown>) =>
-    w.get('[data-testid="context-token-breakdown"]').findAll('dt').map((d) => d.text())
-  const valuesOf = (w: ReturnType<typeof mountBreakdown>) =>
-    w.get('[data-testid="context-token-breakdown"]').findAll('dd').map((d) => d.text())
-
-  it('五列齐全 → 五行固定顺序 输入/输出/推理/缓存读/缓存写，值经 formatTokens；分项位于会话卡（与总量同区块）', async () => {
+  it('五列齐全 → 词元分项按输入/缓存读/推理/输出拼接，缓存写不参与', async () => {
     const w = mountBreakdown({
       ...baseSession,
       tokenColumns: { input: 20_000, output: 8_000, reasoning: 2_000, cache_read: 1_500, cache_write: 500 },
     })
     await flushPromises()
     expect(getSessionSkeleton).not.toHaveBeenCalled()
-    // T3-C3：分项列表挂在会话信息卡（tokens 总量同一区块）。
-    expect(w.find('.context-session-card .ctx-tokens__rows').exists()).toBe(true)
-    expect(labelsOf(w)).toEqual(['输入', '输出', '推理', '缓存读', '缓存写'])
-    expect(valuesOf(w)).toEqual(['20.0k', '8.0k', '2.0k', '1.5k', '500'])
+    expect(w.get('[data-testid="context-token-total"]').element.previousElementSibling?.textContent).toBe('词元总量')
+    expect(w.find('.context-session-card [data-testid="context-token-breakdown"]').exists()).toBe(true)
+    expect(w.get('[data-testid="context-token-breakdown"]').text()).toBe('20.0k / 1.5k / 2.0k / 8.0k')
   })
 
-  it('缺 cache_write（列缺失）→ 该行不渲染，其余四行保留', async () => {
+  it('缺列跳过；四项全缺失时整行不渲染', async () => {
     const w = mountBreakdown({
       ...baseSession,
       tokenColumns: { input: 1_000, output: 2_000, reasoning: 3_000, cache_read: 4_000 },
     })
     await flushPromises()
     await flushPromises()
-    expect(labelsOf(w)).toEqual(['输入', '输出', '推理', '缓存读'])
-    expect(valuesOf(w)).toEqual(['1.0k', '2.0k', '3.0k', '4.0k'])
+    expect(w.get('[data-testid="context-token-breakdown"]').text()).toBe('1.0k / 4.0k / 3.0k / 2.0k')
+
+    const missing = mountBreakdown({ ...baseSession })
+    await flushPromises()
+    expect(missing.find('[data-testid="context-token-breakdown"]').exists()).toBe(false)
   })
 
-  it('known.input=0（显式归零）→ 输入行仍渲染且显示 0', async () => {
+  it('known.input=0（显式归零）→ 分项显示 0', async () => {
     const w = mountBreakdown({
       ...baseSession,
       tokenColumns: { input: 0, output: 5, reasoning: 0, cache_read: 0, cache_write: 0 },
     })
     await flushPromises()
-    expect(labelsOf(w)).toEqual(['输入', '输出', '推理', '缓存读', '缓存写'])
-    expect(w.get('[data-testid="context-token-breakdown"] dt').text()).toBe('输入')
-    expect(valuesOf(w)).toEqual(['0', '5', '0', '0', '0'])
+    expect(w.get('[data-testid="context-token-breakdown"]').text()).toBe('0 / 0 / 0 / 5')
   })
 })
 
-describe('「最近消息」token 分解区（lastRequestTokens prop；⑥⑦ agent/模型标注）', () => {
+describe('「最近消息」token 分解区（lastRequestTokens prop）', () => {
   interface SampleShape {
     tokens: MessageTokenUsage
     model: string | null
     providerID: string | null
-    agent?: string | null
   }
 
   function sampleOf(
     tokens: MessageTokenUsage,
     model: string | null = 'gpt-5',
     providerID: string | null = 'openai',
-    agent: string | null = null,
   ): SampleShape {
-    return { tokens, model, providerID, agent }
+    return { tokens, model, providerID }
   }
 
   function mountRequest(sample: SampleShape | null) {
@@ -320,25 +389,20 @@ describe('「最近消息」token 分解区（lastRequestTokens prop；⑥⑦ ag
       .findAll('.context-kv-grid > span')
       .map((label) => label.text())
 
-  it('全字段样本：首行显示供应商/模型，六行 kv 全渲染、中文 label 顺序固定、值千分位格式化、agent/模型标注', async () => {
-    const w = mountRequest(sampleOf(fullTokens, 'gpt-5', 'openai', 'builder'))
+  it('全字段样本：模型为 kv 首行，四行 token 顺序固定且值千分位格式化', async () => {
+    const w = mountRequest(sampleOf(fullTokens, 'gpt-5', 'openai'))
     await flushPromises()
-    // ⑥⑦：卡片标题改「最近消息」（agent/模型 = 最近一次消息属性，标题区标注）。
-    expect(w.get('[data-testid="context-request-card"] h3').text()).toContain('最近消息')
+    expect(w.get('[data-testid="context-request-card"] h3').text()).toBe('最近消息')
     expect(w.text()).not.toContain('最近请求')
-    expect(labelsOf(w)).toEqual(['输入', '缓存读', '缓存写', '推理', '输出', '合计'])
+    expect(labelsOf(w)).toEqual(['模型', '输入', '缓存读', '推理', '输出'])
     expect(w.get('[data-testid="context-request-input"]').text()).toBe('20,000')
     expect(w.get('[data-testid="context-request-cache-read"]').text()).toBe('1,500')
-    expect(w.get('[data-testid="context-request-cache-write"]').text()).toBe('500')
     expect(w.get('[data-testid="context-request-reasoning"]').text()).toBe('2,000')
     expect(w.get('[data-testid="context-request-output"]').text()).toBe('8,000')
-    expect(w.get('[data-testid="context-request-total"]').text()).toBe('31,500')
     expect(w.get('[data-testid="context-request-provider-model"]').text()).toBe('openai/gpt-5')
-    expect(w.get('[data-testid="context-request-model"]').text()).toBe('gpt-5')
-    expect(w.get('[data-testid="context-request-agent"]').text()).toBe('builder')
   })
 
-  it('model 已含供应商时优先拆分完整 modelID；供应商和模型均缺省时不渲染首行', async () => {
+  it('model 已含供应商时优先拆分完整 modelID；供应商和模型均缺省时不渲染模型行', async () => {
     const qualified = mountRequest(sampleOf(fullTokens, 'anthropic/claude-opus-4', 'ignored-provider'))
     await flushPromises()
     expect(qualified.get('[data-testid="context-request-provider-model"]').text()).toBe('anthropic/claude-opus-4')
@@ -346,52 +410,26 @@ describe('「最近消息」token 分解区（lastRequestTokens prop；⑥⑦ ag
     const missing = mountRequest(sampleOf(fullTokens, null, null))
     await flushPromises()
     expect(missing.find('[data-testid="context-request-provider-model"]').exists()).toBe(false)
+    expect(labelsOf(missing)).toEqual(['输入', '缓存读', '推理', '输出'])
   })
 
-  it('⑥⑦ agent 标注：agent 缺省/null/空串不渲染标注（车道 A 接线前的兼容形态）', async () => {
-    const noField = mountRequest(sampleOf(fullTokens))
-    await flushPromises()
-    expect(noField.find('[data-testid="context-request-agent"]').exists()).toBe(false)
-
-    const nullAgent = mountRequest(sampleOf(fullTokens, 'gpt-5', 'openai', null))
-    await flushPromises()
-    expect(nullAgent.find('[data-testid="context-request-agent"]').exists()).toBe(false)
-
-    const emptyAgent = mountRequest(sampleOf(fullTokens, 'gpt-5', 'openai', ''))
-    await flushPromises()
-    expect(emptyAgent.find('[data-testid="context-request-agent"]').exists()).toBe(false)
-    // 模型标注不受影响。
-    expect(emptyAgent.get('[data-testid="context-request-model"]').text()).toBe('gpt-5')
-  })
-
-  it('0 值行隐藏：reasoning=0 且 cache.write=0 → 对应行不渲染，其余行保留', async () => {
+  it('0 值行隐藏：reasoning=0 时不渲染，其余行保留', async () => {
     const w = mountRequest(
-      sampleOf({ ...fullTokens, reasoning: 0, cache: { read: 1_500, write: 0 } }),
+      sampleOf({ ...fullTokens, reasoning: 0 }),
     )
     await flushPromises()
     expect(w.find('[data-testid="context-request-reasoning"]').exists()).toBe(false)
-    expect(w.find('[data-testid="context-request-cache-write"]').exists()).toBe(false)
-    expect(labelsOf(w)).toEqual(['输入', '缓存读', '输出', '合计'])
+    expect(labelsOf(w)).toEqual(['模型', '输入', '缓存读', '输出'])
     expect(w.get('[data-testid="context-request-cache-read"]').text()).toBe('1,500')
   })
 
-  it('cacheWrite=0 隐藏但 cacheRead>0 显示（缓存维度不对称展示）', async () => {
-    const w = mountRequest(
-      sampleOf({ ...fullTokens, cache: { read: 9_999, write: 0 } }),
-    )
-    await flushPromises()
-    expect(w.find('[data-testid="context-request-cache-write"]').exists()).toBe(false)
-    expect(w.get('[data-testid="context-request-cache-read"]').text()).toBe('9,999')
-  })
-
-  it('恒显行：input/output 缺省 → 输入与合计仍渲染并显示 —（其余缺省行隐藏）', async () => {
+  it('恒显行：input 缺省时仍渲染并显示 —（其余缺省行隐藏）', async () => {
     const w = mountRequest(sampleOf({ total: 5_000 }, null, null))
     await flushPromises()
-    expect(labelsOf(w)).toEqual(['输入', '合计'])
+    expect(labelsOf(w)).toEqual(['输入'])
     expect(w.get('[data-testid="context-request-input"]').text()).toBe('-')
-    expect(w.get('[data-testid="context-request-total"]').text()).toBe('5,000')
     expect(w.find('[data-testid="context-request-output"]').exists()).toBe(false)
-    expect(w.find('[data-testid="context-request-model"]').exists()).toBe(false)
+    expect(w.find('[data-testid="context-request-provider-model"]').exists()).toBe(false)
   })
 
   it('无样本（null / 不传 prop）：显示「暂无请求数据」占位，不渲染分区卡', async () => {
@@ -408,7 +446,7 @@ describe('「最近消息」token 分解区（lastRequestTokens prop；⑥⑦ ag
   it('样本更新：setProps 换新样本后各行值替换（旧样本不再显示）', async () => {
     const w = mountRequest(sampleOf(fullTokens))
     await flushPromises()
-    expect(w.get('[data-testid="context-request-total"]').text()).toBe('31,500')
+    expect(w.get('[data-testid="context-request-output"]').text()).toBe('8,000')
 
     await w.setProps({
       lastRequestTokens: sampleOf(
@@ -419,9 +457,8 @@ describe('「最近消息」token 分解区（lastRequestTokens prop；⑥⑦ ag
     })
     expect(w.get('[data-testid="context-request-input"]').text()).toBe('600')
     expect(w.get('[data-testid="context-request-output"]').text()).toBe('400')
-    expect(w.get('[data-testid="context-request-total"]').text()).toBe('1,000')
     expect(w.find('[data-testid="context-request-cache-read"]').exists()).toBe(false)
-    expect(w.get('[data-testid="context-request-model"]').text()).toBe('glm-5.3')
+    expect(w.get('[data-testid="context-request-provider-model"]').text()).toBe('zhipuai-coding-plan/glm-5.3')
   })
 })
 

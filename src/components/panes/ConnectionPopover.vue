@@ -3,7 +3,7 @@ import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { SseState } from '../../sse/connect'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import ConnectionDiagnostics from './ConnectionDiagnostics.vue'
-import { IconSync } from '../chat/icons'
+import ActionsMenu from './ActionsMenu.vue'
 
 const props = defineProps<{
   open: boolean
@@ -11,7 +11,10 @@ const props = defineProps<{
   sse: SseState
   tokenDiagnostics: TokenStreamDiagnostics | null
 }>()
-const emit = defineEmits<{ close: []; reconnect: [] }>()
+const emit = defineEmits<{
+  close: []
+  toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
+}>()
 
 const panel = ref<HTMLElement | null>(null)
 const style = ref<Record<string, string>>({})
@@ -92,15 +95,11 @@ onBeforeUnmount(uninstall)
         :sse="sse"
         :token-diagnostics="tokenDiagnostics"
       />
-      <button type="button" class="connection-popover__reconnect" data-testid="connection-reconnect" @click="emit('reconnect')">
-        <!-- Wave 3 F4：Material `sync`。 -->
-        <IconSync :size="14" />重新连接
-      </button>
+      <ActionsMenu :open="open" @toast="(message, variant) => emit('toast', message, variant)" />
     </section>
   </Teleport>
 </template>
 
 <style scoped>
 .connection-popover { position: fixed; z-index: var(--z-popover); max-height: calc(100vh - 16px); overflow: auto; padding: 8px; border: 1px solid var(--outline-variant); border-radius: 8px; background: var(--surface); color: var(--on-surface); box-shadow: var(--shadow-popover); }
-.connection-popover__reconnect { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 8px; padding: 9px 12px; border-radius: 8px; background: var(--primary); color: var(--on-primary); font-weight: 600; }
 </style>

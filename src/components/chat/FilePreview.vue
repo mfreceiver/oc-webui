@@ -130,7 +130,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/client'
 import { errorCopy } from '../../api/errorCopy'
 import { getFileContent } from '../../api/endpoints'
-import { IconArrowBack, IconArticle, IconOpenInNew } from './icons'
+import { IconArrowBack, IconOpenInNew } from './icons'
 // LegacyContent 类型复用上方 <script> 模块作用域导入（两 script 块合并为同一模块，
 // 重复 import 同名绑定会造成 TS 重复标识符）。
 
@@ -321,10 +321,10 @@ defineExpose({ load })
         title="返回文件列表"
         @click="emit('close')"
       >
-        <IconArrowBack :size="24" />
+        <IconArrowBack :size="18" />
       </button>
-      <!-- Wave 3 F4：Material `article` 前缀文件名。 -->
-      <span class="file-viewer__name" data-testid="file-name"><IconArticle :size="14" />{{ displayName }}</span>
+      <span class="file-viewer__name" data-testid="file-name">{{ displayName }}</span>
+      <span class="file-viewer__head-spacer" aria-hidden="true" />
     </header>
     <template v-if="state === 'loading'">
       <span data-testid="file-loading">加载中…</span>
@@ -370,20 +370,25 @@ defineExpose({ load })
   font-size: var(--fs-body);
 }
 .file-viewer__head {
-  display: flex;
+  --file-title-height: 48px;
+  --file-title-control-size: 30px;
+  --file-title-font-size: var(--fs-small);
+  --file-title-font-family: inherit;
+
+  display: grid;
+  grid-template-columns: var(--file-title-control-size) minmax(0, 1fr) var(--file-title-control-size);
   align-items: center;
-  min-height: 48px;
+  min-height: var(--file-title-height);
   margin: calc(var(--sp-2) * -1) calc(var(--sp-3) * -1) var(--sp-2);
   padding: 0 var(--sp-2);
   border-bottom: 1px solid var(--outline-variant);
   background: var(--surface-band);
 }
-.file-viewer__back {
+.file-viewer .file-viewer__back {
   display: grid;
-  flex: none;
-  width: 40px;
-  height: 40px;
-  margin: 0 var(--sp-1) 0 0;
+  width: var(--file-title-control-size);
+  height: var(--file-title-control-size);
+  margin: 0;
   padding: 0;
   place-items: center;
   color: var(--on-surface-variant);
@@ -398,12 +403,12 @@ defineExpose({ load })
   box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
 .file-viewer__name {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-family: var(--font-mono, monospace);
-  font-size: var(--fs-small);
-  color: var(--on-surface-variant);
+  min-width: 0;
+  font-family: var(--file-title-font-family);
+  font-size: var(--file-title-font-size);
+  font-weight: 600;
+  color: var(--on-surface);
+  text-align: center;
   overflow-wrap: anywhere;
 }
 .file-viewer button {

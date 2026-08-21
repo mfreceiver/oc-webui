@@ -366,7 +366,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
         if (res.status === 503) {
           // token_subscriber_limit：按 Retry-After（缺省 5s）退避重试。
           status.value = 'error'
-          lastError.value = `token stream 503（订阅已满）`
+          lastError.value = `token stream HTTP 503`
           const ra = Number(res.headers.get('retry-after') ?? '5')
           const backoff = Number.isFinite(ra) && ra > 0 ? ra * 1_000 : conn.retryMs
           await sleep(backoff, controller)

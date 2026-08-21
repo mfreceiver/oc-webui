@@ -468,6 +468,58 @@ describe('usePendingCards', () => {
     expect(getPermissions).toHaveBeenCalledTimes(1)
   })
 
+  it('question.replied 乐观移除：跨终端处置后立删卡片 + 节流重拉兜底', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(cards.questions.value.map((q) => q.id)).toEqual(['q_1'])
+
+    vi.mocked(getQuestions).mockClear()
+    cards.onEvent({
+      directory: '/w',
+      type: 'question.replied',
+      properties: { sessionID: 'ses_1', requestID: 'q_1', reply: '是' },
+    })
+    expect(cards.questions.value).toHaveLength(0) // 立即移除，不等重拉
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(getQuestions).toHaveBeenCalledTimes(1) // 兜底重拉已发生
+  })
+
+  it('question.v2.rejected 乐观移除（v2 归一）', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    cards.onEvent({
+      directory: '/w',
+      type: 'question.v2.rejected',
+      properties: { sessionID: 'ses_1', requestID: 'q_1' },
+    })
+    expect(cards.questions.value).toHaveLength(0)
+  })
+
+  it('question.replied 跨目录同 id 不误删：仅重拉兜底', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getQuestions).mockClear()
+    cards.onEvent({
+      directory: '/other',
+      type: 'question.replied',
+      properties: { requestID: 'q_1' },
+    })
+    expect(cards.questions.value.map((q) => q.id)).toEqual(['q_1'])
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(getQuestions).toHaveBeenCalledTimes(1)
+  })
+
+  it('question.replied 无 id / 缺 directory → 不动本地列表，仅重拉', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getQuestions).mockClear()
+    cards.onEvent({ type: 'question.replied', properties: { requestID: 'q_1' } })
+    cards.onEvent({ directory: '/w', type: 'question.rejected', properties: { sessionID: 'ses_1' } })
+    expect(cards.questions.value).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(getQuestions).toHaveBeenCalledTimes(1) // 两帧合并一次 trailing 重拉
+  })
+
   it('未知/无关帧（如 session.digest、缺 type）安全忽略：不调度重拉', async () => {
     const cards = setup()
     await vi.advanceTimersByTimeAsync(0)

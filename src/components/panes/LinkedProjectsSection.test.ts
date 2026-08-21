@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import LinkedProjectsSection from './LinkedProjectsSection.vue'
 import type { SessionSkeleton } from '../../api/protocol'
 import linkedSource from './LinkedProjectsSection.vue?raw'
-import { projectColorOf } from '../../utils/projectColor'
+import { directoryColor } from '../../composables/useDirectoryColor'
 
 const session = (overrides: Record<string, unknown> = {}): SessionSkeleton =>
   ({
@@ -56,7 +56,7 @@ describe('LinkedProjectsSection：Link 双入口（Wave 3 F1 拆分为直开按�
     expect(wrapper.get('h2').text()).not.toContain('linked')
   })
 
-  it('② 项目行名称左侧渲染主题色点（projectColorOf，同目录恒同色且与近期会话一致）', () => {
+  it('② 项目行名称左侧渲染主题色点（directoryColor，同目录恒同色且与近期会话/hash 色一致）', () => {
     const wrapper = mount(LinkedProjectsSection, {
       props: {
         collapsed: false,
@@ -72,8 +72,8 @@ describe('LinkedProjectsSection：Link 双入口（Wave 3 F1 拆分为直开按�
     const dots = wrapper.findAll('[data-testid="project-dot"]')
     expect(dots).toHaveLength(2)
     expect(dots[0]!.attributes('aria-hidden')).toBe('true')
-    expect(dots[0]!.attributes('style')).toContain(`background-color: ${projectColorOf('/p/x')}`)
-    expect(dots[1]!.attributes('style')).toContain(`background-color: ${projectColorOf('/p/y')}`)
+    expect(dots[0]!.attributes('style')).toContain(`background-color: ${directoryColor('/p/x')}`)
+    expect(dots[1]!.attributes('style')).toContain(`background-color: ${directoryColor('/p/y')}`)
     // 色点为项目行第一个子元素（缀在项目名左侧）。
     const row = wrapper.get('[data-testid="linked-project-row"]')
     expect(row.element.firstElementChild).toBe(dots[0]!.element)

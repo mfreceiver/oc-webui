@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import { getChildren } from '../../api/endpoints'
 import { sessionKey, type CompositeStatus, type SessionKey } from '../../composables/useRecentSessions'
@@ -123,13 +123,27 @@ function childTitle(c: SessionSkeleton): string {
   return t && t.length > 0 ? t : c.id.slice(0, 8)
 }
 
-/** 子行项目 hash 色注入（始终生效）：选中高亮底 + busy spinner 顶色。
- *  目录缺省时不注入——选中回退 secondary-container，spinner 回退 primary。 */
-function childHashStyle(c: SessionSkeleton): Record<string, string> | undefined {
-  if (c.directory.trim() === '') return undefined
-  const hash = directoryColor(c.directory)
+/** 子行继承所属根会话的项目 hash 色：选中高亮底 + busy spinner 顶色。
+ *  根目录缺省时不注入——选中回退 secondary-container，spinner 回退 primary。 */
+function childHashStyle(root: SessionSkeleton): Record<string, string> | undefined {
+  if (root.directory.trim() === '') return undefined
+  const hash = directoryColor(root.directory)
   return { '--session-selected': `${hash}2E`, '--spin-tint': hash }
 }
+
+/** 分区折叠箭头跟随当前根会话的项目色；子会话由 parent 根目录提供颜色。 */
+const collapseToggleHashStyle = computed<Record<string, string> | undefined>(() => {
+  if (props.selectedId === null) return undefined
+  const root =
+    props.sessions.find((session) =>
+      session.id === props.selectedParentId || session.id === props.selectedId,
+    ) ??
+    props.sessions.find((session) =>
+      (childrenBySid.value.get(session.id) ?? []).some((child) => child.id === props.selectedId),
+    )
+  if (!root || root.directory.trim() === '') return undefined
+  return { '--recent-collapse-color': directoryColor(root.directory) }
+})
 
 /** 需求⑦：selectedId 是否命中某根会话的子会话（且不是该根自身）。
  *  Lane J2：优先查 selectedParentId（从 MainShell skeleton 派生，覆盖从未展开
@@ -189,6 +203,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
           type="button"
           class="collapse-toggle"
           data-testid="recent-collapse-toggle"
+          :style="collapseToggleHashStyle"
           :aria-expanded="!collapsed"
           :aria-label="collapsed ? '展开近期会话' : '折叠近期会话'"
           @click="emit('toggleCollapse')"
@@ -260,7 +275,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
               type="button"
               class="recent__child-row"
               :class="{ 'recent__child-row--selected': selectedId === c.id }"
-              :style="childHashStyle(c)"
+              :style="childHashStyle(s)"
               data-testid="session-child-row"
               :aria-label="`进入子会话 ${childTitle(c)}`"
               @click="emit('select', { id: c.id, directory: c.directory })"
@@ -377,8 +392,9 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
 .recent__create:hover:not(:disabled) { background: var(--surface-c); color: var(--on-surface); }
 .recent__create:disabled { opacity: 0.5; }
 
-.collapse-toggle:hover {
-  color: var(--on-surface);
+.collapse-toggle:hover,
+.collapse-toggle[aria-expanded='true'] {
+  color: var(--recent-collapse-color, var(--on-surface));
   background: var(--surface-c);
 }
 

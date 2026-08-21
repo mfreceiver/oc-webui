@@ -21,6 +21,7 @@ import type {
 import type { CompositeStatus } from '../../composables/useRecentSessions'
 import PermissionCard from '../PermissionCard.vue'
 import QuestionCard from '../QuestionCard.vue'
+import ProviderErrorCard from './ProviderErrorCard.vue'
 
 const props = withDefaults(defineProps<{
   /** 当前会话的 pending 卡片（MainShell 已按 sessionID 过滤）。 */
@@ -83,7 +84,10 @@ function cardError(card: { directory: string; id: string }): string | undefined 
 /* ---- 优先级链（§3.6，互斥） ---- */
 const showPermissions = computed(() => props.permissions.length > 0)
 const showQuestions = computed(() => !showPermissions.value && props.questions.length > 0)
-const showLastError = computed(() => !showQuestions.value && !showPermissions.value && props.sendError !== null && props.sendError !== '')
+const lastError = computed(() => props.sendError !== null && props.sendError !== '' ? props.sendError : (props.status?.lastError ?? null))
+const showLastError = computed(() => !showQuestions.value && !showPermissions.value && lastError.value !== null && lastError.value !== '')
+const structuredError = computed(() => typeof lastError.value === 'object' && lastError.value !== null ? lastError.value : null)
+const structuredLastError = computed(() => structuredError.value !== null)
 const showRetry = computed(() =>
   !showLastError.value && props.status?.type === 'retry',
 )
@@ -145,8 +149,15 @@ const showTopologyUnknown = computed(() =>
       />
     </template>
     <!-- 3. LastError -->
+    <ProviderErrorCard
+      v-else-if="showLastError && structuredLastError"
+      :error="structuredError!"
+      :resend="true"
+      testid="status-last-error"
+      @resend="emit('resend')"
+    />
     <p v-else-if="showLastError" class="status-slot__error" data-testid="status-last-error" role="alert">
-      发送失败：{{ sendError }}
+      发送失败：{{ lastError }}
       <button type="button" class="status-slot__retry" data-testid="status-resend" @click="emit('resend')">
         重发
       </button>

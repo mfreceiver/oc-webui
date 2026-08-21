@@ -766,6 +766,50 @@ describe('MainShell q/p 卡片（迁移自 HomeView Wave3）', () => {
 })
 
 describe('MainShell M3（serverMerge 透传 / 重连横幅）', () => {
+  it('无 sid 的 session.error 结构化载荷透传到 ChatView 横幅', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    pushFrame('session.error', JSON.stringify({
+      code: 'provider_model_overloaded',
+      provider: 'openai',
+      model: 'gpt-5.6',
+      retryAfter: 4,
+    }))
+    await flushPromises()
+    expect(w.get('[data-testid="provider-error-banner"]').text()).toContain('模型当前负载较高')
+    expect(w.getComponent(ChatView).props('providerError')).toMatchObject({ code: 'provider_model_overloaded' })
+  })
+
+  it('无 sid 的 session.error 在切换会话后清除，不带入新会话横幅', async () => {
+    vi.mocked(getSessions).mockResolvedValue(pageOf([
+      sessionOf('sess-1', '/p/alpha'),
+      sessionOf('sess-2', '/p/alpha'),
+    ]))
+    const w = await mountShell()
+    await selectFirstSession(w)
+    pushFrame('session.error', JSON.stringify({ code: 'provider_model_overloaded' }))
+    await flushPromises()
+    expect(w.find('[data-testid="provider-error-banner"]').exists()).toBe(true)
+
+    await w.findAll('[data-testid="session-select"]')[1].trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="provider-error-banner"]').exists()).toBe(false)
+    expect(w.getComponent(ChatView).props('providerError')).toBeNull()
+  })
+
+  it('无 sid 的 session.error 在当前会话收到正常 digest 后清除', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    pushFrame('session.error', JSON.stringify({ code: 'provider_model_overloaded' }))
+    await flushPromises()
+    expect(w.find('[data-testid="provider-error-banner"]').exists()).toBe(true)
+
+    pushFrame('session.digest', JSON.stringify({ sessionID: 'sess-1', directory: '/p/alpha', status: 'idle' }))
+    await flushPromises()
+    expect(w.find('[data-testid="provider-error-banner"]').exists()).toBe(false)
+    expect(w.getComponent(ChatView).props('providerError')).toBeNull()
+  })
+
   it('health.features.serverMerge === true → ChatView prop 透传 true', async () => {
     vi.mocked(getHealth).mockReset().mockResolvedValue({
       ...health,
@@ -1734,7 +1778,7 @@ describe('T8（ux-batch-d #6/#8）：composite 源头下发与强制中止', () 
     await flushPromises()
 
     expect(confirmStub).toHaveBeenCalledTimes(1)
-    expect(confirmStub.mock.calls[0][0]).toContain('将中止 3 个会话')
+    expect(confirmStub.mock.calls[0][0]).toContain('将中止该会话及全部子会话')
     expect(abortSession).toHaveBeenCalledTimes(3)
     // 逐调用同一 directory（T8-C5 directory 一致性）
     for (const call of vi.mocked(abortSession).mock.calls) {

@@ -32,6 +32,13 @@ describe('StopConfirmDialog 缺陷1', () => {
     vi.restoreAllMocks()
   })
 
+  it('说明会中止当前会话及运行中的子任务，已输出内容保留', () => {
+    const wrapper = mountDialog({ open: true })
+    expect(document.body.textContent).toContain('确认停止？')
+    expect(document.body.textContent).toContain('将中止当前会话及运行中的子任务，已输出的内容会保留。')
+    wrapper.unmount()
+  })
+
   it('初始 open:true 挂载时 nextTick 后取消钮获得焦点', async () => {
     const wrapper = mountDialog({ open: true })
     await nextTick()

@@ -21,9 +21,9 @@ import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import type { ProviderEntry } from '../../api/protocol'
 import type { AgentEntry, CommandEntry } from '../../composables/useCatalogs'
 import type { SelectedModel } from '../../composables/useModelCatalog'
+import { directoryColor } from '../../composables/useDirectoryColor'
 import StopConfirmDialog from './StopConfirmDialog.vue'
-import RunningPill from './RunningPill.vue'
-import { IconCheck, IconExpandMore, IconMemory, IconSend, IconSmartToy, IconStop } from './icons'
+import { IconCheck, IconMemory, IconSend, IconSmartToy, IconStop } from './icons'
 
 const props = defineProps<{
   /** 受控草稿（F6：所有权在父级；缺省视为空串）。 */
@@ -37,6 +37,8 @@ const props = defineProps<{
   running?: boolean
   /** 子代理忙碌数量：不依赖当前会话是否同时运行。 */
   busyChildCount?: number
+  /** 当前会话目录：用于输入框项目色强调。 */
+  directory?: string | null
   /** 中止请求在途。 */
   aborting?: boolean
   /** 中止失败时允许直接重试，跳过确认对话框。 */
@@ -73,9 +75,14 @@ const text = computed({
   set: (v: string) => emit('update:modelValue', v),
 })
 
-/** 空白输入不可发送（streaming 期允许排队发送，不在此门控）。 */
+const composerStyle = computed(() => {
+  const directory = props.directory?.trim()
+  return directory ? { '--composer-accent': directoryColor(directory) } : undefined
+})
+
+/** 空白或中止在途不可发送（streaming 期在非中止状态允许排队发送）。 */
 function canSend(): boolean {
-  return !props.disabled && text.value.trim() !== ''
+  return !props.disabled && !props.aborting && text.value.trim() !== ''
 }
 
 /** F6：受控——发送不清空（清空/恢复由父级所有权决定）。 */
@@ -141,7 +148,7 @@ const agentOpen = computed(() => openPicker.value === 'agent')
 const modelOpen = computed(() => openPicker.value === 'model')
 const modelLabel = computed(() => {
   const selected = props.selectedModel
-  return selected == null ? '默认' : `${selected.providerID}/${selected.modelID}`
+  return selected == null ? 'Model' : `${selected.providerID}/${selected.modelID}`
 })
 
 function optionCount(kind: PickerKind): number {
@@ -336,54 +343,27 @@ function chooseCommand(command: CommandEntry): void {
   void nextTick(() => textareaEl.value?.focus())
 }
 
-/* ---- textarea 高度三态（ux-batch-d #7，v3 评审修正版） ---- */
+/* ---- textarea 高度（用户 m00492：最高 3 行，超出内滚） ---- */
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 
-/** 基准高度（单行）；> THRESHOLD 视为「内容已超高」并显示 toggle。 */
+/** 单行基准 36px；3 行上限 84px（18px 上下 padding + 3 × 20.3px 行高）。 */
 const BASE_HEIGHT = 36
-const COLLAPSE_THRESHOLD = 84
-const EXPANDED_CAP = 360
-const AUTO_MIN = 120
-const AUTO_VIEWPORT_RESERVE = 260
-
-/**
- * heightMode：auto（缺省）=内容超基准自动长高，视口内 cap
- * min(360, max(120, viewport-260))，超出内滚；collapsed=用户折叠至 84px cap；
- * expanded=用户展开至 360px cap。text 清空复位 auto。
- */
-const heightMode = ref<'auto' | 'collapsed' | 'expanded'>('auto')
-const heightToggleVisible = ref(false)
-
-function capFor(mode: 'auto' | 'collapsed' | 'expanded'): number {
-  if (mode === 'collapsed') return COLLAPSE_THRESHOLD
-  if (mode === 'expanded') return EXPANDED_CAP
-  return Math.min(EXPANDED_CAP, Math.max(AUTO_MIN, window.innerHeight - AUTO_VIEWPORT_RESERVE))
-}
+const MAX_HEIGHT = 84
 
 function autogrow(): void {
   const el = textareaEl.value
   if (el === null) return
   el.style.height = 'auto'
-  const cap = capFor(heightMode.value)
   const scrollHeight = el.scrollHeight
-  el.style.height = `${Math.max(BASE_HEIGHT, Math.min(scrollHeight, cap))}px`
-  // 内容超过 cap 时 textarea 自身内滚（否则隐藏滚动条避免双层滚动）。
-  el.style.overflowY = scrollHeight > cap ? 'auto' : 'hidden'
-  heightToggleVisible.value = scrollHeight > COLLAPSE_THRESHOLD
+  el.style.height = `${Math.max(BASE_HEIGHT, Math.min(scrollHeight, MAX_HEIGHT))}px`
+  // 内容超过 3 行时 textarea 自身内滚（否则隐藏滚动条避免双层滚动）。
+  el.style.overflowY = scrollHeight > MAX_HEIGHT ? 'auto' : 'hidden'
 }
 
-function toggleHeight(): void {
-  heightMode.value = heightMode.value === 'collapsed' ? 'expanded' : 'collapsed'
-  void nextTick(autogrow)
-}
-
-watch(text, (value) => {
-  // 清空 → 复位 auto（36px 基准 + toggle 隐藏由 autogrow 自然得出）。
-  if (value === '') heightMode.value = 'auto'
+watch(text, () => {
   void nextTick(autogrow)
 })
 watch(() => props.sessionId, () => {
-  heightMode.value = 'auto'
   void nextTick(autogrow)
 })
 onScopeDispose(() => {
@@ -439,7 +419,7 @@ const placeholder = computed(() => {
 </script>
 
 <template>
-  <div class="composer" data-testid="message-input">
+  <div class="composer" data-testid="message-input" :style="composerStyle">
     <!-- Agent / Model chips 与处理中状态条同行：chips 居左常驻、「运行中」
          RunningPill 居右仅 running 时渲染（§3.6 自 StatusSlot 移入，空闲不
          占行）；chips 尺寸规格对齐 RunningPill（小号胶囊）；单开弹层共享
@@ -598,12 +578,11 @@ const placeholder = computed(() => {
         role="status"
       >
         <span class="composer__subagents-dot" aria-hidden="true"></span>
-        subagent {{ busyChildCount }}
+        Subagent {{ busyChildCount }}
       </div>
-      <!-- 运行组：RunningPill 与其停止按钮绑定为同一 inline 组（margin-left:auto
-           居右），避免 space-between 三子元素把 pill 挤到中间。 -->
+      <!-- 运行组：停止按钮（RunningPill Busy 计时已按用户 m00590 移除）。
+           margin-left:auto 居右；space-between 多子元素不再需要。 -->
       <div v-if="running" class="composer__running">
-        <RunningPill />
         <button
           type="button"
           class="composer__running-stop"
@@ -670,19 +649,6 @@ const placeholder = computed(() => {
         :placeholder="placeholder"
         @keydown="onKeydown"
       ></textarea>
-      <!-- T8（ux-batch-d #7）：高度 toggle——仅内容超高（scrollHeight>84）时显示。 -->
-      <button
-        v-if="heightToggleVisible"
-        type="button"
-        class="composer__height-toggle"
-        data-testid="composer-height-toggle"
-        :aria-expanded="heightMode === 'expanded' ? 'true' : 'false'"
-        :aria-label="heightMode === 'collapsed' ? '展开输入框' : '折叠输入框'"
-        :title="heightMode === 'collapsed' ? '展开输入框' : '折叠输入框'"
-        @click="toggleHeight"
-      >
-        <IconExpandMore :size="16" :class="{ 'composer__height-toggle--up': heightMode !== 'collapsed' }" />
-      </button>
       <!-- streaming：Stop 与 Send 并存（Send 排队发送，恒居最右）。 -->
       <button
         v-if="streaming"
@@ -718,6 +684,7 @@ const placeholder = computed(() => {
 
 <style scoped>
 .composer {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -934,7 +901,7 @@ const placeholder = computed(() => {
 /* 焦点态：背景升档 + focus-ring（批次 A3 §四.1） */
 .composer__row:focus-within {
   background: var(--surface-c-high);
-  box-shadow: 0 0 0 2px var(--focus-ring-color);
+  box-shadow: 0 0 0 2px var(--composer-accent, var(--focus-ring-color));
 }
 
 /* 输入行的父环是唯一焦点指示；避免 textarea / send / stop 叠加全局焦点阴影。
@@ -961,33 +928,6 @@ const placeholder = computed(() => {
   color: var(--on-surface-variant);
 }
 
-/* T8（ux-batch-d #7）：高度 toggle（折叠/展开输入框）。 */
-.composer__height-toggle {
-  flex: none;
-  align-self: flex-end;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  margin-bottom: 4px;
-  border: 0;
-  border-radius: var(--r-sm);
-  color: var(--on-surface-variant);
-  background: transparent;
-  cursor: pointer;
-}
-
-.composer__height-toggle:hover,
-.composer__height-toggle:focus-visible {
-  background: var(--surface-hover);
-  outline: none;
-}
-
-.composer__height-toggle--up {
-  transform: rotate(180deg);
-}
-
 /* Send / Stop 圆形按钮 */
 .composer__btn {
   width: 36px;
@@ -1000,12 +940,16 @@ const placeholder = computed(() => {
 }
 
 .composer__btn--send {
-  background: var(--primary);
-  color: var(--on-primary);
+  background: var(--composer-accent, var(--primary));
+  color: #fff;
+}
+
+.composer__btn--send svg {
+  transform: rotate(-45deg);
 }
 
 .composer__btn--send:not(:disabled):hover {
-  filter: brightness(1.08);
+  background: color-mix(in srgb, var(--composer-accent, var(--primary)) 85%, black);
 }
 
 .composer__btn--send:disabled {

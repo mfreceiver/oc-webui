@@ -117,7 +117,8 @@ function onClick(): void {
 /* 所有工具类条目共用：清晰边界、低对比容器与固定信息头。 */
 .tool-card {
   width: 100%;
-  background: color-mix(in srgb, var(--surface-c-low) 50%, transparent);
+  /* 白色卡面（用户：卡片不再需要透明，不透 hash 底色）。 */
+  background: var(--surface);
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-md);
   padding: 6px 10px;
@@ -131,14 +132,14 @@ function onClick(): void {
 .tool-card--collapsed { width: 100%; }
 .tool-card--expanded { width: 100%; }
 .tool-card--expanded {
-  background: color-mix(in srgb, var(--surface-c) 50%, transparent);
+  background: var(--surface);
   border-color: var(--outline);
 }
 .tool-card--interactive {
   cursor: pointer;
 }
 .tool-card--interactive:hover {
-  background: color-mix(in srgb, var(--surface-c) 50%, transparent);
+  background: var(--surface-c);
 }
 .tool-card--interactive:focus-visible {
   outline: none;
@@ -148,11 +149,11 @@ function onClick(): void {
   cursor: default;
   opacity: 0.6;
 }
-/* T4 #3：head 恒定单行 32px——标题恒单行截断，展开只换 body 不再重排 head。 */
+/* head 恒定单行 24px（紧凑版）——标题恒单行截断，展开只换 body 不再重排 head。 */
 .tool-card__head {
   display: flex;
   align-items: center;
-  height: 32px;
+  height: 24px;
   gap: var(--sp-2);
   min-width: 0;
 }

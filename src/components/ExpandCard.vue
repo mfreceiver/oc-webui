@@ -187,7 +187,7 @@ const cardStatus = computed<'success' | 'error' | 'running' | 'pending'>(() => {
 }
 .expand-card[data-state='idle']:hover :deep(.tool-card),
 .expand-card[data-state='loading']:hover :deep(.tool-card) {
-  background: color-mix(in srgb, var(--surface-c) 50%, transparent);
+  background: var(--surface-c);
 }
 .expand-card[data-state='idle']:focus-visible {
   outline: none;
@@ -217,7 +217,7 @@ const cardStatus = computed<'success' | 'error' | 'running' | 'pending'>(() => {
   margin: 0;
   padding: var(--sp-2);
   border-radius: var(--r-xs);
-  background: color-mix(in srgb, var(--surface-c) 50%, transparent);
+  background: var(--surface-c-low);
   font-family: var(--font-mono);
   font-size: var(--fs-small);
   white-space: pre-wrap;

@@ -127,9 +127,13 @@ const skeletonAuthoritative = computed(
     props.sessionPageDegraded !== true,
 )
 
-/** 单查结果（按 session id 锚定；失败也锚定=已尝试，不重复单查同一 id）。 */
-const fetchedRead = ref<{ id: string; read: TokenRead } | null>(null)
+/** 单查结果按 directory + session id 锚定；失败也锚定=已尝试。 */
+const fetchedRead = ref<{ key: string; read: TokenRead } | null>(null)
 let fetchInFlightFor: string | null = null
+
+function tokenReadKey(session: Pick<SessionSkeleton, 'directory' | 'id'>): string {
+  return `${session.directory}\u0000${session.id}`
+}
 
 watch(
   [() => props.session, skeletonAuthoritative],
@@ -140,20 +144,25 @@ watch(
       fetchInFlightFor = null
       return
     }
-    if (skeletonAuthoritative.value) return
-    if (fetchedRead.value?.id === session.id || fetchInFlightFor === session.id) return
-    fetchInFlightFor = session.id
+    const key = tokenReadKey(session)
+    if (skeletonAuthoritative.value) {
+      if (fetchedRead.value?.key === key) fetchedRead.value = null
+      return
+    }
+    if (fetchedRead.value?.key === key || fetchInFlightFor === key) return
+    fetchInFlightFor = key
     const sid = session.id
-    void getSessionSkeleton(sid, { directory: session.directory }).then(
+    const directory = session.directory
+    void getSessionSkeleton(sid, { directory }).then(
       (single) => {
-        if (fetchInFlightFor === sid) fetchInFlightFor = null
-        if (props.session?.id !== sid) return
-        fetchedRead.value = { id: sid, read: readTokenColumns(single) }
+        if (fetchInFlightFor === key) fetchInFlightFor = null
+        if (props.session === null || skeletonAuthoritative.value || tokenReadKey(props.session) !== key) return
+        fetchedRead.value = { key, read: readTokenColumns(single) }
       },
       () => {
-        if (fetchInFlightFor === sid) fetchInFlightFor = null
-        if (props.session?.id !== sid) return
-        fetchedRead.value = { id: sid, read: emptyTokenRead() }
+        if (fetchInFlightFor === key) fetchInFlightFor = null
+        if (props.session === null || skeletonAuthoritative.value || tokenReadKey(props.session) !== key) return
+        fetchedRead.value = { key, read: emptyTokenRead() }
       },
     )
   },
@@ -164,7 +173,9 @@ const mergedRead = computed(() => {
   const fetched = fetchedRead.value
   return mergeTokenReads(
     skeletonRead.value,
-    fetched !== null && fetched.id === props.session?.id ? fetched.read : emptyTokenRead(),
+    fetched !== null && props.session !== null && fetched.key === tokenReadKey(props.session)
+      ? fetched.read
+      : emptyTokenRead(),
   )
 })
 const tokenTotal = computed(() => {
@@ -175,7 +186,7 @@ const tokenIncompleteMarker = computed(
   () => props.session !== null && !skeletonAuthoritative.value && !mergedRead.value.complete,
 )
 
-/* ⑥⑦：tokens 总量只显 total——不做与模型上下文上限的 limit 比对（用户反馈：
+/* ⑥⑦：词元总量只显 total——不做与模型上下文上限的 limit 比对（用户反馈：
  * Token 只需区分输入/输出等维度；modelLimit/useModelCatalog 链随之从本组件
  * 移除，UsageRing 的 contextUsage 数据链不受影响）。 */
 const tokenTotalText = computed(() => {
@@ -183,22 +194,19 @@ const tokenTotalText = computed(() => {
   return total === null ? '-' : formatTokens(total)
 })
 
-/* ------------------------------------------------------------------------- *
- * #11（ux-batch-d Task 3）：会话信息 token 分项。五行固定顺序；列缺失
- * （undefined）该行不渲染；null 已被 readTokenColumns 归零为 0（恒显 0）。
- * ------------------------------------------------------------------------- */
-const TOKEN_ROWS: Array<[TokenColumnKey, string]> = [
-  ['input', '输入'], ['output', '输出'], ['reasoning', '推理'],
-  ['cache_read', '缓存读'], ['cache_write', '缓存写']]
-const tokenRows = computed(() =>
-  TOKEN_ROWS.filter(([k]) => mergedRead.value.known[k] !== undefined)
-    .map(([k, label]) => ({ label, value: formatTokens(mergedRead.value.known[k]!) })))
+/** 会话词元分项：缓存写不展示，缺列跳过，四项均缺失时不渲染。 */
+const TOKEN_BREAKDOWN_KEYS: TokenColumnKey[] = ['input', 'cache_read', 'reasoning', 'output']
+const tokenBreakdownText = computed(() => {
+  const values = TOKEN_BREAKDOWN_KEYS
+    .map((key) => mergedRead.value.known[key])
+    .filter((value): value is number => value !== undefined)
+  return values.length > 0 ? values.map(formatTokens).join(' / ') : null
+})
 
 /* ------------------------------------------------------------------------- *
  * 「最近消息」（原「最近请求」，⑥⑦ 升级）token 分解区（ocdroid ListItem kv
- * 风格：label 灰、value 加粗右对齐）。六行=输入/缓存读/缓存写/推理/输出/合计；
- * 值为 0 或缺省的行隐藏，唯输入与合计恒显（无数据显示 —）。样本缺省 → 整区
- * 显示「暂无请求数据」。agent/model 为最近一次消息属性，在卡片标题处标注。
+ * 风格：label 灰、value 加粗右对齐）。四行=输入/缓存读/推理/输出；值为 0 或
+ * 缺省的行隐藏，唯输入恒显（无数据显示 —）。样本缺省 → 整区显示「暂无请求数据」。
  * ------------------------------------------------------------------------- */
 interface RequestBreakdownRow {
   key: string
@@ -223,10 +231,8 @@ const requestBreakdownRows = computed<RequestBreakdownRow[] | null>(() => {
   }> = [
     { key: 'input', label: '输入', testid: 'context-request-input', value: tokens.input, always: true },
     { key: 'cache-read', label: '缓存读', testid: 'context-request-cache-read', value: tokens.cache?.read, always: false },
-    { key: 'cache-write', label: '缓存写', testid: 'context-request-cache-write', value: tokens.cache?.write, always: false },
     { key: 'reasoning', label: '推理', testid: 'context-request-reasoning', value: tokens.reasoning, always: false },
     { key: 'output', label: '输出', testid: 'context-request-output', value: tokens.output, always: false },
-    { key: 'total', label: '合计', testid: 'context-request-total', value: tokens.total, always: true },
   ]
   return defs
     .filter((row) => row.always || (row.value !== undefined && row.value > 0))
@@ -237,11 +243,6 @@ const requestBreakdownRows = computed<RequestBreakdownRow[] | null>(() => {
       value: row.value,
       text: row.value === undefined ? '-' : formatNumber(row.value),
     }))
-})
-
-const requestBreakdownModelText = computed(() => {
-  const model = props.lastRequestTokens?.model ?? null
-  return model !== null && model !== '' ? model : null
 })
 
 /** 最近消息的模型标识优先采用完整 modelID，否则由 providerID/model 组成。 */
@@ -274,11 +275,6 @@ const todoCompletedText = computed(() => {
   return `待办 · ${t.completed}/${t.items.length}`
 })
 
-/** ⑥⑦：最近一次消息的 agent 标注（车道 A 接线 ChatView expose 前缺省不渲染）。 */
-const requestBreakdownAgentText = computed(() => {
-  const agent = props.lastRequestTokens?.agent ?? null
-  return typeof agent === 'string' && agent !== '' ? agent : null
-})
 </script>
 
 <template>
@@ -306,17 +302,12 @@ const requestBreakdownAgentText = computed(() => {
           {{ formatTokens(contextUsage.tokens.total) }} / {{ formatTokens(contextUsage.limit) }}
         </strong>
         <strong v-else data-testid="context-usage-missing">-</strong>
-        <span class="context-usage-label">tokens 总量</span>
+        <span class="context-usage-label">词元总量</span>
         <strong data-testid="context-token-total">{{ tokenTotalText }}<span v-if="tokenIncompleteMarker" data-testid="context-token-partial">（数据不完整）</span></strong>
-        <!-- #11：token 分项（与总量同一区块；列缺失的行不渲染）。 -->
-        <div v-if="tokenRows.length > 0" class="ctx-tokens" data-testid="context-token-breakdown">
-          <dl class="ctx-tokens__rows">
-            <template v-for="r in tokenRows" :key="r.label">
-              <dt>{{ r.label }}</dt>
-              <dd>{{ r.value }}</dd>
-            </template>
-          </dl>
-        </div>
+        <template v-if="tokenBreakdownText !== null">
+          <span>词元分项</span>
+          <strong data-testid="context-token-breakdown">{{ tokenBreakdownText }}</strong>
+        </template>
       </div>
     </section>
 
@@ -348,27 +339,12 @@ const requestBreakdownAgentText = computed(() => {
       class="context-card context-request-card"
       data-testid="context-request-card"
     >
-      <h3>
-        <!-- ⑥⑦：agent/模型是「最近一次消息」的属性——标题改「最近消息」，agent/model
-             均从 lastRequestTokens 数据源标注（agent 字段由车道 A 扩展 ChatView expose）。 -->
-        最近消息
-        <span
-          v-if="requestBreakdownAgentText !== null"
-          class="context-request-model"
-          data-testid="context-request-agent"
-        >{{ requestBreakdownAgentText }}</span>
-        <span
-          v-if="requestBreakdownModelText !== null"
-          class="context-request-model"
-          data-testid="context-request-model"
-        >{{ requestBreakdownModelText }}</span>
-      </h3>
-      <p
-        v-if="requestProviderModelText !== null"
-        class="context-request-provider-model"
-        data-testid="context-request-provider-model"
-      >{{ requestProviderModelText }}</p>
+      <h3>最近消息</h3>
       <div class="context-kv-grid context-request-grid">
+        <template v-if="requestProviderModelText !== null">
+          <span>模型</span>
+          <strong data-testid="context-request-provider-model" class="context-request-value">{{ requestProviderModelText }}</strong>
+        </template>
         <template v-for="row in requestBreakdownRows" :key="row.key">
           <span>{{ row.label }}</span>
           <strong :data-testid="row.testid" class="context-request-value">{{ row.text }}</strong>
@@ -435,61 +411,6 @@ const requestBreakdownAgentText = computed(() => {
 
 [data-testid='context-session-id'] {
   font-family: var(--font-mono);
-}
-
-/* #11：token 分项列表——挂在 kv 网格内、跨双列，与 tokens 总量同区块。 */
-.ctx-tokens {
-  grid-column: 1 / -1;
-}
-
-.ctx-tokens__rows {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  column-gap: var(--sp-2);
-  row-gap: var(--context-kv-row-gap);
-  font-size: 12px;
-  margin: 0;
-}
-
-.ctx-tokens__rows dt,
-.ctx-tokens__rows dd {
-  display: flex;
-  align-items: center;
-  min-height: var(--context-kv-row-min-height);
-  line-height: var(--context-kv-line-height);
-}
-
-.ctx-tokens__rows dt {
-  color: var(--on-surface-variant);
-}
-
-.ctx-tokens__rows dd {
-  margin: 0;
-  text-align: right;
-  color: var(--on-surface);
-  font-variant-numeric: tabular-nums;
-  justify-content: flex-end;
-}
-
-/* 「最近请求」分区（ocdroid ListItem kv 风格）：model 标注灰、小号；
- * 值等宽数字（同 UsageRing tabular-nums 惯例）右对齐加粗。 */
-.context-request-model {
-  margin-left: 6px;
-  color: var(--on-surface-variant);
-  font-size: var(--fs-small);
-  font-weight: normal;
-  overflow-wrap: anywhere;
-}
-
-/* 最近消息正文首行：用标签色轻度强调实际使用的供应商/模型。 */
-.context-request-provider-model {
-  min-height: var(--context-kv-row-min-height);
-  margin: 0 0 var(--context-kv-row-gap);
-  color: var(--on-surface-variant);
-  font-size: var(--fs-small);
-  font-weight: 600;
-  line-height: var(--context-kv-line-height);
-  overflow-wrap: anywhere;
 }
 
 .context-request-value {

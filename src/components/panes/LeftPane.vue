@@ -4,7 +4,6 @@ import type { DirectoryEntry, SessionSkeleton, SessionStatusEntry } from '../../
 import type { SseState } from '../../sse/connect'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import ConnectionPopover from './ConnectionPopover.vue'
-import ActionsMenu from './ActionsMenu.vue'
 import { IconDns } from '../chat/icons'
 import FolderPickerDialog from './FolderPickerDialog.vue'
 import LinkProjectDialog from './LinkProjectDialog.vue'
@@ -13,7 +12,6 @@ import RecentSessionsSection from './RecentSessionsSection.vue'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import type { CompositeStatus, SessionKey } from '../../composables/useRecentSessions'
 import { APP_DISPLAY_NAME } from '../../version'
-import logoUrl from '../../assets/logo.svg'
 
 /**
  * 左栏（redesign §2.1）：48px 头部（字标 oc-webui + SSE 状态点）+
@@ -62,7 +60,6 @@ const emit = defineEmits<{
   /** T9（ux-batch-d）：toast 双参（message + 可选 variant）——ActionsMenu/
    *  RecentSessionsSection 上抛链统一形状（MainShell showToast 兼容单参调用）。 */
   toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
-  reconnect: []
   rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   createInProject: [directory: string]
   /** T8（ux-batch-d #8）：强制中止子树（SessionRow → MainShell）。 */
@@ -73,9 +70,6 @@ const linkDialogOpen = ref(false)
 const folderPickerOpen = ref(false)
 const connectionOpen = ref(false)
 const connectionAnchor = ref<HTMLButtonElement | null>(null)
-/** T9（ux-batch-d #5）：logo 服务器操作菜单开关 + 锚点。 */
-const actionsOpen = ref(false)
-const actionsAnchor = ref<HTMLButtonElement | null>(null)
 const COLLAPSED_STORAGE_KEY = 'oc-webui:leftpane-collapsed'
 interface CollapsedSections {
   recent: boolean
@@ -145,7 +139,6 @@ const sortedFavorites = computed(() => {
 watch(() => props.drawerOpen, (open) => {
   if (open === false) {
     connectionOpen.value = false
-    actionsOpen.value = false
   }
 })
 </script>
@@ -153,20 +146,6 @@ watch(() => props.drawerOpen, (open) => {
 <template>
   <aside class="left-pane" aria-label="左栏">
     <header class="left-pane__header">
-      <!-- T9（ux-batch-d #5）：logo 升级为服务器操作按钮（actions 菜单入口）。 -->
-      <button
-        ref="actionsAnchor"
-        type="button"
-        class="left-pane__logo-btn"
-        aria-label="服务器操作"
-        data-testid="actions-trigger"
-        title="服务器操作"
-        :aria-expanded="actionsOpen"
-        @click="actionsOpen = !actionsOpen"
-      >
-        <img :src="logoUrl" alt="" class="left-pane__logo" width="24" height="24" aria-hidden="true" />
-      </button>
-      <span class="left-pane__wordmark">{{ APP_DISPLAY_NAME }}</span>
       <button
         ref="connectionAnchor"
         type="button"
@@ -178,9 +157,9 @@ watch(() => props.drawerOpen, (open) => {
         :aria-expanded="connectionOpen"
         @click="connectionOpen = !connectionOpen"
       >
-        <!-- Wave 3 F4：Material `dns`，颜色沿用连接状态 tint 类。 -->
         <IconDns :size="24" />
       </button>
+      <span class="left-pane__wordmark">{{ APP_DISPLAY_NAME }}</span>
     </header>
 
     <div
@@ -252,14 +231,7 @@ watch(() => props.drawerOpen, (open) => {
       :sse="sse"
       :token-diagnostics="tokenDiagnostics"
       @close="connectionOpen = false"
-      @reconnect="emit('reconnect')"
-    />
-    <!-- T9（ux-batch-d #5）：服务器操作菜单——toast 双参显式转发（variant 不丢）。 -->
-    <ActionsMenu
-      :open="actionsOpen"
-      :anchor="actionsAnchor"
-      @close="actionsOpen = false"
-      @toast="(m, v) => emit('toast', m, v)"
+      @toast="(message, variant) => emit('toast', message, variant)"
     />
   </aside>
 </template>
@@ -277,7 +249,8 @@ watch(() => props.drawerOpen, (open) => {
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
+  gap: 8px;
   height: 48px;
   padding: 0 var(--sp-4);
   border-bottom: 1px solid var(--outline-variant);
@@ -301,30 +274,6 @@ watch(() => props.drawerOpen, (open) => {
   font-weight: 600;
   color: var(--on-surface);
   letter-spacing: 0.01em;
-}
-
-.left-pane__logo-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  padding: 3px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  cursor: pointer;
-}
-
-.left-pane__logo-btn:hover,
-.left-pane__logo-btn:focus-visible {
-  background: var(--surface-hover);
-}
-
-.left-pane__logo {
-  display: block;
-  flex-shrink: 0;
-  margin-right: 8px;
-  border-radius: 4px;
 }
 
 .left-pane__sse-dot {

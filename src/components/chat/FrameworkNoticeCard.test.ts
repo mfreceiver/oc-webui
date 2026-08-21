@@ -53,6 +53,12 @@ describe('FrameworkNoticeCard', () => {
     expect(wrapper.get('[data-testid="framework-notice"]').attributes('data-kind')).toBe('notify')
   })
 
+  it('通知副标题统一截为 50 字并加省略号', () => {
+    const subtitle = '通知摘要'.repeat(14)
+    const wrapper = mountCard({ subtitle })
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe(`${subtitle.slice(0, 50)}…`)
+  })
+
   it('T3-C4: code block copy works while expand toggle unchanged', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })

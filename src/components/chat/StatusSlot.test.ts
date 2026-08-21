@@ -108,6 +108,40 @@ describe('StatusSlot 优先级互斥（§3.6）', () => {
     expect(w.emitted('resend')).toHaveLength(1)
   })
 
+  it('P3 兼容路径：status.lastError 为字符串时渲染实际错误内容（sendError 为空不得显示空文案）', async () => {
+    const w = mountSlot({
+      sendError: null,
+      status: { type: 'idle', lastError: '上游失败' } as unknown as SessionStatusEntry,
+    })
+    const err = w.get('[data-testid="status-last-error"]')
+    expect(err.text()).toContain('上游失败')
+    expect(err.text()).not.toBe('发送失败：')
+  })
+
+  it('P3 digest 结构化 provider 错误显示文案、倒计时与详情，仍保留手动重发', async () => {
+    const w = mountSlot({
+      status: {
+        type: 'busy',
+        lastError: {
+          code: 'provider_rate_limited',
+          provider: 'openai',
+          model: 'gpt-5.6',
+          retryAfter: 2,
+          quotaResetAt: '2026-08-21T12:00:00Z',
+        },
+      } as SessionStatusEntry,
+    })
+    const err = w.get('[data-testid="status-last-error"]')
+    expect(err.text()).toContain('请求过于频繁，请稍后重试')
+    expect(err.text()).toContain('2 秒后可重试')
+    expect(w.find('[data-testid="provider-error-details"]').exists()).toBe(false)
+    await w.get('[data-testid="provider-error-details-toggle"]').trigger('click')
+    expect(w.get('[data-testid="provider-error-details"]').text()).toContain('openai')
+    expect(w.get('[data-testid="provider-error-details"]').text()).toContain('gpt-5.6')
+    await w.get('[data-testid="status-resend"]').trigger('click')
+    expect(w.emitted('resend')).toHaveLength(1)
+  })
+
   it('P4 Retry：status.type=retry 显示重试行（含 turn），压过运行/连接', () => {
     const w = mountSlot({
       status: { type: 'retry', turn: 3 } as SessionStatusEntry,

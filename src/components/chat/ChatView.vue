@@ -48,6 +48,7 @@ import {
   type MessageSkeleton,
   type PermissionEntry,
   type PermissionReplyValue,
+  type ProviderErrorShape,
   type QuestionEntry,
   type SessionStatusEntry,
 } from '../../api/protocol'
@@ -61,6 +62,7 @@ import {
   type CachedExpand,
 } from '../../chat/expandCache'
 import { useMessages } from '../../composables/useMessages'
+import { useSessionSubtree } from '../../composables/useSessionSubtree'
 import { useTokenStream } from '../../composables/useTokenStream'
 import { fileLinksEnabled, offHighlighterReady, onHighlighterReady } from '../../markdown/renderer'
 import { cachedRenderMarkdown } from '../../markdown/renderCache'
@@ -80,6 +82,7 @@ import ChatTopBar from './ChatTopBar.vue'
 import ChatMessageList, { BODY_CLICK_KEY, formatClock, type MessageRow, type MessageTokenUsage } from './ChatMessageList.vue'
 import ChatComposer from './ChatComposer.vue'
 import StatusSlot from './StatusSlot.vue'
+import ProviderErrorCard from './ProviderErrorCard.vue'
 import { IconSmartToy } from './icons'
 import { useRightPane, type TokenStreamDiagnostics } from '../../composables/useRightPane'
 import { getClosedTurn } from '../../composables/useTurnEdges'
@@ -95,12 +98,13 @@ const props = withDefaults(defineProps<{
   sessionTitle?: string | null
   /** 当前会话状态（左栏 digest 驱动；StatusSlot Retry/Running 数据源）。 */
   sessionStatus?: SessionStatusEntry | null
+  /** 无 sid 的 v4 session.error 直推帧（MainShell 保留结构化安全字段）。 */
+  providerError?: ProviderErrorShape | string | null
   /** 当前会话 skeleton 的默认 agent（仅用于未显式选择时回填）。 */
   sessionAgent?: string | null
   /** 当前会话 skeleton 的模型标识，格式为 providerID/modelID。 */
   sessionModel?: string | null
   /** 控制面 SSE 连接态（顶栏状态点）。 */
-  sseConnected?: boolean
   /** 选中会话的 question/permission 卡片（MainShell 已按 sessionID 过滤）。 */
   questions?: QuestionEntry[]
   permissions?: PermissionEntry[]
@@ -251,6 +255,7 @@ const token = useTokenStream(toRef(props, 'sessionId'), {
   onResync: () => onResync(),
   onSessionIdle: () => onSessionIdle(),
 })
+const subtree = useSessionSubtree()
 const highlighterReady = ref(false)
 // F-040：预热改订阅——挂载不触发 shiki 加载（普通文本会话零加载），首遇代码块
 // 由 renderer 触发，就绪回调失效 rows 重渲染补上高亮。
@@ -544,6 +549,7 @@ const pendingRevert = ref<PendingRevert | null>(null)
 const forkInFlight = ref(false)
 /** 代次 token：会话切换自增——旧会话迟到的 fork/revert resolve 不得写状态。 */
 let genToken = 0
+const currentGeneration = ref(genToken)
 
 /** 撤回挂起期间的本地投影（计划 T10 钉死：hiddenMessageIDs 过滤式投影）。 */
 const visibleMessages = computed<MessageSkeleton[]>(() => {
@@ -730,7 +736,7 @@ watch(
 async function send(text: string): Promise<void> {
   // 需求④：subagent 会话只读——composer 不渲染，此处兜底 StatusSlot「重发」
   // 等残余入口，保证 subagent 态零写请求。
-  if (props.subagent) return
+  if (props.subagent || aborting.value) return
   const trimmed = text.trim()
   if (trimmed === '' || sending.value) return
   // /command 分支（对照 ocdroid 直接路由，不做本地 /clear 特判与 picker）：
@@ -916,51 +922,94 @@ function onListFork(messageID: string): void {
  *   保证迟到完成既不写 true 也不写 false，新会话在途请求的 sending 不受影响）。
  * - sendError：清（旧会话失败横幅不带入新会话；迟到 catch 有同款 gen 守卫）。
  * - draft：不清——草稿所有权在会话切换 watch（save/restore）独立处理。
- * - aborting/abortError：不清——abort() 的 finally 无条件复位 aborting（无锁死
- *   路径），abortError 绑定 token 生成 ID 且下次点击自愈（见 abort 注释）。
+ * - aborting：清——同会话中止期间仍挡发送；切会话即释放新会话。旧 abort 返回时
+ *   在发请求前后均经 `generation !== genToken` 拦截，finally 再次置 false 幂等。
+ * - abortError：不清——由会话代次门控，旧请求结果不会写入新会话。
  */
 watch(
   () => [props.sessionId, props.directory] as const,
   () => {
     genToken++
+    currentGeneration.value = genToken
     sending.value = false
+    aborting.value = false
     sendError.value = null
     pendingRevert.value = null
     forkInFlight.value = false
+    const previousAbortError = abortError.value
+    if (
+      previousAbortError !== null &&
+      previousAbortError.sessionId === props.sessionId &&
+      previousAbortError.directory === props.directory
+    ) {
+      abortError.value = { ...previousAbortError, generation: genToken }
+    }
   },
 )
 
-/** 中止当前生成（abortSession 写端点）。失败不静默——提示+可重试。 */
+/** 中止当前会话及已发现子树。拓扑不完整、部分或全部失败均提供可重试错误。 */
 const aborting = ref(false)
-const abortError = ref<{ message: string; messageID: string } | null>(null)
+/** abort 所有权代次：每次 abort() 自增；finally 仅在仍是最新一代时复位。 */
+let abortSeq = 0
+const abortError = ref<{
+  message: string
+  generation: number
+  sessionId: string
+  directory: string
+} | null>(null)
+const currentAbortError = computed(() =>
+  abortError.value !== null && abortError.value.generation === currentGeneration.value
+    ? abortError.value
+    : null,
+)
 
 async function abort(): Promise<void> {
   if (aborting.value) return
-  const generationID = token.liveMessageID.value
-  const previousError = abortError.value
-  // 重试按钮属于失败时捕获的 generation；新 turn/session 已切换时，
-  // 清掉旧错误但绝不发 session 级 abort，避免误杀新生成。
-  if (
-    generationID === null ||
-    !token.active.value ||
-    (previousError !== null && previousError.messageID !== generationID)
-  ) {
-    abortError.value = null
-    return
-  }
+  const generation = genToken
+  const sessionId = props.sessionId
+  const directory = props.directory
+  const seq = ++abortSeq
   aborting.value = true
   try {
-    await abortSession(props.sessionId, props.directory)
-    if (token.liveMessageID.value === generationID) abortError.value = null
+    const snapshot = await subtree.collect(sessionId, directory)
+    // collect 期间会话可能已切换；在任何写请求发出前拦截旧代次，避免误杀同 sid 新运行。
+    if (generation !== genToken) return
+    const outcomes = await Promise.allSettled(
+      snapshot.ids.map((id) => abortSession(id, directory)),
+    )
+    if (generation !== genToken) return
+    const failures = outcomes.filter(
+      (outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected',
+    )
+    if (failures.length === outcomes.length) {
+      throw failures[0]!.reason
+    }
+    const notices: string[] = []
+    if (snapshot.failedParentIds.length > 0) {
+      notices.push(`${snapshot.failedParentIds.length} 个分支未能发现，已中止已发现部分`)
+    }
+    if (failures.length > 0) {
+      const succeeded = outcomes.length - failures.length
+      notices.push(`已中止 ${succeeded}/${outcomes.length}，${failures.length} 个失败（${failures.length}/${outcomes.length}）`)
+    }
+    if (notices.length > 0) {
+      abortError.value = { message: notices.join('；'), generation, sessionId, directory }
+      return
+    }
+    abortError.value = null
   } catch (err) {
-    if (token.liveMessageID.value === generationID) {
+    if (generation === genToken) {
       abortError.value = {
         message: errorCopy(err),
-        messageID: generationID,
+        generation,
+        sessionId,
+        directory,
       }
     }
   } finally {
-    aborting.value = false
+    // 所有权守卫：旧 abort（会话已切换后被更新的 abort 取代）不得清除新代的
+    // aborting——否则 B 在途中止被提前释放，发送门重开、迟到 abort 误杀新运行。
+    if (seq === abortSeq) aborting.value = false
   }
 }
 
@@ -1195,14 +1244,12 @@ const connecting = computed(() => token.status.value === 'connecting')
 const replayDegraded = computed(() => !sseReplayEnabled())
 
 /**
- * §3.6 Running 档（渲染位置迁移）：处理中加载指示（RunningPill）从
- * StatusSlot 独占行移入 ChatComposer 的 chip 行（左状态、右 chips，仅处理中
- * 占行）。判定与 StatusSlot 优先级链同源：retry 档压过 running；busy 或
- * token 流式即处理中；StatusSlot 侧保留 Running 对 Connecting 的压制。
+ * §3.6 运行态：运行指示已移除；此判定仅驱动 Composer 的停止入口，并保持
+ * StatusSlot 对 Connecting 的压制。retry 档优先；busy 或 token 流式即处理中。
  */
 const composerRunning = computed(() => {
-  // rev-sgpt B1（复核轮）：RunningPill 的实际渲染源——composite（T7 rollup
-  // 权威）在场时以 selfBusy 为准；不可用时回退 SSE status.type；两源不叠加。
+  // composite（T7 rollup）在场时以 selfBusy 为准；不可用时回退 SSE status.type；
+  // 两源不叠加。
   // retry 档优先压制；tokenStreaming 为本地直证（独立于服务端状态源）。
   if (props.sessionStatus?.type === 'retry') return false
   const composite = props.sessionComposite
@@ -1241,7 +1288,6 @@ const topbarTitleFull = computed(() => {
   if (child && props.parentTitle) return `${props.parentTitle} / ${child}`
   return child || props.sessionId
 })
-const topbarSubtitle = computed(() => dirBasename(props.directory))
 
 /** 目录水印：basename 文本 + 半透明 hash 色（仅水印着色，画布背景不染色）。
  *  字号按文本长度阶梯缩放——长名自动缩小直至在聊天列宽度内完整显示。 */
@@ -1257,7 +1303,7 @@ const directoryWatermark = computed(() => {
     width <= 24 ? 'clamp(1.6rem, 5vw, 4.2rem)' :
     width <= 36 ? 'clamp(1.25rem, 4vw, 3.2rem)' :
     'clamp(1rem, 3vw, 2.4rem)'
-  return { name, color: `${directoryColor(props.directory)}59`, size, len }
+  return { name, color: `${directoryColor(props.directory)}26`, size, len }
 })
 
 /* StatusSlot 事件转发（模板内不构造多参 emit 调用）。 */
@@ -1288,8 +1334,6 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         <ChatTopBar
           :title="topbarTitle"
           :full-title="topbarTitleFull"
-          :subtitle="topbarSubtitle"
-          :connected="sseConnected === true"
           :show-left-toggle="showLeftToggle"
           :show-right-toggle="showRightToggle"
           :context-usage="contextUsage"
@@ -1342,9 +1386,9 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         @fork="onListFork"
       />
 
-      <!-- abort 失败横幅（重试走 abort 的 generation 守卫逻辑）。 -->
-      <p v-if="abortError" class="chat-view__banner" data-testid="message-abort-error">
-        中止失败：{{ abortError.message }}
+      <!-- 仅消费当前会话代次的 abort 错误，避免旧会话重试入口误杀新运行。 -->
+      <p v-if="currentAbortError" class="chat-view__banner" data-testid="message-abort-error">
+        中止失败：{{ currentAbortError.message }}
         <button type="button" data-testid="message-abort-retry" :disabled="aborting" @click="abort">
           {{ aborting ? '重试中…' : '重试中止' }}
         </button>
@@ -1359,6 +1403,12 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         模型目录加载失败：{{ modelsError }}
         <button type="button" data-testid="message-model-catalog-retry" @click="refreshModels()">重试</button>
       </p>
+      <ProviderErrorCard
+        v-if="providerError"
+        class="chat-view__banner"
+        :error="providerError"
+        testid="provider-error-banner"
+      />
 
       <StatusSlot
         :questions="sessionQuestions"
@@ -1413,8 +1463,9 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         :streaming="tokenStreaming"
         :running="composerRunning"
         :busy-child-count="sessionComposite?.busyChildCount ?? 0"
+        :directory="directory"
         :aborting="aborting"
-        :abort-error="abortError?.message"
+        :abort-error="currentAbortError?.message"
         @send="send"
         @abort="abort"
         @select-agent="onSelectAgent"

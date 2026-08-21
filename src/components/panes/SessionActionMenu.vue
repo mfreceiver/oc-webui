@@ -127,7 +127,7 @@ function onForceAbort(): void {
         :disabled="disabled"
         @click="onForceAbort"
       >
-        <IconStop :size="16" />强制中止…
+        <IconStop :size="16" />强制中止
       </button>
       <button
         type="button"
@@ -146,7 +146,7 @@ function onForceAbort(): void {
         :disabled="disabled"
         @click="choose('delete')"
       >
-        <IconDelete :size="16" />删除…
+        <IconDelete :size="16" />删除
       </button>
     </div>
   </Teleport>

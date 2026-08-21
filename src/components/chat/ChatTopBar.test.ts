@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import ChatTopBar from './ChatTopBar.vue'
+import source from './ChatTopBar.vue?raw'
 
 describe('ChatTopBar：上下文 ring 作为右栏入口', () => {
   it('所有断点均保留 24px 左栏开关', async () => {
@@ -36,5 +37,14 @@ describe('ChatTopBar：上下文 ring 作为右栏入口', () => {
     })
     expect(wrapper.get('[data-testid="chat-topbar-usage-empty"]').attributes('aria-label')).toContain('不可用')
     expect(wrapper.find('[data-testid="usage-percent"]').exists()).toBe(false)
+  })
+
+  it('标题区只显示标题，使用更大的标题字号', () => {
+    const wrapper = mount(ChatTopBar, {
+      props: { title: '会话标题', subtitle: '项目目录', connected: true },
+    })
+    expect(wrapper.get('[data-testid="chat-topbar-title"]').text()).toBe('会话标题')
+    expect(wrapper.find('[data-testid="chat-topbar-subtitle"]').exists()).toBe(false)
+    expect(source).toMatch(/\.chat-topbar__title\s*\{[\s\S]*?font-size:\s*var\(--fs-title\)/)
   })
 })

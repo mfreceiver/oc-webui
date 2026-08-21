@@ -11,6 +11,7 @@ import FilePreview, {
   classifyLegacyContent,
   TEXT_PREVIEW_MAX_CHARS,
 } from './FilePreview.vue'
+import FilePreviewSource from './FilePreview.vue?raw'
 import { ApiError } from '../../api/client'
 import type { LegacyContent } from '../../api/protocol'
 
@@ -67,6 +68,16 @@ function apiError(init: { code: string; message?: string; httpStatus: number }):
 }
 
 describe('FilePreview：分类① type=text', () => {
+  it('标题栏去除文件类型图标，并与目录标题共用视觉规格和居中网格', () => {
+    expect(FilePreviewSource).not.toMatch(/IconArticle/)
+    expect(FilePreviewSource).toMatch(/class="file-viewer__head-spacer" aria-hidden="true"/)
+    expect(FilePreviewSource).toMatch(/grid-template-columns:\s*var\(--file-title-control-size\) minmax\(0, 1fr\) var\(--file-title-control-size\)/)
+    expect(FilePreviewSource).toMatch(/--file-title-height:\s*48px/)
+    expect(FilePreviewSource).toMatch(/--file-title-control-size:\s*30px/)
+    expect(FilePreviewSource).toMatch(/--file-title-font-size:\s*var\(--fs-small\)/)
+    expect(FilePreviewSource).toMatch(/--file-title-font-family:\s*inherit/)
+  })
+
   it('标题左侧的返回按钮发出 close 事件', async () => {
     const wrapper = viewer({ autoLoad: false })
 

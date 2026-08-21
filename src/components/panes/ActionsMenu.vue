@@ -1,26 +1,25 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { ActionCatalog, ActionInfo } from '../../api/protocol'
 import { getActions, invokeAction } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { errorCopy } from '../../api/errorCopy'
 import { renderMarkdown } from '../../markdown/renderer'
+import { useElapsedTimer } from '../../composables/useElapsedTimer'
+import DialogShell from '../DialogShell.vue'
 import { IconDescription, IconTerminal } from '../chat/icons'
 
 /**
  * T9（ux-batch-d #5）：logo 服务器操作菜单——打开即拉 ActionCatalog（无缓存），
- * exec/query 经 invokeAction 执行；requireConfirm 走菜单内确认（对照
- * SessionActionMenu/SessionConfirmDialog 既有模式）；query 结果用既有 markdown
+ * exec/query 经 invokeAction 执行；所有 exec 走独立确认模态；query 结果用既有 markdown
  * renderer 渲染弹层；invoke 错误经 errorCopy（action 契约族文案）toast 上抛。
- * 浮层定位/外点关闭/Escape/resize+scroll 关闭对照 ConnectionPopover 既有模式。
+ * 作为连接浮层的下半部分内嵌；确认和结果仍各自使用 DialogShell Teleport。
  */
 const props = defineProps<{
   open: boolean
-  anchor?: HTMLElement | null
 }>()
 
 const emit = defineEmits<{
-  close: []
   toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
 }>()
 
@@ -32,69 +31,28 @@ const errorMessage = ref('')
 /** catalog 拉取失败可重试；query 结果 malformed 不可重试（文案态）。 */
 const errorRetryable = ref(true)
 const invokePending = ref(false)
+/** 打开周期和操作选择共同定义异步回写的有效代次。 */
+const requestEpoch = ref(0)
 const confirmPending = ref<ActionInfo | null>(null)
-const resultLayer = ref<{ html: string; truncated: boolean } | null>(null)
-
-const menuEl = ref<HTMLElement | null>(null)
-const style = ref<Record<string, string>>({})
-
-function position(): void {
-  if (!props.open) return
-  const width = 280
-  if (props.anchor === null || props.anchor === undefined) {
-    // 无锚点（防御）：固定左上，正对 logo 位置。
-    style.value = { left: '8px', top: '56px', width: `${width}px` }
-    return
-  }
-  const rect = props.anchor.getBoundingClientRect()
-  const height = menuEl.value?.offsetHeight ?? 200
-  const gap = 6
-  const left = Math.min(Math.max(8, rect.right - width), window.innerWidth - width - 8)
-  const below = rect.bottom + gap
-  const top = below + height <= window.innerHeight - 8 ? below : Math.max(8, rect.top - height - gap)
-  style.value = { left: `${left}px`, top: `${top}px`, width: `${width}px` }
-}
-
-function close(): void {
-  emit('close')
-  void nextTick(() => props.anchor?.focus())
-}
-
-function onDocumentPointer(event: PointerEvent): void {
-  const target = event.target
-  if (!(target instanceof Node)) return
-  if (menuEl.value?.contains(target) || props.anchor?.contains(target)) return
-  close()
-}
-
-function onKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') return
-  event.preventDefault()
-  close()
-}
-
-function install(): void {
-  document.addEventListener('pointerdown', onDocumentPointer)
-  window.addEventListener('keydown', onKeydown)
-  window.addEventListener('resize', close)
-  window.addEventListener('scroll', close, true)
-}
-
-function uninstall(): void {
-  document.removeEventListener('pointerdown', onDocumentPointer)
-  window.removeEventListener('keydown', onKeydown)
-  window.removeEventListener('resize', close)
-  window.removeEventListener('scroll', close, true)
-}
+const resultLayer = ref<{ actionName: string; html: string | null; truncated: boolean } | null>(null)
+const modalRequestPending = computed(
+  () =>
+    invokePending.value &&
+    (confirmPending.value !== null || (resultLayer.value !== null && resultLayer.value.html === null)),
+)
+const { elapsedLabel } = useElapsedTimer(modalRequestPending)
 
 /** 每次打开重拉（无缓存）；关闭即重置全部状态。 */
-async function loadCatalog(): Promise<void> {
+async function loadCatalog(epoch = requestEpoch.value): Promise<void> {
   state.value = 'loading'
   errorRetryable.value = true
   try {
-    catalog.value = await getActions()
+    const nextCatalog = await getActions()
+    if (epoch !== requestEpoch.value) return
+    catalog.value = nextCatalog
     state.value = 'ready'
   } catch (error) {
+    if (epoch !== requestEpoch.value) return
     errorMessage.value = errorCopy(error)
     state.value = 'error'
   }
@@ -113,28 +71,25 @@ function reset(): void {
 watch(
   () => props.open,
   async (open) => {
-    uninstall()
+    requestEpoch.value++
     reset()
     if (!open) return
     await nextTick()
-    position()
-    install()
-    void loadCatalog()
-    menuEl.value?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
+    void loadCatalog(requestEpoch.value)
   },
   { immediate: true },
 )
 
-onBeforeUnmount(uninstall)
-
 /** T9-C5：in-flight 门——invoke 进行中拒绝新的选择（列表项同步 disabled）。 */
 function choose(action: ActionInfo): void {
   if (invokePending.value) return
-  if (action.requireConfirm) {
-    confirmPending.value = action
+  requestEpoch.value++
+  if (action.kind === 'query') {
+    resultLayer.value = { actionName: action.name, html: null, truncated: false }
+    void runInvoke(action, false)
     return
   }
-  void runInvoke(action, false)
+  confirmPending.value = action
 }
 
 function cancelConfirm(): void {
@@ -142,11 +97,51 @@ function cancelConfirm(): void {
   confirmPending.value = null
 }
 
+function closeResult(): void {
+  requestEpoch.value++
+  resultLayer.value = null
+  invokePending.value = false
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape') return
+  if (resultLayer.value !== null) {
+    event.preventDefault()
+    closeResult()
+    return
+  }
+  if (confirmPending.value !== null) {
+    event.preventDefault()
+    cancelConfirm()
+  }
+}
+
+window.addEventListener('keydown', onKeydown)
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+
+function showUnexpectedResultError(action: ActionInfo): void {
+  if (action.kind === 'query') resultLayer.value = null
+  errorMessage.value = errorCopy(
+    new ApiError({
+      code: 'malformed_response',
+      message: `invoke action ${action.name} 响应类型与操作类型不一致`,
+      httpStatus: 200,
+    }),
+  )
+  errorRetryable.value = false
+  state.value = 'error'
+}
+
 async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> {
-  confirmPending.value = null
+  const epoch = requestEpoch.value
   invokePending.value = true
   try {
     const result = await invokeAction(action.name, confirmed)
+    if (epoch !== requestEpoch.value) return
+    if (result.kind !== action.kind) {
+      showUnexpectedResultError(action)
+      return
+    }
     if (result.kind === 'exec') {
       if (result.ok) {
         const segments: string[] = []
@@ -162,6 +157,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
     // query：空/缺失 markdown → 错误态（errorCopy malformed 兜底文案），不渲染空弹层。
     const markdown = result.markdown
     if (typeof markdown !== 'string' || markdown.trim() === '') {
+      resultLayer.value = null
       errorMessage.value = errorCopy(
         new ApiError({ code: 'malformed_response', message: 'invoke action query 响应无 markdown', httpStatus: 200 }),
       )
@@ -169,31 +165,36 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
       state.value = 'error'
       return
     }
-    resultLayer.value = { html: renderMarkdown(markdown), truncated: result.truncated === true }
+    resultLayer.value = {
+      actionName: action.name,
+      html: renderMarkdown(markdown),
+      truncated: result.truncated === true,
+    }
   } catch (error) {
+    if (epoch !== requestEpoch.value) return
+    if (action.kind === 'query') resultLayer.value = null
     emit('toast', errorCopy(error), 'error')
   } finally {
+    if (epoch !== requestEpoch.value) return
     invokePending.value = false
+    if (action.kind === 'exec') confirmPending.value = null
   }
 }
 </script>
 
 <template>
-  <Teleport to="body">
-    <section
-      v-if="open"
-      ref="menuEl"
-      class="actions-menu"
-      data-testid="actions-menu"
-      role="menu"
-      aria-label="服务器操作"
-      :style="style"
-    >
+  <section
+    v-if="open"
+    class="actions-menu"
+    data-testid="actions-menu"
+    role="menu"
+    aria-label="服务器操作"
+  >
       <p v-if="state === 'loading'" class="actions-menu__loading" data-testid="actions-menu-loading">加载中…</p>
 
       <div v-else-if="state === 'error'" class="actions-menu__error" data-testid="actions-menu-error">
         <p>{{ errorMessage }}</p>
-        <button v-if="errorRetryable" type="button" data-testid="actions-menu-retry" @click="loadCatalog">重试</button>
+        <button v-if="errorRetryable" type="button" data-testid="actions-menu-retry" @click="() => void loadCatalog()">重试</button>
       </div>
 
       <p v-else-if="catalog?.enabled === false" class="actions-menu__disabled" data-testid="actions-disabled">操作未启用</p>
@@ -220,10 +221,21 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
         <li v-if="catalog.actions.length === 0" class="actions-menu__empty">暂无可用操作</li>
       </ul>
 
-      <!-- T9-C2：exec+requireConfirm 确认（菜单内实现，对照 SessionConfirmDialog 取消/确认模式）。 -->
-      <div v-if="confirmPending" class="actions-menu__confirm" data-testid="action-confirm" role="dialog" aria-label="确认操作">
-        <p class="actions-menu__confirm-text">确定执行「{{ confirmPending.name }}」？</p>
-        <div class="actions-menu__confirm-actions">
+  </section>
+
+    <DialogShell
+      :open="confirmPending !== null"
+      role="alertdialog"
+      labelled-by="action-confirm-title"
+      testid="action-confirm"
+      panel-class="actions-menu__dialog"
+      @request-close="cancelConfirm"
+    >
+      <template v-if="confirmPending">
+        <h2 id="action-confirm-title" class="actions-menu__dialog-title">{{ confirmPending.name }}</h2>
+        <p class="actions-menu__dialog-prompt">确定执行此操作？</p>
+        <p v-if="confirmPending.description" class="actions-menu__dialog-description">{{ confirmPending.description }}</p>
+        <div class="actions-menu__dialog-actions">
           <button type="button" data-testid="action-confirm-cancel" :disabled="invokePending" @click="cancelConfirm">取消</button>
           <button
             type="button"
@@ -232,45 +244,46 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
             :disabled="invokePending"
             @click="runInvoke(confirmPending, true)"
           >
+            <span v-if="invokePending" class="actions-menu__spinner" data-testid="action-loading-spinner" aria-hidden="true"></span>
             {{ invokePending ? '执行中…' : '执行' }}
+            <span v-if="invokePending" class="actions-menu__elapsed" data-testid="action-invoke-elapsed">{{ elapsedLabel }}</span>
           </button>
         </div>
-      </div>
-    </section>
+      </template>
+    </DialogShell>
 
-    <!-- T9-C3：query 结果弹层（既有 markdown renderer 渲染；truncated 附截断提示）。 -->
-    <div
-      v-if="open && resultLayer !== null"
-      class="actions-menu__result"
-      data-testid="action-result"
-      role="dialog"
-      aria-label="操作结果"
+    <DialogShell
+      :open="resultLayer !== null"
+      labelled-by="action-result-title"
+      testid="action-result"
+      :max-width="560"
+      panel-class="actions-menu__dialog actions-menu__result"
+      @request-close="closeResult"
     >
-      <header class="actions-menu__result-header">
-        <span>操作结果</span>
-        <button type="button" data-testid="action-result-close" aria-label="关闭结果" @click="resultLayer = null">×</button>
-      </header>
-      <!-- renderer 输出已在聊天消息渲染链路复用（含样式白名单防护），信任其净化。 -->
-      <div class="actions-menu__result-body" v-html="resultLayer.html"></div>
-      <p v-if="resultLayer.truncated" class="actions-menu__result-truncated" data-testid="action-result-truncated">
-        结果已截断
-      </p>
-    </div>
-  </Teleport>
+      <template v-if="resultLayer">
+        <header class="actions-menu__result-header">
+          <h2 id="action-result-title" class="actions-menu__dialog-title">{{ resultLayer.actionName }}</h2>
+          <button type="button" data-testid="action-result-close" aria-label="关闭结果" @click="closeResult">×</button>
+        </header>
+        <p v-if="resultLayer.html === null" class="actions-menu__result-loading" data-testid="action-result-loading">
+          <span class="actions-menu__spinner" data-testid="action-loading-spinner" aria-hidden="true"></span>
+          查询中…
+          <span class="actions-menu__elapsed" data-testid="action-invoke-elapsed">{{ elapsedLabel }}</span>
+        </p>
+        <!-- renderer 输出已在聊天消息渲染链路复用（含样式白名单防护），信任其净化。 -->
+        <div v-else class="actions-menu__result-body" v-html="resultLayer.html"></div>
+        <p v-if="resultLayer.truncated" class="actions-menu__result-truncated" data-testid="action-result-truncated">
+          结果已截断
+        </p>
+      </template>
+    </DialogShell>
 </template>
 
 <style scoped>
 .actions-menu {
-  position: fixed;
-  z-index: var(--z-popover);
-  max-height: calc(100vh - 16px);
-  overflow: auto;
-  padding: 6px;
-  border: 1px solid var(--outline-variant);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--on-surface);
-  box-shadow: var(--shadow-popover);
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--outline-variant);
 }
 
 .actions-menu__loading,
@@ -359,24 +372,38 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
   white-space: nowrap;
 }
 
-.actions-menu__confirm {
-  margin-top: 6px;
-  padding: 10px;
-  border-top: 1px solid var(--outline-variant);
+.actions-menu__dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: min(70vh, 680px);
 }
 
-.actions-menu__confirm-text {
-  margin: 0 0 10px;
+.actions-menu__dialog-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.actions-menu__dialog-description {
+  margin: 8px 0 0;
+  color: var(--text-secondary);
   font-size: 13px;
+  line-height: 1.5;
 }
 
-.actions-menu__confirm-actions {
+.actions-menu__dialog-prompt {
+  margin: 12px 0 0;
+  font-size: 14px;
+}
+
+.actions-menu__dialog-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+  margin-top: 20px;
 }
 
-.actions-menu__confirm-actions button {
+.actions-menu__dialog-actions button {
   padding: 6px 14px;
   border: 1px solid var(--border-color);
   border-radius: 8px;
@@ -392,30 +419,15 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 }
 
 .actions-menu__result {
-  position: fixed;
-  z-index: var(--z-popover);
-  top: 50%;
-  left: 50%;
-  display: flex;
-  flex-direction: column;
-  width: min(92vw, 560px);
-  max-height: 70vh;
-  padding: 12px;
-  border: 1px solid var(--outline-variant);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--on-surface);
-  box-shadow: var(--shadow-popover);
-  transform: translate(-50%, -50%);
+  width: min(100%, 560px);
 }
 
 .actions-menu__result-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
-  font-size: 14px;
-  font-weight: 600;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 
 .actions-menu__result-header button {
@@ -428,9 +440,45 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 }
 
 .actions-menu__result-body {
+  min-height: 0;
   overflow: auto;
   font-size: 13px;
   line-height: 1.6;
+}
+
+.actions-menu__result-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  padding: 16px 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: center;
+}
+
+.actions-menu__spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--outline-variant);
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  animation: actions-menu-spin 0.8s linear infinite;
+}
+
+.actions-menu__elapsed {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes actions-menu-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .actions-menu__spinner {
+    animation: none;
+  }
 }
 
 .actions-menu__result-truncated {

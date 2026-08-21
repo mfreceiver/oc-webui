@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { defineComponent, h } from 'vue'
 import type { Component } from 'vue'
 import { APP_VERSION } from '../../version'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -72,14 +71,13 @@ describe('LeftPane：分区折叠持久化', () => {
     expect(sections().classes()).toContain('left-pane__sections--both-collapsed')
   })
 
-  it('连接指示灯可点击打开诊断浮窗，重连按钮向上转发', async () => {
+  it('左侧 DNS 入口可点击打开合并的连接与操作浮窗', async () => {
     const wrapper = mountPane()
     await wrapper.get('[data-testid="connection-trigger"]').trigger('click')
     await flushPromises()
     expect(document.body.querySelector('[data-testid="connection-popover"]')).not.toBeNull()
-    const reconnect = document.body.querySelector<HTMLButtonElement>('[data-testid="connection-reconnect"]')
-    reconnect?.click()
-    expect(wrapper.emitted('reconnect')).toHaveLength(1)
+    expect(document.body.querySelector('[data-testid="actions-menu"]')).not.toBeNull()
+    expect(document.body.querySelector('[data-testid="connection-reconnect"]')).toBeNull()
   })
 
   it('标题行显示计数；折叠仅隐藏内容并写入 localStorage', async () => {
@@ -112,13 +110,12 @@ describe('LeftPane：分区折叠持久化', () => {
     expect(wrapper.get('[data-testid="connection-trigger"]').classes()).toContain('left-pane__sse-dot--neutral')
   })
 
-  it('头部渲染 logo 图像（装饰性，aria-hidden）', () => {
+  it('头部仅保留左侧 DNS 连接入口和 wordmark，不再渲染 logo/actions 双入口', () => {
     const wrapper = mountPane()
-    const img = wrapper.get('img.left-pane__logo')
-    expect(img.attributes('src')).toBeTruthy()
-    expect(img.attributes('aria-hidden')).toBe('true')
-    expect(img.attributes('width')).toBe('24')
-    expect(img.attributes('height')).toBe('24')
+    const header = wrapper.get('.left-pane__header')
+    expect(header.get('[data-testid="connection-trigger"]').find('svg').exists()).toBe(true)
+    expect(header.find('[data-testid="actions-trigger"]').exists()).toBe(false)
+    expect(header.find('img.left-pane__logo').exists()).toBe(false)
   })
 
   it('重新挂载恢复合法状态；畸形 JSON fail-closed 回退为展开', async () => {
@@ -315,42 +312,17 @@ describe('LeftPane 事件出口：rename + createInProject', () => {
   })
 })
 
-describe('T9（ux-batch-d #5）：logo actions 菜单接线', () => {
-  function actionsMenuStub(withFire: boolean): Component {
-    return defineComponent({
-      name: 'ActionsMenu',
-      props: { open: { type: Boolean, default: false } },
-      emits: ['close', 'toast'],
-      setup(_, { emit }) {
-        return () =>
-          h('div', { 'data-testid': 'actions-stub' }, [
-            withFire
-              ? h(
-                  'button',
-                  { 'data-testid': 'actions-stub-fire', type: 'button', onClick: () => emit('toast', 'x', 'success') },
-                  'fire',
-                )
-              : null,
-          ])
+describe('T9（ux-batch-d #5）：合并菜单 toast 接线', () => {
+  it('ActionsMenu toast 双参转发不丢 variant（T9-C6）', async () => {
+    const wrapper = mountPane({
+      stubs: {
+        ConnectionPopover: {
+          emits: ['toast'],
+          template: '<button data-testid="connection-stub-fire" @click="$emit(\'toast\', \'x\', \'success\')">fire</button>',
+        },
       },
     })
-  }
-
-  it('logo 为按钮（aria-label=服务器操作），点击切换 ActionsMenu open', async () => {
-    const wrapper = mountPane({ stubs: { ActionsMenu: actionsMenuStub(false) } })
-    const trigger = wrapper.get('[data-testid="actions-trigger"]')
-    expect(trigger.attributes('aria-label')).toBe('服务器操作')
-    const menu = wrapper.findComponent({ name: 'ActionsMenu' })
-    expect(menu.props('open')).toBe(false)
-    await trigger.trigger('click')
-    expect(menu.props('open')).toBe(true)
-    await trigger.trigger('click')
-    expect(menu.props('open')).toBe(false)
-  })
-
-  it('ActionsMenu toast 双参转发不丢 variant（T9-C6）', async () => {
-    const wrapper = mountPane({ stubs: { ActionsMenu: actionsMenuStub(true) } })
-    await wrapper.get('[data-testid="actions-stub-fire"]').trigger('click')
+    await wrapper.get('[data-testid="connection-stub-fire"]').trigger('click')
     expect(wrapper.emitted('toast')).toHaveLength(1)
     expect(wrapper.emitted('toast')![0]).toEqual(['x', 'success'])
   })

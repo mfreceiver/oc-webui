@@ -23,6 +23,13 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{ select: [] }>()
 
+function clipSubtitle(text: string): string {
+  const normalized = text.replace(/\s+/g, ' ').trim()
+  return normalized.length <= 50 ? normalized : `${normalized.slice(0, 50)}…`
+}
+
+const subtitle = computed(() => clipSubtitle(props.description ?? ''))
+
 /** PartCards.vue:72-76 同款四态归一：asString 后逐个比对字面量，不裸 as。 */
 const normalizedStatus = computed<'success' | 'error' | 'running' | 'pending' | null>(() => {
   const s = props.status
@@ -37,7 +44,7 @@ const normalizedStatus = computed<'success' | 'error' | 'running' | 'pending' | 
     interactive
     :icon="IconAccountTree"
     :title="agentName ?? '子 agent'"
-    :subtitle="description ?? ''"
+    :subtitle="subtitle"
     :status="normalizedStatus"
     :chevron="sessionId !== null"
     :disabled="sessionId === null"

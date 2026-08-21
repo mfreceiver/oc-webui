@@ -12,7 +12,7 @@
  *    纯受控：prop expanded + emit toggle(messageId)；
  *  - 图标区分：task → 完成对勾圆；notify → 双气泡（IconForum）。
  */
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { renderMarkdown } from '../../markdown/renderer'
 import { handleCodeCopyClick } from '../../markdown/codeCopy'
 import { IconCheckCircle, IconForum } from './icons'
@@ -30,6 +30,11 @@ const props = withDefaults(defineProps<{
 }>(), { subtitle: '', body: '', expanded: false })
 
 const emit = defineEmits<{ toggle: [messageId: string] }>()
+
+const subtitle = computed(() => {
+  const normalized = props.subtitle.replace(/\s+/g, ' ').trim()
+  return normalized.length <= 50 ? normalized : `${normalized.slice(0, 50)}…`
+})
 
 /** 正文只在第一次展开时生成并缓存，折叠通知不支付 markdown 渲染成本。 */
 const bodyHtml = ref('')
@@ -86,9 +91,9 @@ watch(
   color: var(--on-surface-variant);
 }
 
-/* 展开态：浅底 + 边框（ocdroid CompletedTaskCard 规格）。 */
+/* 展开态：白色卡面 + 边框（与 ToolCardShell 展开态同规格，不透 hash 底色）。 */
 .notice--open {
-  background: color-mix(in srgb, var(--surface-c) 50%, transparent);
+  background: var(--surface);
   border: 1px solid var(--outline);
 }
 

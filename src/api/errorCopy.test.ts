@@ -14,6 +14,18 @@ describe('errorCopy', () => {
     })
   })
 
+  it.each([
+    ['provider_quota_exceeded', '模型已到限额，请检查用量'],
+    ['provider_rate_limited', '请求过于频繁，请稍后重试'],
+    ['provider_model_overloaded', '模型当前负载较高'],
+    ['provider_context_length_exceeded', '上下文长度超出模型限制'],
+    ['provider_unauthorized', '模型 API 鉴权失败'],
+    ['provider_model_not_found', '模型不可用或不存在'],
+    ['provider_error', '调用失败，请稍后重试'],
+  ])('provider SSE %s 使用结构化用户文案', (code, copy) => {
+    expect(errorCopy(new ApiError({ code, message: 'provider raw', httpStatus: 503 }))).toBe(copy)
+  })
+
   it.each(['version_required', 'version_incompatible'])('版本门禁错误 %s 使用引导文案', (code) => {
     expect(errorCopy(new ApiError({ code, message: 'wire error', httpStatus: 400 }))).toContain(
       '版本不兼容，请检查 sidecar 版本',

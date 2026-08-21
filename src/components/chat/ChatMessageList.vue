@@ -245,19 +245,57 @@ function onScroll(): void {
     isScrolling.value = false
     scrollEndTimer = null
   }, 800)
+  // 跳底 FAB：滚动期间即时出现并点亮；停止 1s 后开始渐隐（独立于滚动条 800ms 阈值）。
+  fabVisible.value = true
+  fabLive.value = true
+  if (fabFadeTimer !== null) clearTimeout(fabFadeTimer)
+  fabFadeTimer = setTimeout(() => {
+    fabLive.value = false
+    if (fabRemoveTimer !== null) clearTimeout(fabRemoveTimer)
+    // 渐隐 300ms 过渡结束后再移除元素（可聚焦性/布局）。
+    fabRemoveTimer = setTimeout(() => {
+      fabVisible.value = false
+      fabRemoveTimer = null
+    }, 300)
+    fabFadeTimer = null
+  }, 1000)
   updateAtBottom()
+  if (!atBottom.value && props.rows.length > 0) fabVisible.value = true
   maybeLoadMore()
 }
 
 onBeforeUnmount(() => {
   if (scrollEndTimer !== null) clearTimeout(scrollEndTimer)
+  if (fabFadeTimer !== null) clearTimeout(fabFadeTimer)
+  if (fabRemoveTimer !== null) clearTimeout(fabRemoveTimer)
 })
 
-/** 解锁且有消息时悬浮「回到底部」。 */
+/** 跳底 FAB 可见性状态机：滚动中即时出现（fabLive），停止 1s 渐隐 300ms 后移除。 */
+const fabLive = ref(false)
+const fabVisible = ref(false)
+let fabFadeTimer: ReturnType<typeof setTimeout> | null = null
+let fabRemoveTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 解锁且有消息时悬浮「回到底部」（渲染前提；显隐节奏由 fabLive/fabVisible 控制）。 */
 const showJumpToBottom = computed(() => !atBottom.value && props.rows.length > 0)
+
+watch(showJumpToBottom, (visible) => {
+  if (!visible) {
+    fabLive.value = false
+    fabVisible.value = false
+    if (fabFadeTimer !== null) clearTimeout(fabFadeTimer)
+    if (fabRemoveTimer !== null) clearTimeout(fabRemoveTimer)
+  } else {
+    fabVisible.value = true
+  }
+})
 
 function jumpToBottom(): void {
   atBottom.value = true
+  fabLive.value = false
+  fabVisible.value = false
+  if (fabFadeTimer !== null) clearTimeout(fabFadeTimer)
+  if (fabRemoveTimer !== null) clearTimeout(fabRemoveTimer)
   scrollToBottom()
 }
 
@@ -308,7 +346,11 @@ watch(
 let pendingSessionJump = false
 
 onMounted(() => {
-  if (props.rows.length > 0) void nextTick().then(jumpToBottom)
+  if (props.rows.length > 0) {
+    void nextTick().then(() => {
+      if (atBottom.value) jumpToBottom()
+    })
+  }
 })
 
 watch(
@@ -407,16 +449,17 @@ watch(
         实时预览已截断，最终内容将在权威消息落地后显示。
       </p>
     </div>
-    <!-- 跳底 FAB（§3.8：40px，解锁且有消息时出现）。 -->
+    <!-- 跳底 FAB：64×64 圆角等边矩形，水平居中；滚动中出现，停止 1s 后渐隐 300ms。 -->
     <button
-      v-if="showJumpToBottom"
+      v-if="showJumpToBottom && fabVisible"
       type="button"
       class="chat-list__fab"
+      :class="{ 'is-live': fabLive }"
       data-testid="message-jump"
       aria-label="回到底部"
       @click="jumpToBottom"
     >
-      <IconKeyboardArrowDown :size="18" />
+      <IconKeyboardArrowDown :size="32" />
     </button>
   </div>
 </template>
@@ -533,21 +576,29 @@ watch(
   color: var(--state-warning-fg);
 }
 
-/* 跳底 FAB（§3.8：40px，sticky 右下）。 */
+/* 跳底 FAB：64×64 圆角等边矩形，水平居中，底部偏上；opacity 渐隐。 */
 .chat-list__fab {
   position: sticky;
-  bottom: var(--sp-3);
-  align-self: flex-end;
-  width: 40px;
-  height: 40px;
+  bottom: calc(var(--sp-4) * 3);
+  align-self: center;
+  width: 64px;
+  height: 64px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--r-pill);
+  border-radius: var(--r-xl);
   background: var(--surface);
   color: var(--on-surface-variant);
   border: 1px solid var(--outline-variant);
   box-shadow: var(--elev-1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 300ms ease-out;
+}
+
+.chat-list__fab.is-live {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .chat-list__fab:hover {

@@ -4,22 +4,6 @@ import { describe, expect, it } from 'vitest'
 const source = (path: string) => readFile(new URL(path, import.meta.url), 'utf8')
 
 describe('Batch C Task 4: Motion Consistency and Session-Row Density (source contract)', () => {
-  it('T4-C1: RunningPill disables dot/pulse animation under prefers-reduced-motion: reduce without injuring other states', async () => {
-    const s = await source('../src/components/chat/RunningPill.vue')
-    // must retain original pulse animation visually
-    expect(s).toContain('running-pill-pulse')
-    expect(s).toContain('animation: running-pill-pulse')
-    // must have reduced-motion media query targeting dot
-    expect(s).toMatch(/@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/)
-    // dot must be set to animation:none inside that block
-    expect(s).toMatch(/@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)[\s\S]*?\.running-pill__dot[\s\S]*?animation\s*:\s*none/)
-    // must not globally disable animation outside the media query (negative guard)
-    const outside = s.split('@media')[0] ?? ''
-    expect(outside).not.toMatch(/animation\s*:\s*none/)
-    // pulse keyframes must still exist
-    expect(s).toMatch(/@keyframes\s+running-pill-pulse/)
-  })
-
   it('T4-C2: ChatComposer send/stop disabled share opacity .45 and cursor not-allowed while preserving focus ring', async () => {
     const s = await source('../src/components/chat/ChatComposer.vue')
     // both disabled states must contain opacity .45 and cursor not-allowed
@@ -35,8 +19,8 @@ describe('Batch C Task 4: Motion Consistency and Session-Row Density (source con
     expect(s).toMatch(/\.composer__btn--send:disabled[\s\S]*?cursor:\s*not-allowed/)
     expect(s).toMatch(/\.composer__btn--stop:disabled[\s\S]*?opacity:\s*0?\.45/)
     expect(s).toMatch(/\.composer__btn--stop:disabled[\s\S]*?cursor:\s*not-allowed/)
-    // focus ring must remain
-    expect(s).toMatch(/\.composer__row:focus-within[\s\S]*?box-shadow:\s*0 0 0 2px var\(--focus-ring-color\)/)
+    // focus ring remains with the directory accent falling back to the global token.
+    expect(s).toMatch(/\.composer__row:focus-within[\s\S]*?box-shadow:\s*0 0 0 2px var\(--composer-accent, var\(--focus-ring-color\)\)/)
     // layout: row flex preserved
     expect(s).toContain('.composer__row')
   })

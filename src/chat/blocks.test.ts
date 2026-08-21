@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildRenderBlocks,
   classifyPart,
+  parseFrameworkNoticeText,
   userTextOf,
   type RawPart,
 } from './blocks'
@@ -318,6 +319,14 @@ describe('框架注入通知解析', () => {
     expect(blocks[0]).toMatchObject({ kind: 'framework-notice' })
     if (blocks[0]?.kind !== 'framework-notice') return
     expect(blocks[0].body).toBe('跨会话提醒第一行\n第二行')
+  })
+
+  it('框架通知副标题统一截为 50 字并加省略号', () => {
+    const summary = '任务摘要'.repeat(14)
+    const fields = parseFrameworkNoticeText(
+      `<task id="task_1" state="completed"><summary>${summary}</summary></task>`,
+    )
+    expect(fields?.subtitle).toBe(`${summary.slice(0, 50)}…`)
   })
 
   it('assistant 角色不触发通知检测（严格回退 Conversation）', () => {

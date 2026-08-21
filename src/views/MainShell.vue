@@ -41,6 +41,7 @@ import {
 import { SSE_EVENTS } from '../api/protocol'
 import type {
   DigestPayload,
+  ProviderErrorShape,
   PermissionEntry,
   PermissionReplyValue,
   QpControlFrame,
@@ -564,6 +565,26 @@ const ReadyShell = defineComponent({
       if (hadResyncFrame) runFullSseRecovery()
     }
 
+    /** 无 sid 直推错误仅属于当时选中的会话，不能跨会话驻留。 */
+    const providerError = ref<ProviderErrorShape | string | null>(null)
+    const globalProviderErrorSessionKey = ref<string | null>(null)
+
+    function clearGlobalProviderError(): void {
+      providerError.value = null
+      globalProviderErrorSessionKey.value = null
+    }
+
+    watch(
+      () => selected.value === null ? null : sessionKey(selected.value.directory, selected.value.id),
+      (current, previous) => {
+        if (current !== previous) clearGlobalProviderError()
+      },
+    )
+
+    function isProviderErrorShape(value: unknown): value is ProviderErrorShape {
+      return typeof value === 'object' && value !== null && typeof (value as { code?: unknown }).code === 'string'
+    }
+
     function handleSseFrame(frame: SseFrame): void {
       if (frame.event === SSE_EVENTS.digest) {
         try {
@@ -580,6 +601,19 @@ const ReadyShell = defineComponent({
           // 缓存由上方 recordSidDirectory 与 recent 骨架精拉共同维护）。
           recent.onDigest(payload)
           onDigestTurnEdge(payload)
+          const current = selected.value
+          const isCurrentSession =
+            current !== null &&
+            payload.sessionID === current.id &&
+            (payload.directory === undefined || payload.directory === current.directory)
+          const digestHasError = payload.status === 'busy' && payload.lastError !== undefined && payload.lastError !== null
+          if (
+            isCurrentSession &&
+            !digestHasError &&
+            globalProviderErrorSessionKey.value === sessionKey(current.directory, current.id)
+          ) {
+            clearGlobalProviderError()
+          }
           if (selected.value !== null) msgView.value?.onDigest(payload)
         } catch {
           // data 非法 JSON → 忽略该帧，等权威 status 刷新纠正。
@@ -593,6 +627,22 @@ const ReadyShell = defineComponent({
         // meta 帧也排队决策：connected 的微任务可能先于同批 meta 执行（读循环
         // await 边界），meta 到达后须有机会以新 epoch 重判——同一队列幂等合并。
         queueEpochDecision()
+      } else if (frame.event === 'session.error') {
+        try {
+          const payload = JSON.parse(frame.data) as unknown
+          const hasSessionId =
+            typeof payload === 'object' &&
+            payload !== null &&
+            typeof (payload as { sessionID?: unknown }).sessionID === 'string'
+          if (isProviderErrorShape(payload) && !hasSessionId) {
+            providerError.value = payload
+            globalProviderErrorSessionKey.value = selected.value === null
+              ? null
+              : sessionKey(selected.value.directory, selected.value.id)
+          }
+        } catch {
+          // 无法验证结构化字段的直推帧不进入 UI，避免展示上游原始内容。
+        }
       } else if (frame.event === 'message') {
         try {
           const qp = JSON.parse(frame.data) as QpControlFrame
@@ -700,7 +750,7 @@ const ReadyShell = defineComponent({
           showToast(`部分子会话未能发现（${snapshot.failedParentIds.length} 个），已跳过`, 'warning')
         }
         const total = snapshot.ids.length
-        const confirmed = window.confirm(`将中止 ${total} 个会话？`)
+        const confirmed = window.confirm('将中止该会话及全部子会话？')
         if (!confirmed) return
         const outcomes = await Promise.allSettled(
           snapshot.ids.map((id) => abortSession(id, payload.directory)),
@@ -934,7 +984,6 @@ const ReadyShell = defineComponent({
               },
               onToast: showToast,
               onCreateSession: () => { void onCreateSession() },
-              onReconnect: () => sse.reconnect(),
               onRename: (payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }) => {
                 handleRename(payload)
               },
@@ -1002,9 +1051,9 @@ const ReadyShell = defineComponent({
                 sessionAgent: selectedSkeleton.value?.agent ?? null,
                 sessionModel: narrowSessionModel(selectedSkeleton.value?.model),
                 sessionStatus: selectedStatus.value,
+                providerError: providerError.value,
                 sessionComposite: selectedComposite.value ?? null,
                 topologyIncomplete: topologyIncomplete.value,
-                sseConnected: sse.value.connected,
                 questions: cards.questions.value,
                 permissions: cards.permissions.value,
                 pendingKeys: pendingKeys.value,

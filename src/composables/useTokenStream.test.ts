@@ -255,7 +255,7 @@ describe('useTokenStream 连接行为', () => {
     bundle.stream.open()
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.status.value).toBe('error')
-    expect(bundle.stream.lastError.value).toContain('503')
+    expect(bundle.stream.lastError.value).toBe('token stream HTTP 503')
     await vi.advanceTimersByTimeAsync(5_000) // Retry-After 窗口
     expect(handles.length).toBe(1) // 已重连
     handles[0]!.push(frame('server.heartbeat', {}))

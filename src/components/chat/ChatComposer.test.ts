@@ -8,12 +8,14 @@
  *    sessionId 变化关层（原 AgentCommandPicker 三测试合并迁入）。
  */
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
 import ChatComposer from './ChatComposer.vue'
+import composerSource from './ChatComposer.vue?raw'
 import StopConfirmDialog from './StopConfirmDialog.vue'
 import type { AgentEntry, CommandEntry } from '../../composables/useCatalogs'
 import type { ProviderEntry } from '../../api/protocol'
+import { directoryColor } from '../../composables/useDirectoryColor'
 
 function agent(name: string, hidden = false): AgentEntry {
   return { name, hidden } as AgentEntry
@@ -132,6 +134,21 @@ describe('ChatComposer：受控输入与发送（MessageInput 迁移）', () => 
     expect(wrapper.emitted('send')).toEqual([['排队消息']])
     await ta.trigger('keydown', { key: 'Enter', shiftKey: true })
     expect(wrapper.emitted('send')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('中止在途时阻止发送，结束后恢复发送', async () => {
+    const wrapper = mountComposer({ modelValue: '等待发送', aborting: true })
+    await flushPromises()
+    const textarea = wrapper.get('[data-testid="message-input-text"]')
+    expect(wrapper.get('[data-testid="message-input-send"]').attributes('disabled')).toBeDefined()
+    await textarea.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('send')).toBeUndefined()
+
+    await wrapper.setProps({ aborting: false })
+    expect(wrapper.get('[data-testid="message-input-send"]').attributes('disabled')).toBeUndefined()
+    await textarea.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('send')).toEqual([['等待发送']])
     wrapper.unmount()
   })
 
@@ -290,42 +307,69 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
   it('模型 chip 无「模型：」前缀：默认态只显示「默认」，选中态只显示 provider/model', async () => {
     const wrapper = mountComposer({ providers: PROVIDERS })
     await flushPromises()
-    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toBe('默认')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toBe('Model')
     await wrapper.setProps({ selectedModel: { providerID: 'openai', modelID: 'gpt-5' } })
     await flushPromises()
     expect(wrapper.get('[data-testid="composer-model-label"]').text()).toBe('openai/gpt-5')
     wrapper.unmount()
   })
 
-  it('子代理 pill 仅 busyChildCount>0 显示，并位于运行中 pill 左侧', async () => {
+  it('子代理 pill 仅 busyChildCount>0 显示；RunningPill 已移除，停止按钮独立成组居右', async () => {
     const idle = mountComposer({ providers: PROVIDERS })
     await flushPromises()
+    // 用户 m00590：RunningPill（Busy 计时）整体移除——不再渲染。
     expect(idle.find('[data-testid="running-pill"]').exists()).toBe(false)
+    expect(idle.find('.composer__running').exists()).toBe(false)
     expect(idle.find('[data-testid="subagents-pill"]').exists()).toBe(false)
     idle.unmount()
 
     const busy = mountComposer({ providers: PROVIDERS, running: true, busyChildCount: 3 })
     await flushPromises()
     const row = busy.get('.composer__pickers')
-    const pill = busy.get('[data-testid="running-pill"]')
+    expect(busy.find('[data-testid="running-pill"]').exists()).toBe(false)
     const subagents = busy.get('[data-testid="subagents-pill"]')
     const stop = busy.get('[data-testid="running-pill-abort"]')
-    // 与 agent/model chips 同行：chips 为行内首子节点（左），运行组
-    // （RunningPill + 停止按钮，.composer__running）为末子节点（右），
-    // 位于 .composer__pickers 内。
-    expect(pill.element.closest('.composer__pickers')).not.toBeNull()
     expect(row.element.firstElementChild?.classList.contains('composer__chips')).toBe(true)
     expect(busy.find('.composer__pickers .composer__chips').exists()).toBe(true)
-    const group = pill.element.closest('.composer__running')
+    const group = stop.element.closest('.composer__running')
     expect(group).not.toBeNull()
-    expect(subagents.text()).toBe('subagent 3')
+    expect(subagents.text()).toBe('Subagent 3')
     expect(subagents.element.previousElementSibling?.classList.contains('composer__chips')).toBe(true)
     expect(subagents.element.nextElementSibling).toBe(group)
     expect(row.element.lastElementChild).toBe(group)
-    expect(stop.element.closest('.composer__running')).toBe(group)
-    expect(stop.element.previousElementSibling).toBe(pill.element)
     expect(stop.element.nextElementSibling).toBeNull()
     busy.unmount()
+  })
+
+  it('目录存在时注入项目 hash 色，并由输入焦点和发送按钮消费（无目录保留 token 回退）', async () => {
+    const directory = '/p/x'
+    const colored = mountComposer({ directory, modelValue: '发送内容' })
+    await flushPromises()
+    expect(colored.get('[data-testid="message-input"]').attributes('style')).toContain(
+      `--composer-accent: ${directoryColor(directory)}`,
+    )
+    colored.unmount()
+
+    const plain = mountComposer()
+    await flushPromises()
+    expect(plain.get('[data-testid="message-input"]').attributes('style')).toBeUndefined()
+    plain.unmount()
+
+    expect(composerSource).toMatch(
+      /\.composer__row:focus-within\s*\{[\s\S]*?box-shadow:\s*0 0 0 2px var\(--composer-accent, var\(--focus-ring-color\)\)/,
+    )
+    expect(composerSource).toMatch(
+      /\.composer__btn--send\s*\{[\s\S]*?background:\s*var\(--composer-accent, var\(--primary\)\)/,
+    )
+    expect(composerSource).toMatch(
+      /\.composer__btn--send:not\(:disabled\):hover\s*\{[\s\S]*?var\(--composer-accent, var\(--primary\)\)/,
+    )
+    expect(composerSource).toMatch(
+      /\.composer__btn--send\s*\{[\s\S]*?color:\s*#fff/,
+    )
+    expect(composerSource).toMatch(
+      /\.composer__btn--send\s+svg\s*\{[\s\S]*?transform:\s*rotate\(-45deg\)/,
+    )
   })
 
   it('运行状态条右侧停止按钮复用同一确认链，确认前不 emit abort', async () => {
@@ -727,23 +771,15 @@ describe('ChatComposer：命令建议面板（v4.5.2）', () => {
   })
 })
 
-describe('ChatComposer：输入框三态高度（ux-batch-d #7）', () => {
+describe('ChatComposer：输入框 3 行上限（用户 m00492：textarea 最高 3 行，超出内滚）', () => {
   /** happy-dom scrollHeight 恒 0——按阶段注入可控值。 */
   function setScrollHeight(el: Element, value: number): void {
     Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => value })
   }
 
-  function setViewportHeight(value: number): void {
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value })
-  }
-
   function textareaOf(wrapper: ReturnType<typeof mountComposer>): HTMLTextAreaElement {
     return wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement
   }
-
-  beforeEach(() => {
-    setViewportHeight(800) // auto cap = min(360, max(120, 800-260)) = 360
-  })
 
   /** autogrow 在 nextTick 回调里改 ref → 渲染 job 排到再下一 tick；双等待收敛。 */
   async function settle(): Promise<void> {
@@ -751,81 +787,41 @@ describe('ChatComposer：输入框三态高度（ux-batch-d #7）', () => {
     await nextTick()
   }
 
-  it('auto：内容超 84px 自动长高（超过旧 3 行截断），toggle 钮出现', async () => {
+  it('内容超过 3 行（scrollHeight 180px）→ 高度钳到 84px 上限且内容内滚；无展开 toggle', async () => {
     const wrapper = mountComposer()
     const el = textareaOf(wrapper)
     setScrollHeight(el, 180)
     await wrapper.setProps({ modelValue: '第一行\n第二行\n第三行\n第四行' })
     await settle()
-    expect(el.style.height).toBe('180px')
-    expect(wrapper.find('[data-testid="composer-height-toggle"]').exists()).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('手动折叠：点击 toggle → 高度钳到 84px，内容内滚', async () => {
-    const wrapper = mountComposer()
-    const el = textareaOf(wrapper)
-    setScrollHeight(el, 500)
-    await wrapper.setProps({ modelValue: '长内容' })
-    await settle()
-    expect(el.style.height).toBe('360px') // auto cap
-    await wrapper.get('[data-testid="composer-height-toggle"]').trigger('click')
     expect(el.style.height).toBe('84px')
+    expect(el.style.overflowY).toBe('auto')
+    expect(wrapper.find('[data-testid="composer-height-toggle"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('再展开：折叠态再点 toggle → 高度回到 360px cap', async () => {
+  it('内容 2 行（60px）→ 自然长高到 60px 不内滚；清空复位 36px 基线', async () => {
     const wrapper = mountComposer()
     const el = textareaOf(wrapper)
-    setScrollHeight(el, 500)
-    await wrapper.setProps({ modelValue: '长内容' })
+    setScrollHeight(el, 60)
+    await wrapper.setProps({ modelValue: '两行内容' })
     await settle()
-    await wrapper.get('[data-testid="composer-height-toggle"]').trigger('click') // 折叠
-    expect(el.style.height).toBe('84px')
-    await wrapper.get('[data-testid="composer-height-toggle"]').trigger('click') // 展开
-    expect(el.style.height).toBe('360px')
-    wrapper.unmount()
-  })
-
-  it('清空复位：text 清空 → auto + 36px 基线 + toggle 消失；再输入恢复自动长高', async () => {
-    const wrapper = mountComposer()
-    const el = textareaOf(wrapper)
-    setScrollHeight(el, 500)
-    await wrapper.setProps({ modelValue: '长内容' })
-    await settle()
-    await wrapper.get('[data-testid="composer-height-toggle"]').trigger('click') // 折叠
+    expect(el.style.height).toBe('60px')
+    expect(el.style.overflowY).toBe('hidden')
     setScrollHeight(el, 10)
     await wrapper.setProps({ modelValue: '' })
     await settle()
     expect(el.style.height).toBe('36px')
-    expect(wrapper.find('[data-testid="composer-height-toggle"]').exists()).toBe(false)
-    // 复位为 auto：再输入长内容 → 不停留在 84px
-    setScrollHeight(el, 180)
-    await wrapper.setProps({ modelValue: '又是长内容' })
-    await settle()
-    expect(el.style.height).toBe('180px')
     wrapper.unmount()
   })
 
-  it('窄屏 cap：innerHeight=500 → auto 长高上限 min(360, max(120, 500-260)) = 240px', async () => {
-    setViewportHeight(500)
+  it('高度上限恒 84px 不随视口变化（旧窄屏 cap 逻辑移除）', async () => {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 500 })
     const wrapper = mountComposer()
     const el = textareaOf(wrapper)
     setScrollHeight(el, 500)
     await wrapper.setProps({ modelValue: '长内容' })
-    await nextTick()
-    expect(el.style.height).toBe('240px')
-    wrapper.unmount()
-  })
-
-  it('短内容（≤84px）不显示 toggle；基线 36px', async () => {
-    const wrapper = mountComposer()
-    const el = textareaOf(wrapper)
-    setScrollHeight(el, 40)
-    await wrapper.setProps({ modelValue: '短' })
-    await nextTick()
-    expect(el.style.height).toBe('40px')
-    expect(wrapper.find('[data-testid="composer-height-toggle"]').exists()).toBe(false)
+    await settle()
+    expect(el.style.height).toBe('84px')
     wrapper.unmount()
   })
 })

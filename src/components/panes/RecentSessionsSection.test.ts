@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getChildren } from '../../api/endpoints'
 import type { SessionSkeleton } from '../../api/protocol'
 import { sessionKey, type CompositeStatus } from '../../composables/useRecentSessions'
-import { projectColorOf } from '../../utils/projectColor'
+import { directoryColor } from '../../composables/useDirectoryColor'
 import RecentSessionsSection from './RecentSessionsSection.vue'
 import SessionRow from './SessionRow.vue'
 import recentSource from './RecentSessionsSection.vue?raw'
@@ -43,6 +43,18 @@ beforeEach(() => {
 })
 
 describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () => {
+  it('折叠箭头在展开或 hover 时消费当前根会话的 hash 色；子会话沿用所属根目录', () => {
+    const wrapper = mountSection([sess('root-1', '/root/project')], {
+      selectedId: 'child-1',
+      selectedParentId: 'root-1',
+    })
+    const toggle = wrapper.get('[data-testid="recent-collapse-toggle"]')
+
+    expect(toggle.attributes('style')).toContain(`--recent-collapse-color: ${directoryColor('/root/project')}`)
+    expect(recentSource).toMatch(/\.collapse-toggle:hover[\s\S]*?color:\s*var\(--recent-collapse-color,/)
+    expect(recentSource).toMatch(/\.collapse-toggle\[aria-expanded=['"]true['"]\][\s\S]*?color:\s*var\(--recent-collapse-color,/)
+  })
+
   it('由左栏共享中轨滚动，标题采用加高的强调栏', () => {
     expect(recentSource).toContain('height: 44px')
     expect(recentSource).toContain('background: var(--surface-band)')
@@ -252,11 +264,11 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
     expect(row.element.firstElementChild?.textContent).toContain('c-1')
   })
 
-  it('② 近期会话条目渲染项目主题色点（SessionRow 副标题目录名左侧）', () => {
+  it('② 近期会话条目渲染项目主题色点（SessionRow 副标题目录名左侧，与 hash 色同源 directoryColor）', () => {
     const wrapper = mountSection([sess('root-1', '/p/a')])
     const dot = wrapper.find('[data-testid="session-project-dot"]')
     expect(dot.exists()).toBe(true)
-    expect(dot.attributes('style')).toContain(`background-color: ${projectColorOf('/p/a')}`)
+    expect(dot.attributes('style')).toContain(`background-color: ${directoryColor('/p/a')}`)
     const subtitle = wrapper.get('.session-row__subtitle')
     expect(subtitle.element.firstElementChild).toBe(dot.element)
   })
@@ -273,6 +285,19 @@ describe('RecentSessionsSection 需求⑦ 子条目高亮 + rename 转发', () =
     )
     const childRow = wrapper.get('[data-testid="session-child-row"]')
     expect(childRow.classes()).toContain('recent__child-row--selected')
+  })
+
+  it('子行选中与 spinner 均继承所属根会话的 hash 色', async () => {
+    getChildrenMock.mockResolvedValue([sess('child-1', '', { parentID: 'root-1' })])
+    const wrapper = mountSection([sess('root-1', '/r/a')], { selectedId: 'child-1' })
+
+    await wrapper.get('[data-testid="session-expand"]').trigger('click')
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="session-child-row"]').exists()).toBe(true),
+    )
+    const childRow = wrapper.get('[data-testid="session-child-row"]')
+    expect(childRow.attributes('style')).toContain(`--session-selected: ${directoryColor('/r/a')}2E`)
+    expect(childRow.attributes('style')).toContain(`--spin-tint: ${directoryColor('/r/a')}`)
   })
 
   it('子行 selectedId 不匹配时无 selected class', async () => {

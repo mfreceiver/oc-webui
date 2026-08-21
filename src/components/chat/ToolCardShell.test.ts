@@ -160,13 +160,10 @@ describe('ToolCardShell T4-C2：CSS 源码契约', () => {
     expect(toolCardShellSource).not.toContain('500px')
   })
 
-  it('折叠与展开背景均为对应 surface token 的 50% 透明混合', () => {
-    expect(toolCardShellSource).toMatch(
-      /\.tool-card\s*\{[^}]*background:\s*color-mix\(in srgb, var\(--surface-c-low\) 50%, transparent\)/,
-    )
-    expect(toolCardShellSource).toMatch(
-      /\.tool-card--expanded\s*\{[^}]*background:\s*color-mix\(in srgb, var\(--surface-c\) 50%, transparent\)/,
-    )
+  it('折叠与展开背景均为白色实底（var(--surface)，不透 hash 底色）', () => {
+    expect(toolCardShellSource).toMatch(/\.tool-card\s*\{[^}]*background:\s*var\(--surface\)/)
+    expect(toolCardShellSource).toMatch(/\.tool-card--expanded\s*\{[^}]*background:\s*var\(--surface\)/)
+    expect(toolCardShellSource).not.toContain('color-mix')
   })
 
   it('chevron margin-left:auto 且展开旋转 90° 保留', () => {
@@ -176,8 +173,8 @@ describe('ToolCardShell T4-C2：CSS 源码契约', () => {
     )
   })
 
-  it('head 恒定 32px 高度 + 垂直居中', () => {
-    expect(toolCardShellSource).toMatch(/\.tool-card__head\s*\{[^}]*height:\s*32px/)
+  it('head 恒定 24px 高度 + 垂直居中', () => {
+    expect(toolCardShellSource).toMatch(/\.tool-card__head\s*\{[^}]*height:\s*24px/)
     expect(toolCardShellSource).toMatch(/\.tool-card__head\s*\{[^}]*align-items:\s*center/)
   })
 })

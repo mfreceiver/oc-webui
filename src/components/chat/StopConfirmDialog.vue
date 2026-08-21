@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 停止确认对话框（redesign §3.7 StopConfirmDialog）：Stop 点击后的模态确认——
- * 「确认停止当前生成？」，确认 → emit confirm（父级 abortSession），取消/遮罩/
+ * 「确认停止？」，确认 → emit confirm（父级 abortSession），取消/遮罩/
  * Esc → emit cancel。surfaceContainerHigh 容器、12px 圆角、遮罩 var(--scrim)。
  * F-027（B5）：遮罩/面板/圆角/Tab 焦点圈闭/z-index 迁入 DialogShell 共享壳；
  * 本组件保留 Esc 语义、开闭焦点管理与危险按钮样式。
@@ -94,7 +94,7 @@ onUnmounted(() => {
     <h3 id="stop-confirm-title" class="stop-confirm__title">
       <IconWarning :size="18" />停止生成
     </h3>
-    <p class="stop-confirm__body">确认停止当前生成？已输出的内容会保留，未完成的回复将被中止。</p>
+    <p class="stop-confirm__body">确认停止？将中止当前会话及运行中的子任务，已输出的内容会保留。</p>
     <div class="stop-confirm__actions">
       <button
         ref="cancelBtn"

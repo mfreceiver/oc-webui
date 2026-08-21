@@ -29,6 +29,12 @@ describe('SubAgentCard', () => {
     expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe('修登录 bug')
   })
 
+  it('description 副标题统一截为 50 字并加省略号', () => {
+    const description = '子任务说明'.repeat(12)
+    const wrapper = mountCard({ description })
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe(`${description.slice(0, 50)}…`)
+  })
+
   it('agentName 缺省时标题回退「子 agent」', () => {
     const wrapper = mountCard({ agentName: null })
     expect(wrapper.get('[data-testid="tool-card-title"]').text()).toBe('子 agent')

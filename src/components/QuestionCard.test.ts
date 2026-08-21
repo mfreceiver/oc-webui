@@ -9,7 +9,9 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import QuestionCard from './QuestionCard.vue'
+import questionCardSource from './QuestionCard.vue?raw'
 import type { QuestionEntry } from '../api/protocol'
+import { directoryColor } from '../composables/useDirectoryColor'
 
 const card: QuestionEntry = {
   id: 'q_1',
@@ -40,6 +42,55 @@ function customInput(wrapper: ReturnType<typeof mountCard>, qi: number) {
 }
 
 describe('QuestionCard', () => {
+  it('默认展开；折叠后只保留标题与首行预览，点击恢复 body 和 aria 状态', async () => {
+    const wrapper = mountCard()
+    const toggle = wrapper.get('[data-testid="question-collapse-toggle"]')
+    expect(toggle.attributes('aria-label')).toBe('折叠提问框')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('[data-testid="question-card-body"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="question-collapsed-bar"]').exists()).toBe(false)
+
+    await toggle.trigger('click')
+    expect(wrapper.find('[data-testid="question-card-body"]').exists()).toBe(false)
+    const collapsed = wrapper.get('[data-testid="question-collapsed-bar"]')
+    expect(collapsed.text()).toContain('语言')
+    expect(collapsed.text()).toContain('选语言？')
+    expect(wrapper.get('[data-testid="question-collapse-toggle"]').attributes('aria-label')).toBe(
+      '展开提问框',
+    )
+    expect(wrapper.get('[data-testid="question-collapse-toggle"]').attributes('aria-expanded')).toBe(
+      'false',
+    )
+
+    await wrapper.get('[data-testid="question-collapse-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="question-card-body"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="question-collapse-toggle"]').attributes('aria-expanded')).toBe(
+      'true',
+    )
+  })
+
+  it('目录存在时以同源 hash 色注入提问卡边框变量；空目录回退 outline', () => {
+    const colored = mountCard()
+    expect(colored.get('[data-testid="question-card"]').attributes('style')).toContain(
+      `--question-accent: ${directoryColor(card.directory)}`,
+    )
+
+    const plain = mountCard({ ...card, directory: '' })
+    expect(plain.get('[data-testid="question-card"]').attributes('style')).toBeUndefined()
+    expect(questionCardSource).toMatch(
+      /border:\s*1px solid var\(--question-accent, var\(--outline\)\)/,
+    )
+  })
+
+  it('折叠过渡不超过 200ms，减少动态效果用户禁用动画', () => {
+    expect(questionCardSource).toMatch(
+      /\.qcard__body\s*\{[\s\S]*?transition:\s*max-height 180ms ease, opacity 180ms ease/,
+    )
+    expect(questionCardSource).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.qcard__body\s*\{[\s\S]*?transition:\s*none/,
+    )
+  })
+
   it('N2 error prop：动作失败文案紧贴动作区渲染；未传入不渲染', () => {
     const ok = mountCard()
     expect(ok.find('[data-testid="card-action-error"]').exists()).toBe(false)

@@ -190,7 +190,7 @@ const EDIT_TOOLS = new Set(['write', 'edit'])
  * ------------------------------------------------------------------------- */
 
 /** 折叠态副标题截断长度（ocdroid CompletedTaskCard 规格）。 */
-export const NOTICE_SUBTITLE_LIMIT = 80
+export const NOTICE_SUBTITLE_LIMIT = 50
 
 /** task 通知 XML 开标签（`<task id=".." state="..">`；id/state 属性可乱序）。 */
 const TASK_OPEN_TAG_RE = /^<task\b([^>]*)>/
@@ -215,7 +215,7 @@ function firstNonEmptyLine(text: string): string {
   return ''
 }
 
-/** 首非空行截 80 字符（折叠态副标题/标题共用）。 */
+/** 首非空行截 50 字符（折叠态副标题/标题共用）。 */
 function clipLine(text: string): string {
   const line = firstNonEmptyLine(text)
   return line.length <= NOTICE_SUBTITLE_LIMIT

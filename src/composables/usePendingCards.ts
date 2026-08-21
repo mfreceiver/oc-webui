@@ -9,8 +9,8 @@
  *   （F6：按 (directory, canonicalId) 二元组匹配；frame.directory 缺失、无 id
  *   或 requestID/id/permissionID 多字段同现且值冲突 → 放弃乐观删除，仅安排
  *   重拉兜底）+ 节流重拉；
- * - question 无 resolved IMMEDIATE 帧（终态 question.replied/rejected 走
- *   digest 路径）——移除依赖应答后/重拉兜底。
+ * - question.replied / question.rejected（含 .v2）→ 同款乐观移除 questions
+ *   卡片（R-4：slimapi hub IMMEDIATE 已扩充，跨终端处置即时广播）。
  * `.v2` 中段前缀归一：'question.v2.asked' → 'question.asked'（按 '.' 分段剔除
  * 'v2' 再连接）。帧 directory 未知目录也照常重拉（聚合端点自发现）。
  *
@@ -38,12 +38,21 @@ import type {
   QuestionAskedProperties,
 } from '../api/protocol'
 
-/** asked 事件（归一化后）与 resolved 事件。 */
+/**
+ * asked 事件（归一化后）与 resolved 事件。
+ * R-4（hub_types.py IMMEDIATE 扩充）：question.replied/rejected 也即时广播——
+ * 跨终端处置 question 后本端立删卡片，不待 digest。
+ */
 const ASKED_TYPES: ReadonlySet<string> = new Set([
   'question.asked',
   'permission.asked',
 ])
-const RESOLVE_TYPES: ReadonlySet<string> = new Set(['permission.resolved'])
+/** resolved/replied/rejected 帧（归一化后）；lane 由帧名前缀判定。 */
+const RESOLVE_TYPES: ReadonlySet<string> = new Set([
+  'permission.resolved',
+  'question.replied',
+  'question.rejected',
+])
 
 /** resolved 帧 properties 里可能携带卡片 id 的字段（v2 Replied {sessionID, requestID, reply}；防御双读）。 */
 const ID_KEYS: readonly string[] = ['requestID', 'id', 'permissionID']
@@ -392,16 +401,24 @@ export function usePendingCards(): PendingCardsState {
         typeof props === 'object' && props !== null && !Array.isArray(props)
           ? resolveFrameId(props as Record<string, unknown>)
           : undefined
+      // lane 按帧名前缀判定：permission.* → permissions，question.* → questions。
+      const lane: MutationLane = normalized.startsWith('question.') ? 'questions' : 'permissions'
       // F6：(directory, canonicalId) 二元组匹配；directory 缺失 / id 冲突或缺失 → 不动本地状态
       if (typeof dir === 'string' && dir !== '' && typeof pid === 'string') {
         const key = cardKey({ directory: dir, id: pid })
         mutationSeq++
         pendingMutations.delete(key)
         // R2 复审修复：乐观移除登记——在途旧 envelope 携带同键旧卡时不得复活。
-        pendingRemovals.set(key, { sequence: mutationSeq, lane: 'permissions' })
-        permissions.value = permissions.value.filter(
-          (c) => !(c.directory === dir && c.id === pid),
-        )
+        pendingRemovals.set(key, { sequence: mutationSeq, lane })
+        if (lane === 'questions') {
+          questions.value = questions.value.filter(
+            (c) => !(c.directory === dir && c.id === pid),
+          )
+        } else {
+          permissions.value = permissions.value.filter(
+            (c) => !(c.directory === dir && c.id === pid),
+          )
+        }
       }
       scheduleRefresh()
       return

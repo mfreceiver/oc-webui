@@ -124,11 +124,60 @@ describe('ChatMessageList #2：滚动锚定（自 MessageView 迁移）', () => 
     el.dispatchEvent(new Event('scroll'))
     await flushPromises()
     expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+    // 图标 32×32；外框 64×64 圆角等边矩形（.chat-list__fab CSS 契约另有源码断言）。
+    expect(wrapper.get('[data-testid="message-jump"] svg').attributes('width')).toBe('32')
+    expect(wrapper.get('[data-testid="message-jump"] svg').attributes('height')).toBe('32')
 
     await wrapper.get('[data-testid="message-jump"]').trigger('click')
     await flushPromises()
     expect(el.scrollTop).toBe(2000)
     expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('跳底 FAB 视觉契约：64×64 圆角等边矩形、水平居中、底部偏上；仅移动中出现，停止 1s 后渐隐', async () => {
+    const source = await readFile('src/components/chat/ChatMessageList.vue', 'utf8')
+    // 64×64 等边 + 大圆角（r-xl 16px 量级）。
+    expect(source).toMatch(/\.chat-list__fab\s*\{[\s\S]*?width:\s*64px/)
+    expect(source).toMatch(/\.chat-list__fab\s*\{[\s\S]*?height:\s*64px/)
+    expect(source).toMatch(/\.chat-list__fab\s*\{[\s\S]*?border-radius:\s*var\(--r-xl\)/)
+    // 水平居中 + 底部偏上（较原 bottom:--sp-3 上移）。
+    expect(source).toMatch(/\.chat-list__fab\s*\{[\s\S]*?align-self:\s*center/)
+    expect(source).toMatch(/\.chat-list__fab\s*\{[\s\S]*?bottom:\s*calc\(var\(--sp-4\)\s*\*\s*3\)/)
+    // 显隐由 is-scrolling + 1s 渐隐类驱动（opacity 过渡），而非 showJumpToBottom 的硬 v-if。
+    expect(source).toMatch(/\.chat-list__fab\s*\{[\s\S]*?transition:\s*opacity/)
+  })
+
+  it('跳底 FAB 仅滚动期间出现：停止滚动 1s 后渐隐（fake timers）；点击回底', async () => {
+    vi.useFakeTimers()
+    const wrapper = mountList({ rows: [textRow('m1', 'a')] })
+    await flushPromises() // 先让 onMounted 强制跳底完成，避免其回调回写 atBottom。
+    const el = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
+    stubScrollGeometry(el, 2000, 500, 1000) // 中部 → 解锁可见
+    el.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    const fab = wrapper.get('[data-testid="message-jump"]')
+    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+    expect(fab.classes()).toContain('is-live')
+
+    // 停止 800ms（旧滚动条阈值）→ FAB 仍完全可见（独立 1s 阈值）。
+    await vi.advanceTimersByTimeAsync(800)
+    expect(wrapper.get('[data-testid="message-jump"]').classes()).toContain('is-live')
+
+    // 停止满 1s → 渐隐开始（is-live 移除，opacity 过渡），300ms 后元素移除。
+    await vi.advanceTimersByTimeAsync(200)
+    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="message-jump"]').classes()).not.toContain('is-live')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(false)
+
+    // 重新滚动 → 再现；点击 → 回底并立即隐藏。
+    el.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    await wrapper.get('[data-testid="message-jump"]').trigger('click')
+    await flushPromises()
+    expect(el.scrollTop).toBe(2000)
+    vi.useRealTimers()
     wrapper.unmount()
   })
 
@@ -477,14 +526,14 @@ describe('ChatMessageList 需求①：卡片级展开', () => {
     wrapper.unmount()
   })
 
-  it('思考卡（reasoning >80 字）卡片级折叠/展开：点击卡片 toggle 全文，零 ExpandCard', async () => {
+  it('思考卡（reasoning >50 字）卡片级折叠/展开：点击卡片 toggle 全文，零 ExpandCard', async () => {
     const wrapper = mountList({ rows: [reasoningRow('m-think')] })
     await flushPromises()
     const item = wrapper.get('[data-testid="message-item"]')
-    // 默认折叠：副标题显示首行 80 字 + …，无 thinking-full。
+    // 默认折叠：副标题显示首行 50 字 + …，无 thinking-full。
     const card = item.get('[data-testid="part-card"]')
     expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
-    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toHaveLength(81)
+    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toHaveLength(51)
     expect(item.get('[data-testid="tool-card-subtitle"]').text().endsWith('…')).toBe(true)
     // 点击卡片 → 展开全文；chevron 是唯一提示。
     await card.trigger('click')
@@ -494,7 +543,7 @@ describe('ChatMessageList 需求①：卡片级展开', () => {
     // 再点 → 折叠复位（纯本地折叠，全程序零 expand 网络请求——无 ExpandCard 渲染）。
     await card.trigger('click')
     expect(item.find('[data-testid="thinking-full"]').exists()).toBe(false)
-    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toHaveLength(81)
+    expect(item.get('[data-testid="tool-card-subtitle"]').text()).toHaveLength(51)
     wrapper.unmount()
   })
 
@@ -528,7 +577,7 @@ describe('ChatMessageList 需求①：卡片级展开', () => {
     expect(wrapper.get('[data-testid="thinking-full"]').text()).toBe(LONG_THINK)
     await wrapper.setProps({ sessionId: 'sess-other789012' })
     expect(wrapper.find('[data-testid="thinking-full"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toHaveLength(81)
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toHaveLength(51)
     wrapper.unmount()
   })
 })

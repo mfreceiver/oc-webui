@@ -445,7 +445,7 @@ describe('PartCards 需求①：思考卡展开门槛', () => {
     expect(wrapper.get('[data-testid="thinking-full"]').text()).toBe('短思考内容')
   })
 
-  it('有 cardKey 的工具副标题保留长对象，并交由壳层截断/展开', () => {
+  it('工具副标题统一截为 50 字并加省略号', () => {
     const title = `/workspace/${'very-long-directory/'.repeat(12)}file.ts`
     const wrapper = mount(PartCards, {
       props: {
@@ -455,7 +455,7 @@ describe('PartCards 需求①：思考卡展开门槛', () => {
       },
     })
     expect(wrapper.get('[data-testid="tool-card-title"]').text()).toBe('read')
-    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe(title)
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe(`${title.slice(0, 50)}…`)
     expect(wrapper.get('[data-testid="tool-card-subtitle"]').classes()).toContain('tool-card__subtitle')
     expect(wrapper.get('[data-testid="part-card"]').element.tagName).toBe('BUTTON')
     expect(wrapper.find('.tool-card__chevron').exists()).toBe(true)

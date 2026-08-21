@@ -10,6 +10,13 @@ const V4_PROVIDER_COPY: Record<string, string> = {
   method_not_applicable: '该方法在 v4 视图不适用',
   provider_upstream_malformed: '上游服务返回数据异常',
   provider_projection_limit: '响应超出安全投影上限',
+  provider_quota_exceeded: '模型已到限额，请检查用量',
+  provider_rate_limited: '请求过于频繁，请稍后重试',
+  provider_model_overloaded: '模型当前负载较高',
+  provider_context_length_exceeded: '上下文长度超出模型限制',
+  provider_unauthorized: '模型 API 鉴权失败',
+  provider_model_not_found: '模型不可用或不存在',
+  provider_error: '调用失败，请稍后重试',
 }
 
 /**

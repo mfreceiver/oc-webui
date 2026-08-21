@@ -113,7 +113,7 @@ describe('visual token contracts', () => {
 
   it('leaves the composer input row as its only local focus ring', async () => {
     const composer = await source('../src/components/chat/ChatComposer.vue')
-    expect(composer).toMatch(/\.composer__row:focus-within[\s\S]*?box-shadow:\s*0 0 0 2px var\(--focus-ring-color\)/)
+    expect(composer).toMatch(/\.composer__row:focus-within[\s\S]*?box-shadow:\s*0 0 0 2px var\(--composer-accent, var\(--focus-ring-color\)\)/)
     expect(composer).toMatch(
       /\.composer__row\s+\.composer__textarea:focus-visible,[\s\S]*?\.composer__row\s+\.composer__btn:focus-visible\s*\{[\s\S]*?box-shadow:\s*none;/,
     )

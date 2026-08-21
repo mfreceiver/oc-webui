@@ -8,6 +8,8 @@
 import type { MessageSkeleton, ProviderEntry, SessionSkeleton } from '../../api/protocol'
 import type { MessageRow, MessageTokenUsage } from '../chat/ChatMessageList.vue'
 import type { TodoSnapshot } from '../../chat/todoState'
+import { computed } from 'vue'
+import { directoryColor } from '../../composables/useDirectoryColor'
 import { useRightPane, type RightPaneTab } from '../../composables/useRightPane'
 import FilesTab from './FilesTab.vue'
 import DiffTab from './DiffTab.vue'
@@ -46,6 +48,9 @@ const props = defineProps<{
 }>()
 
 const { tab, setTab } = useRightPane()
+const directoryColorValue = computed(() =>
+  props.directory === null || props.directory.trim() === '' ? null : directoryColor(props.directory),
+)
 
 const TABS: { key: RightPaneTab; label: string }[] = [
   { key: 'context', label: '会话信息' },
@@ -58,7 +63,12 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
 </script>
 
 <template>
-  <aside class="right-pane" data-testid="right-pane" aria-label="会话信息">
+  <aside
+    class="right-pane"
+    data-testid="right-pane"
+    aria-label="会话信息"
+    :style="directoryColorValue === null ? undefined : { '--right-pane-directory-color': directoryColorValue }"
+  >
     <nav class="right-pane__tabs" role="tablist" aria-label="右栏面板">
       <button
         v-for="t in TABS"
@@ -121,19 +131,21 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
   /* 外层 shell 负责左右边界，避免与之叠成双线。 */
 }
 
-/* §5.3 Tab 条：surface 底 1px outline-variant；选中下划线 2px primary。 */
+/* §5.3 Tab 条：surface 底 1px outline-variant；三 tab 均分整条宽度。 */
 .right-pane__tabs {
   flex-shrink: 0;
   display: flex;
   align-items: stretch;
-  gap: var(--sp-1);
-  padding: 0 var(--sp-3);
+  gap: 0;
+  padding: 0 var(--sp-2);
   border-bottom: 1px solid var(--outline-variant);
   background: var(--surface);
 }
 
 .right-pane__tab {
   position: relative;
+  flex: 1;
+  min-width: 0;
   padding: var(--sp-3) var(--sp-2) calc(var(--sp-3) - 2px);
   border: none;
   border-bottom: 2px solid transparent;
@@ -148,7 +160,7 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
 }
 .right-pane__tab--active {
   color: var(--on-surface);
-  border-bottom-color: var(--primary);
+  border-bottom-color: var(--right-pane-directory-color, var(--primary));
 }
 
 .right-pane__body {

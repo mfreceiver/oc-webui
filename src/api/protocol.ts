@@ -480,7 +480,18 @@ export interface SessionStatusEntry {
   turnIncarnation?: number
   turn?: number
   /** digest 内嵌的 lastError（仅 busy 帧有意义；显式 null = 清除 sticky）。 */
-  lastError?: unknown
+  lastError?: ProviderErrorShape | string
+}
+
+/** slimapi v4 §7.6 的安全投影；string 兼容由 lastError 字段联合类型承担。 */
+export interface ProviderErrorShape {
+  code: string
+  provider?: string
+  model?: string
+  retryAfter?: number
+  quotaResetAt?: number | string
+  at?: number | string
+  message?: string
 }
 
 /** session.digest 帧 payload（v4 契约 §7.4 digest 帧载荷；帧形跨版本不变）。 */
@@ -499,7 +510,7 @@ export interface DigestPayload {
   status?: string
   /** 仅当 status 为 'busy' 且 Object.hasOwn(payload,'lastError') 为 true 时
    *  有意义；显式 null → 清除 sticky 错误。缺省 / status!=='busy' → 无语义。 */
-  lastError?: unknown
+  lastError?: ProviderErrorShape | string | null
   /** 本会话归档时间——epoch ms number（§13.1/INTERFACE_MAP；live-probe 实测
    *  time.archived 为 NUMBER|null 同源数字系。F-018 收紧；缺失/未归档容忍）。 */
   archived?: number

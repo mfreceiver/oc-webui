@@ -2682,6 +2682,37 @@ describe('T6 actions 全局通道（/slimapi/actions——无 directory，?v=4 �
     })
   })
 
+  it('C2 服务端显式 kind="query" 且同时含 ok/markdown → 按 kind 判别为 query（不落 exec）', async () => {
+    // 真实服务端形状（actions.py ActionResult）：query 响应同时含 ok/exit_code/duration_ms/markdown。
+    // 旧形状判别 exec 优先 → 误判 exec → ActionsMenu 弹窗挂死「查询中…」。
+    installFetch(
+      route(versionsV4, () =>
+        jsonResponse({ kind: 'query', ok: true, exit_code: 0, duration_ms: 87, markdown: '# 结果', truncated: false }),
+      ),
+    )
+    const { invokeAction } = await loadEndpoints()
+    await expect(invokeAction('status', false)).resolves.toEqual({
+      kind: 'query',
+      markdown: '# 结果',
+      truncated: false,
+    })
+  })
+
+  it('C2 服务端显式 kind="exec" 且残留 markdown:null → 按 kind 判别为 exec', async () => {
+    installFetch(
+      route(versionsV4, () =>
+        jsonResponse({ kind: 'exec', ok: false, exit_code: 1, duration_ms: 5, markdown: null, truncated: false }),
+      ),
+    )
+    const { invokeAction } = await loadEndpoints()
+    await expect(invokeAction('restart', true)).resolves.toEqual({
+      kind: 'exec',
+      ok: false,
+      exitCode: 1,
+      durationMs: 5,
+    })
+  })
+
   it('C2 未知形状（无 ok/markdown 判别键）→ ApiError fail-closed', async () => {
     installFetch(route(versionsV4, () => jsonResponse({ foo: 1 })))
     const { invokeAction } = await loadEndpoints()

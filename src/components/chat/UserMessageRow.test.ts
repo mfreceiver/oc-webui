@@ -11,6 +11,7 @@ import UserMessageRow from './UserMessageRow.vue'
 import type { MessageRow } from './ChatMessageList.vue'
 import { buildRenderBlocks } from '../../chat/blocks'
 import type { RawPart } from '../../chat/blocks'
+import { directoryColor } from '../../composables/useDirectoryColor'
 
 function RawText(text: string): RawPart {
   return { id: `p-${text.length}-${Math.random().toString(36).slice(2, 6)}`, type: 'text', text }
@@ -55,11 +56,27 @@ describe('UserMessageRow 渲染', () => {
     expect(wrapper.findAll('b')).toHaveLength(0)
   })
 
-  it('有目录时以同源 hash 色绘制左侧消息色条；缺省目录不写色条变量', () => {
+  it('有目录时注入 hash 色变量（仅气泡背景消费）；缺省目录不写色条变量', () => {
     const withDirectory = row({ directory: '/work/alpha' })
     expect(withDirectory.get('[data-testid="message-item"]').attributes('style')).toContain('--message-directory-color')
     const withoutDirectory = row({ directory: '' })
     expect(withoutDirectory.get('[data-testid="message-item"]').attributes('style')).toBeUndefined()
+  })
+
+  it('用户消息不绘制左侧竖线（色条仅标识 LLM 消息）', () => {
+    const src = readFileSync('src/components/chat/UserMessageRow.vue', 'utf8')
+    expect(src).not.toMatch(/\.msg-u[^_]*\{[\s\S]*?border-left/)
+  })
+
+  it('有目录时以 20% hash 色混合 surface 绘制气泡，缺省目录回退原 primary-container', () => {
+    const wrapper = row({ directory: '/work/alpha' })
+    expect(wrapper.get('[data-testid="message-item"]').attributes('style')).toContain(
+      `--message-directory-color: ${directoryColor('/work/alpha')}`,
+    )
+
+    const src = readFileSync('src/components/chat/UserMessageRow.vue', 'utf8')
+    expect(src).toMatch(/background:\s*var\(--primary-container\);\s*background:\s*color-mix\(in srgb, var\(--message-directory-color\) 20%, var\(--surface\)\);/)
+    expect(src).toMatch(/\.msg-u__bubble\s*\{[\s\S]*?color:\s*var\(--on-surface\);/)
   })
 
   it('footer：agent·model + time 拼接；缺段自动省略', () => {

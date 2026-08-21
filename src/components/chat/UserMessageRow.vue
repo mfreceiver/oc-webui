@@ -236,14 +236,14 @@ function onFork(): void {
   align-items: flex-end;
   min-width: 0;
   padding-left: var(--sp-3);
-  border-left: 3px solid var(--message-directory-color, transparent);
 }
 
 .msg-u__bubble {
   max-width: 66%;
   padding: var(--sp-2) var(--sp-3);
   background: var(--primary-container);
-  color: var(--on-primary-container);
+  background: color-mix(in srgb, var(--message-directory-color) 20%, var(--surface));
+  color: var(--on-surface);
   border-radius: var(--r-xl);
   border-top-right-radius: var(--r-xs);
   display: flex;

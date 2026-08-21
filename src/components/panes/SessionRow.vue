@@ -3,7 +3,6 @@ import { computed, ref, watch } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import type { CompositeStatus } from '../../composables/useRecentSessions'
 import { directoryColor } from '../../composables/useDirectoryColor'
-import { projectColorOf } from '../../utils/projectColor'
 import { dirBasename } from '../../utils/path'
 import { formatCompactRelative, toTs } from '../../utils/time'
 import SessionActionMenu from './SessionActionMenu.vue'
@@ -91,8 +90,9 @@ const hashStyle = computed(() =>
       },
 )
 
-/** 左栏改造 ②：项目主题色点（目录名左侧 8px 圆点，projectColorOf 纯函数自算）。 */
-const projectDotColor = computed(() => projectColorOf(props.session.directory))
+/** 项目主题色点（目录名左侧 8px 圆点）：与 hash 色同源 directoryColor（16 色板），
+ *  保证点色与消息色条/水印/选中高亮/busy 环一致。 */
+const projectDotColor = computed(() => directoryColor(props.session.directory))
 
 const badge = computed<'pending' | 'retry' | 'busy' | null>(() => {
   if (props.hasPending) return 'pending'
@@ -279,7 +279,7 @@ function requestAction(action: 'archive' | 'delete'): void {
 }
 
 .session-row__expand--descendant-selected {
-  background: var(--secondary-container);
+  background: var(--session-selected, var(--secondary-container));
   color: var(--on-secondary-container);
   border-radius: var(--r-md);
 }

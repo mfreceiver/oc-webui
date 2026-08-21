@@ -14,9 +14,9 @@ import ChatComposer from './ChatComposer.vue'
 import type { MessageRow, MessageTokenUsage } from './ChatMessageList.vue'
 import RightPane from '../panes/RightPane.vue'
 import { useRightPane } from '../../composables/useRightPane'
-import { abortSession, executeCommand, forkSession, getAgents, getCommands, getExpand, getMessageFull, getMessages, getProviders, revertSession, sendPrompt } from '../../api/endpoints'
+import { abortSession, executeCommand, forkSession, getAgents, getChildren, getCommands, getExpand, getMessageFull, getMessages, getProviders, revertSession, sendPrompt } from '../../api/endpoints'
 import { clearCacheForTests } from '../../markdown/renderCache'
-import type { AgentEntry, MessageSkeleton, Page, PromptAck, ProviderEntry, SessionSkeleton } from '../../api/protocol'
+import type { AgentEntry, MessageSkeleton, Page, PromptAck, ProviderEntry, ProviderErrorShape, SessionSkeleton } from '../../api/protocol'
 import type { CompositeStatus } from '../../composables/useRecentSessions'
 
 
@@ -32,6 +32,7 @@ vi.mock('../../api/endpoints', async (importOriginal) => ({
   sendPrompt: vi.fn(),
   executeCommand: vi.fn(),
   abortSession: vi.fn(),
+  getChildren: vi.fn(),
   forkSession: vi.fn(),
   revertSession: vi.fn(),
   // M3：并行 api lane 未合并——运行时由 mock 提供（useCatalogs 经命名空间导入调用）。
@@ -129,6 +130,7 @@ function mountView(props: {
   topologyIncomplete?: boolean
   /** T10（ux-batch-d #13）：会话级服务端状态（busy 门）；fork 许可（MainShell 由 parentID 判定）。 */
   sessionStatus?: { type: 'busy' | 'idle' | 'retry' } | null
+  providerError?: ProviderErrorShape | string | null
   canFork?: boolean
 } = {}) {
   return mount(ChatView, {
@@ -143,6 +145,7 @@ function mountView(props: {
       ...(props.sessionComposite !== undefined ? { sessionComposite: props.sessionComposite } : {}),
       ...(props.topologyIncomplete !== undefined ? { topologyIncomplete: props.topologyIncomplete } : {}),
       ...(props.sessionStatus !== undefined ? { sessionStatus: props.sessionStatus } : {}),
+      ...(props.providerError !== undefined ? { providerError: props.providerError } : {}),
       ...(props.canFork !== undefined ? { canFork: props.canFork } : {}),
     },
   })
@@ -155,6 +158,7 @@ beforeEach(() => {
   vi.mocked(sendPrompt).mockReset().mockResolvedValue({}) // PromptAck（Record<string, unknown>）
   vi.mocked(executeCommand).mockReset().mockResolvedValue({})
   vi.mocked(abortSession).mockReset().mockResolvedValue(undefined)
+  vi.mocked(getChildren).mockReset().mockResolvedValue([])
   vi.mocked(forkSession).mockReset().mockResolvedValue({ id: 'fork-1', directory: '/work' } as SessionSkeleton)
   vi.mocked(revertSession).mockReset().mockResolvedValue(undefined)
   // M3：catalog 默认空成功（个别测试自行 override）。
@@ -572,6 +576,24 @@ function stubTokenStream(): {
 }
 
 describe('ChatView M2：发送与 token 流', () => {
+  it('无 sid 的 provider 错误渲染结构化横幅与可展开详情', async () => {
+    const wrapper = mountView({
+      providerError: {
+        code: 'provider_quota_exceeded',
+        provider: 'anthropic',
+        model: 'claude-4',
+        quotaResetAt: '2026-08-21T12:00:00Z',
+      },
+    })
+    await flushPromises()
+    const banner = wrapper.get('[data-testid="provider-error-banner"]')
+    expect(banner.text()).toContain('模型已到限额，请检查用量')
+    expect(wrapper.find('[data-testid="provider-error-details"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="provider-error-details-toggle"]').trigger('click')
+    expect(wrapper.get('[data-testid="provider-error-details"]').text()).toContain('anthropic')
+    expect(wrapper.get('[data-testid="provider-error-details"]').text()).toContain('claude-4')
+  })
+
   it('发送链路：sendPrompt 携带 sessionId/text parts/directory；成功乐观清空；失败横幅+草稿恢复', async () => {
     const wrapper = mountView()
     await flushPromises()
@@ -741,6 +763,197 @@ describe('ChatView M2：发送与 token 流', () => {
     dialog.vm.$emit('confirm')
     await flushPromises()
     expect(abortSession).toHaveBeenCalledWith('sess-abcdef123456', '/work')
+  })
+
+  it('停止确认后收集子树，根会话与所有子会话都以同一目录中止', async () => {
+    vi.mocked(getChildren).mockImplementation(async (sid) => {
+      if (sid === 'sess-abcdef123456') {
+        return [
+          { id: 'child-1', directory: '/work' },
+          { id: 'child-2', directory: '/work' },
+        ] as SessionSkeleton[]
+      }
+      return []
+    })
+    const stream = stubTokenStream()
+    const wrapper = mountView()
+    await flushPromises()
+    stream.push('message.part.snapshot', {
+      sessionID: 'sess-abcdef123456', messageID: 'lm1', partID: 'p0', text: '生成中',
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
+    wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+
+    expect(vi.mocked(abortSession).mock.calls.map(([id, directory]) => [id, directory]).sort()).toEqual([
+      ['child-1', '/work'],
+      ['child-2', '/work'],
+      ['sess-abcdef123456', '/work'],
+    ])
+  })
+
+  it('服务端 busy 但没有 token 流时，运行态停止确认仍会中止根会话', async () => {
+    const wrapper = mountView({ sessionStatus: { type: 'busy' } })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="running-pill-abort"]').trigger('click')
+    const dialog = wrapper.findComponent({ name: 'StopConfirmDialog' })
+    expect(dialog.props('open')).toBe(true)
+    dialog.vm.$emit('confirm')
+    await flushPromises()
+
+    expect(abortSession).toHaveBeenCalledWith('sess-abcdef123456', '/work')
+    expect(wrapper.find('[data-testid="message-abort-error"]').exists()).toBe(false)
+  })
+
+  it('子树收集迟到且会话已切换时，不发出旧运行的中止请求', async () => {
+    let resolveChildren!: (value: SessionSkeleton[]) => void
+    vi.mocked(getChildren).mockImplementationOnce(
+      () => new Promise<SessionSkeleton[]>((resolve) => { resolveChildren = resolve }),
+    )
+    const wrapper = mountView({ sessionStatus: { type: 'busy' } })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="running-pill-abort"]').trigger('click')
+    wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+    await wrapper.setProps({ sessionId: 'new-session', directory: '/new-work' })
+    await flushPromises()
+    resolveChildren([])
+    await flushPromises()
+
+    expect(abortSession).not.toHaveBeenCalled()
+  })
+
+  it('A 会话中止收集永久挂起时，切到 B 后仍可发送', async () => {
+    vi.mocked(getChildren).mockImplementationOnce(() => new Promise<SessionSkeleton[]>(() => {}))
+    const wrapper = mountView({ sessionStatus: { type: 'busy' } })
+    await flushPromises()
+    await wrapper.get('[data-testid="running-pill-abort"]').trigger('click')
+    wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+
+    await wrapper.setProps({ sessionId: 'session-b', directory: '/other-work' })
+    await flushPromises()
+    await wrapper.get('[data-testid="message-input-text"]').setValue('B 的新消息')
+    expect(wrapper.findComponent(ChatComposer).props('aborting')).toBe(false)
+    expect(wrapper.get('[data-testid="message-input-send"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    await flushPromises()
+
+    expect(sendPrompt).toHaveBeenCalledWith(
+      'session-b',
+      expect.objectContaining({ parts: [{ type: 'text', text: 'B 的新消息' }] }),
+      '/other-work',
+    )
+  })
+
+  it('双中止重叠：A 结算的 finally 不得清除 B 在途的 aborting（B 仍禁发）', async () => {
+    let resolveA!: (value: SessionSkeleton[]) => void
+    let resolveB!: (value: SessionSkeleton[]) => void
+    vi.mocked(getChildren)
+      .mockImplementationOnce(
+        () => new Promise<SessionSkeleton[]>((resolve) => { resolveA = resolve }),
+      )
+      .mockImplementationOnce(
+        () => new Promise<SessionSkeleton[]>((resolve) => { resolveB = resolve }),
+      )
+    const wrapper = mountView({ sessionStatus: { type: 'busy' } })
+    await flushPromises()
+
+    // A 会话发起中止（collect 挂起）
+    await wrapper.get('[data-testid="running-pill-abort"]').trigger('click')
+    wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+
+    // 切到 B，B 也发起中止（collect 挂起）——aborting 重新为 true
+    await wrapper.setProps({ sessionId: 'session-b', directory: '/other-work' })
+    await flushPromises()
+    await wrapper.get('[data-testid="running-pill-abort"]').trigger('click')
+    wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+    expect(wrapper.findComponent(ChatComposer).props('aborting')).toBe(true)
+
+    // A 的 collect 此刻结算——其 finally 不得清掉 B 的 aborting
+    resolveA([])
+    await flushPromises()
+    expect(wrapper.findComponent(ChatComposer).props('aborting')).toBe(true)
+    wrapper.get('[data-testid="message-input-text"]').setValue('迟到清理后的消息')
+    await wrapper.get('[data-testid="message-input-send"]').trigger('click')
+    await flushPromises()
+    expect(sendPrompt).not.toHaveBeenCalled()
+
+    // B 结算后发送恢复
+    resolveB([])
+    await flushPromises()
+    expect(wrapper.findComponent(ChatComposer).props('aborting')).toBe(false)
+  })
+
+  it('中止收集在途时即使绕过 Composer 发送事件也不发送，完成后恢复', async () => {
+    let resolveChildren!: (value: SessionSkeleton[]) => void
+    vi.mocked(getChildren).mockImplementationOnce(
+      () => new Promise<SessionSkeleton[]>((resolve) => { resolveChildren = resolve }),
+    )
+    const wrapper = mountView({ sessionStatus: { type: 'busy' } })
+    await flushPromises()
+    await wrapper.get('[data-testid="running-pill-abort"]').trigger('click')
+    wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+
+    wrapper.findComponent(ChatComposer).vm.$emit('send', '中止中消息')
+    await flushPromises()
+    expect(sendPrompt).not.toHaveBeenCalled()
+
+    resolveChildren([])
+    await flushPromises()
+    wrapper.findComponent(ChatComposer).vm.$emit('send', '恢复后消息')
+    await flushPromises()
+    expect(sendPrompt).toHaveBeenCalledWith(
+      'sess-abcdef123456',
+      expect.objectContaining({ parts: [{ type: 'text', text: '恢复后消息' }] }),
+      '/work',
+    )
+  })
+
+  it('子树发现不完整时仍中止已发现节点，并显示可重试提示', async () => {
+    vi.mocked(getChildren).mockImplementation(async (sid) => {
+      if (sid === 'sess-abcdef123456') return [{ id: 'child-1', directory: '/work' }] as SessionSkeleton[]
+      throw new Error('children failed')
+    })
+    const wrapper = mountView({ sessionStatus: { type: 'busy' } })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="running-pill-abort"]').trigger('click')
+    wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+
+    expect(vi.mocked(abortSession).mock.calls.map(([id]) => id).sort()).toEqual(['child-1', 'sess-abcdef123456'])
+    expect(wrapper.get('[data-testid="message-abort-error"]').text()).toContain('1 个分支未能发现')
+  })
+
+  it('子树中止部分失败时显示成功与失败数量', async () => {
+    vi.mocked(getChildren).mockImplementation(async (sid) => {
+      if (sid === 'sess-abcdef123456') {
+        return [
+          { id: 'child-1', directory: '/work' },
+          { id: 'child-2', directory: '/work' },
+        ] as SessionSkeleton[]
+      }
+      return []
+    })
+    vi.mocked(abortSession).mockImplementation(async (sid) => {
+      if (sid === 'child-2') throw new Error('HTTP 503')
+    })
+    const wrapper = mountView({ sessionStatus: { type: 'busy' } })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="running-pill-abort"]').trigger('click')
+    wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="message-abort-error"]').text()).toContain('1/3')
   })
 
   it('F2：p1 done→中途 digest→p2→session_idle 立即重取终稿后才交接', async () => {
@@ -1477,6 +1690,26 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(wrapper.find('[data-testid="message-abort-error"]').exists()).toBe(false)
   })
 
+  it('A 会话的中止错误切到 B 时不消费，切回 A 后恢复显示', async () => {
+    vi.mocked(abortSession).mockRejectedValueOnce(new Error('HTTP 503'))
+    const wrapper = mountView({ sessionStatus: { type: 'busy' } })
+    await flushPromises()
+    await wrapper.get('[data-testid="running-pill-abort"]').trigger('click')
+    wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="message-abort-error"]').text()).toContain('HTTP 503')
+    expect(wrapper.findComponent(ChatComposer).props('abortError')).toContain('HTTP 503')
+
+    await wrapper.setProps({ sessionId: 'session-b', directory: '/other-work' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-abort-error"]').exists()).toBe(false)
+    expect(wrapper.findComponent(ChatComposer).props('abortError')).toBeUndefined()
+
+    await wrapper.setProps({ sessionId: 'sess-abcdef123456', directory: '/work' })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="message-abort-error"]').text()).toContain('HTTP 503')
+  })
+
   it('N3：abort 失败后新 turn 清除旧错误，旧重试不再发 session 级 abort', async () => {
     const stream = stubTokenStream()
     vi.mocked(abortSession).mockReset().mockRejectedValueOnce(new Error('HTTP 503'))
@@ -1894,7 +2127,7 @@ describe('ChatView Wave 3 F3：agent/model 默认沿用前一轮', () => {
     await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
     await vi.advanceTimersByTimeAsync(0)
     await wrapper.get('[data-testid="composer-model-default"]').trigger('click')
-    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('默认')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('Model')
 
     // 权威刷新落地新的一轮（openai/gpt-5）→ model 不回填（显式意图锁定）；
     // agent 未手动改过 → 仍按最新消息回填（两项独立）。
@@ -1910,7 +2143,7 @@ describe('ChatView Wave 3 F3：agent/model 默认沿用前一轮', () => {
     })
     await vi.advanceTimersByTimeAsync(5_000)
     await vi.advanceTimersByTimeAsync(0)
-    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('默认')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('Model')
     expect(wrapper.get('[data-testid="composer-agent-label"]').text()).toContain('build')
   })
 
@@ -1977,7 +2210,7 @@ describe('ChatView Wave 2：模型选择器', () => {
 
     await wrapper.setProps({ sessionId: 'sess-next' })
     await flushPromises()
-    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('默认')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('Model')
 
     await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
     await flushPromises()
@@ -1985,7 +2218,7 @@ describe('ChatView Wave 2：模型选择器', () => {
     await wrapper.setProps({ directory: '/repo2' })
     await flushPromises()
     expect(getProviders).toHaveBeenLastCalledWith('/repo2')
-    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('默认')
+    expect(wrapper.get('[data-testid="composer-model-label"]').text()).toContain('Model')
   })
 
   it('模型目录失败显示独立横幅，点击重试成功后恢复模型选项', async () => {
@@ -2909,10 +3142,11 @@ describe('T8（ux-batch-d #6）：sessionComposite / topologyIncomplete 转发�
     expect(wrapper.findComponent(ChatComposer).props('running')).toBe(false)
   })
 
-  it('busyChildCount 原样传给 ChatComposer，以显示子代理运行 pill', async () => {
+  it('busyChildCount 与会话目录原样传给 ChatComposer，以显示子代理运行 pill 和项目色', async () => {
     const wrapper = mountView({ sessionComposite: busyComposite })
     await flushPromises()
     expect(wrapper.findComponent(ChatComposer).props('busyChildCount')).toBe(3)
+    expect(wrapper.findComponent(ChatComposer).props('directory')).toBe('/work')
   })
 })
 
@@ -2925,7 +3159,7 @@ describe('会话目录水印', () => {
     const watermark = wrapper.find('[data-testid="chat-directory-watermark"]')
     expect(watermark.exists()).toBe(true)
     expect(watermark.text()).toBe('oc-webui')
-    expect(watermark.attributes('style')).toContain(directoryColor(directory))
+    expect(watermark.attributes('style')).toContain(`${directoryColor(directory)}26`)
   })
 
   it('无目录时不渲染水印，画布不加染色变量', async () => {

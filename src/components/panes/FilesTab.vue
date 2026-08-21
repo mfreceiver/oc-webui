@@ -7,7 +7,7 @@ import type { LegacyEntry } from '../../api/protocol'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import { useRightPane } from '../../composables/useRightPane'
 import FilePreview from '../chat/FilePreview.vue'
-import { IconArrowBack, IconDescription, IconFolder } from '../chat/icons'
+import { IconArrowBack, IconCloudOff, IconDescription, IconFolder, IconVisibility, IconVisibilityOff } from '../chat/icons'
 
 const props = defineProps<{ directory: string }>()
 
@@ -18,6 +18,7 @@ const entries = ref<LegacyEntry[]>([])
 const loading = ref(false)
 const error = ref<unknown>(null)
 const selectedPath = ref<string | null>(null)
+const showHidden = ref(false)
 let loadGeneration = 0
 
 function normalizePath(value: string): string {
@@ -35,7 +36,7 @@ function isWithinRoot(path: string): boolean {
 
 const visibleEntries = computed(() =>
   [...entries.value]
-    .filter((entry) => !entry.name.startsWith('.'))
+    .filter((entry) => showHidden.value || !entry.name.startsWith('.'))
     .sort((a, b) => {
       if (a.type !== b.type) return a.type === 'directory' ? -1 : 1
       return a.name.localeCompare(b.name)
@@ -158,10 +159,10 @@ onMounted(() => {
   <section v-else class="files-tab" aria-label="文件浏览器">
     <header class="files-toolbar">
       <button
+        v-if="history.length > 0"
         data-testid="files-back"
         class="files-back"
         type="button"
-        :disabled="history.length === 0"
         aria-label="返回上一目录"
         @click="goBack"
       >
@@ -186,6 +187,17 @@ onMounted(() => {
           </button>
         </template>
       </nav>
+      <button
+        data-testid="files-hidden-toggle"
+        class="files-hidden-toggle"
+        type="button"
+        :aria-label="showHidden ? '隐藏隐藏文件' : '显示隐藏文件'"
+        :aria-pressed="showHidden"
+        @click="showHidden = !showHidden"
+      >
+        <IconVisibility v-if="showHidden" :size="18" />
+        <IconVisibilityOff v-else :size="18" />
+      </button>
     </header>
 
     <div v-if="loading" class="files-skeleton" aria-label="正在加载目录">
@@ -214,6 +226,16 @@ onMounted(() => {
             <IconDescription v-else :size="16" />
           </span>
           <span>{{ entry.name }}</span>
+          <span
+            v-if="entry.ignored === true"
+            data-testid="files-entry-ignored"
+            class="files-entry__ignored"
+            role="img"
+            aria-label="不同步（Git 已忽略）"
+            title="不同步（Git 已忽略）"
+          >
+            <IconCloudOff :size="14" />
+          </span>
         </button>
       </li>
     </ul>
@@ -231,11 +253,16 @@ onMounted(() => {
 }
 
 .files-toolbar {
-  display: flex;
+  --file-title-height: 48px;
+  --file-title-control-size: 30px;
+  --file-title-font-size: var(--fs-small);
+  --file-title-font-family: inherit;
+
+  display: grid;
+  grid-template-columns: var(--file-title-control-size) minmax(0, 1fr) var(--file-title-control-size);
   align-items: center;
-  gap: 6px;
   min-width: 0;
-  min-height: 48px;
+  min-height: var(--file-title-height);
   margin: -10px -10px 8px;
   padding: 0 10px;
   border-bottom: 1px solid var(--outline-variant);
@@ -243,8 +270,9 @@ onMounted(() => {
 }
 
 .files-back,
+.files-hidden-toggle,
 .files-breadcrumb {
-  min-height: 30px;
+  min-height: var(--file-title-control-size);
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
@@ -253,24 +281,34 @@ onMounted(() => {
 }
 
 .files-back {
-  width: 30px;
-  flex: 0 0 auto;
+  display: grid;
+  width: var(--file-title-control-size);
+  height: var(--file-title-control-size);
+  place-items: center;
 }
 
-.files-back:disabled {
-  cursor: default;
-  opacity: 0.35;
+.files-hidden-toggle {
+  display: grid;
+  grid-column: 3;
+  width: var(--file-title-control-size);
+  height: var(--file-title-control-size);
+  place-items: center;
 }
 
-.files-back:not(:disabled):hover,
+.files-back:hover,
+.files-hidden-toggle:hover,
 .files-breadcrumb:hover {
   background: var(--surface-c);
   color: var(--on-surface);
 }
 
 .files-breadcrumbs {
+  /* 三列 grid（返回键|标题|控制槽）中恒占第 2 列——顶级目录返回键 v-if 不渲染时，
+     自动放置不会把面包屑塞进第 1 列的 30px 控制槽。 */
+  grid-column: 2;
   display: flex;
   align-items: center;
+  justify-content: center;
   min-width: 0;
   overflow-x: auto;
   white-space: nowrap;
@@ -280,7 +318,8 @@ onMounted(() => {
 
 .files-breadcrumb {
   padding: 4px 7px;
-  font-size: var(--fs-small);
+  font-family: var(--file-title-font-family);
+  font-size: var(--file-title-font-size);
 }
 
 .files-breadcrumb[aria-current='page'] {
@@ -330,6 +369,13 @@ onMounted(() => {
 
 .files-entry--directory .files-entry__icon {
   color: var(--primary);
+}
+
+.files-entry__ignored {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  color: var(--on-surface-variant);
 }
 
 .files-state {
