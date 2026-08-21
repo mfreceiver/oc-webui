@@ -79,11 +79,11 @@ function entryFor(directory: string): DirectoryEntry | undefined {
   return dirIndex.value.get(normalizeDirKey(directory))
 }
 
-/** 标题行右侧计数徽标：`N session(s)`（1 session / N sessions）；计数未知 → null 不渲染。 */
+/** 标题行右侧计数徽标：`N ses`（`·` 与项目名分隔）；计数未知 → null 不渲染。 */
 function countBadge(directory: string): string | null {
   const active = entryFor(directory)?.activeRootSessionCount
   if (active === undefined || active < 0) return null
-  return `${active} ${active === 1 ? 'session' : 'sessions'}`
+  return `${active} ses`
 }
 
 function sessionsFor(directory: string): SessionSkeleton[] {
@@ -228,7 +228,7 @@ function onUnlink(directory: string): void {
           <span class="project-row__text">
             <span class="project-row__name-line">
               <span class="project-row__name">{{ names.get(dir) ?? dirBasename(dir) }}</span>
-              <span v-if="countBadge(dir) !== null" class="project-row__count">{{ countBadge(dir) }}</span>
+              <span v-if="countBadge(dir) !== null" class="project-row__count">· {{ countBadge(dir) }}</span>
             </span>
             <span class="project-row__dir">{{ dir }}</span>
           </span>
@@ -417,7 +417,7 @@ function onUnlink(directory: string): void {
   text-overflow: ellipsis;
 }
 
-/* 标题行计数徽标：`N session(s)`（语义同近期会话行的 pane-count 弱化计数）。 */
+/* 标题行计数徽标：`· N ses`（语义同近期会话行的 pane-count 弱化计数）。 */
 .project-row__count {
   flex: none;
   font-size: var(--fs-caption);
