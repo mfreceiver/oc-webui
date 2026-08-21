@@ -103,7 +103,7 @@ watch(
 
 .notice__md {
   font-size: var(--fs-small);
-  line-height: 1.55;
+  line-height: var(--lh-body);
   color: var(--on-surface);
 }
 </style>

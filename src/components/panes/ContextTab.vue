@@ -357,7 +357,7 @@ const todoCompletedText = computed(() => {
 
 <style scoped>
 .context-tab {
-  --context-kv-line-height: 1.5;
+  --context-kv-line-height: var(--lh-body);
   --context-kv-row-min-height: 30px;
   --context-kv-row-gap: 6px;
 
@@ -465,7 +465,7 @@ const todoCompletedText = computed(() => {
   align-items: flex-start;
   gap: 6px;
   font-size: var(--fs-small);
-  line-height: 1.4;
+  line-height: var(--lh-body);
 }
 
 .context-todo-item--done .context-todo-text {
@@ -486,7 +486,7 @@ const todoCompletedText = computed(() => {
 .context-todo-check {
   color: var(--todo-accent, var(--state-success-fg));
   font-size: var(--fs-body);
-  font-weight: bold;
+  font-weight: var(--fw-bold);
 }
 
 .context-todo-circle {

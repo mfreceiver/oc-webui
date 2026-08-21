@@ -310,7 +310,7 @@ function requestAction(action: 'archive' | 'delete'): void {
   border-radius: var(--r-md);
   color: var(--on-surface-variant);
   font-size: var(--icon-sm);
-  line-height: 1;
+  line-height: var(--lh-none);
 }
 
 .session-row__menu:hover,
@@ -335,7 +335,7 @@ function requestAction(action: 'archive' | 'delete'): void {
 
 .session-row__title {
   font-size: var(--fs-body);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--on-surface);
   white-space: nowrap;
   overflow: hidden;

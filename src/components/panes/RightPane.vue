@@ -175,6 +175,6 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
   margin: var(--sp-4) var(--sp-3);
   font-size: var(--fs-small);
   color: var(--on-surface-variant);
-  line-height: 1.6;
+  line-height: var(--lh-prose);
 }
 </style>

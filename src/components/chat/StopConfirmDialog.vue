@@ -124,7 +124,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   font-size: var(--fs-title);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--state-warning-fg);
   margin: 0 0 var(--sp-2);
 }

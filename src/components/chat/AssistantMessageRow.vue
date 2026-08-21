@@ -183,7 +183,7 @@ function footerLabel(): string {
 .msg-a__md {
   min-width: 0;
   font-size: var(--fs-body);
-  line-height: 1.6;
+  line-height: var(--lh-prose);
   color: var(--on-surface);
   overflow-wrap: anywhere;
 }

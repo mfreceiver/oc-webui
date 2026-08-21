@@ -130,7 +130,7 @@ function onPick(directory: string): void {
 
 .dialog__title {
   font-size: var(--fs-title);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--on-surface);
 }
 
@@ -193,13 +193,13 @@ function onPick(directory: string): void {
 
 .dialog__name {
   font-size: var(--fs-body);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--on-surface);
 }
 
 .dialog__count {
   font-size: var(--fs-caption);
-  font-weight: 400;
+  font-weight: var(--fw-regular);
   color: var(--on-surface-variant);
   margin-left: var(--sp-1);
 }

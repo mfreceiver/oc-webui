@@ -271,9 +271,9 @@ watch(() => props.drawerOpen, (open) => {
 
 .left-pane__wordmark {
   font-size: var(--fs-title);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--on-surface);
-  letter-spacing: 0.01em;
+  letter-spacing: var(--ls-label);
 }
 
 .left-pane__sse-dot {

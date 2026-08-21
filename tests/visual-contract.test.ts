@@ -28,6 +28,23 @@ describe('Task 1: Semantic Tokens, Type Scale, and Numeric Typography', () => {
     expect(styleSource).toContain('--fs-title: 16px')
     expect(styleSource).toContain('--fs-large: 20px')
     expect(styleSource).toContain('--fs-code: 13px')
+    // B2 排版收敛：--fs-section 并入 --fs-body；新增 --fs-display 水印默认档
+    expect(styleSource).toContain('--fs-display: clamp(2.5rem, 8vw, 7rem)')
+    expect(styleSource).not.toContain('--fs-section')
+    // B2 行高/字重/字距令牌存在（轻量契约）
+    for (const token of [
+      '--lh-none',
+      '--lh-tight',
+      '--lh-body',
+      '--lh-prose',
+      '--fw-regular',
+      '--fw-medium',
+      '--fw-semibold',
+      '--fw-bold',
+      '--ls-label',
+    ]) {
+      expect(styleSource, token).toMatch(new RegExp(`${token}:\\s*[^;]+;`))
+    }
     // Noto fallback preserved
     expect(styleSource).toContain("'Noto Sans CJK SC'")
 

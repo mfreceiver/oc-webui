@@ -406,7 +406,7 @@ defineExpose({ load })
   min-width: 0;
   font-family: var(--file-title-font-family);
   font-size: var(--file-title-font-size);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--on-surface);
   text-align: center;
   overflow-wrap: anywhere;

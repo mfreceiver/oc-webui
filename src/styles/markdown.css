@@ -14,7 +14,7 @@
 .markdown-content h2,
 .markdown-content h3,
 .markdown-content h4 {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   margin: 16px 0 8px;
 }
 .markdown-content h1 { font-size: 1.25em; }
@@ -50,7 +50,7 @@
 
 /* ---- Code blocks（覆盖全局 pre 部分属性；继承 font-size/padding/border-radius） ---- */
 .markdown-content pre {
-  line-height: 1.5;
+  line-height: var(--lh-body);
 }
 .markdown-content pre code {
   /* 重置 inline code 样式：fence 内 code 应由 pre 控制 */
@@ -74,7 +74,7 @@
   text-align: left;
 }
 .markdown-content th {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   background: var(--surface-c);
 }
 

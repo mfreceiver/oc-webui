@@ -172,7 +172,7 @@ function onClick(): void {
   flex: 1;
   min-width: 0;
   font-size: var(--fs-code);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

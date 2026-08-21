@@ -133,7 +133,17 @@
   color-scheme: dark;
 }
 
+/* B2：暗色下正文抗锯齿（浅色保持默认渲染，避免字重发虚）。 */
+:root[data-theme='dark'] body {
+  -webkit-font-smoothing: antialiased;
+}
+
 @media (prefers-color-scheme: dark) {
+  /* B2：暗色下正文抗锯齿（置于 :root 令牌块之前，避免破坏令牌块形状契约）。 */
+  body {
+    -webkit-font-smoothing: antialiased;
+  }
+
   /* 未显式设置 data-theme 时跟随系统；:root[data-theme] 特异性更高，手动覆盖恒优先。 */
   :root {
     --primary: #8fa3f8;
@@ -222,13 +232,14 @@
   --r-lg: 10px; /* 通用卡/输入框 */
   --r-xl: 12px; /* 气泡/Q卡/对话框 */
   --r-pill: 999px;
-  /* 字号 */
+  /* 字号（B2：section 档并入 body 档；新增 display 水印档）
+   * 规约：数字/时间/ID 一律 tabular-nums（现有消费不回改，新代码必须遵守）。 */
   --fs-caption: 11px;
   --fs-small: 12px;
   --fs-body: 14px;
-  --fs-section: 14px;
   --fs-title: 16px;
   --fs-large: 20px;
+  --fs-display: clamp(2.5rem, 8vw, 7rem); /* 水印默认档 */
   /* 图标 */
   --icon-xs: 14px;
   --icon-sm: 18px;
@@ -242,7 +253,7 @@
   --font-sans:
     system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', 'PingFang SC',
     'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', 'Noto Sans Mono CJK SC', 'Noto Sans CJK SC', monospace;
   /* 批次 A1：z-index / scrim / shadow / font-weight / focus-ring / type scale 新增档位 */
   --z-popover: 1200;
   --z-modal: 1300;
@@ -250,8 +261,18 @@
   --scrim: rgb(0 0 0 / 40%);
   --shadow-popover: 0 12px 32px rgb(0 0 0 / 24%);
   --shadow-modal: 0 18px 50px rgb(0 0 0 / 30%);
+  /* 字重（B2 补齐 400/700 档） */
+  --fw-regular: 400;
   --fw-medium: 500;
   --fw-semibold: 600;
+  --fw-bold: 700;
+  /* 行高（B2 归并）：none 图标行 / tight 标题水印 / body 控件 / prose 长文 */
+  --lh-none: 1;
+  --lh-tight: 1.25;
+  --lh-body: 1.55;
+  --lh-prose: 1.6;
+  /* 标签字距（pane-title/wordmark 统一） */
+  --ls-label: 0.02em;
   --focus-ring-color: color-mix(in srgb, var(--primary) 55%, transparent);
   /* 新增 type scale 档位（批次 A1：只新增不重映射；title/large 批次 C 收束） */
   --fs-code: 13px;
@@ -315,7 +336,7 @@ html {
 
 body {
   margin: 0;
-  font: var(--fs-body) / 1.55 var(--font-sans);
+  font: var(--fs-body) / var(--lh-body) var(--font-sans);
   color: var(--on-bg);
   background: var(--bg);
 }
@@ -364,7 +385,7 @@ pre {
   border-radius: var(--r-sm);
   padding: var(--sp-3);
   overflow-x: auto;
-  line-height: 1.45;
+  line-height: var(--lh-body);
 }
 
 code {

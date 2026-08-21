@@ -94,7 +94,7 @@ const emit = defineEmits<{
   display: flex;
   flex-direction: column;
   align-items: center;
-  line-height: 1.2;
+  line-height: var(--lh-tight);
 }
 
 .chat-topbar__title {
@@ -103,7 +103,7 @@ const emit = defineEmits<{
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--fs-title);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--on-surface);
 }
 

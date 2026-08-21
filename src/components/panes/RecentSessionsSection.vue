@@ -352,14 +352,14 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
 
 .pane-title {
   font-size: var(--fs-body);
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--on-surface);
-  letter-spacing: 0.02em;
+  letter-spacing: var(--ls-label);
 }
 
 .pane-count {
   color: var(--on-surface-variant);
-  font-weight: 400;
+  font-weight: var(--fw-regular);
 }
 
 .recent__actions {

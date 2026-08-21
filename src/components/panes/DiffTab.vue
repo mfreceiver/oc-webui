@@ -301,7 +301,7 @@ const STATUS_LABEL: Record<DiffFileEntry['status'], string> = {
   padding: var(--sp-2) var(--sp-1);
   font-size: var(--fs-small);
   color: var(--on-surface-variant);
-  line-height: 1.6;
+  line-height: var(--lh-prose);
 }
 
 .diff-tab__error {
@@ -393,7 +393,7 @@ const STATUS_LABEL: Record<DiffFileEntry['status'], string> = {
   padding: var(--sp-2) var(--sp-3);
   font-family: var(--font-mono);
   font-size: var(--fs-small);
-  line-height: 1.5;
+  line-height: var(--lh-body);
   overflow-x: auto;
 }
 .diff-tab__line {

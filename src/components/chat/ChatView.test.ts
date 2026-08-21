@@ -3172,6 +3172,29 @@ describe('会话目录水印', () => {
     expect(chatViewSource).toMatch(/\.chat-view\s*\{[\s\S]*?background:\s*var\(--bg\)/)
     expect(chatViewSource).not.toContain('chat-directory-surface')
   })
+
+  it('B2 水印字号令牌化：--wm-size 绑定 + 默认档 --fs-display + clamp 长名档', async () => {
+    // 模板：绑定现有 size 字段到 --wm-size 自定义属性（不再直写 fontSize）
+    expect(chatViewSource).toMatch(
+      /:style="\{ color: directoryWatermark\.color, '--wm-size': directoryWatermark\.size \}"/,
+    )
+    // CSS：消费 --wm-size，回退 --fs-display
+    expect(chatViewSource).toMatch(
+      /\.chat-view__directory-watermark\s*\{[\s\S]*?font-size:\s*var\(--wm-size, var\(--fs-display\)\)/,
+    )
+    // 默认档（短目录名）返回令牌字符串；长名档保留 clamp 动态值
+    expect(chatViewSource).toMatch(/width <= 10 \? 'var\(--fs-display\)'/)
+    expect(chatViewSource).toMatch(/width <= 16 \? 'clamp\(2rem, 6\.5vw, 5\.5rem\)'/)
+    // 行为级：短名水印注入 --wm-size: var(--fs-display)，颜色仍为半透明 hash 色
+    const { directoryColor } = await import('../../composables/useDirectoryColor')
+    const directory = '/w/短'
+    const wrapper = mountView({ directory })
+    await flushPromises()
+    const style = wrapper.get('[data-testid="chat-directory-watermark"]').attributes('style') ?? ''
+    expect(style).toContain('--wm-size: var(--fs-display)')
+    expect(style).toContain(`${directoryColor(directory)}26`)
+    wrapper.unmount()
+  })
 })
 
 /* ========================================================================= *

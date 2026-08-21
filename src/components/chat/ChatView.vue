@@ -1297,8 +1297,9 @@ const directoryWatermark = computed(() => {
   const len = name.length
   // 视觉宽度估算：CJK/全角按 2 计，其余 1；阶梯阈值按 chat 列（1080px）目测校准。
   const width = [...name].reduce((w, ch) => w + (ch.charCodeAt(0) > 0x2e7f ? 2 : 1), 0)
+  // 默认档（最短名）走令牌 --fs-display，其余四档保留 clamp 动态值（豁免）。
   const size =
-    width <= 10 ? 'clamp(2.5rem, 8vw, 7rem)' :
+    width <= 10 ? 'var(--fs-display)' :
     width <= 16 ? 'clamp(2rem, 6.5vw, 5.5rem)' :
     width <= 24 ? 'clamp(1.6rem, 5vw, 4.2rem)' :
     width <= 36 ? 'clamp(1.25rem, 4vw, 3.2rem)' :
@@ -1325,7 +1326,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
       class="chat-view__directory-watermark"
       data-testid="chat-directory-watermark"
       aria-hidden="true"
-      :style="{ color: directoryWatermark.color, fontSize: directoryWatermark.size }"
+      :style="{ color: directoryWatermark.color, '--wm-size': directoryWatermark.size }"
     >
       <span class="chat-view__directory-watermark-text">{{ directoryWatermark.name }}</span>
     </div>
@@ -1503,9 +1504,9 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
   z-index: 0;
   padding: var(--sp-8);
   overflow: hidden;
-  font-size: clamp(2.5rem, 8vw, 7rem);
-  font-weight: 600;
-  line-height: 1.15;
+  font-size: var(--wm-size, var(--fs-display));
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-tight);
   text-align: center;
   pointer-events: none;
   user-select: none;

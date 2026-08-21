@@ -855,7 +855,7 @@ const placeholder = computed(() => {
 
 .composer__picker-option--active {
   color: var(--primary);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .composer__picker-message,
@@ -868,7 +868,7 @@ const placeholder = computed(() => {
 .composer__picker-group {
   padding-bottom: var(--sp-1);
   color: var(--primary);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 /* 输入行（命令建议面板的定位锚：面板 absolute 于行上方） */
@@ -889,7 +889,7 @@ const placeholder = computed(() => {
 
 .composer__commands-name {
   flex: none;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .composer__commands-desc {
@@ -923,7 +923,7 @@ const placeholder = computed(() => {
   border: none;
   outline: none;
   resize: none;
-  line-height: 1.45;
+  line-height: var(--lh-body);
 }
 
 .composer__textarea::placeholder {

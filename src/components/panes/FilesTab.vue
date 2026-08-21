@@ -324,7 +324,7 @@ onMounted(() => {
 
 .files-breadcrumb[aria-current='page'] {
   color: var(--on-surface);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .files-list {

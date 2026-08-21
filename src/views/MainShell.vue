@@ -1402,7 +1402,7 @@ onMounted(() => {
 }
 
 .startup__wordmark {
-  font-size: var(--fs-section);
+  font-size: var(--fs-body);
   margin: 0 0 var(--sp-2);
 }
 
@@ -1464,7 +1464,7 @@ onMounted(() => {
   padding: 1px var(--sp-2);
   border-radius: var(--r-sm);
   font-size: var(--fs-caption);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--on-primary);
   text-align: center;
 }
@@ -1497,7 +1497,7 @@ onMounted(() => {
 .startup__probe-summary {
   margin: var(--sp-1) 0;
   font-size: var(--fs-small);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .startup__probe-summary--ok {
@@ -1731,7 +1731,7 @@ onMounted(() => {
   flex: 1;
   text-align: center;
   font-size: var(--fs-title);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 :deep(.shell__topbtn) {
@@ -1793,7 +1793,7 @@ onMounted(() => {
   color: inherit;
   cursor: pointer;
   font-size: var(--fs-body);
-  line-height: 1;
+  line-height: var(--lh-none);
   padding: 0 var(--sp-1);
 }
 

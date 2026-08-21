@@ -89,7 +89,7 @@ const html = computed(() => {
 
 .streaming-text__md {
   font-size: var(--fs-body);
-  line-height: 1.6;
+  line-height: var(--lh-prose);
   color: var(--on-surface);
 }
 

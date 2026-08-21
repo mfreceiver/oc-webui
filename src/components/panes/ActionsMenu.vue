@@ -361,7 +361,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 
 .actions-menu__item-name {
   font-size: var(--fs-code);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .actions-menu__item-desc {
@@ -381,14 +381,14 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 .actions-menu__dialog-title {
   margin: 0;
   font-size: var(--fs-title);
-  line-height: 1.4;
+  line-height: var(--lh-body);
 }
 
 .actions-menu__dialog-description {
   margin: 8px 0 0;
   color: var(--on-surface-variant);
   font-size: var(--fs-code);
-  line-height: 1.5;
+  line-height: var(--lh-body);
 }
 
 .actions-menu__dialog-prompt {
@@ -443,7 +443,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
   min-height: 0;
   overflow: auto;
   font-size: var(--fs-code);
-  line-height: 1.6;
+  line-height: var(--lh-prose);
 }
 
 .actions-menu__result-loading {

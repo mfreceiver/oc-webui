@@ -315,14 +315,14 @@ function onUnlink(directory: string): void {
 
 .pane-title {
   font-size: var(--fs-body);
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--on-surface);
-  letter-spacing: 0.02em;
+  letter-spacing: var(--ls-label);
 }
 
 .pane-count {
   color: var(--on-surface-variant);
-  font-weight: 400;
+  font-weight: var(--fw-regular);
 }
 
 .linked__actions {
@@ -410,7 +410,7 @@ function onUnlink(directory: string): void {
 
 .project-row__name {
   font-size: var(--fs-body);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--on-surface);
   white-space: nowrap;
   overflow: hidden;
@@ -484,7 +484,7 @@ function onUnlink(directory: string): void {
   height: 20px;
   border-radius: 50%;
   font-size: var(--fs-small);
-  line-height: 1;
+  line-height: var(--lh-none);
   color: var(--on-surface-variant);
   opacity: 0;
   display: inline-flex;
@@ -509,7 +509,7 @@ function onUnlink(directory: string): void {
   height: 20px;
   border-radius: 50%;
   font-size: var(--fs-small);
-  line-height: 1;
+  line-height: var(--lh-none);
   color: var(--on-surface-variant);
   display: inline-flex;
   align-items: center;

@@ -305,7 +305,7 @@ function toggleCollapsed(): void {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--fs-small);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .qcard-badge {
   font-size: var(--fs-caption);
@@ -370,7 +370,7 @@ function toggleCollapsed(): void {
   margin: 0.5rem 0;
 }
 .qcard-header {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   padding: 0;
 }
 .qcard-question {

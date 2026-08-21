@@ -146,7 +146,7 @@ function onRejectClick(): void {
   color: var(--on-primary-container);
 }
 .pcard-type {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .pcard-dir {
   font-size: var(--fs-caption);
