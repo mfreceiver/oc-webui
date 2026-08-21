@@ -49,6 +49,7 @@ import type {
   SessionSkeleton,
 } from '../api/protocol'
 import { useBreakpoint } from '../composables/useBreakpoint'
+import { useRailSpace } from '../composables/useRailSpace'
 import { toggleDrawer } from '../composables/useDrawerState'
 import { usePendingCards } from '../composables/usePendingCards'
 import { useProjectFavorites } from '../composables/useProjectFavorites'
@@ -119,12 +120,33 @@ const ReadyShell = defineComponent({
     const rightOpen = ref(false)
     const leftCollapsedByUser = ref(false)
     const rightHiddenByUser = ref(false)
+
+    /**
+     * 中栏空间自适应（useRailSpace）：压力（中栏 < 720px）下先自动折叠右轨、
+     * 仍不足再折叠左轨，轨道空间让渡给中栏。auto 折叠不写用户偏好——被折叠的
+     * 侧栏点击开关时以临时浮窗（leftFloated/rightFloated）向内展开。
+     */
+    const wantLeftRail = computed(() => layout.value !== 'one' && !leftCollapsedByUser.value)
+    const wantRightRail = computed(() => layout.value === 'three' && !rightHiddenByUser.value)
+    const space = useRailSpace(layout, wantLeftRail, wantRightRail)
+    const leftRailVisible = computed(() => wantLeftRail.value && !space.value.leftAuto)
+    const rightRailVisible = computed(() => wantRightRail.value && !space.value.rightAuto)
+    const leftFloated = ref(false)
+    const rightFloated = ref(false)
+    // 压力解除（auto 标志清除）→ 对应浮窗自动关闭。
+    watch(space, (next) => {
+      if (!next.leftAuto) leftFloated.value = false
+      if (!next.rightAuto) rightFloated.value = false
+    })
+
     watch(
       layout,
       (next) => {
         if (next === 'one') {
           leftOpen.value = false
           rightOpen.value = false
+          leftFloated.value = false
+          rightFloated.value = false
           return
         }
         leftOpen.value = !leftCollapsedByUser.value
@@ -689,22 +711,33 @@ const ReadyShell = defineComponent({
     }
 
     function toggleLeft(): void {
-      // three/two 档把左栏作为可收起的 grid 列；one 档保留既有抽屉互斥行为。
-      if (layout.value !== 'one') {
-        leftCollapsedByUser.value = !leftCollapsedByUser.value
-        leftOpen.value = !leftCollapsedByUser.value
+      // one 档保留既有抽屉互斥行为。
+      if (layout.value === 'one') {
+        const next = toggleDrawer(layout.value, 'left', {
+          leftOpen: leftOpen.value,
+          rightOpen: rightOpen.value,
+        })
+        leftOpen.value = next.leftOpen
+        rightOpen.value = next.rightOpen
         return
       }
-      const next = toggleDrawer(layout.value, 'left', {
-        leftOpen: leftOpen.value,
-        rightOpen: rightOpen.value,
-      })
-      leftOpen.value = next.leftOpen
-      rightOpen.value = next.rightOpen
+      // 空间压力自动折叠（leftAuto）：开关 = 浮窗开关，不改用户偏好。
+      if (space.value.leftAuto) {
+        leftFloated.value = !leftFloated.value
+        return
+      }
+      // three/two 档把左栏作为可收起的 grid 列（既有用户偏好翻转）。
+      leftCollapsedByUser.value = !leftCollapsedByUser.value
+      leftOpen.value = !leftCollapsedByUser.value
     }
 
     function toggleRight(): void {
       if (layout.value === 'three') {
+        // 空间压力自动折叠（rightAuto）：开关 = 浮窗开关，不改用户偏好。
+        if (space.value.rightAuto) {
+          rightFloated.value = !rightFloated.value
+          return
+        }
         rightHiddenByUser.value = !rightHiddenByUser.value
         rightOpen.value = !rightHiddenByUser.value
         return
@@ -906,14 +939,23 @@ const ReadyShell = defineComponent({
       }
     }
 
-    return () =>
-      h('div', {
+    return () => {
+      // 浮窗态（空间压力 auto 折叠后用户临时展开）：优先于 is-collapsed/aria-hidden。
+      const leftFloating = space.value.leftAuto && leftFloated.value
+      const rightFloating = space.value.rightAuto && rightFloated.value
+      const leftRailHidden = layout.value !== 'one' && !leftRailVisible.value
+      const rightRailHidden = layout.value === 'three' && !rightRailVisible.value
+      const floatScrimVisible = leftFloating || rightFloating
+      return h('div', {
         class: [
           'shell',
           `shell--${layout.value}`,
-          layout.value !== 'one' && !leftOpen.value ? `shell--${layout.value}-no-left` : null,
+          leftRailHidden ? `shell--${layout.value}-no-left` : null,
           // 可见性类保留给状态与过渡；网格轨道始终对称，聊天列不位移。
-          layout.value === 'three' && !rightOpen.value ? 'shell--three-no-right' : null,
+          rightRailHidden ? 'shell--three-no-right' : null,
+          // 空间压力让渡：折叠侧栏的轨道交给中栏（release-* 联用 tier 类改列模板）。
+          space.value.releaseRight ? 'shell--release-right' : null,
+          space.value.releaseLeft ? 'shell--release-left' : null,
         ],
         'data-testid': 'shell',
       }, [
@@ -926,24 +968,36 @@ const ReadyShell = defineComponent({
               },
             })
           : null,
-        // 左栏：three/two 档为 grid 列；one 档为 fixed 左抽屉。
+        // 浮窗遮罩：点击关闭双浮窗（z 低于浮窗面、高于轨道内容）。
+        floatScrimVisible
+          ? h('div', {
+              class: 'shell__float-scrim',
+              'data-testid': 'shell-float-scrim',
+              onClick: () => {
+                leftFloated.value = false
+                rightFloated.value = false
+              },
+            })
+          : null,
+        // 左栏：three/two 档为 grid 列（空间压力下浮窗）；one 档为 fixed 左抽屉。
         h(
           'div',
           {
             class: [
               'shell__left',
               layout.value === 'one' ? 'shell__left--drawer' : null,
-              layout.value !== 'one' && !leftOpen.value ? 'is-collapsed' : null,
+              leftRailHidden && !leftFloating ? 'is-collapsed' : null,
               layout.value === 'one' && leftOpen.value ? 'is-open' : null,
+              leftFloating ? 'shell__left--float' : null,
             ],
-            'aria-hidden': layout.value !== 'one' && !leftOpen.value ? 'true' : undefined,
-            inert: layout.value !== 'one' && !leftOpen.value ? '' : undefined,
+            'aria-hidden': leftRailHidden && !leftFloating ? 'true' : undefined,
+            inert: leftRailHidden && !leftFloating ? '' : undefined,
           },
           [
             h(LeftPane, {
               sse: sse.value,
               tokenDiagnostics: msgView.value?.diagnostics ?? null,
-              drawerOpen: layout.value !== 'one' || leftOpen.value,
+              drawerOpen: layout.value !== 'one' || leftOpen.value || leftFloated.value,
               sessions: recent.sessions.value,
               // B2：项目展开数据源 = 完整已加载分组（不随全局 top-N 截断）；sessions（top-N）
               // 仍仅供 RecentSessionsSection 近期列表消费。
@@ -1125,18 +1179,20 @@ const ReadyShell = defineComponent({
                 ]),
               ],
         ]),
-        // three 档右栏保留在对称轨道内，收起时向右缘淡出；two/one 档仍为固定抽屉。
+        // three 档右栏保留在对称轨道内，收起时向右缘淡出；two/one 档仍为固定抽屉；
+        // 空间压力（rightAuto）下轨道让渡给中栏，点击开关以浮窗临时展开。
         h(
           'div',
           {
             class: [
               'shell__right',
               layout.value !== 'three' ? 'shell__right--drawer' : null,
-              layout.value === 'three' && !rightOpen.value ? 'is-collapsed' : null,
+              rightRailHidden && !rightFloating ? 'is-collapsed' : null,
               layout.value !== 'three' && rightOpen.value ? 'is-open' : null,
+              rightFloating ? 'shell__right--float' : null,
             ],
-            'aria-hidden': layout.value === 'three' && !rightOpen.value ? 'true' : undefined,
-            inert: layout.value === 'three' && !rightOpen.value ? '' : undefined,
+            'aria-hidden': rightRailHidden && !rightFloating ? 'true' : undefined,
+            inert: rightRailHidden && !rightFloating ? '' : undefined,
           },
           [
             h(RightPane, {
@@ -1180,6 +1236,7 @@ const ReadyShell = defineComponent({
           onCancel: handleRenameCancel,
         }),
       ])
+    }
   },
 })
 
@@ -1484,6 +1541,8 @@ onMounted(() => {
   /* 需求③：整体最大宽度 1800px，超出部分左右留空（body 背景同为 var(--bg)）。 */
   width: min(100%, 1800px);
   margin-inline: auto;
+  /* 浮窗侧栏与浮窗遮罩（shell__left--float 等）以 shell 为定位锚。 */
+  position: relative;
 }
 
 :deep(.shell--three) {
@@ -1547,6 +1606,69 @@ onMounted(() => {
 
 :deep(.shell--three .shell__right.is-collapsed) {
   display: none;
+}
+
+/* ---- 中栏空间自适应（useRailSpace）：压力下折叠侧栏的轨道让渡给中栏 ---- */
+
+/* 右轨释放：去掉第三轨（two 档第三轨本是空置的对称预留，恒可让渡）。 */
+:deep(.shell--three.shell--release-right) {
+  grid-template-columns: var(--shell-three-rail) minmax(0, 1fr);
+}
+
+:deep(.shell--two.shell--release-right) {
+  grid-template-columns: var(--shell-two-rail) minmax(0, 1fr);
+}
+
+/* 左轨也释放（蕴含 release-right 已生效）：单列网格。 */
+:deep(.shell--three.shell--release-left),
+:deep(.shell--two.shell--release-left) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 左轨释放后中栏改占第 1 轨（tier×release 复合选择器特异性高于上方默认列位）。 */
+:deep(.shell--three.shell--release-left .shell__center),
+:deep(.shell--two.shell--release-left .shell__center) {
+  grid-column: 1;
+}
+
+/* 浮窗遮罩：浮窗面（--z-modal）之下、轨道内容之上。 */
+:deep(.shell__float-scrim) {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-popover);
+  background: var(--scrim);
+}
+
+/* 空间不足被 auto 折叠的侧栏：点击开关 → 向内临时浮窗（浮窗态不加 is-collapsed）。 */
+:deep(.shell__left--float) {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: var(--z-modal);
+  max-width: 92%;
+  background: var(--surface-c-low);
+  box-shadow: var(--elev-2);
+}
+
+:deep(.shell--three .shell__left--float) {
+  width: var(--shell-three-rail);
+}
+
+:deep(.shell--two .shell__left--float) {
+  width: var(--shell-two-rail);
+}
+
+:deep(.shell__right--float) {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  z-index: var(--z-modal);
+  width: var(--shell-three-rail);
+  max-width: 92%;
+  background: var(--surface-c-low);
+  box-shadow: var(--elev-2);
 }
 
 :deep(.shell__center) {

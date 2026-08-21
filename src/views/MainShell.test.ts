@@ -271,10 +271,19 @@ const PERMISSION_FRAME = JSON.stringify({
   },
 })
 
+/** 中栏空间降级（useRailSpace）：钉/变视口宽并广播 resize（组合式经 window resize 读 innerWidth）。 */
+function setViewportWidth(w: number): void {
+  vi.stubGlobal('innerWidth', w)
+  window.dispatchEvent(new Event('resize'))
+}
+
 beforeEach(() => {
   vi.useRealTimers()
   sseShouldFail = false
   breakpointRef.value = 'two' // SF3：每用例重置断点（happy-dom 默认视口 1024px 对应档位）
+  // 空间降级基线：钉 1200（two 档 rail 320 → 中栏 880 ≥ 720，左栏常驻语义不受影响）；
+  // 窄视口行为由「中栏空间三级降级」describe 与 useRailSpace.test.ts 显式覆盖。
+  setViewportWidth(1200)
   localStorage.clear()
   __resetFavoritesFromStorage()
   vi.mocked(getHealth).mockReset().mockResolvedValue(health)
@@ -976,6 +985,7 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
 
   it('two 档：右抽屉可开合，左栏常驻（无抽屉类，不参与互斥）', async () => {
     breakpointRef.value = 'two'
+    setViewportWidth(1200) // 钉宽：1200-320=880 ≥ 720 → 左轨不受空间降级影响
     const w = await mountShell()
     await selectFirstSession(w)
     // 左栏常驻：无 shell__left--drawer 抽屉类。
@@ -988,6 +998,7 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
 
   it('断档迁移 three→two→one：抽屉态收起，但宽屏侧栏偏好保持', async () => {
     breakpointRef.value = 'three'
+    setViewportWidth(1600) // 钉宽：1600-800=800 ≥ 720 → 全档无空间降级，纯断点迁移语义
     const w = await mountShell()
     await selectFirstSession(w)
     // three 档：双栏常驻（无抽屉类），右栏默认可见。
@@ -1034,6 +1045,7 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
 
   it('three 档右栏手动隐藏后跨断点返回，仍保持隐藏', async () => {
     breakpointRef.value = 'three'
+    setViewportWidth(1600) // 钉宽：手动折叠语义（空间充足，轨道保留）
     const w = await mountShell()
     await selectFirstSession(w)
     await openRightViaTopBar(w)
@@ -1052,6 +1064,7 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
 
   it('three 档点击圆环 → shell--three-no-right + 右栏从右缘视觉收起；再点恢复', async () => {
     breakpointRef.value = 'three'
+    setViewportWidth(1600) // 钉宽：1600-800=800 ≥ 720 → 无 auto 折叠，纯手动开合语义
     const w = await mountShell()
     await selectFirstSession(w)
     expect(w.find('[data-testid="shell"]').classes()).not.toContain('shell--three-no-right')
@@ -1074,11 +1087,128 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
 
   it('three 档选择会话：右栏保持可见（不因选择收起）', async () => {
     breakpointRef.value = 'three'
+    setViewportWidth(1600) // 钉宽：右轨常驻（无空间压力）
     const w = await mountShell()
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
     await selectFirstSession(w)
     expect(w.find('[data-testid="shell"]').classes()).not.toContain('shell--three-no-right')
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
+  })
+})
+
+describe('MainShell 中栏空间三级降级（useRailSpace 集成）', () => {
+  async function openRightViaTopBar(w: VueWrapper): Promise<void> {
+    // 顶栏右侧按钮：contextUsage 为空时 testid 为 -empty 变体。
+    const btn = w.find('[data-testid="chat-topbar-usage"], [data-testid="chat-topbar-usage-empty"]')
+    if (!btn.exists()) throw new Error('未找到右栏切换按钮')
+    await btn.trigger('click')
+    await flushPromises()
+  }
+
+  async function openLeftViaTopBar(w: VueWrapper): Promise<void> {
+    const btn = w.find('[data-testid="chat-topbar-left"]')
+    if (!btn.exists()) throw new Error('未找到左栏切换按钮')
+    await btn.trigger('click')
+    await flushPromises()
+  }
+
+  it('three@1300：右轨自动折叠并让渡（release-right + is-collapsed）；点击 → 右浮窗 + scrim；scrim 点击 → 关', async () => {
+    breakpointRef.value = 'three'
+    setViewportWidth(1300)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const shell = w.get('[data-testid="shell"]')
+    // 中栏预留 1300-800=500 < 720 → 右轨 auto 折叠且轨道让渡；释放后 900 ≥ 720 左轨保留。
+    expect(shell.classes()).toContain('shell--release-right')
+    expect(shell.classes()).not.toContain('shell--release-left')
+    expect(shell.classes()).toContain('shell--three-no-right')
+    expect(w.get('.shell__right').classes()).toContain('is-collapsed')
+    expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
+
+    await openRightViaTopBar(w) // 空间压力下点击 → 临时浮窗（不改用户偏好）
+    expect(w.get('.shell__right').classes()).toContain('shell__right--float')
+    expect(w.get('.shell__right').classes()).not.toContain('is-collapsed')
+    expect(w.get('.shell__right').attributes('aria-hidden')).toBeUndefined()
+    expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(true)
+
+    await w.get('[data-testid="shell-float-scrim"]').trigger('click')
+    await flushPromises()
+    expect(w.get('.shell__right').classes()).not.toContain('shell__right--float')
+    expect(w.get('.shell__right').classes()).toContain('is-collapsed')
+    expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
+  })
+
+  it('two@800：双轨让渡（release-right + release-left）左栏隐藏；点击 → 左浮窗', async () => {
+    breakpointRef.value = 'two'
+    setViewportWidth(800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const shell = w.get('[data-testid="shell"]')
+    // 800：rail 280，右轨（空置对称轨）让渡后 520 < 720 → 左轨也 auto 折叠。
+    expect(shell.classes()).toContain('shell--release-right')
+    expect(shell.classes()).toContain('shell--release-left')
+    expect(shell.classes()).toContain('shell--two-no-left')
+    expect(w.get('.shell__left').classes()).toContain('is-collapsed')
+    expect(w.get('.shell__left').classes()).not.toContain('shell__left--drawer')
+
+    await openLeftViaTopBar(w)
+    expect(w.get('.shell__left').classes()).toContain('shell__left--float')
+    expect(w.get('.shell__left').classes()).not.toContain('is-collapsed')
+    expect(w.get('.shell__left').attributes('aria-hidden')).toBeUndefined()
+    expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(true)
+  })
+
+  it('three 宽度恢复：压力解除 → release 类消失、轨道还原、浮窗自动关闭、偏好零污染', async () => {
+    breakpointRef.value = 'three'
+    setViewportWidth(1300)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    await openRightViaTopBar(w)
+    expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(true)
+
+    setViewportWidth(1600) // 1600-800=800 ≥ 720 → 右轨恢复常驻
+    await nextTick()
+    await flushPromises()
+    const shell = w.get('[data-testid="shell"]')
+    expect(shell.classes()).not.toContain('shell--release-right')
+    expect(shell.classes()).not.toContain('shell--three-no-right')
+    expect(w.get('.shell__right').classes()).not.toContain('is-collapsed')
+    expect(w.get('.shell__right').classes()).not.toContain('shell__right--float')
+    expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
+    expect(w.find('[data-testid="right-pane"]').exists()).toBe(true) // 无需点击即恢复（auto 未污染偏好）
+  })
+
+  it('two 宽度恢复：左轨还原（release-left 消失）、左浮窗自动关闭；two 档 release-right 恒在场', async () => {
+    breakpointRef.value = 'two'
+    setViewportWidth(800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    await openLeftViaTopBar(w)
+    expect(w.get('.shell__left').classes()).toContain('shell__left--float')
+
+    setViewportWidth(1200) // 1200-320=880 ≥ 720 → 左轨恢复常驻
+    await nextTick()
+    await flushPromises()
+    const shell = w.get('[data-testid="shell"]')
+    expect(shell.classes()).not.toContain('shell--release-left')
+    expect(shell.classes()).toContain('shell--release-right') // two 档第三轨本是空置对称预留，恒让渡
+    expect(shell.classes()).not.toContain('shell--two-no-left')
+    expect(w.get('.shell__left').classes()).not.toContain('is-collapsed')
+    expect(w.get('.shell__left').classes()).not.toContain('shell__left--float')
+    expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
+  })
+
+  it('three@1600 用户手动折右（空间充足）：无 release 类，轨道保留不变（既有哲学）', async () => {
+    breakpointRef.value = 'three'
+    setViewportWidth(1600)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    await openRightViaTopBar(w)
+    const shell = w.get('[data-testid="shell"]')
+    expect(shell.classes()).toContain('shell--three-no-right')
+    expect(shell.classes()).not.toContain('shell--release-right')
+    expect(shell.classes()).not.toContain('shell--release-left')
+    expect(w.get('.shell__right').classes()).toContain('is-collapsed')
   })
 })
 
