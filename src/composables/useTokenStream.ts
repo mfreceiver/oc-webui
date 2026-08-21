@@ -46,7 +46,7 @@
 
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { WIRE_VERSION, wireVersionParam } from '../api/protocol'
-import { CLIENT_NAME, CLIENT_VERSION } from '../api/client'
+import { clientIdentityHeaders } from '../api/clientIdentity'
 import { createSseParser, type SseFrame, type SseParser } from '../sse/parse'
 import { createSseReplayDedup } from '../sse/replay'
 
@@ -74,8 +74,7 @@ const MAX_FRAMES = 50
 const HEARTBEAT_EVENT = 'server.heartbeat'
 
 const CLIENT_HEADERS: Record<string, string> = {
-  'X-Client-Name': CLIENT_NAME,
-  'X-Client-Version': CLIENT_VERSION,
+  ...clientIdentityHeaders(),
   Accept: 'text/event-stream',
 }
 
@@ -352,9 +351,10 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
       if (gen !== generation) return
       const sid = sessionId.value
       if (sid === null) return // 关闭/清空由 stopConnection 负责，直接退出
-      const headers: Record<string, string> = lastEventId
-        ? { ...CLIENT_HEADERS, 'Last-Event-ID': lastEventId }
-        : CLIENT_HEADERS
+      const headers: Record<string, string> = {
+        ...CLIENT_HEADERS,
+        ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
+      }
       try {
         status.value = 'connecting'
         const res = await fetch(streamUrl(sid, opts.urlOverride), {

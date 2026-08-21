@@ -27,7 +27,7 @@
 
 import { onScopeDispose, ref, type Ref } from 'vue'
 import { WIRE_VERSION, wireVersionParam } from '../api/protocol'
-import { CLIENT_NAME, CLIENT_VERSION } from '../api/client'
+import { clientIdentityHeaders } from '../api/clientIdentity'
 import { createSseParser, type SseFrame, type SseParser } from './parse'
 import { createSseReplayDedup } from './replay'
 
@@ -80,8 +80,7 @@ const EVENTS_PATH = '/slimapi/events'
 
 /** 常量请求头（版本走 ?v=4 query，零版本头）。 */
 const CLIENT_HEADERS: Record<string, string> = {
-  'X-Client-Name': CLIENT_NAME,
-  'X-Client-Version': CLIENT_VERSION,
+  ...clientIdentityHeaders(),
   Accept: 'text/event-stream',
 }
 
@@ -219,9 +218,10 @@ export function useControlSse(
         state.value.status = 'connecting'
         state.value.connected = false
         // Offer the last seen id back to the server (empty on first connect).
-        const headers: Record<string, string> = lastEventId
-          ? { ...baseHeaders, 'Last-Event-ID': lastEventId }
-          : baseHeaders
+        const headers: Record<string, string> = {
+          ...baseHeaders,
+          ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
+        }
         const res = await fetch(url, {
           headers,
           signal: runController.signal,

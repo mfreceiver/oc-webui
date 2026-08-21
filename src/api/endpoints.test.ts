@@ -355,6 +355,9 @@ describe('v4 模式请求', () => {
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
     expect(headerGet(h, 'x-client-version')).toBe(APP_VERSION)
+    expect(headerGet(h, 'x-client-id')).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    )
   })
 
   it('getSessions：complete=false 透传', async () => {
@@ -771,6 +774,9 @@ describe('写路径（§10.b 收编路由：/slimapi 前缀 + ?v=4&directory=，
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
     expect(headerGet(h, 'x-client-version')).toBe(APP_VERSION)
+    expect(headerGet(h, 'x-client-id')).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    )
     expect(headerGet(h, 'content-type')).toBe('application/json')
     expect(JSON.parse(calls[0].body ?? '')).toEqual({ parts: [{ type: 'text', text: 'hi' }] })
   })
@@ -2628,6 +2634,9 @@ describe('T6 actions 全局通道（/slimapi/actions——无 directory，?v=4 �
     const h = calls[0].headers
     expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
     expect(headerGet(h, 'x-client-version')).toBe(APP_VERSION)
+    expect(headerGet(h, 'x-client-id')).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    )
     expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
     expect(headerGet(h, 'content-type')).toBeUndefined()
   })

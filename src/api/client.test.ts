@@ -385,6 +385,9 @@ describe('getHealth / probeEndpoints mode parameterization (F2)', () => {
     expect(headerOf(calls[0], 'x-slimapi-version')).toBeUndefined()
     expect(headerOf(calls[0], 'x-client-name')).toBe(CLIENT_NAME)
     expect(headerOf(calls[0], 'x-client-version')).toBe(CLIENT_VERSION)
+    expect(headerOf(calls[0], 'x-client-id')).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    )
     // v4 门闩：pass
     expect(checkVersionGate(health).status).toBe('pass')
   })

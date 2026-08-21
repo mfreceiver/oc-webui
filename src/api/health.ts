@@ -31,12 +31,11 @@ import { WIRE_VERSION, wireVersionParam } from './protocol'
 import {
   apiErrorFromResponse,
   ApiError,
-  CLIENT_NAME,
-  CLIENT_VERSION,
   ERROR_CODE_SEMANTICS,
   isRecord,
   NETWORK_ERROR_CODE,
 } from './client'
+import { clientIdentityHeaders } from './clientIdentity'
 
 export { ERROR_CODE_SEMANTICS } from './client'
 export type { ErrorCodeSemantics } from './client'
@@ -103,7 +102,7 @@ async function wireFetch(url: string): Promise<Response> {
   try {
     return await fetch(url, {
       method: 'GET',
-      headers: { 'X-Client-Name': CLIENT_NAME, 'X-Client-Version': CLIENT_VERSION },
+      headers: { ...clientIdentityHeaders() },
     })
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') {

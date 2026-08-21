@@ -77,12 +77,11 @@ import {
 } from './protocol'
 import {
   ApiError,
-  CLIENT_NAME,
-  CLIENT_VERSION,
   NETWORK_ERROR_CODE,
   apiErrorFromResponse,
   isRecord,
 } from './client'
+import { clientIdentityHeaders } from './clientIdentity'
 import {
   cacheKey,
   invalidate,
@@ -279,8 +278,7 @@ async function issueModeGet(req: ModeGetRequest, inm?: string): Promise<Response
   }
   params.push(...(req.query ?? []))
   const headers: Record<string, string> = {
-    'X-Client-Name': CLIENT_NAME,
-    'X-Client-Version': CLIENT_VERSION,
+    ...clientIdentityHeaders(),
   }
   if (inm !== undefined) {
     headers['If-None-Match'] = inm
@@ -1046,8 +1044,7 @@ async function modeWrite(req: ModeWriteRequest): Promise<Response> {
   params.set(...wireVersionParam(WIRE_VERSION))
   params.set(WIRE_QUERY_KEYS.directory, req.directory)
   const headers: Record<string, string> = {
-    'X-Client-Name': CLIENT_NAME,
-    'X-Client-Version': CLIENT_VERSION,
+    ...clientIdentityHeaders(),
   }
   if (req.body !== undefined) {
     headers['Content-Type'] = 'application/json'
@@ -1322,8 +1319,7 @@ export async function invokeAction(name: string, confirm: boolean): Promise<Acti
     `${writePath(`/actions/${encodeURIComponent(name)}`)}?${params.toString()}`,
     'POST',
     {
-      'X-Client-Name': CLIENT_NAME,
-      'X-Client-Version': CLIENT_VERSION,
+      ...clientIdentityHeaders(),
       'Content-Type': 'application/json',
     },
     { confirm },
@@ -1476,8 +1472,7 @@ async function qpGet(path: string): Promise<Response> {
   const params = new URLSearchParams()
   params.set(...wireVersionParam(WIRE_VERSION))
   const response = await bareFetch(`${path}?${params.toString()}`, {
-    'X-Client-Name': CLIENT_NAME,
-    'X-Client-Version': CLIENT_VERSION,
+    ...clientIdentityHeaders(),
   })
   if (!response.ok) {
     throw await apiErrorFromResponse(response)

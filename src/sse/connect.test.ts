@@ -134,6 +134,9 @@ describe('useControlSse', () => {
       'X-Client-Version': APP_VERSION,
       Accept: 'text/event-stream',
     })
+    expect(calls[0].headers['X-Client-Id']).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    )
     expect('X-Slimapi-Version' in calls[0].headers).toBe(false)
     scope.stop()
   })

@@ -237,6 +237,9 @@ describe('useTokenStream 连接行为', () => {
     expect(handles[0]!.request.headers['X-Slimapi-Version']).toBeUndefined()
     expect(handles[0]!.request.headers.directory).toBeUndefined()
     expect(handles[0]!.request.url).not.toContain('directory')
+    expect(handles[0]!.request.headers['X-Client-Id']).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    )
   })
 
   it('v3 注入 wireVersion=4：token stream URL 跟随 selectedWireVersion', async () => {
