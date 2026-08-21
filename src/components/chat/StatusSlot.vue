@@ -18,6 +18,7 @@ import type {
   QuestionEntry,
   SessionStatusEntry,
 } from '../../api/protocol'
+import type { CompositeStatus } from '../../composables/useRecentSessions'
 import PermissionCard from '../PermissionCard.vue'
 import QuestionCard from '../QuestionCard.vue'
 
@@ -39,6 +40,10 @@ const props = withDefaults(defineProps<{
   connecting?: boolean
   /** token 流式中。 */
   streaming?: boolean
+  /** T8（ux-batch-d #6）：composite busy 状态（MainShell 经 ChatView 下发）。 */
+  sessionComposite?: CompositeStatus | null
+  /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
+  topologyIncomplete?: boolean
 }>(), {
   questions: () => [],
   permissions: () => [],
@@ -49,6 +54,8 @@ const props = withDefaults(defineProps<{
   sendError: null,
   connecting: false,
   streaming: false,
+  sessionComposite: null,
+  topologyIncomplete: false,
 })
 
 const emit = defineEmits<{
@@ -80,10 +87,41 @@ const showLastError = computed(() => !showQuestions.value && !showPermissions.va
 const showRetry = computed(() =>
   !showLastError.value && props.status?.type === 'retry',
 )
+/**
+ * rev-sgpt B1：effective self busy——composite（T7 rollup 权威）在场时以 selfBusy
+ * 为准；不可用（null/undefined）时回退 SSE status.type。两个状态源不叠加，
+ * 避免 composite 已判 idle 而 SSE 残留 busy（或反之）时的矛盾显示。
+ * streaming 是本地直证（token 流），独立于服务端状态源，不受 composite 压制。
+ */
+const effectiveSelfBusy = computed(() => {
+  const composite = props.sessionComposite
+  if (composite !== null && composite !== undefined) return composite.selfBusy
+  return props.status?.type === 'busy'
+})
 const showRunning = computed(() =>
-  !showRetry.value && (props.status?.type === 'busy' || props.streaming),
+  !showRetry.value && (effectiveSelfBusy.value || props.streaming),
 )
 const showConnecting = computed(() => !showRunning.value && props.connecting)
+
+/**
+ * T8（ux-batch-d #6）：子代理次级行——非 selfBusy 且子树有 busy 后代时显示
+ * 「子代理运行中 N」。独立于优先级链（次级行，不抢占卡片/错误提示）。
+ * selfBusy 判定以 composite（T7 rollup 权威）为准。
+ */
+const showSubagents = computed(() => {
+  const composite = props.sessionComposite
+  if (composite === null || composite === undefined) return false
+  if (composite.selfBusy) return false // 自身运行中 → RunningPill 已表达
+  return composite.busyChildCount > 0
+})
+
+/**
+ * T8：拓扑不完整且无子代理次级行 → 独立「?」次级行（子任务列表不完整）。
+ * rev-sgpt B1：effective self busy 在场时排除（运行中语义已表达，不显示「?」）。
+ */
+const showTopologyUnknown = computed(() =>
+  props.topologyIncomplete === true && !showSubagents.value && !effectiveSelfBusy.value,
+)
 </script>
 
 <template>
@@ -136,6 +174,22 @@ const showConnecting = computed(() => !showRunning.value && props.connecting)
     <p v-else-if="showConnecting" class="status-slot__connecting" data-testid="status-connecting" role="status">
       <span class="spinner" aria-hidden="true"></span>
       连接中…
+    </p>
+
+    <!-- T8（ux-batch-d #6）：子代理次级行（独立于优先级链）。 -->
+    <p v-if="showSubagents" class="status-slot__subagents" data-testid="status-subagents" role="status">
+      子代理运行中 {{ sessionComposite?.busyChildCount }}
+    </p>
+    <!-- T8：拓扑不完整 → 独立「?」次级行（不显示确定性 idle 语义）。 -->
+    <p
+      v-else-if="showTopologyUnknown"
+      class="status-slot__subagents"
+      data-testid="status-topology-unknown"
+      role="status"
+      title="子任务列表不完整"
+      aria-label="子任务列表不完整"
+    >
+      ?
     </p>
   </div>
 </template>
@@ -192,5 +246,12 @@ const showConnecting = computed(() => !showRunning.value && props.connecting)
 
 .status-slot__retrying {
   color: var(--state-warning-fg);
+}
+
+/* T8（ux-batch-d #6）：子代理次级行/拓扑「?」——弱化色细行。 */
+.status-slot__subagents {
+  padding: 2px var(--sp-2);
+  font-size: var(--fs-caption);
+  color: var(--on-surface-variant);
 }
 </style>

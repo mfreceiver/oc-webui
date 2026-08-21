@@ -4,12 +4,14 @@ import type { DirectoryEntry, SessionSkeleton, SessionStatusEntry } from '../../
 import type { SseState } from '../../sse/connect'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import ConnectionPopover from './ConnectionPopover.vue'
+import ActionsMenu from './ActionsMenu.vue'
 import { IconDns } from '../chat/icons'
 import FolderPickerDialog from './FolderPickerDialog.vue'
 import LinkProjectDialog from './LinkProjectDialog.vue'
 import LinkedProjectsSection from './LinkedProjectsSection.vue'
 import RecentSessionsSection from './RecentSessionsSection.vue'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
+import type { CompositeStatus, SessionKey } from '../../composables/useRecentSessions'
 import { APP_DISPLAY_NAME } from '../../version'
 import logoUrl from '../../assets/logo.svg'
 
@@ -41,6 +43,10 @@ const props = defineProps<{
   childActivityOf?: ((directory: string, rootSid: string) => number | null) | null
   busySessionIds?: ReadonlySet<string>
   createLoading?: boolean
+  /** T8（ux-batch-d #6）：composite busy 状态表（MainShell useRecentSessions 下发）。 */
+  compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus>
+  /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
+  topologyIncomplete?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -53,16 +59,23 @@ const emit = defineEmits<{
   createSession: []
   archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
-  toast: [message: string]
+  /** T9（ux-batch-d）：toast 双参（message + 可选 variant）——ActionsMenu/
+   *  RecentSessionsSection 上抛链统一形状（MainShell showToast 兼容单参调用）。 */
+  toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
   reconnect: []
   rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   createInProject: [directory: string]
+  /** T8（ux-batch-d #8）：强制中止子树（SessionRow → MainShell）。 */
+  forceAbort: [payload: { rootId: string; directory: string }]
 }>()
 
 const linkDialogOpen = ref(false)
 const folderPickerOpen = ref(false)
 const connectionOpen = ref(false)
 const connectionAnchor = ref<HTMLButtonElement | null>(null)
+/** T9（ux-batch-d #5）：logo 服务器操作菜单开关 + 锚点。 */
+const actionsOpen = ref(false)
+const actionsAnchor = ref<HTMLButtonElement | null>(null)
 const COLLAPSED_STORAGE_KEY = 'oc-webui:leftpane-collapsed'
 interface CollapsedSections {
   recent: boolean
@@ -121,14 +134,29 @@ const sortedFavorites = computed(() => {
 })
 
 watch(() => props.drawerOpen, (open) => {
-  if (open === false) connectionOpen.value = false
+  if (open === false) {
+    connectionOpen.value = false
+    actionsOpen.value = false
+  }
 })
 </script>
 
 <template>
   <aside class="left-pane" aria-label="左栏">
     <header class="left-pane__header">
-      <img :src="logoUrl" alt="" class="left-pane__logo" width="22" height="22" aria-hidden="true" />
+      <!-- T9（ux-batch-d #5）：logo 升级为服务器操作按钮（actions 菜单入口）。 -->
+      <button
+        ref="actionsAnchor"
+        type="button"
+        class="left-pane__logo-btn"
+        aria-label="服务器操作"
+        data-testid="actions-trigger"
+        title="服务器操作"
+        :aria-expanded="actionsOpen"
+        @click="actionsOpen = !actionsOpen"
+      >
+        <img :src="logoUrl" alt="" class="left-pane__logo" width="22" height="22" aria-hidden="true" />
+      </button>
       <span class="left-pane__wordmark">{{ APP_DISPLAY_NAME }}</span>
       <button
         ref="connectionAnchor"
@@ -162,6 +190,8 @@ watch(() => props.drawerOpen, (open) => {
       :create-loading="createLoading"
       :drawer-open="drawerOpen"
       :collapsed="collapsed.recent"
+      :composite-statuses="compositeStatuses"
+      :topology-incomplete="topologyIncomplete === true"
       @select="emit('select', $event)"
       @load-more="emit('loadMore')"
       @create-session="emit('createSession')"
@@ -170,6 +200,7 @@ watch(() => props.drawerOpen, (open) => {
       @toast="emit('toast', $event)"
       @toggle-collapse="toggleSection('recent')"
       @rename="emit('rename', $event)"
+      @force-abort="emit('forceAbort', $event)"
     />
 
     <LinkedProjectsSection
@@ -206,6 +237,13 @@ watch(() => props.drawerOpen, (open) => {
       @close="connectionOpen = false"
       @reconnect="emit('reconnect')"
     />
+    <!-- T9（ux-batch-d #5）：服务器操作菜单——toast 双参显式转发（variant 不丢）。 -->
+    <ActionsMenu
+      :open="actionsOpen"
+      :anchor="actionsAnchor"
+      @close="actionsOpen = false"
+      @toast="(m, v) => emit('toast', m, v)"
+    />
   </aside>
 </template>
 
@@ -233,6 +271,23 @@ watch(() => props.drawerOpen, (open) => {
   font-weight: 600;
   color: var(--on-surface);
   letter-spacing: 0.01em;
+}
+
+.left-pane__logo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.left-pane__logo-btn:hover,
+.left-pane__logo-btn:focus-visible {
+  background: var(--surface-hover);
 }
 
 .left-pane__logo {

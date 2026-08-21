@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { CompositeStatus } from '../../composables/useRecentSessions'
 import SessionActionMenu from './SessionActionMenu.vue'
 
 const mockSession = { id: 'sess-1', directory: '/work', title: '测试会话' }
@@ -93,5 +94,46 @@ describe('SessionActionMenu', () => {
     expect(wrapper.emitted('rename')).toBeUndefined()
     await wrapper.get('[data-testid="session-action-archive"]').trigger('click')
     expect(wrapper.emitted('action')).toBeUndefined()
+  })
+})
+
+describe('T8（ux-batch-d #8）强制中止入口（composite 渲染条件）', () => {
+  function mountMenu(composite?: CompositeStatus) {
+    return mount(SessionActionMenu, {
+      attachTo: document.body,
+      props: { open: true, anchor: anchor(), session: mockSession, composite },
+      global: { stubs: { Teleport: true } },
+    })
+  }
+
+  it('idle 根 + busy 子树 → 渲染强制中止项；点击 emit force-abort {rootId, directory} 并请求关闭', async () => {
+    const wrapper = mountMenu({
+      selfBusy: false,
+      busyChildCount: 2,
+      busyChildTitleSamples: ['甲', '乙'],
+      busyChildOverflowCount: 0,
+    })
+    await flushPromises()
+    const btn = wrapper.get('[data-testid="session-action-force-abort"]')
+    expect(btn.text()).toContain('强制中止')
+    await btn.trigger('click')
+    expect(wrapper.emitted('forceAbort')?.[0]).toEqual([{ rootId: 'sess-1', directory: '/work' }])
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('selfBusy → 渲染强制中止项', async () => {
+    const wrapper = mountMenu({ selfBusy: true, busyChildCount: 0, busyChildTitleSamples: [], busyChildOverflowCount: 0 })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="session-action-force-abort"]').exists()).toBe(true)
+  })
+
+  it('composite 缺席或 idle 无 busy 子 → 不渲染强制中止项', async () => {
+    const noComposite = mountMenu(undefined)
+    await flushPromises()
+    expect(noComposite.find('[data-testid="session-action-force-abort"]').exists()).toBe(false)
+    noComposite.unmount()
+    const idle = mountMenu({ selfBusy: false, busyChildCount: 0, busyChildTitleSamples: [], busyChildOverflowCount: 0 })
+    await flushPromises()
+    expect(idle.find('[data-testid="session-action-force-abort"]').exists()).toBe(false)
   })
 })

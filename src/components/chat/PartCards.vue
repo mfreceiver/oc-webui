@@ -382,7 +382,6 @@ const bodyLines = computed<string[]>(() => {
     v-else
     :icon="icon"
     :title="title"
-    :subtitle="subtitle"
     :status="status"
     :expanded="cardExpanded"
     :chevron="cardExpandable"
@@ -400,33 +399,61 @@ const bodyLines = computed<string[]>(() => {
         −{{ diffDeletions }}
       </span>
     </template>
-    <!-- 思考统一由标题 chevron 展开；省略文本首次展开时在此内联拉取。 -->
-    <p
-      v-if="thinkingExpanded"
-      class="part-card__thinking-full"
-      data-testid="thinking-full"
-    >
-      {{ visibleThinkingText }}
-    </p>
-    <p v-else-if="category === 'THINKING' && streaming" class="part-card__line" data-testid="expand-skeleton">
-      生成中…
-    </p>
-    <p v-else-if="thinkingFetchState === 'loading'" class="part-card__line" data-testid="thinking-network-loading">
-      正在加载完整思考…
-    </p>
-    <p v-else-if="thinkingFetchState === 'error'" class="part-card__line" data-testid="thinking-network-error">
-      加载失败，再次点击标题重试
-    </p>
-    <template v-else>
-      <p
-        v-for="(line, k) in bodyLines"
-        :key="k"
-        class="part-card__line"
-        :class="{ 'part-card__line--mono': category === 'SHELL' }"
-        data-testid="part-card-line"
-      >
-        {{ line }}
+    <!-- T5 #10：折叠摘要区（#preview）——旧 subtitle（工具名）+ 摘要行/流式
+         骨架；思考统一由标题 chevron 展开，省略文本首次展开时内联拉取。 -->
+    <template #preview>
+      <span v-if="subtitle" class="tool-card__subtitle" data-testid="tool-card-subtitle">{{ subtitle }}</span>
+      <p v-if="category === 'THINKING' && streaming" class="part-card__line" data-testid="expand-skeleton">
+        生成中…
       </p>
+      <p v-else-if="thinkingFetchState === 'loading'" class="part-card__line" data-testid="thinking-network-loading">
+        正在加载完整思考…
+      </p>
+      <p v-else-if="thinkingFetchState === 'error'" class="part-card__line" data-testid="thinking-network-error">
+        加载失败，再次点击标题重试
+      </p>
+      <template v-else>
+        <p
+          v-for="(line, k) in bodyLines"
+          :key="k"
+          class="part-card__line"
+          :class="{ 'part-card__line--mono': category === 'SHELL' }"
+          data-testid="part-card-line"
+        >
+          {{ line }}
+        </p>
+      </template>
+    </template>
+    <!-- T5：展开详情区（#detail）——长思考全文 / 拉取态 / 摘要行。
+         内容计算逻辑零改动，仅从旧默认插槽迁移渲染位置。 -->
+    <template #detail>
+      <p
+        v-if="thinkingExpanded"
+        class="part-card__thinking-full"
+        data-testid="thinking-full"
+      >
+        {{ visibleThinkingText }}
+      </p>
+      <p v-else-if="category === 'THINKING' && streaming" class="part-card__line" data-testid="expand-skeleton">
+        生成中…
+      </p>
+      <p v-else-if="thinkingFetchState === 'loading'" class="part-card__line" data-testid="thinking-network-loading">
+        正在加载完整思考…
+      </p>
+      <p v-else-if="thinkingFetchState === 'error'" class="part-card__line" data-testid="thinking-network-error">
+        加载失败，再次点击标题重试
+      </p>
+      <template v-else>
+        <p
+          v-for="(line, k) in bodyLines"
+          :key="k"
+          class="part-card__line"
+          :class="{ 'part-card__line--mono': category === 'SHELL' }"
+          data-testid="part-card-line"
+        >
+          {{ line }}
+        </p>
+      </template>
     </template>
   </ToolCardShell>
 </template>

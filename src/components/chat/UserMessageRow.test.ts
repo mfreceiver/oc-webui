@@ -4,11 +4,17 @@
  * 气泡内降级、流式禁用展开。隔离挂载（inject 回退惰性默认——卡片恒折叠）。
  */
 import { mount } from '@vue/test-utils'
+// @ts-ignore - node:fs needed for source contract in src test (src tsconfig excludes node types but vitest provides it at runtime)
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import UserMessageRow from './UserMessageRow.vue'
 import type { MessageRow } from './ChatMessageList.vue'
 import { buildRenderBlocks } from '../../chat/blocks'
 import type { RawPart } from '../../chat/blocks'
+
+function RawText(text: string): RawPart {
+  return { id: `p-${text.length}-${Math.random().toString(36).slice(2, 6)}`, type: 'text', text }
+}
 
 function userRow(parts: RawPart[], extra: Partial<MessageRow> = {}): MessageRow {
   return {
@@ -97,5 +103,63 @@ describe('UserMessageRow 渲染', () => {
     const wrapper = row({ tokenStreaming: true })
     expect(wrapper.props('tokenStreaming')).toBe(true)
     wrapper.unmount()
+  })
+})
+
+describe('T10（ux-batch-d #13）：撤回/分支操作区', () => {
+  it('气泡下渲染两图标钮（title+aria-label 语义）', () => {
+    const wrapper = row({ row: userRow([RawText('普通输入')]) })
+    const revertBtn = wrapper.find('[data-testid="message-revert-btn"]')
+    const forkBtn = wrapper.find('[data-testid="message-fork-btn"]')
+    expect(revertBtn.exists()).toBe(true)
+    expect(forkBtn.exists()).toBe(true)
+    expect(revertBtn.attributes('aria-label')).toBe('撤回这条及后续消息')
+    expect(forkBtn.attributes('aria-label')).toBe('创建未发这条之前的分支')
+    expect(revertBtn.attributes('title')).toBe('撤回这条及后续消息')
+    expect(forkBtn.attributes('title')).toBe('创建未发这条之前的分支')
+    expect(wrapper.find('.msg-u__actions').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('disabled → 两钮禁用（busy/流式门）', () => {
+    const wrapper = row({ row: userRow([RawText('内容')]), disabled: true })
+    expect((wrapper.get('[data-testid="message-revert-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((wrapper.get('[data-testid="message-fork-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('canFork=false → 分支钮不渲染（subagent 会话）', () => {
+    const wrapper = row({ row: userRow([RawText('内容')]), canFork: false })
+    expect(wrapper.find('[data-testid="message-revert-btn"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-fork-btn"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('点击 → emit revert/fork 携带 messageID', async () => {
+    const wrapper = row({ row: userRow([RawText('内容')]) })
+    await wrapper.get('[data-testid="message-revert-btn"]').trigger('click')
+    await wrapper.get('[data-testid="message-fork-btn"]').trigger('click')
+    expect(wrapper.emitted('revert')).toEqual([['m1']])
+    expect(wrapper.emitted('fork')).toEqual([['m1']])
+    wrapper.unmount()
+  })
+
+  it('notice-only 整行通知 → 无操作区', () => {
+    const blocks = buildRenderBlocks(
+      [{ id: 'p0', type: 'text', text: '<task id="ses_t1" state="success"><summary>完成</summary></task>' } as RawPart],
+      { messageId: 'm1', role: 'user' },
+    )
+    const wrapper = row({ row: { ...userRow([]), blocks } })
+    expect(wrapper.find('.msg-u__actions').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('hover 交互契约：默认 opacity:0，hover/focus-within 显示，触屏常显（源码断言）', () => {
+    const src = readFileSync('src/components/chat/UserMessageRow.vue', 'utf8')
+    expect(src).toContain('.msg-u__actions')
+    expect(src).toMatch(/\.msg-u__actions\s*\{[^}]*opacity:\s*0/s)
+    expect(src).toContain('.msg-u:hover .msg-u__actions')
+    expect(src).toContain('.msg-u:focus-within .msg-u__actions')
+    expect(src).toContain('@media (hover: none)')
   })
 })

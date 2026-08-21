@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
+import type { CompositeStatus } from '../../composables/useRecentSessions'
 import { projectColorOf } from '../../utils/projectColor'
 import SessionRow from './SessionRow.vue'
 import SessionActionMenu from './SessionActionMenu.vue'
@@ -133,7 +134,7 @@ describe('SessionRow 行内容与事件', () => {
     })
     const subtitle = wrapper.find('.session-row__subtitle').text()
     expect(subtitle).toContain('1 分钟前')
-    expect(subtitle).not.toContain('—')
+    expect(subtitle).not.toContain('-')
   })
 
   it('time.updated 兼容形状：ISO 字符串与纯数字字符串均正确；缺失 → —', () => {
@@ -148,7 +149,7 @@ describe('SessionRow 行内容与事件', () => {
     })
     expect(digitString.find('.session-row__subtitle').text()).toContain('1 分钟前')
     const missing = mount(SessionRow, { props: { session: makeSession({ time: {} }) } })
-    expect(missing.find('.session-row__subtitle').text()).toContain('—')
+    expect(missing.find('.session-row__subtitle').text()).toContain('-')
   })
 
   it('② 项目主题色点：目录名左侧 8px 圆点，同目录恒同色（projectColorOf）', () => {
@@ -240,5 +241,147 @@ describe('SessionRow 新 SessionActionMenu API 适配', () => {
     menu.vm.$emit('rename', payload)
     expect(wrapper.emitted('rename')).toHaveLength(1)
     expect(wrapper.emitted('rename')![0]).toEqual([payload])
+  })
+})
+
+describe('T8（ux-batch-d #6）composite 子任务徽标 + #8 强制中止转发', () => {
+  const idleRootBusyChildren: CompositeStatus = {
+    selfBusy: false,
+    busyChildCount: 2,
+    busyChildTitleSamples: ['子任务甲', '子任务乙'],
+    busyChildOverflowCount: 1,
+  }
+
+  it('selfBusy → 现有「运行中」徽标不变，不渲染「子任务」次要徽标', () => {
+    const wrapper = mount(SessionRow, {
+      props: {
+        session: makeSession(),
+        status: { type: 'busy' } satisfies SessionStatusEntry,
+        composite: { selfBusy: true, busyChildCount: 3, busyChildTitleSamples: ['a'], busyChildOverflowCount: 2 },
+      },
+    })
+    expect(wrapper.find('[data-testid="badge-busy"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(false)
+  })
+
+  it('idle 根 + busy 子树 → 「子任务 N」次要徽标（class badge--sub）；title = 样本 join + 「另 N 个」', () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession(), composite: idleRootBusyChildren },
+    })
+    const sub = wrapper.find('[data-testid="badge-sub"]')
+    expect(sub.exists()).toBe(true)
+    expect(sub.text()).toBe('子任务 2')
+    expect(sub.classes()).toContain('badge--sub')
+    expect(sub.attributes('title')).toBe('子任务甲、子任务乙、另 1 个')
+  })
+
+  it('overflow=0 时 title 只有样本（不附「另 N 个」）', () => {
+    const wrapper = mount(SessionRow, {
+      props: {
+        session: makeSession(),
+        composite: { selfBusy: false, busyChildCount: 1, busyChildTitleSamples: ['唯一子任务'], busyChildOverflowCount: 0 },
+      },
+    })
+    expect(wrapper.find('[data-testid="badge-sub"]').attributes('title')).toBe('唯一子任务')
+  })
+
+  it('topologyIncomplete 且无 busy 徽标 → 独立「?」徽标（title 子任务列表不完整）', () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession(), topologyIncomplete: true },
+    })
+    const unknown = wrapper.find('[data-testid="badge-unknown"]')
+    expect(unknown.exists()).toBe(true)
+    expect(unknown.text()).toBe('?')
+    expect(unknown.attributes('title')).toBe('子任务列表不完整')
+  })
+
+  it('topologyIncomplete + busy 子树次要徽标在场 → 不再渲染「?」', () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession(), topologyIncomplete: true, composite: idleRootBusyChildren },
+    })
+    expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="badge-unknown"]').exists()).toBe(false)
+  })
+
+  it('topologyComplete（incomplete=false）+ composite 缺席 → 正常无子任务，不渲染「?」也不渲染次要徽标', () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession(), topologyIncomplete: false },
+    })
+    expect(wrapper.find('[data-testid="badge-unknown"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(false)
+  })
+
+  it('SessionActionMenu force-abort → 原样上抛（rootId/directory）', () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession(), composite: idleRootBusyChildren },
+      global: {
+        stubs: {
+          SessionActionMenu: {
+            props: ['open', 'anchor', 'session', 'disabled', 'composite'],
+            emits: ['close', 'action', 'rename', 'force-abort'],
+            template: `<button data-testid="stub-force-abort" @click="$emit('force-abort', { rootId: session.id, directory: session.directory })" />`,
+          },
+        },
+      },
+    })
+    void wrapper.get('[data-testid="stub-force-abort"]').trigger('click')
+    expect(wrapper.emitted('forceAbort')?.[0]).toEqual([
+      { rootId: 'sess-abcdef123456', directory: '/home/mar/projects/foo' },
+    ])
+  })
+})
+
+describe('rev-sgpt B1 修复：composite.selfBusy 驱动主 busy 徽标（状态源矛盾用例，不同时传两个 busy 源）', () => {
+  const selfBusyComposite: CompositeStatus = {
+    selfBusy: true,
+    busyChildCount: 0,
+    busyChildTitleSamples: [],
+    busyChildOverflowCount: 0,
+  }
+
+  it('status=null + composite.selfBusy=true → 主 busy 徽标出现；无子任务徽标、无「?」', () => {
+    const wrapper = mount(SessionRow, {
+      props: {
+        session: makeSession(),
+        composite: selfBusyComposite,
+        topologyIncomplete: true,
+      },
+    })
+    expect(wrapper.find('[data-testid="badge-busy"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(false)
+    // effective busy 在场时拓扑不完整也不得显示「?」（终审 B1 第 3 条）。
+    expect(wrapper.find('[data-testid="badge-unknown"]').exists()).toBe(false)
+  })
+
+  it('status.type=idle + composite.selfBusy=true → 同断言（陈旧 idle 不压住 composite 权威源）', () => {
+    const wrapper = mount(SessionRow, {
+      props: {
+        session: makeSession(),
+        status: { type: 'idle' } satisfies SessionStatusEntry,
+        composite: selfBusyComposite,
+        topologyIncomplete: true,
+      },
+    })
+    expect(wrapper.find('[data-testid="badge-busy"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="badge-unknown"]').exists()).toBe(false)
+  })
+
+  it('composite 在场且 selfBusy=false → composite 为准：陈旧 status.type=busy 不再驱动主 busy 徽标', () => {
+    const wrapper = mount(SessionRow, {
+      props: {
+        session: makeSession(),
+        status: { type: 'busy' } satisfies SessionStatusEntry,
+        composite: {
+          selfBusy: false,
+          busyChildCount: 0,
+          busyChildTitleSamples: [],
+          busyChildOverflowCount: 0,
+        },
+      },
+    })
+    expect(wrapper.find('[data-testid="badge-busy"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="badge-unknown"]').exists()).toBe(false)
   })
 })

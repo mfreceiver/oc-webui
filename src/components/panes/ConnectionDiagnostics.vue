@@ -38,7 +38,7 @@ const sseStateLabel = computed(() => {
 
       <span>最近心跳</span>
       <strong>{{
-        sse.lastHeartbeatAt !== null ? formatRelativeTime(sse.lastHeartbeatAt) : '—'
+        sse.lastHeartbeatAt !== null ? formatRelativeTime(sse.lastHeartbeatAt) : '-'
       }}</strong>
 
       <template v-if="sse.lastError !== null">
@@ -59,7 +59,7 @@ const sseStateLabel = computed(() => {
         <strong>{{
           tokenDiagnostics.lastEventAt !== null
             ? formatRelativeTime(tokenDiagnostics.lastEventAt)
-            : '—'
+            : '-'
         }}</strong>
       </template>
 

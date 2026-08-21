@@ -19,6 +19,8 @@ export const API_PATHS = {
   /** q/p 跨目录聚合端点（M2 Wave2-Q，无参数）。 */
   questions: '/slimapi/questions',
   permissions: '/slimapi/permissions',
+  /** T6（UX Batch D）actions 全局通道——全局路由，无 directory（§5 directory 消费集之外）。 */
+  actions: '/slimapi/actions',
 } as const
 
 /** messages 路由前缀 = `/slimapi/messages/{sid}`（router prefix + ""；full = 前缀 + `/full/{mid}`）。 */
@@ -555,6 +557,35 @@ export interface CommandRequest {
  * `Reply = Schema.Literals(["once","always","reject"])` —— 封闭枚举，union 精确等宽）。
  */
 export type PermissionReplyValue = 'once' | 'always' | 'reject'
+
+/* ---------------------------------------------------------------------------
+ * T6（UX Batch D）actions 全局通道类型（GET/POST /slimapi/actions?v=4——全局路由，
+ * 无 directory）。catalog wire 键 camelCase（requireConfirm）；invoke wire 键
+ * snake_case（exit_code/duration_ms），解析时宽松映射为 camelCase 投影。
+ * ------------------------------------------------------------------------- */
+
+/** GET /slimapi/actions catalog 条目（闭合投影：kind 为消费端无目录上下文的显式 wire 字段）。 */
+export interface ActionInfo {
+  name: string
+  kind: 'exec' | 'query'
+  description: string
+  requireConfirm: boolean
+}
+
+/** GET /slimapi/actions 响应投影：{enabled, actions[]}。 */
+export interface ActionCatalog {
+  enabled: boolean
+  actions: ActionInfo[]
+}
+
+/**
+ * POST /slimapi/actions/{name} 成功响应投影。wire 响应**不回显 kind**——
+ * 由响应形状判别：exec 携带布尔 ok；query 携带 markdown（endpoints 层
+ * readActionInvokeResult fail-closed 解析，未知形状抛 ApiError）。
+ */
+export type ActionInvokeResult =
+  | { kind: 'exec'; ok: boolean; exitCode?: number; durationMs?: number }
+  | { kind: 'query'; markdown?: string; truncated?: boolean }
 
 /* ---------------------------------------------------------------------------
  * q/p 待办卡片类型（M2 Wave2-Q；对照 opencode v1.18.16 源码复核）：

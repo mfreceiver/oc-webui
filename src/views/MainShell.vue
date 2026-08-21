@@ -27,6 +27,7 @@ import { errorCopy } from '../api/errorCopy'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
 import type { HealthResponse, ProbeOutcome, VersionGateResult } from '../api/health'
 import {
+  abortSession,
   archiveSession,
   createSession,
   deleteSession,
@@ -51,7 +52,7 @@ import { toggleDrawer } from '../composables/useDrawerState'
 import { usePendingCards } from '../composables/usePendingCards'
 import { useProjectFavorites } from '../composables/useProjectFavorites'
 import { epochBump } from '../api/etagCache'
-import { useRecentSessions } from '../composables/useRecentSessions'
+import { useRecentSessions, sessionKey } from '../composables/useRecentSessions'
 import { useDirectories } from '../composables/useDirectories'
 import { useSessionSubtree } from '../composables/useSessionSubtree'
 import { recordSidDirectory } from '../composables/sidDirectoryCache'
@@ -103,7 +104,7 @@ const ReadyShell = defineComponent({
     // 退役——目录走 useDirectories，会话/状态走 useRecentSessions。
     const dirs = useDirectories()
     const favs = useProjectFavorites()
-    const recent = useRecentSessions({ favorites: favs.favorites })
+    const recent = useRecentSessions({ favorites: favs.favorites, topology: true })
     const cards = usePendingCards()
     const subtree = useSessionSubtree()
 
@@ -352,6 +353,16 @@ const ReadyShell = defineComponent({
       if (selected.value === null) return null
       return recent.statuses.value[cardKey(selected.value.directory, selected.value.id)] ?? null
     })
+
+    /** T8（ux-batch-d #6）：选中会话的 composite busy 状态（sessionKey 构键，
+     *  禁手写 \u0000 拼接）；topologyComplete=false → StatusSlot 降级「?」语义。 */
+    const selectedComposite = computed(() => {
+      if (selected.value === null) return undefined
+      return recent.compositeStatuses.value.get(
+        sessionKey(selected.value.directory, selected.value.id),
+      )
+    })
+    const topologyIncomplete = computed(() => !recent.topologyComplete.value)
 
     /** 右栏 ContextTab 会话卡 / DiffTab 统计条数据源（左栏骨架列表复用，零新请求）。
      *  精确（id+directory）→ id-only 两级匹配：recent.sessions 是 parent=none 根会话
@@ -656,6 +667,36 @@ const ReadyShell = defineComponent({
       }
     }
 
+    /**
+     * T8（ux-batch-d #8）：强制中止子树。collect → partial discovery 警告 →
+     * 确认（取消=零网络调用）→ 逐调用同一 directory 的 abortSession →
+     * 计数 toast（失败 K>0 用 warning）→ 显式 refresh。
+     */
+    async function requestForceAbort(payload: { rootId: string; directory: string }): Promise<void> {
+      try {
+        const snapshot = await subtree.collect(payload.rootId, payload.directory)
+        if (snapshot.failedParentIds.length > 0) {
+          showToast(`部分子会话未能发现（${snapshot.failedParentIds.length} 个），已跳过`, 'warning')
+        }
+        const total = snapshot.ids.length
+        const confirmed = window.confirm(`将中止 ${total} 个会话？`)
+        if (!confirmed) return
+        const outcomes = await Promise.allSettled(
+          snapshot.ids.map((id) => abortSession(id, payload.directory)),
+        )
+        const failed = outcomes.filter((o) => o.status === 'rejected').length
+        const succeeded = total - failed
+        if (failed > 0) {
+          showToast(`已中止 ${succeeded}/${total}，失败 ${failed}`, 'warning')
+        } else {
+          showToast(`已中止 ${total} 个`, 'success')
+        }
+        await recent.refresh()
+      } catch (error) {
+        showToast(`读取子会话失败：${errorCopy(error)}`, 'error')
+      }
+    }
+
     function clearSelectedIfDeleted(ids: Set<string>): void {
       if (selected.value !== null && ids.has(selected.value.id)) selected.value = null
     }
@@ -845,9 +886,11 @@ const ReadyShell = defineComponent({
               activityByKey: recent.activityByKey.value,
               selectedParentId: selectedParentId.value,
               childActivityOf: recent.childActivityOf,
-              busySessionIds,
-              createLoading: createLoading.value,
-              onSelect: (p: SelectedSession) => onSelectSession(p),
+               busySessionIds,
+               createLoading: createLoading.value,
+               compositeStatuses: recent.compositeStatuses.value,
+               topologyIncomplete: topologyIncomplete.value,
+               onSelect: (p: SelectedSession) => onSelectSession(p),
               onLoadMore: () => {
                 void recent.loadMore()
               },
@@ -873,7 +916,10 @@ const ReadyShell = defineComponent({
               onCreateInProject: (directory: string) => {
                 void createInProject(directory)
               },
-            }),
+              onForceAbort: (payload: { rootId: string; directory: string }) => {
+                void requestForceAbort(payload)
+              },
+             }),
           ],
         ),
         // 中栏（§3）：SSE 重连横幅（§3.9，恢复 300ms 淡出见样式）+ ChatView / 空态。
@@ -931,6 +977,8 @@ const ReadyShell = defineComponent({
                 sessionAgent: selectedSkeleton.value?.agent ?? null,
                 sessionModel: narrowSessionModel(selectedSkeleton.value?.model),
                 sessionStatus: selectedStatus.value,
+                sessionComposite: selectedComposite.value ?? null,
+                topologyIncomplete: topologyIncomplete.value,
                 sseConnected: sse.value.connected,
                 questions: cards.questions.value,
                 permissions: cards.permissions.value,
@@ -939,6 +987,14 @@ const ReadyShell = defineComponent({
                 staleNotice: staleNotice.value ? '该卡片已被处理，列表已刷新' : null,
                 showLeftToggle: layout.value === 'one',
                 showRightToggle: true,
+                // T10（#13）：分支许可（root 会话才可 fork）+ 编排反馈与分支落点。
+                canFork: (selectedSkeleton.value?.parentID ?? null) === null,
+                onToast: showToast,
+                onForkCreated: (session: { id: string; directory: string }) => {
+                  onSelectSession(session)
+                  void recent.refresh()
+                  showToast('已从该消息创建分支', 'success')
+                },
                 onToggleLeft: toggleLeft,
                 onToggleRight: toggleRight,
                 onQuestionReply: (card: QuestionEntry, answers: string[][]) => {
@@ -1196,7 +1252,7 @@ onMounted(() => {
           >{{ item.status }}</span>
           <code class="startup__probe-path">{{ item.path }}</code>
           <span class="startup__muted">
-            HTTP {{ item.httpStatus ?? '—' }}<template v-if="item.errorCode"> · {{ item.errorCode }}</template><template v-if="item.detail"> · {{ item.detail }}</template>
+            HTTP {{ item.httpStatus ?? '-' }}<template v-if="item.errorCode"> · {{ item.errorCode }}</template><template v-if="item.detail"> · {{ item.detail }}</template>
           </span>
         </li>
       </ul>
@@ -1527,11 +1583,11 @@ onMounted(() => {
   height: 100%;
 }
 
-/* 轻量 toast。 */
+/* 轻量 toast（#12：顶部居中，避让顶部工具栏）。 */
 :deep(.shell__toast) {
   position: fixed;
+  top:56px;
   left: 50%;
-  bottom: var(--sp-8);
   transform: translateX(-50%);
   z-index: var(--z-toast);
   padding: var(--sp-2) var(--sp-4);
@@ -1539,6 +1595,8 @@ onMounted(() => {
   background: var(--toast-bg);
   color: var(--toast-fg);
   font-size: var(--fs-small);
+  text-align: center;
+  max-width: min(92vw, 480px);
   box-shadow: var(--elev-1);
 }
 

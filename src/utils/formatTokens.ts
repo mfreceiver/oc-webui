@@ -1,6 +1,6 @@
 /** Compact, stable token notation for high-level session figures. */
 export function formatTokens(value: number): string {
-  if (!Number.isFinite(value)) return '—'
+  if (!Number.isFinite(value)) return '-'
 
   const absolute = Math.abs(value)
   // Above the exact-integer range, a compact unit can imply false precision

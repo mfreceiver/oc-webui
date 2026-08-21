@@ -12,7 +12,7 @@ export interface MessageRow {
   key: string
   id: string | null
   role: string
-  /** 相对时间（「3 分钟前」；无 → '—'）。 */
+  /** 相对时间（「3 分钟前」；无 → '-'）。 */
   time: string
   /** §3.3 footer 用 hh:mm（本地时）；time.updated 缺失/非法 → null。 */
   clock: string | null
@@ -117,7 +117,7 @@ import AssistantMessageRow from './AssistantMessageRow.vue'
 import StreamingText from './StreamingText.vue'
 import { IconCloudOff, IconKeyboardArrowDown, IconSync } from './icons'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   rows: MessageRow[]
   sessionId: string
   directory: string
@@ -143,7 +143,14 @@ const props = defineProps<{
   /** generation 已进入 session_idle 终态，StreamingText 才切换 Markdown。 */
   liveDone: boolean
   liveTruncated: boolean
-}>()
+  /** T10（ux-batch-d #13）：busy/流式门——撤回/分支钮禁用（缺省 false）。 */
+  actionsDisabled?: boolean
+  /** T10（ux-batch-d #13）：分支许可（subagent 会话 false；缺省 true）。 */
+  canFork?: boolean
+}>(), {
+  actionsDisabled: false,
+  canFork: true,
+})
 
 const emit = defineEmits<{
   loadMore: []
@@ -152,6 +159,9 @@ const emit = defineEmits<{
   expanded: [ref: ExpandRef, response: ExpandFragmentResponse]
   /** 需求 2：SubAgentCard 点击导航（转发到 ChatView，携当前会话 directory）。 */
   selectSubagent: [sessionId: string]
+  /** T10（#13）：撤回/分支事件同名转发（ChatView 编排）。 */
+  revert: [messageID: string]
+  fork: [messageID: string]
 }>()
 
 /* --------------------------------------------------------------------------
@@ -348,6 +358,9 @@ watch(
         :session-id="sessionId"
         :directory="directory"
         :token-streaming="tokenStreaming"
+        v-bind="row.role === 'user'
+          ? { disabled: actionsDisabled, canFork, onRevert: (mid: string) => emit('revert', mid), onFork: (mid: string) => emit('fork', mid) }
+          : {}"
         @expanded="(ref, response) => emit('expanded', ref, response)"
         @select-subagent="(sessionId: string) => emit('selectSubagent', sessionId)"
       />
@@ -459,10 +472,10 @@ watch(
   color: var(--on-surface-variant);
 }
 
-/* live 区块：助手视觉（§3.3 左 4px primary 装饰竖条）。 */
+/* live 区块：助手视觉（§3.3 左 2px primary 装饰竖条，#2 视觉减重）。 */
 .chat-list__live {
   padding-left: var(--sp-3);
-  border-left: 4px solid var(--primary);
+  border-left: 2px solid var(--primary);
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);

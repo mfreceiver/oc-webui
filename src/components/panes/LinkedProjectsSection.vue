@@ -78,9 +78,9 @@ function entryFor(directory: string): DirectoryEntry | undefined {
 }
 
 function countLine(directory: string): string | null {
-  if (props.directories === null) return `— 个有效会话 · ${directory}`
+  if (props.directories === null) return `- 个有效会话 · ${directory}`
   const entry = entryFor(directory)
-  if (!entry) return `— 个有效会话 · ${directory}`
+  if (!entry) return `- 个有效会话 · ${directory}`
   const active = entry.activeRootSessionCount ?? 0
   return `${active} 个有效会话 · ${directory}`
 }

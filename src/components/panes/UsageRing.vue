@@ -129,7 +129,7 @@ function formatDetail(label: string, value: number): string {
 .usage-ring {
   --usage-color: var(--primary);
   display: grid;
-  grid-template-columns: 5.25rem minmax(0, 1fr);
+  grid-template-columns: 3.25rem minmax(0, 1fr);
   gap: 12px;
   align-items: center;
   width: 100%;

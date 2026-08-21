@@ -101,7 +101,7 @@ function footerLabel(): string {
         >
         <!-- 需求①：思考恒走 THINKING 卡片（cardKey 驱动卡片级折叠/展开；
              omitted 片段由 PartCards 卡内 ExpandCard 拉取，不再渲染消息顶部
-             裸「展开完整内容」按钮）。 -->
+             裸的全文展开按钮）。 -->
         <template v-else-if="block.kind === 'reasoning'">
           <PartCards
             :part="block.part"
@@ -153,11 +153,11 @@ function footerLabel(): string {
 </template>
 
 <style scoped>
-/* §3.3：全宽无气泡 + 左 4px primary 装饰竖条。 */
+/* §3.3：全宽无气泡 + 左 2px primary 装饰竖条（#2 视觉减重）。 */
 .msg-a {
   min-width: 0;
   padding-left: var(--sp-3);
-  border-left: 4px solid var(--primary);
+  border-left: 2px solid var(--primary);
 }
 
 .msg-a__body {

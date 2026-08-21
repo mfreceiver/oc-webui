@@ -43,6 +43,40 @@ const THIN_ROUTE_NOT_FOUND = 'sidecar 版本过旧或路由不存在'
 /** F-023：upstream_http_<N>（providers 3xx/4xx 转换路由映射族）——模板译码。 */
 const UPSTREAM_HTTP_PREFIX = 'upstream_http_'
 
+/** T9（ux-batch-d #5）：actions invoke 契约族错误码 → 固定 zh-CN 文案
+ *  （429 节流 / 503 三态不可用 / 504 超时 / 409 确认缺失；文案只描述事实）。 */
+const ACTION_ERROR_COPY: Record<string, string> = {
+  action_throttled: '操作过于频繁，请稍后再试',
+  action_disabled: '操作当前不可用',
+  action_busy: '操作当前不可用',
+  action_unavailable: '操作当前不可用',
+  action_timeout: '操作执行超时',
+  action_confirm_required: '需要确认后重试',
+}
+
+/** T9：action_* 错误码文案查询——非 action 码返回 null；契约族外的未知
+ *  action_* 码按 httpStatus 档位（429/503/504/409）兜底，避免落「未知错误」。 */
+export function actionErrorCopy(code: string, httpStatus?: number): string | null {
+  if (code in ACTION_ERROR_COPY) {
+    return ACTION_ERROR_COPY[code]
+  }
+  if (!code.startsWith('action_')) {
+    return null
+  }
+  switch (httpStatus) {
+    case 429:
+      return '操作过于频繁，请稍后再试'
+    case 503:
+      return '操作当前不可用'
+    case 504:
+      return '操作执行超时'
+    case 409:
+      return '需要确认后重试'
+    default:
+      return null
+  }
+}
+
 const RETRYABLE_CODES = new Set(
   Object.entries(ERROR_CODE_SEMANTICS)
     .filter(([, semantics]) => semantics === 'retryable')
@@ -58,6 +92,11 @@ export function errorCopy(error: unknown): string {
     // T3（v4-adoption R3）：v4 provider 三码——置于 retryable 之前，保证语义优先级。
     if (error.code in V4_PROVIDER_COPY) {
       return V4_PROVIDER_COPY[error.code]
+    }
+    // T9（ux-batch-d #5）：actions invoke 契约族（429/503/504/409）优先映射。
+    const actionCopy = actionErrorCopy(error.code, error.httpStatus)
+    if (actionCopy !== null) {
+      return actionCopy
     }
     // F-023：契约码固定文案映射（14 码补全）。
     if (error.code in CONTRACT_CODE_COPY) {

@@ -1,11 +1,17 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import { defineComponent, h } from 'vue'
+import type { Component } from 'vue'
 import { APP_VERSION } from '../../version'
 import { flushPromises, mount } from '@vue/test-utils'
+import { sessionKey, type CompositeStatus } from '../../composables/useRecentSessions'
 import LeftPane from './LeftPane.vue'
 
 const STORAGE_KEY = 'oc-webui:leftpane-collapsed'
 
-function mountPane() {
+function mountPane(
+  global?: { stubs?: Record<string, Component> },
+  extraProps: Record<string, unknown> = {},
+) {
   return mount(LeftPane, {
     props: {
       sse: {
@@ -34,7 +40,9 @@ function mountPane() {
       favorites: ['/work'],
       directories: [{ directory: '/work', rootSessionCount: 1, activeRootSessionCount: 0 }],
       selectedId: null,
+      ...extraProps,
     },
+    ...(global ? { global } : {}),
   })
 }
 
@@ -283,5 +291,87 @@ describe('LeftPane 事件出口：rename + createInProject', () => {
     projectsSection.vm.$emit('createInProject', '/work/sub')
     expect(wrapper.emitted('createInProject')).toHaveLength(1)
     expect(wrapper.emitted('createInProject')![0]).toEqual(['/work/sub'])
+  })
+})
+
+describe('T9（ux-batch-d #5）：logo actions 菜单接线', () => {
+  function actionsMenuStub(withFire: boolean): Component {
+    return defineComponent({
+      name: 'ActionsMenu',
+      props: { open: { type: Boolean, default: false } },
+      emits: ['close', 'toast'],
+      setup(_, { emit }) {
+        return () =>
+          h('div', { 'data-testid': 'actions-stub' }, [
+            withFire
+              ? h(
+                  'button',
+                  { 'data-testid': 'actions-stub-fire', type: 'button', onClick: () => emit('toast', 'x', 'success') },
+                  'fire',
+                )
+              : null,
+          ])
+      },
+    })
+  }
+
+  it('logo 为按钮（aria-label=服务器操作），点击切换 ActionsMenu open', async () => {
+    const wrapper = mountPane({ stubs: { ActionsMenu: actionsMenuStub(false) } })
+    const trigger = wrapper.get('[data-testid="actions-trigger"]')
+    expect(trigger.attributes('aria-label')).toBe('服务器操作')
+    const menu = wrapper.findComponent({ name: 'ActionsMenu' })
+    expect(menu.props('open')).toBe(false)
+    await trigger.trigger('click')
+    expect(menu.props('open')).toBe(true)
+    await trigger.trigger('click')
+    expect(menu.props('open')).toBe(false)
+  })
+
+  it('ActionsMenu toast 双参转发不丢 variant（T9-C6）', async () => {
+    const wrapper = mountPane({ stubs: { ActionsMenu: actionsMenuStub(true) } })
+    await wrapper.get('[data-testid="actions-stub-fire"]').trigger('click')
+    expect(wrapper.emitted('toast')).toHaveLength(1)
+    expect(wrapper.emitted('toast')![0]).toEqual(['x', 'success'])
+  })
+})
+
+describe('T8（ux-batch-d #6/#8）：composite 下发与强制中止转发', () => {
+  const busyComposite: CompositeStatus = {
+    selfBusy: false,
+    busyChildCount: 2,
+    busyChildTitleSamples: ['子任务甲', '子任务乙'],
+    busyChildOverflowCount: 1,
+  }
+
+  it('compositeStatuses/topologyIncomplete 原样透传到 RecentSessionsSection（T8-C6①）', async () => {
+    const compositeStatuses = new Map([[sessionKey('/work', 'sess-1'), busyComposite]])
+    const wrapper = mountPane({}, { compositeStatuses, topologyIncomplete: true })
+    await flushPromises()
+    const section = wrapper.findComponent({ name: 'RecentSessionsSection' })
+    // props 传递会把 Map 包成 reactive 代理（引用不等）——按内容等价断言。
+    expect([...section.props('compositeStatuses')].map(([k, v]) => [k, { ...v }])).toEqual([
+      [sessionKey('/work', 'sess-1'), { ...busyComposite }],
+    ])
+    expect(section.props('topologyIncomplete')).toBe(true)
+  })
+
+  it('指定会话的 composite 经 sessionKey 到达 SessionRow（真实链，非 stub）（T8-C6①）', async () => {
+    const compositeStatuses = new Map([[sessionKey('/work', 'sess-1'), busyComposite]])
+    const wrapper = mountPane({}, { compositeStatuses, topologyIncomplete: false })
+    await flushPromises()
+    const sessionRow = wrapper.findComponent({ name: 'SessionRow' })
+    expect(sessionRow.exists()).toBe(true)
+    expect(sessionRow.props('composite')).toEqual(busyComposite)
+    expect(sessionRow.props('topologyIncomplete')).toBe(false)
+  })
+
+  it('SessionRow force-abort 链原样上抛 forceAbort（T8 事件链）', async () => {
+    const wrapper = mountPane({}, { topologyIncomplete: false })
+    await flushPromises()
+    const sessionRow = wrapper.findComponent({ name: 'SessionRow' })
+    const payload = { rootId: 'sess-1', directory: '/work' }
+    sessionRow.vm.$emit('forceAbort', payload)
+    expect(wrapper.emitted('forceAbort')).toHaveLength(1)
+    expect(wrapper.emitted('forceAbort')![0]).toEqual([payload])
   })
 })

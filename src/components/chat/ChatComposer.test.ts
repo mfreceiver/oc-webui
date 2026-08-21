@@ -8,7 +8,7 @@
  *    sessionId 变化关层（原 AgentCommandPicker 三测试合并迁入）。
  */
 import { flushPromises, mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
 import ChatComposer from './ChatComposer.vue'
 import StopConfirmDialog from './StopConfirmDialog.vue'
@@ -685,6 +685,109 @@ describe('ChatComposer：命令建议面板（v4.5.2）', () => {
     await wrapper.setProps({ modelValue: '/c' })
     expect(wrapper.find('[data-testid="composer-command-suggestions"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="composer-agent-panel"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('ChatComposer：输入框三态高度（ux-batch-d #7）', () => {
+  /** happy-dom scrollHeight 恒 0——按阶段注入可控值。 */
+  function setScrollHeight(el: Element, value: number): void {
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => value })
+  }
+
+  function setViewportHeight(value: number): void {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value })
+  }
+
+  function textareaOf(wrapper: ReturnType<typeof mountComposer>): HTMLTextAreaElement {
+    return wrapper.get('[data-testid="message-input-text"]').element as HTMLTextAreaElement
+  }
+
+  beforeEach(() => {
+    setViewportHeight(800) // auto cap = min(360, max(120, 800-260)) = 360
+  })
+
+  /** autogrow 在 nextTick 回调里改 ref → 渲染 job 排到再下一 tick；双等待收敛。 */
+  async function settle(): Promise<void> {
+    await nextTick()
+    await nextTick()
+  }
+
+  it('auto：内容超 84px 自动长高（超过旧 3 行截断），toggle 钮出现', async () => {
+    const wrapper = mountComposer()
+    const el = textareaOf(wrapper)
+    setScrollHeight(el, 180)
+    await wrapper.setProps({ modelValue: '第一行\n第二行\n第三行\n第四行' })
+    await settle()
+    expect(el.style.height).toBe('180px')
+    expect(wrapper.find('[data-testid="composer-height-toggle"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('手动折叠：点击 toggle → 高度钳到 84px，内容内滚', async () => {
+    const wrapper = mountComposer()
+    const el = textareaOf(wrapper)
+    setScrollHeight(el, 500)
+    await wrapper.setProps({ modelValue: '长内容' })
+    await settle()
+    expect(el.style.height).toBe('360px') // auto cap
+    await wrapper.get('[data-testid="composer-height-toggle"]').trigger('click')
+    expect(el.style.height).toBe('84px')
+    wrapper.unmount()
+  })
+
+  it('再展开：折叠态再点 toggle → 高度回到 360px cap', async () => {
+    const wrapper = mountComposer()
+    const el = textareaOf(wrapper)
+    setScrollHeight(el, 500)
+    await wrapper.setProps({ modelValue: '长内容' })
+    await settle()
+    await wrapper.get('[data-testid="composer-height-toggle"]').trigger('click') // 折叠
+    expect(el.style.height).toBe('84px')
+    await wrapper.get('[data-testid="composer-height-toggle"]').trigger('click') // 展开
+    expect(el.style.height).toBe('360px')
+    wrapper.unmount()
+  })
+
+  it('清空复位：text 清空 → auto + 36px 基线 + toggle 消失；再输入恢复自动长高', async () => {
+    const wrapper = mountComposer()
+    const el = textareaOf(wrapper)
+    setScrollHeight(el, 500)
+    await wrapper.setProps({ modelValue: '长内容' })
+    await settle()
+    await wrapper.get('[data-testid="composer-height-toggle"]').trigger('click') // 折叠
+    setScrollHeight(el, 10)
+    await wrapper.setProps({ modelValue: '' })
+    await settle()
+    expect(el.style.height).toBe('36px')
+    expect(wrapper.find('[data-testid="composer-height-toggle"]').exists()).toBe(false)
+    // 复位为 auto：再输入长内容 → 不停留在 84px
+    setScrollHeight(el, 180)
+    await wrapper.setProps({ modelValue: '又是长内容' })
+    await settle()
+    expect(el.style.height).toBe('180px')
+    wrapper.unmount()
+  })
+
+  it('窄屏 cap：innerHeight=500 → auto 长高上限 min(360, max(120, 500-260)) = 240px', async () => {
+    setViewportHeight(500)
+    const wrapper = mountComposer()
+    const el = textareaOf(wrapper)
+    setScrollHeight(el, 500)
+    await wrapper.setProps({ modelValue: '长内容' })
+    await nextTick()
+    expect(el.style.height).toBe('240px')
+    wrapper.unmount()
+  })
+
+  it('短内容（≤84px）不显示 toggle；基线 36px', async () => {
+    const wrapper = mountComposer()
+    const el = textareaOf(wrapper)
+    setScrollHeight(el, 40)
+    await wrapper.setProps({ modelValue: '短' })
+    await nextTick()
+    expect(el.style.height).toBe('40px')
+    expect(wrapper.find('[data-testid="composer-height-toggle"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

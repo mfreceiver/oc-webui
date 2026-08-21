@@ -23,7 +23,7 @@ import type { AgentEntry, CommandEntry } from '../../composables/useCatalogs'
 import type { SelectedModel } from '../../composables/useModelCatalog'
 import StopConfirmDialog from './StopConfirmDialog.vue'
 import RunningPill from './RunningPill.vue'
-import { IconCheck, IconMemory, IconSend, IconSmartToy, IconStop } from './icons'
+import { IconCheck, IconExpandMore, IconMemory, IconSend, IconSmartToy, IconStop } from './icons'
 
 const props = defineProps<{
   /** 受控草稿（F6：所有权在父级；缺省视为空串）。 */
@@ -334,27 +334,54 @@ function chooseCommand(command: CommandEntry): void {
   void nextTick(() => textareaEl.value?.focus())
 }
 
-/* ---- textarea 自动增高（max 3 行） ---- */
+/* ---- textarea 高度三态（ux-batch-d #7，v3 评审修正版） ---- */
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
+
+/** 基准高度（单行）；> THRESHOLD 视为「内容已超高」并显示 toggle。 */
+const BASE_HEIGHT = 36
+const COLLAPSE_THRESHOLD = 84
+const EXPANDED_CAP = 360
+const AUTO_MIN = 120
+const AUTO_VIEWPORT_RESERVE = 260
+
+/**
+ * heightMode：auto（缺省）=内容超基准自动长高，视口内 cap
+ * min(360, max(120, viewport-260))，超出内滚；collapsed=用户折叠至 84px cap；
+ * expanded=用户展开至 360px cap。text 清空复位 auto。
+ */
+const heightMode = ref<'auto' | 'collapsed' | 'expanded'>('auto')
+const heightToggleVisible = ref(false)
+
+function capFor(mode: 'auto' | 'collapsed' | 'expanded'): number {
+  if (mode === 'collapsed') return COLLAPSE_THRESHOLD
+  if (mode === 'expanded') return EXPANDED_CAP
+  return Math.min(EXPANDED_CAP, Math.max(AUTO_MIN, window.innerHeight - AUTO_VIEWPORT_RESERVE))
+}
 
 function autogrow(): void {
   const el = textareaEl.value
   if (el === null) return
   el.style.height = 'auto'
-  // 3 行上限：line-height × 3 + 上下 padding（getComputedStyle，happy-dom 兜底）。
-  const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null
-  const lineHeight = style ? Number.parseFloat(style.lineHeight) || 22 : 22
-  const padY = style
-    ? (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0)
-    : 18
-  const maxHeight = lineHeight * 3 + padY
-  el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`
+  const cap = capFor(heightMode.value)
+  const scrollHeight = el.scrollHeight
+  el.style.height = `${Math.max(BASE_HEIGHT, Math.min(scrollHeight, cap))}px`
+  // 内容超过 cap 时 textarea 自身内滚（否则隐藏滚动条避免双层滚动）。
+  el.style.overflowY = scrollHeight > cap ? 'auto' : 'hidden'
+  heightToggleVisible.value = scrollHeight > COLLAPSE_THRESHOLD
 }
 
-watch(text, () => {
+function toggleHeight(): void {
+  heightMode.value = heightMode.value === 'collapsed' ? 'expanded' : 'collapsed'
+  void nextTick(autogrow)
+}
+
+watch(text, (value) => {
+  // 清空 → 复位 auto（36px 基准 + toggle 隐藏由 autogrow 自然得出）。
+  if (value === '') heightMode.value = 'auto'
   void nextTick(autogrow)
 })
 watch(() => props.sessionId, () => {
+  heightMode.value = 'auto'
   void nextTick(autogrow)
 })
 onScopeDispose(() => {
@@ -617,6 +644,19 @@ const placeholder = computed(() => {
         :placeholder="placeholder"
         @keydown="onKeydown"
       ></textarea>
+      <!-- T8（ux-batch-d #7）：高度 toggle——仅内容超高（scrollHeight>84）时显示。 -->
+      <button
+        v-if="heightToggleVisible"
+        type="button"
+        class="composer__height-toggle"
+        data-testid="composer-height-toggle"
+        :aria-expanded="heightMode === 'expanded' ? 'true' : 'false'"
+        :aria-label="heightMode === 'collapsed' ? '展开输入框' : '折叠输入框'"
+        :title="heightMode === 'collapsed' ? '展开输入框' : '折叠输入框'"
+        @click="toggleHeight"
+      >
+        <IconExpandMore :size="16" :class="{ 'composer__height-toggle--up': heightMode !== 'collapsed' }" />
+      </button>
       <!-- streaming：Stop 与 Send 并存（Send 排队发送，恒居最右）。 -->
       <button
         v-if="streaming"
@@ -832,6 +872,33 @@ const placeholder = computed(() => {
 
 .composer__textarea::placeholder {
   color: var(--on-surface-variant);
+}
+
+/* T8（ux-batch-d #7）：高度 toggle（折叠/展开输入框）。 */
+.composer__height-toggle {
+  flex: none;
+  align-self: flex-end;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 4px;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: var(--on-surface-variant);
+  background: transparent;
+  cursor: pointer;
+}
+
+.composer__height-toggle:hover,
+.composer__height-toggle:focus-visible {
+  background: var(--surface-hover);
+  outline: none;
+}
+
+.composer__height-toggle--up {
+  transform: rotate(180deg);
 }
 
 /* Send / Stop 圆形按钮 */

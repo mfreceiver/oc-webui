@@ -7,12 +7,12 @@ function at(y: number, mo: number, d: number, h = 12, mi = 0): number {
 }
 
 describe('formatRelativeTime', () => {
-  it('无效/缺失输入 → —', () => {
-    expect(formatRelativeTime(null)).toBe('—')
-    expect(formatRelativeTime(undefined)).toBe('—')
-    expect(formatRelativeTime('')).toBe('—')
-    expect(formatRelativeTime('not-a-date')).toBe('—')
-    expect(formatRelativeTime(Number.NaN)).toBe('—')
+  it('无效/缺失输入 → -', () => {
+    expect(formatRelativeTime(null)).toBe('-')
+    expect(formatRelativeTime(undefined)).toBe('-')
+    expect(formatRelativeTime('')).toBe('-')
+    expect(formatRelativeTime('not-a-date')).toBe('-')
+    expect(formatRelativeTime(Number.NaN)).toBe('-')
   })
 
   it('<60s → 刚刚（含轻微未来时钟偏移）', () => {
@@ -66,8 +66,8 @@ describe('formatRelativeTime', () => {
     const now = at(2026, 8, 17, 12)
     expect(formatRelativeTime(String(now - 30_000), now)).toBe('刚刚')
     expect(formatRelativeTime(String(now - 2 * 60_000), now)).toBe('2 分钟前')
-    // 非纯数字字符串仍走 Date.parse（非法 → '—'）
-    expect(formatRelativeTime('not-a-date', now)).toBe('—')
+    // 非纯数字字符串仍走 Date.parse（非法 → '-'）
+    expect(formatRelativeTime('not-a-date', now)).toBe('-')
   })
 
   it('跨月/跨年边界走日历日差（非 24h 倍数）', () => {

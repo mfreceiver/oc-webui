@@ -1,10 +1,15 @@
 <script setup lang="ts">
-// M4B（m4-plan §3）：工具卡片统一外壳——icon + title + subtitle + 状态徽标 +
-// chevron + 默认 slot（正文摘要）。
+// M4B（m4-plan §3）：工具卡片统一外壳——icon + title + 状态徽标 + chevron +
+// 折叠 preview / 展开 detail 双区。
 // Lane F1：升级为唯一卡片基座：
 //   - status 四态字面量 'success'|'error'|'running'|'pending'
 //   - interactive 形态（button 根节点）
-//   - cards share a readable 640px cap inside the 720px message column
+// UX Batch D T4（#3+#10）：
+//   - #preview：折叠态摘要区；无插槽时回退渲染 subtitle prop（旧消费者
+//     SubAgentCard/FrameworkNoticeCard 零改动契约，data-testid 保留）
+//   - #detail：展开态详情区；无插槽时回退默认插槽
+//   - title 恒定单行截断（不再两态切换换行）；折叠卡 min(100%,500px)、
+//     展开卡 width:100%；chevron 在 head 内唯一（margin-left:auto）
 import type { Component } from 'vue'
 import { IconCheckCircle, IconChevronRight } from './icons'
 
@@ -53,10 +58,12 @@ function onClick(): void {
     :is="interactive ? 'button' : 'div'"
     class="tool-card"
     :class="{
+      'tool-card--collapsed': !expanded,
       'tool-card--expanded': expanded,
       'tool-card--interactive': interactive,
     }"
     data-testid="tool-card"
+    :data-expanded="expanded ? 'true' : 'false'"
     :disabled="interactive ? disabled : undefined"
     :aria-expanded="interactive ? expanded : undefined"
     @click="onClick"
@@ -67,7 +74,6 @@ function onClick(): void {
         <template v-else>{{ icon }}</template>
       </span>
       <span class="tool-card__title" data-testid="tool-card-title">{{ title }}</span>
-      <span v-if="subtitle" class="tool-card__subtitle" data-testid="tool-card-subtitle">{{ subtitle }}</span>
       <span v-if="$slots.meta" class="tool-card__meta" data-testid="tool-card-meta">
         <slot name="meta" />
       </span>
@@ -86,16 +92,31 @@ function onClick(): void {
       <!-- Wave 3 F4：Material `chevron_right`，展开态 CSS 旋转 90°（朝下）。 -->
       <IconChevronRight v-if="chevron" class="tool-card__chevron" :size="14" />
     </div>
-    <div v-if="$slots.default" class="tool-card__body">
-      <slot />
+    <!-- T4：折叠态摘要区——#preview 插槽优先，fallback 渲染 subtitle prop。 -->
+    <div
+      v-if="!expanded && ($slots.preview || subtitle)"
+      class="tool-card__preview"
+      data-testid="tool-card-preview"
+    >
+      <slot v-if="$slots.preview" name="preview" />
+      <span v-else class="tool-card__subtitle" data-testid="tool-card-subtitle">{{ subtitle }}</span>
+    </div>
+    <!-- T4：展开态详情区——#detail 插槽优先，fallback 渲染默认插槽。 -->
+    <div
+      v-if="expanded && ($slots.detail || $slots.default)"
+      class="tool-card__detail"
+      data-testid="tool-card-detail"
+    >
+      <slot v-if="$slots.detail" name="detail" />
+      <slot v-else />
     </div>
   </component>
 </template>
 
 <style scoped>
-/* §3.5 无边框工具卡：统一 640px 限宽，留出正文列的呼吸空间。 */
+/* §3.5 无边框工具卡 + UX Batch D #10：折叠卡 500px 限宽，展开卡占满正文列。 */
 .tool-card {
-  width: min(100%, 640px);
+  width: 100%;
   background: color-mix(in srgb, var(--surface-variant) 50%, transparent);
   border-radius: var(--r-sm);
   padding: 6px 10px;
@@ -106,6 +127,8 @@ function onClick(): void {
   border: none;
   cursor: default;
 }
+.tool-card--collapsed { width: min(100%, 500px); }
+.tool-card--expanded { width: 100%; }
 .tool-card--interactive {
   cursor: pointer;
 }
@@ -120,10 +143,11 @@ function onClick(): void {
   cursor: default;
   opacity: 0.6;
 }
+/* T4 #3：head 恒定单行 32px——标题恒单行截断，展开只换 body 不再重排 head。 */
 .tool-card__head {
   display: flex;
-  /* 标题换行只能撑高文本区；icon 始终从标题行顶端开始，避免展开时跳动。 */
-  align-items: flex-start;
+  align-items: center;
+  height: 32px;
   gap: var(--sp-2);
   min-width: 0;
 }
@@ -131,7 +155,7 @@ function onClick(): void {
   flex: 0 0 var(--icon-xs);
   width: var(--icon-xs);
   height: var(--icon-xs);
-  align-self: flex-start;
+  align-self: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -146,20 +170,6 @@ function onClick(): void {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.tool-card--expanded .tool-card__title {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.tool-card__subtitle {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 36%;
-  font-size: 13px;
-  color: var(--on-surface-variant);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .tool-card__meta {
   flex: none;
@@ -194,15 +204,27 @@ function onClick(): void {
 }
 .tool-card__chevron {
   flex: none;
+  margin-left: auto;
   color: var(--on-surface-variant);
   transition: transform 200ms ease-out;
 }
 .tool-card--expanded .tool-card__chevron { transform: rotate(90deg); }
-.tool-card__body {
+/* T4：折叠 preview / 展开 detail 双区（取代原 .tool-card__body）。 */
+.tool-card__preview,
+.tool-card__detail {
   margin-top: 4px;
   font-size: var(--fs-small);
   color: var(--on-surface-variant);
   display: grid;
   gap: 2px;
+  min-width: 0;
+}
+.tool-card__subtitle {
+  min-width: 0;
+  font-size: 13px;
+  color: var(--on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 </style>

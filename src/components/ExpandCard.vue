@@ -128,7 +128,20 @@ const isText = computed(() => props.expandRef.category === 'part_text' || props.
 </script>
 
 <template>
-  <section class="expand-card" data-testid="expand-card" :data-state="effectiveState">
+  <!-- T5 #9：删除独立展开按钮——整卡可点触发展开（idle 态为
+       role=button；failed 的重试按钮 stop 冒泡）。#10：折叠态 500px 限宽，
+       展开态占满正文列。 -->
+  <section
+    class="expand-card"
+    data-testid="expand-card"
+    :data-state="effectiveState"
+    :role="effectiveState === 'idle' ? 'button' : undefined"
+    :tabindex="effectiveState === 'idle' ? 0 : undefined"
+    :aria-busy="effectiveState === 'loading'"
+    @click="expand"
+    @keydown.enter.prevent="expand"
+    @keydown.space.prevent="expand"
+  >
     <template v-if="effectiveState === 'expanded'">
       <!-- The parent also receives the response and may replace the source part. -->
       <div v-if="isText" class="expand-card__text" data-testid="expand-result-text">{{ fragmentText() }}</div>
@@ -136,7 +149,7 @@ const isText = computed(() => props.expandRef.category === 'part_text' || props.
     </template>
     <template v-else-if="effectiveState === 'failed'">
       <span data-testid="expand-error">展开失败：{{ failure }}</span>
-      <button type="button" data-testid="expand-retry" @click="expand">重试</button>
+      <button type="button" data-testid="expand-retry" @click.stop="expand">重试</button>
     </template>
     <template v-else-if="effectiveState === 'exhausted'">
       <span data-testid="expand-exhausted">{{ failure }}</span>
@@ -147,28 +160,42 @@ const isText = computed(() => props.expandRef.category === 'part_text' || props.
     </template>
     <template v-else>
       <span v-if="props.streaming" data-testid="expand-skeleton">内容生成中…</span>
-      <button
-        v-else
-        type="button"
-        data-testid="expand-action"
-        :disabled="effectiveState === 'loading'"
-        @click="expand"
-      >
-        {{ effectiveState === 'loading' ? '加载中…' : '展开完整内容' }}
-      </button>
+      <span v-else-if="effectiveState === 'loading'" data-testid="expand-loading">加载中…</span>
+      <span v-else class="expand-card__hint" data-testid="expand-hint">展开</span>
     </template>
   </section>
 </template>
 
 <style scoped>
-/* §3.5 工具卡族换 token：surfaceVariant 半透明底、6px 圆角、虚线换 outlineVariant。 */
+/* §3.5 工具卡族换 token：surfaceVariant 半透明底、6px 圆角、虚线换 outlineVariant。
+ * T5 #10：折叠卡 max-width 500px，展开后占满可用宽度。 */
 .expand-card {
+  max-width: min(100%, 500px);
   padding: 6px 10px;
   border: 1px dashed var(--outline-variant);
   border-radius: var(--r-sm);
   background: color-mix(in srgb, var(--surface-variant) 50%, transparent);
   color: var(--on-surface);
   font-size: var(--fs-small);
+}
+.expand-card[data-state='idle'],
+.expand-card[data-state='loading'] {
+  cursor: pointer;
+}
+.expand-card[data-state='idle']:hover,
+.expand-card[data-state='loading']:hover {
+  background: var(--surface-c);
+}
+.expand-card[data-state='idle']:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+.expand-card[data-state='expanded'] {
+  width: 100%;
+  max-width: none;
+}
+.expand-card__hint {
+  color: var(--primary);
 }
 .expand-card button {
   margin-left: var(--sp-2);

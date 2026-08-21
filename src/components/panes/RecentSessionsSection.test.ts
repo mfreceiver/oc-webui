@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getChildren } from '../../api/endpoints'
 import type { SessionSkeleton } from '../../api/protocol'
+import { sessionKey, type CompositeStatus } from '../../composables/useRecentSessions'
 import { projectColorOf } from '../../utils/projectColor'
 import RecentSessionsSection from './RecentSessionsSection.vue'
 import SessionRow from './SessionRow.vue'
@@ -148,10 +149,10 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
     ])
     const wrapper = mountSection([sess('root-1', '/p/a', { time: { updated: now - 3_600_000 } })])
 
-    // 根行副标题：数字时间戳 → 相对时间（修复前 Date.parse(数字) → NaN → '—'）
+    // 根行副标题：数字时间戳 → 相对时间（修复前 Date.parse(数字) → NaN → 占位符）
     const subtitle = wrapper.get('.session-row__subtitle').text()
     expect(subtitle).toContain('1 小时前')
-    expect(subtitle).not.toContain('—')
+    expect(subtitle).not.toContain('-')
 
     await wrapper.get('[data-testid="session-expand"]').trigger('click')
     await vi.waitFor(() =>
@@ -372,3 +373,58 @@ describe('RecentSessionsSection 需求⑦ 子条目高亮 + rename 转发', () =
     })
   })
 })
+
+describe('T8（ux-batch-d #6/#8）：composite 下发与强制中止转发', () => {
+  const busyComposite: CompositeStatus = {
+    selfBusy: false,
+    busyChildCount: 2,
+    busyChildTitleSamples: ['子甲', '子乙'],
+    busyChildOverflowCount: 0,
+  }
+
+  it('指定复合键 entry 经 compositeStatuses props 到达对应 SessionRow（badge-sub 渲染）', () => {
+    const map = new Map([[sessionKey('/p/a', 'root-1'), busyComposite]])
+    const wrapper = mountSection([sess('root-1', '/p/a')], { compositeStatuses: map })
+    const row = wrapper.getComponent(SessionRow)
+    expect(row.props('composite')).toEqual(busyComposite)
+    const sub = wrapper.find('[data-testid="badge-sub"]')
+    expect(sub.exists()).toBe(true)
+    expect(sub.text()).toBe('子任务 2')
+  })
+
+  it('topologyIncomplete=true → SessionRow 收到并渲染「?」；另一行不受影响', () => {
+    const wrapper = mountSection([sess('root-1', '/p/a'), sess('root-2', '/p/a')], {
+      compositeStatuses: new Map([[sessionKey('/p/a', 'root-2'), busyComposite]]),
+      topologyIncomplete: true,
+    })
+    const rows = wrapper.findAllComponents(SessionRow)
+    expect(rows[0]!.props('topologyIncomplete')).toBe(true)
+    expect(rows[1]!.props('topologyIncomplete')).toBe(true)
+    // root-1 无 composite 且 incomplete → ?；root-2 有 busy 子 → badge-sub
+    const badges = wrapper.findAll('[data-testid="badge-unknown"]')
+    expect(badges).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="badge-sub"]')).toHaveLength(1)
+  })
+
+  it('topologyComplete + 无 entry → 不渲染「?」（已确认无子任务）', () => {
+    const wrapper = mountSection([sess('root-1', '/p/a')], { topologyIncomplete: false })
+    expect(wrapper.find('[data-testid="badge-unknown"]').exists()).toBe(false)
+  })
+
+  it('SessionRow force-abort → RecentSessionsSection 原样上抛（真实菜单链）', async () => {
+    const map = new Map([[sessionKey('/p/a', 'root-1'), busyComposite]])
+    const wrapper = mountSection([sess('root-1', '/p/a')], { compositeStatuses: map })
+    await wrapper.get('[data-testid="session-menu-trigger"]').trigger('click')
+    const btn = document.body.querySelector<HTMLElement>('[data-testid="session-action-force-abort"]')
+    expect(btn).not.toBeNull()
+    btn!.click()
+    await flushPromisesPlain()
+    expect(wrapper.emitted('forceAbort')?.[0]).toEqual([{ rootId: 'root-1', directory: '/p/a' }])
+  })
+})
+
+/** 本文件未引入 flushPromises——await 一个微任务拍即可。 */
+async function flushPromisesPlain(): Promise<void> {
+  await Promise.resolve()
+  await Promise.resolve()
+}

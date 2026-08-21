@@ -21,9 +21,9 @@ describe('formatTokens', () => {
   })
 
   it('uses a placeholder for non-finite and runtime-invalid input', () => {
-    expect(formatTokens(Number.NaN)).toBe('—')
-    expect(formatTokens(Infinity)).toBe('—')
-    expect(formatTokens(undefined as unknown as number)).toBe('—')
+    expect(formatTokens(Number.NaN)).toBe('-')
+    expect(formatTokens(Infinity)).toBe('-')
+    expect(formatTokens(undefined as unknown as number)).toBe('-')
   })
 
   it('uses scientific notation for finite values above the compact-unit range', () => {

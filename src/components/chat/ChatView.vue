@@ -51,7 +51,7 @@ import {
   type QuestionEntry,
   type SessionStatusEntry,
 } from '../../api/protocol'
-import { abortSession, executeCommand, parseFileContentHref, sendPrompt, sseReplayEnabled } from '../../api/endpoints'
+import { abortSession, executeCommand, forkSession, parseFileContentHref, revertSession, sendPrompt, sseReplayEnabled } from '../../api/endpoints'
 import { errorCopy } from '../../api/errorCopy'
 import {
   expandEnvelopeMatches,
@@ -74,7 +74,7 @@ import { dirBasename } from '../../utils/path'
 import { resolveContextLimit } from './contextLimit'
 import { isLiveHandoverSettled } from './handover'
 import { narrowSessionModel } from '../../utils/model'
-import { buildRenderBlocks, omittedRefForPart } from '../../chat/blocks'
+import { buildRenderBlocks, omittedRefForPart, userTextOf } from '../../chat/blocks'
 import ChatTopBar from './ChatTopBar.vue'
 import ChatMessageList, { BODY_CLICK_KEY, formatClock, type MessageRow, type MessageTokenUsage } from './ChatMessageList.vue'
 import ChatComposer from './ChatComposer.vue'
@@ -82,6 +82,7 @@ import StatusSlot from './StatusSlot.vue'
 import { IconSmartToy } from './icons'
 import { useRightPane, type TokenStreamDiagnostics } from '../../composables/useRightPane'
 import { getClosedTurn } from '../../composables/useTurnEdges'
+import type { CompositeStatus } from '../../composables/useRecentSessions'
 import type { ContextUsage } from '../panes/UsageRing.vue'
 
 const props = withDefaults(defineProps<{
@@ -119,7 +120,13 @@ const props = withDefaults(defineProps<{
   subagent?: boolean
   /** 父会话标题（子会话在面包屑中显示「父 / 子」）。 */
   parentTitle?: string | null
-}>(), {  })
+  /** T8（ux-batch-d #6）：composite busy 状态（MainShell selectedComposite 下发）。 */
+  sessionComposite?: CompositeStatus | null
+  /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
+  topologyIncomplete?: boolean
+  /** T10（ux-batch-d #13）：分支许可（MainShell 由 parentID 非空判定下发；缺省 true）。 */
+  canFork?: boolean
+}>(), { canFork: true })
 
 const emit = defineEmits<{
   toggleLeft: []
@@ -131,6 +138,10 @@ const emit = defineEmits<{
   /** 需求 2：SubAgentCard 导航子会话（directory = 当前会话资源目录——
    *  子会话与父同目录是常态；MainShell 接 onSelectSession 选择链）。 */
   selectSubagent: [sessionId: string, directory: string]
+  /** T10（#13）：编排反馈（撤回/分支/状态机提示；MainShell 接 showToast）。 */
+  toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
+  /** T10（#13）：分支已创建（MainShell 接 选中新会话+刷新+toast 编排）。 */
+  forkCreated: [session: { id: string; directory: string }]
 }>()
 
 // F2（rev-sgpt 终审）：directory 必填非空——会话资源按目录绑定，缺失属编程错误。
@@ -445,7 +456,7 @@ function isoOfValue(v: unknown): string | undefined {
  * footer 时间提取（live v3 实证形状）：updated 兼容 ISO 字符串与数字；
  * created/completed 为 epoch 毫秒（数字或纯数字字符串）。
  * assistant 取结束时间 completed ?? updated ?? created；user 取 updated ?? created。
- * 缺失/不可解析 → undefined（clock null → relTime '—' 回退链不变）。
+ * 缺失/不可解析 → undefined（clock null → relTime '-' 回退链不变）。
  */
 function messageTimeIso(m: MessageSkeleton): string | undefined {
   const time = m.info?.['time']
@@ -459,9 +470,9 @@ function messageTimeIso(m: MessageSkeleton): string | undefined {
 
 /** 简单相对时间（与左栏相同规则；按 lane 约定复制而非 import）。 */
 function relTime(iso?: string): string {
-  if (!iso) return '—'
+  if (!iso) return '-'
   const t = Date.parse(iso)
-  if (Number.isNaN(t)) return '—'
+  if (Number.isNaN(t)) return '-'
   const diff = Date.now() - t
   if (diff < 60_000) return '刚刚'
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
@@ -514,13 +525,43 @@ function partsOf(m: MessageSkeleton): Array<{ id?: string; [key: string]: unknow
 }
 
 /**
+ * T10（ux-batch-d #13）：PendingRevert 两阶段状态机（armed 本地投影 →
+ * server-pending 服务端已撤回待重发）。投影按 hiddenMessageIDs 过滤——
+ * 基于最新 authoritative messages 每次重算，SSE 新到消息不受影响。
+ */
+interface PendingRevert {
+  sessionId: string
+  directory: string
+  messageID: string
+  preview: string
+  phase: 'armed' | 'server-pending'
+  /** target 及其后消息 id（无 id 消息无法定位，不隐藏）。 */
+  hiddenMessageIDs: string[]
+}
+
+const pendingRevert = ref<PendingRevert | null>(null)
+const forkInFlight = ref(false)
+/** 代次 token：会话切换自增——旧会话迟到的 fork/revert resolve 不得写状态。 */
+let genToken = 0
+
+/** 撤回挂起期间的本地投影（计划 T10 钉死：hiddenMessageIDs 过滤式投影）。 */
+const visibleMessages = computed<MessageSkeleton[]>(() => {
+  const pending = pendingRevert.value
+  if (pending === null) return messages.value
+  return messages.value.filter((m) => {
+    const id = m.info?.id
+    return typeof id !== 'string' || !pending.hiddenMessageIDs.includes(id)
+  })
+})
+
+/**
  * rows computed 同时完成分组（buildRenderBlocks）与 markdown 预计算
  * （live 流不经过此管线——useTokenStream liveParts 既有直渲路径不变）。
  * 消息无 id → messageId=null → 卡片分组关闭。
  */
 const rows = computed<MessageRow[]>(() => {
   void highlighterReady.value
-  return messages.value.map((m, i) => {
+  return visibleMessages.value.map((m, i) => {
     const rawId = m.info?.id
     const id = typeof rawId === 'string' && rawId !== '' ? rawId : null
     const role = roleOf(m)
@@ -696,6 +737,11 @@ async function send(text: string): Promise<void> {
   // 不拆分重组）；'/' 单字符或 command 为空 → 防呆直接返回（不发请求）。
   let slashCommand: { command: string; arguments: string } | null = null
   if (trimmed.startsWith('/')) {
+    // T10（#13）：撤回挂起期间 /command 发送路径阻断——先取消或正常发送。
+    if (pendingRevert.value !== null) {
+      emit('toast', '请先取消或发送待撤回消息', 'warning')
+      return
+    }
     const rest = trimmed.slice(1)
     const split = rest.search(/\s/)
     slashCommand = {
@@ -704,12 +750,37 @@ async function send(text: string): Promise<void> {
     }
     if (slashCommand.command === '') return
   }
+  // T10（#13）B2：armed 阶段发送前目标消息已被 SSE 替换消失 → 中止发送
+  // （保留挂起卡片，允许取消）；server-pending 阶段目标消失不视为取消。
+  if (pendingRevert.value !== null && pendingRevert.value.phase === 'armed') {
+    const stillThere = messages.value.some((m) => m.info?.id === pendingRevert.value?.messageID)
+    if (!stillThere) {
+      emit('toast', '消息已不存在，已取消', 'warning')
+      return
+    }
+  }
   sending.value = true
   sendError.value = null
-  draft.value = '' // 乐观清空：成功路径即时爽快（F6）
-  // 捕获发送时的会话 id：发送在途用户可能已切走，成功清除暂存不得
-  // 误删新会话的暂存（props.sessionId 此时可能已变）。
+  // 捕获发送时的会话 id 与代次：发送在途用户可能已切走，成功清除暂存不得
+  // 误删新会话的暂存（props.sessionId 此时可能已变）；迟到 resolve 不写状态。
+  const gen = genToken
   const sentSessionId = props.sessionId
+  // T10（#13）：armed 撤回链——revert 成功才切 server-pending、才乐观清空
+  // 草稿；revert 失败保留 armed 不发 prompt（草稿原样保留）。
+  const pending = pendingRevert.value
+  if (pending !== null && pending.phase === 'armed') {
+    try {
+      await revertSession(sentSessionId, pending.messageID, props.directory)
+    } catch (err) {
+      emit('toast', `撤回失败：${errorCopy(err)}`, 'error')
+      return // finally 恢复 sending；armed 保留
+    }
+    if (gen !== genToken) return // 旧会话迟到：不设 server-pending、不发 prompt
+    pendingRevert.value = { ...pending, phase: 'server-pending' }
+    draft.value = ''
+  } else {
+    draft.value = '' // 乐观清空：成功路径即时爽快（F6）
+  }
   // M3：选中 agent 随发送透传（sendPrompt / executeCommand 同语义）。catalog
   // 未就绪（跨目录切换在途/失败）时 selectedAgent 可能仍是旧目录的陈旧选择，
   // 不得附到当前目录的写请求。
@@ -739,15 +810,20 @@ async function send(text: string): Promise<void> {
         props.directory,
       )
     }
+    if (gen !== genToken) return // 旧会话迟到：不写任何状态
     // 发送即出暂存：成功后该会话草稿清除（切回不复活已发送文本）。
     sessionDrafts.delete(sentSessionId)
+    // T10（#13）：prompt 成功才清空挂起（server-pending → null，投影恢复）。
+    if (pendingRevert.value !== null) pendingRevert.value = null
     // 终态不在此处落地：流式渲染由 token 流驱动，权威列表由 digest → refresh 覆盖。
   } catch (err) {
+    if (gen !== genToken) return // 旧会话迟到：不设 sendError、不回填 draft
     sendError.value = errorCopy(err)
     // 失败恢复：仅当框为空（用户未在发送期间重新输入）才回填旧稿。
+    // T10：server-pending 挂起与投影保留——重试只走 prompt，不再 revert。
     if (draft.value.trim() === '') draft.value = trimmed
   } finally {
-    sending.value = false
+    if (gen === genToken) sending.value = false
   }
 }
 
@@ -756,6 +832,102 @@ function resend(): void {
   if (draft.value.trim() === '') return
   void send(draft.value)
 }
+
+/* --------------------------------------------------------------------------
+ * T10（ux-batch-d #13）：撤回 / 分支编排（事件链：UserMessageRow →
+ * ChatMessageList → 本组件；fork 编排结果上抛 MainShell）。
+ * ------------------------------------------------------------------------ */
+
+/** busy 门：服务端 busy 或 token 流式 → 撤回/分支钮禁用。 */
+const busyGate = computed(
+  () => tokenStreaming.value || (props.sessionStatus?.type ?? null) === 'busy',
+)
+
+/** 挂起期间发送禁用（busy 到达时保留卡片与取消钮，仅禁发送）。 */
+const revertSendBlocked = computed(() => pendingRevert.value !== null && busyGate.value)
+
+/** B1 校验：messageID 仍可寻址（以最新 authoritative messages 为准）。 */
+function messageByID(mid: string): MessageSkeleton | undefined {
+  return messages.value.find((m) => m.info?.id === mid)
+}
+
+function onRevert(messageID: string): void {
+  const target = messageByID(messageID)
+  if (target === undefined) {
+    emit('toast', '消息已不存在，已取消', 'warning')
+    return
+  }
+  if (pendingRevert.value !== null) return // 已有挂起，忽略重复 arming
+  const preview = userTextOf(target).slice(0, 80)
+  const hidden = messages.value
+    .slice(messages.value.indexOf(target))
+    .map((m) => (typeof m.info?.id === 'string' ? m.info.id : ''))
+    .filter((id) => id !== '')
+  pendingRevert.value = {
+    sessionId: props.sessionId,
+    directory: props.directory,
+    messageID,
+    preview,
+    phase: 'armed',
+    hiddenMessageIDs: hidden,
+  }
+}
+
+function cancelRevert(): void {
+  pendingRevert.value = null
+}
+
+async function onFork(messageID: string): Promise<void> {
+  // B1：服务端 fork 对不存在的锚 messageID 静默全量复制——校验是唯一防线。
+  if (messageByID(messageID) === undefined) {
+    emit('toast', '消息已不存在，已取消', 'warning')
+    return
+  }
+  if (forkInFlight.value) return
+  forkInFlight.value = true
+  const gen = genToken
+  try {
+    const forked = await forkSession(props.sessionId, messageID, props.directory)
+    if (gen !== genToken) return // 旧会话迟到：不导航不 toast
+    emit('forkCreated', { id: forked.id, directory: forked.directory })
+  } catch (err) {
+    if (gen !== genToken) return
+    emit('toast', `创建分支失败：${errorCopy(err)}`, 'error')
+  } finally {
+    if (gen === genToken) forkInFlight.value = false
+  }
+}
+
+function onListRevert(messageID: string): void {
+  onRevert(messageID)
+}
+
+function onListFork(messageID: string): void {
+  void onFork(messageID)
+}
+
+/**
+ * 会话切换清理：挂起状态复位 + 代次自增（旧会话迟到 resolve 全部作废）。
+ *
+ * rev-sgpt B2：会话级瞬态在此一并复位——迟到完成靠 gen 守卫不回写，但若无人
+ * 复位，旧会话卡住的 true 会顺着复用实例锁死新会话的发送：
+ * - sending：清（发送门是会话属性；旧请求 finally 的 `gen === genToken` 守卫
+ *   保证迟到完成既不写 true 也不写 false，新会话在途请求的 sending 不受影响）。
+ * - sendError：清（旧会话失败横幅不带入新会话；迟到 catch 有同款 gen 守卫）。
+ * - draft：不清——草稿所有权在会话切换 watch（save/restore）独立处理。
+ * - aborting/abortError：不清——abort() 的 finally 无条件复位 aborting（无锁死
+ *   路径），abortError 绑定 token 生成 ID 且下次点击自愈（见 abort 注释）。
+ */
+watch(
+  () => [props.sessionId, props.directory] as const,
+  () => {
+    genToken++
+    sending.value = false
+    sendError.value = null
+    pendingRevert.value = null
+    forkInFlight.value = false
+  },
+)
 
 /** 中止当前生成（abortSession 写端点）。失败不静默——提示+可重试。 */
 const aborting = ref(false)
@@ -1027,11 +1199,18 @@ const replayDegraded = computed(() => !sseReplayEnabled())
  * 占行）。判定与 StatusSlot 优先级链同源：retry 档压过 running；busy 或
  * token 流式即处理中；StatusSlot 侧保留 Running 对 Connecting 的压制。
  */
-const composerRunning = computed(
-  () =>
-    props.sessionStatus?.type !== 'retry' &&
-    (props.sessionStatus?.type === 'busy' || tokenStreaming.value),
-)
+const composerRunning = computed(() => {
+  // rev-sgpt B1（复核轮）：RunningPill 的实际渲染源——composite（T7 rollup
+  // 权威）在场时以 selfBusy 为准；不可用时回退 SSE status.type；两源不叠加。
+  // retry 档优先压制；tokenStreaming 为本地直证（独立于服务端状态源）。
+  if (props.sessionStatus?.type === 'retry') return false
+  const composite = props.sessionComposite
+  const selfBusy =
+    composite !== null && composite !== undefined
+      ? composite.selfBusy
+      : props.sessionStatus?.type === 'busy'
+  return selfBusy || tokenStreaming.value
+})
 
 /* --------------------------------------------------------------------------
  * §3.4：流式文本节流渲染（useStreamPacer：150ms 窗口；窗口外首字节立即、
@@ -1120,11 +1299,15 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         :live-text="pacer.displayText.value"
         :live-done="token.liveDone.value"
         :live-truncated="liveTruncated"
+        :actions-disabled="busyGate"
+        :can-fork="canFork"
         @load-more="loadMore()"
         @retry-recovery="retryRecovery()"
         @retry-refresh="retryMessageRefresh()"
         @expanded="onExpanded"
         @select-subagent="(sessionId) => emit('selectSubagent', sessionId, directory)"
+        @revert="onListRevert"
+        @fork="onListFork"
       />
 
       <!-- abort 失败横幅（重试走 abort 的 generation 守卫逻辑）。 -->
@@ -1155,12 +1338,33 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         :send-error="sendError"
         :connecting="connecting"
         :streaming="tokenStreaming"
+        :session-composite="sessionComposite ?? null"
+        :topology-incomplete="topologyIncomplete === true"
         @question-reply="onQuestionReply"
         @question-reject="onQuestionReject"
         @permission-reply="onPermissionReply"
         @dismiss-stale-notice="emit('dismissStaleNotice')"
         @resend="resend"
       />
+
+      <!-- T10（#13）：撤回挂起卡片——发送下一条时生效；取消恢复全量消息。 -->
+      <div
+        v-if="pendingRevert"
+        class="chat-view__pending-revert"
+        data-testid="pending-revert-card"
+        role="status"
+      >
+        <span class="chat-view__pending-revert-text"
+          >待撤回：{{ pendingRevert.preview }} · 发送下一条时生效</span
+        >
+        <button
+          type="button"
+          data-testid="pending-revert-cancel"
+          @click="cancelRevert"
+          @keydown.enter.prevent="cancelRevert"
+          >取消</button
+        >
+      </div>
 
       <ChatComposer
         v-if="!subagent"
@@ -1173,7 +1377,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         :selected-model="selectedModel"
         :providers="modelProviders"
         :models-loading="modelsLoading"
-        :disabled="authorityBusy"
+        :disabled="authorityBusy || revertSendBlocked"
         :streaming="tokenStreaming"
         :running="composerRunning"
         :aborting="aborting"
@@ -1227,6 +1431,28 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
   color: var(--on-error-container);
   background: var(--error-container);
   border-radius: var(--r-md);
+}
+
+/* T10（#13）：撤回挂起卡片（弱化提示行 + 取消钮键盘可达）。 */
+.chat-view__pending-revert {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin: 0 var(--sp-4) var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-small);
+  color: var(--on-surface-variant);
+  background: var(--surface-c);
+  border-radius: var(--r-md);
+}
+
+.chat-view__pending-revert-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 需求④：subagent 会话只读提示条（复用 hint 视觉：muted 小字 + 图标）。 */

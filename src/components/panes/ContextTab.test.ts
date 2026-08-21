@@ -54,10 +54,10 @@ describe('ContextTab：会话信息与当前加载窗口用量', () => {
       },
     })
     expect(wrapper.get('[data-testid="context-session-name"]').text()).toBe('命名会话')
-    expect(wrapper.get('[data-testid="context-usage-missing"]').text()).toBe('—')
+    expect(wrapper.get('[data-testid="context-usage-missing"]').text()).toBe('-')
 
     await wrapper.setProps({ contextUsage: null })
-    expect(wrapper.get('[data-testid="context-usage-missing"]').text()).toBe('—')
+    expect(wrapper.get('[data-testid="context-usage-missing"]').text()).toBe('-')
     expect(wrapper.find('[data-testid="usage-ring"]').exists()).toBe(false)
   })
 })
@@ -227,8 +227,58 @@ describe('ContextTab T3 tokens 权威化', () => {
     const w = mountTokens(null)
     await flushPromises()
     expect(getSessionSkeleton).not.toHaveBeenCalled()
-    expect(totalOf(w)).toBe('—')
+    expect(totalOf(w)).toBe('-')
     expect(w.find('[data-testid="context-token-partial"]').exists()).toBe(false)
+  })
+})
+
+/* ------------------------------------------------------------------------- *
+ * #11（ux-batch-d Task 3）：会话信息 token 分项——五行固定顺序
+ * 输入/输出/推理/缓存读/缓存写；列缺失（undefined）该行不渲染；
+ * 与 tokens 总量同一区块（.ctx-tokens）；不触碰「最近消息」区。
+ * ------------------------------------------------------------------------- */
+describe('ContextTab #11 会话信息 token 分项（mergedRead.known）', () => {
+  function mountBreakdown(session: SessionSkeleton | null) {
+    return mount(ContextTab, { props: { session } })
+  }
+  const labelsOf = (w: ReturnType<typeof mountBreakdown>) =>
+    w.get('[data-testid="context-token-breakdown"]').findAll('dt').map((d) => d.text())
+  const valuesOf = (w: ReturnType<typeof mountBreakdown>) =>
+    w.get('[data-testid="context-token-breakdown"]').findAll('dd').map((d) => d.text())
+
+  it('五列齐全 → 五行固定顺序 输入/输出/推理/缓存读/缓存写，值经 formatTokens；分项位于会话卡（与总量同区块）', async () => {
+    const w = mountBreakdown({
+      ...baseSession,
+      tokenColumns: { input: 20_000, output: 8_000, reasoning: 2_000, cache_read: 1_500, cache_write: 500 },
+    })
+    await flushPromises()
+    expect(getSessionSkeleton).not.toHaveBeenCalled()
+    // T3-C3：分项列表挂在会话信息卡（tokens 总量同一区块）。
+    expect(w.find('.context-session-card .ctx-tokens__rows').exists()).toBe(true)
+    expect(labelsOf(w)).toEqual(['输入', '输出', '推理', '缓存读', '缓存写'])
+    expect(valuesOf(w)).toEqual(['20.0k', '8.0k', '2.0k', '1.5k', '500'])
+  })
+
+  it('缺 cache_write（列缺失）→ 该行不渲染，其余四行保留', async () => {
+    const w = mountBreakdown({
+      ...baseSession,
+      tokenColumns: { input: 1_000, output: 2_000, reasoning: 3_000, cache_read: 4_000 },
+    })
+    await flushPromises()
+    await flushPromises()
+    expect(labelsOf(w)).toEqual(['输入', '输出', '推理', '缓存读'])
+    expect(valuesOf(w)).toEqual(['1.0k', '2.0k', '3.0k', '4.0k'])
+  })
+
+  it('known.input=0（显式归零）→ 输入行仍渲染且显示 0', async () => {
+    const w = mountBreakdown({
+      ...baseSession,
+      tokenColumns: { input: 0, output: 5, reasoning: 0, cache_read: 0, cache_write: 0 },
+    })
+    await flushPromises()
+    expect(labelsOf(w)).toEqual(['输入', '输出', '推理', '缓存读', '缓存写'])
+    expect(w.get('[data-testid="context-token-breakdown"] dt').text()).toBe('输入')
+    expect(valuesOf(w)).toEqual(['0', '5', '0', '0', '0'])
   })
 })
 
@@ -324,7 +374,7 @@ describe('「最近消息」token 分解区（lastRequestTokens prop；⑥⑦ ag
     const w = mountRequest(sampleOf({ total: 5_000 }, null, null))
     await flushPromises()
     expect(labelsOf(w)).toEqual(['输入', '合计'])
-    expect(w.get('[data-testid="context-request-input"]').text()).toBe('—')
+    expect(w.get('[data-testid="context-request-input"]').text()).toBe('-')
     expect(w.get('[data-testid="context-request-total"]').text()).toBe('5,000')
     expect(w.find('[data-testid="context-request-output"]').exists()).toBe(false)
     expect(w.find('[data-testid="context-request-model"]').exists()).toBe(false)
@@ -459,14 +509,14 @@ describe('ContextTab 复制会话 ID 按钮（需求⑤b）', () => {
     expect(w.find('[data-testid="context-session-id-copy"]').exists()).toBe(false)
   })
 
-  it('点击复制按钮后 emit toast（成功）', async () => {
+  it('点击复制按钮后 emit toast（成功 → success variant）', async () => {
     const w = mountWithSession(baseSession)
     await w.get('[data-testid="context-session-id-copy"]').trigger('click')
     await flushPromises()
-    expect(w.emitted('toast')?.[0]).toEqual(['已复制会话 ID'])
+    expect(w.emitted('toast')?.[0]).toEqual(['会话 ID 已复制', 'success'])
   })
 
-  it('复制失败时 emit "复制失败"', async () => {
+  it('复制失败时 emit "复制失败"（error variant）', async () => {
     vi.stubGlobal('navigator', {
       clipboard: {
         writeText: vi.fn().mockRejectedValue(new Error('denied')),
@@ -480,6 +530,6 @@ describe('ContextTab 复制会话 ID 按钮（需求⑤b）', () => {
     const w = mountWithSession(baseSession)
     await w.get('[data-testid="context-session-id-copy"]').trigger('click')
     await flushPromises()
-    expect(w.emitted('toast')?.[0]).toEqual(['复制失败'])
+    expect(w.emitted('toast')?.[0]).toEqual(['复制失败', 'error'])
   })
 })

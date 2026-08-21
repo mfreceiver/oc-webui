@@ -35,7 +35,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  toast: [message: string]
+  /** T2（#12）：toast 带 variant 语义（success/error 等经 RightPane 转发 MainShell）。 */
+  toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
 }>()
 
 function stringField(source: Record<string, unknown> | null, key: string): string | null {
@@ -46,7 +47,7 @@ function stringField(source: Record<string, unknown> | null, key: string): strin
 const sessionRecord = computed<Record<string, unknown> | null>(() => props.session ?? null)
 const sessionName = computed(() => {
   const title = stringField(sessionRecord.value, 'title')
-  return title ?? props.session?.id.slice(0, 8) ?? '—'
+  return title ?? props.session?.id.slice(0, 8) ?? '-'
 })
 
 const contextUsage = computed(() => props.contextUsage ?? null)
@@ -181,8 +182,19 @@ const tokenIncompleteMarker = computed(
  * 移除，UsageRing 的 contextUsage 数据链不受影响）。 */
 const tokenTotalText = computed(() => {
   const total = tokenTotal.value
-  return total === null ? '—' : formatTokens(total)
+  return total === null ? '-' : formatTokens(total)
 })
+
+/* ------------------------------------------------------------------------- *
+ * #11（ux-batch-d Task 3）：会话信息 token 分项。五行固定顺序；列缺失
+ * （undefined）该行不渲染；null 已被 readTokenColumns 归零为 0（恒显 0）。
+ * ------------------------------------------------------------------------- */
+const TOKEN_ROWS: Array<[TokenColumnKey, string]> = [
+  ['input', '输入'], ['output', '输出'], ['reasoning', '推理'],
+  ['cache_read', '缓存读'], ['cache_write', '缓存写']]
+const tokenRows = computed(() =>
+  TOKEN_ROWS.filter(([k]) => mergedRead.value.known[k] !== undefined)
+    .map(([k, label]) => ({ label, value: formatTokens(mergedRead.value.known[k]!) })))
 
 /* ------------------------------------------------------------------------- *
  * 「最近消息」（原「最近请求」，⑥⑦ 升级）token 分解区（ocdroid ListItem kv
@@ -225,7 +237,7 @@ const requestBreakdownRows = computed<RequestBreakdownRow[] | null>(() => {
       label: row.label,
       testid: row.testid,
       value: row.value,
-      text: row.value === undefined ? '—' : formatNumber(row.value),
+      text: row.value === undefined ? '-' : formatNumber(row.value),
     }))
 })
 
@@ -241,7 +253,9 @@ async function handleCopySessionId(): Promise<void> {
   const id = props.session?.id
   if (!id) return
   const ok = await copyText(id)
-  emit('toast', ok ? '已复制会话 ID' : '复制失败')
+  // T2（#12）：复制结果带 variant（MainShell toast 配色）。
+  if (ok) emit('toast', '会话 ID 已复制', 'success')
+  else emit('toast', '复制失败', 'error')
 }
 
 /* ------------------------------------------------------------------------- *
@@ -269,7 +283,7 @@ const requestBreakdownAgentText = computed(() => {
         <strong data-testid="context-session-name">{{ sessionName }}</strong>
         <span>会话 ID</span>
         <span class="context-session-id-cell">
-          <strong data-testid="context-session-id">{{ session?.id ?? '—' }}</strong>
+          <strong data-testid="context-session-id">{{ session?.id ?? '-' }}</strong>
           <button
             v-if="session?.id"
             type="button"
@@ -286,9 +300,18 @@ const requestBreakdownAgentText = computed(() => {
         <strong v-if="contextUsage" data-testid="context-usage-text">
           {{ formatTokens(contextUsage.tokens.total) }} / {{ formatTokens(contextUsage.limit) }}
         </strong>
-        <strong v-else data-testid="context-usage-missing">—</strong>
+        <strong v-else data-testid="context-usage-missing">-</strong>
         <span class="context-usage-label">tokens 总量</span>
         <strong data-testid="context-token-total">{{ tokenTotalText }}<span v-if="tokenIncompleteMarker" data-testid="context-token-partial">（数据不完整）</span></strong>
+        <!-- #11：token 分项（与总量同一区块；列缺失的行不渲染）。 -->
+        <div v-if="tokenRows.length > 0" class="ctx-tokens" data-testid="context-token-breakdown">
+          <dl class="ctx-tokens__rows">
+            <template v-for="r in tokenRows" :key="r.label">
+              <dt>{{ r.label }}</dt>
+              <dd>{{ r.value }}</dd>
+            </template>
+          </dl>
+        </div>
       </div>
     </section>
 
@@ -393,6 +416,30 @@ const requestBreakdownAgentText = computed(() => {
 .context-usage-label {
   align-self: start;
   padding-top: 4px;
+}
+
+/* #11：token 分项列表——挂在 kv 网格内、跨双列，与 tokens 总量同区块。 */
+.ctx-tokens {
+  grid-column: 1 / -1;
+}
+
+.ctx-tokens__rows {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px var(--sp-2);
+  font-size: 12px;
+  margin: 0;
+}
+
+.ctx-tokens__rows dt {
+  color: var(--on-surface-variant);
+}
+
+.ctx-tokens__rows dd {
+  margin: 0;
+  text-align: right;
+  color: var(--on-surface);
+  font-variant-numeric: tabular-nums;
 }
 
 /* 「最近请求」分区（ocdroid ListItem kv 风格）：model 标注灰、小号；

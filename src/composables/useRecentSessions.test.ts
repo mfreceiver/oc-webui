@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, type Ref } from 'vue'
 import { getSessions, getSessionSkeleton, getSessionStatus } from '../api/endpoints'
-import type { SessionSkeleton } from '../api/protocol'
-import { useRecentSessions } from './useRecentSessions'
+import type { SessionSkeleton, SessionStatusEntry } from '../api/protocol'
+import { useRecentSessions, sessionKey, rollupCompositeStatuses } from './useRecentSessions'
 import { normalizeDirKey } from './useProjectFavorites'
 import { clearSkeletonFetchCache } from './skeletonFetchCache'
 import { clearSidDirectoryCache } from './sidDirectoryCache'
@@ -1343,5 +1343,314 @@ describe('useRecentSessions Lane E1：本地标题更新 updateLocalTitle（需�
     expect(result).toBe(false)
     // 现有条目不受影响
     expect(api.sessions.value.find((s) => s.id === 's1')?.title).toBe('s1')
+  })
+})
+
+
+/* ---------------- T7（ux-batch-d #6）：composite busy 拓扑 ---------------- */
+
+describe('useRecentSessions T7 composite busy（#6）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockReset()
+    vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
+    clearSidDirectoryCache()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** topology 显式开启的 setup（默认关闭时既有消费者零变化）。 */
+  function setupTopo(favs: string[]) {
+    const favorites: Ref<string[]> = ref(favs)
+    const scope = effectScope()
+    let api!: ReturnType<typeof useRecentSessions>
+    scope.run(() => {
+      api = useRecentSessions({ favorites, topology: true })
+    })
+    return { favorites, scope, api }
+  }
+
+  /** 按 parent 分发：'none'→根列表页，'all'→拓扑页。 */
+  function mockByParent(roots: SessionSkeleton[], topo: SessionSkeleton[]) {
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if ((q as { parent?: string } | undefined)?.parent === 'all') return gpage(topo, null, true)
+      return gpage(roots, null, true)
+    })
+  }
+
+  it('C1：拓扑请求确为 parent:all；三层树 A←B←C（仅 A 在根列表）C busy → A/B 均聚合 C，A selfBusy=false', async () => {
+    const roots = [sess('A', '/p/a')]
+    const topo = [sess('B', '/p/a', undefined, undefined, 'A'), sess('C', '/p/a', undefined, undefined, 'B')]
+    mockByParent(roots, topo)
+    vi.mocked(getSessionStatus).mockResolvedValue({ C: { type: 'busy' } })
+    const { api } = setupTopo(['/p/a'])
+    await vi.waitFor(() => expect(api.topologyComplete.value).toBe(true))
+    const topoCall = vi.mocked(getSessions).mock.calls.find((c) => (c[0] as { parent?: string }).parent === 'all')
+    expect(topoCall).toBeDefined()
+    expect(topoCall![0]).toMatchObject({ parent: 'all', limit: 500 })
+    const ca = api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!
+    const cb = api.compositeStatuses.value.get(sessionKey('/p/a', 'B'))!
+    expect(ca.selfBusy).toBe(false) // idle root + busy descendant
+    expect(ca.busyChildCount).toBe(1)
+    expect(ca.busyChildTitleSamples).toEqual(['C'])
+    expect(cb.busyChildCount).toBe(1)
+  })
+
+  it('C2：sessionKey() 复合键；双目录各自唯一 sid 两棵树互不串扰；环不死循环（三色防护）', async () => {
+    expect(sessionKey('/a', 's1')).toBe('/a\u0000s1')
+    // 双目录：/a 树 A←B（B busy）；/b 树 D idle
+    mockByParent([sess('A', '/a'), sess('D', '/b')], [sess('B', '/a', undefined, undefined, 'A')])
+    vi.mocked(getSessionStatus).mockResolvedValue({ B: { type: 'busy' } })
+    const { api } = setupTopo(['/a', '/b'])
+    await vi.waitFor(() => expect(api.topologyComplete.value).toBe(true))
+    expect(api.compositeStatuses.value.get(sessionKey('/a', 'A'))!.busyChildCount).toBe(1)
+    expect(api.compositeStatuses.value.get(sessionKey('/b', 'D'))!.busyChildCount).toBe(0)
+    // 环：A.parentID=B、B.parentID=A（同目录）→ 不死循环、正常完成（状态表清空防残留）
+    vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
+    mockByParent([sess('X', '/p/a')], [
+      sess('A', '/p/a', undefined, undefined, 'B'),
+      sess('B', '/p/a', undefined, undefined, 'A'),
+    ])
+    const { api: api2 } = setupTopo(['/p/a'])
+    await vi.waitFor(() => expect(api2.topologyComplete.value).toBe(true))
+    expect(api2.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!.busyChildCount).toBe(0)
+    expect(api2.compositeStatuses.value.get(sessionKey('/p/a', 'B'))!.busyChildCount).toBe(0)
+  })
+
+  it('C3：迭代 postorder 复杂度——邻接 get 调用 ≤ 3·(V+E)；大子树不保存后代集合（samples≤3 + overflow）', () => {
+    // 计数 Map 子类（不破坏 values()/迭代协议）。
+    class CountingMap extends Map<string, Array<{ id: string; parentID: string; directory: string; title?: string }>> {
+      getCalls = 0
+      get(key: string) {
+        this.getCalls += 1
+        return super.get(key)
+      }
+    }
+    // 3 层 × 3 节点/层 = 9 节点 6 边（3 棵链 r→r-c→r-g）。
+    const adj = new CountingMap()
+    const roots: Array<{ key: ReturnType<typeof sessionKey>; sid: string; title: string }> = []
+    for (const r of ['r1', 'r2', 'r3']) {
+      roots.push({ key: sessionKey('/p', r), sid: r, title: r })
+      const child = { id: `${r}-c`, parentID: r, directory: '/p', title: `${r}-c` }
+      const grand = { id: `${r}-g`, parentID: `${r}-c`, directory: '/p', title: `${r}-g` }
+      adj.set(sessionKey('/p', r), [child])
+      adj.set(sessionKey('/p', `${r}-c`), [grand])
+    }
+    const out = rollupCompositeStatuses(roots, adj, {})
+    expect(out.size).toBeGreaterThanOrEqual(9)
+    const V = 9
+    const E = 6
+    expect(adj.getCalls).toBeLessThanOrEqual(3 * (V + E))
+    // 大子树：1 根 100 busy 子（samples 截 3 + overflow=97，不保存后代集合）
+    const many = Array.from({ length: 100 }, (_, i) => ({ id: `b${i}`, parentID: 'big', directory: '/p', title: `b${i}` }))
+    const bigAdj = new Map([[sessionKey('/p', 'big'), many]])
+    const raw: Record<string, SessionStatusEntry> = {}
+    for (const c of many) raw[c.id] = { type: 'busy' }
+    const big = rollupCompositeStatuses([{ key: sessionKey('/p', 'big'), sid: 'big' }], bigAdj, raw)
+    const s = big.get(sessionKey('/p', 'big'))!
+    expect(s.busyChildCount).toBe(100)
+    expect(s.busyChildTitleSamples).toHaveLength(3)
+    expect(s.busyChildOverflowCount).toBe(97)
+  })
+
+  it('C4：拓扑刷新旧 child 移除；迟到旧 generation 不覆盖新 partial/complete（两组竞态）', async () => {
+    // 基线：B(parentID=A) 在拓扑且 busy
+    mockByParent([sess('A', '/p/a')], [sess('B', '/p/a', undefined, undefined, 'A')])
+    vi.mocked(getSessionStatus).mockResolvedValue({ B: { type: 'busy' } })
+    const { api } = setupTopo(['/p/a'])
+    await vi.waitFor(() => expect(api.topologyComplete.value).toBe(true))
+    expect(api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!.busyChildCount).toBe(1)
+    // 第二轮：B 消失 → 移除
+    mockByParent([sess('A', '/p/a')], [])
+    await api.refresh()
+    await vi.waitFor(() => {
+      expect(api.topologyComplete.value).toBe(true)
+      expect(api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!.busyChildCount).toBe(0)
+    })
+
+    // 竞态①：旧完整请求迟到、新请求已提交 partial → 最终 = 新 partial、complete=false
+    let resolveOld!: (v: ReturnType<typeof gpage>) => void
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if ((q as { parent?: string } | undefined)?.parent === 'all') {
+        return new Promise((resolve) => {
+          resolveOld = resolve as typeof resolveOld
+        })
+      }
+      return gpage([sess('A', '/p/a')], null, true)
+    })
+    void api.refresh() // 旧拓扑轮（挂起）
+    await vi.advanceTimersByTimeAsync(0)
+    // 新轮：恒 complete:false + cursor → 10 页截断 → partial 提交（含 B）
+    let pAll = 0
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if ((q as { parent?: string } | undefined)?.parent === 'all') {
+        pAll += 1
+        return gpage([sess('B', '/p/a', undefined, undefined, 'A')], 'more', false)
+      }
+      return gpage([sess('A', '/p/a')], null, true)
+    })
+    await api.refresh()
+    await vi.waitFor(() => expect(pAll).toBe(10)) // 截断轮翻满 TOPOLOGY_PAGE_MAX
+    expect(api.topologyComplete.value).toBe(false) // partial 提交，complete=false
+    expect(api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!.busyChildCount).toBe(1)
+    // 旧轮迟到返回完整快照（不含 B）→ 整轮丢弃，不得覆盖新 partial
+    resolveOld(gpage([], null, true))
+    await vi.advanceTimersByTimeAsync(20)
+    expect(api.topologyComplete.value).toBe(false)
+    expect(api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!.busyChildCount).toBe(1)
+
+    // 竞态②：旧截断轮迟到、新轮已提交完整 → 最终 complete=true 且无 OLD
+    let resolveStale!: (v: ReturnType<typeof gpage>) => void
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if ((q as { parent?: string } | undefined)?.parent === 'all') {
+        return new Promise((resolve) => {
+          resolveStale = resolve as typeof resolveStale
+        })
+      }
+      return gpage([sess('A', '/p/a')], null, true)
+    })
+    void api.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if ((q as { parent?: string } | undefined)?.parent === 'all') {
+        return gpage([sess('B2', '/p/a', undefined, undefined, 'A')], null, true)
+      }
+      return gpage([sess('A', '/p/a')], null, true)
+    })
+    await api.refresh()
+    await vi.waitFor(() => expect(api.topologyComplete.value).toBe(true))
+    resolveStale(gpage([sess('OLD', '/p/a', undefined, undefined, 'A')], 'x', false))
+    await vi.advanceTimersByTimeAsync(20)
+    expect(api.topologyComplete.value).toBe(true) // 迟到截断轮不改写
+    const final = api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!
+    expect(final.busyChildTitleSamples).not.toContain('OLD')
+  })
+
+  it('C5：页失败重试一次仍失败→partial+incomplete；10 页截断→incomplete；partial 轮已消失 child 移除', async () => {
+    // 首轮成功（B、C 均在且 busy）——先 mock 再 setup（冷启动即消费）
+    mockByParent([sess('A', '/p/a')], [
+      sess('B', '/p/a', undefined, undefined, 'A'),
+      sess('C', '/p/a', undefined, undefined, 'A'),
+    ])
+    vi.mocked(getSessionStatus).mockResolvedValue({ B: { type: 'busy' }, C: { type: 'busy' } })
+    const { api } = setupTopo(['/p/a'])
+    await vi.waitFor(() => expect(api.topologyComplete.value).toBe(true))
+    expect(api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!.busyChildCount).toBe(2)
+    // 第二轮：页1（仅 B，complete:false）成功；页2 两连败 → partial 提交，C 移除
+    let topoCalls = 0
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if ((q as { parent?: string } | undefined)?.parent === 'all') {
+        topoCalls += 1
+        if (topoCalls === 1) return gpage([sess('B', '/p/a', undefined, undefined, 'A')], 'c2', false)
+        throw new Error('topology 5xx')
+      }
+      return gpage([sess('A', '/p/a')], null, true)
+    })
+    await api.refresh()
+    await vi.waitFor(() => expect(topoCalls).toBe(3)) // 页1 + 页2 重试两次
+    expect(api.topologyComplete.value).toBe(false)
+    expect(api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!.busyChildCount).toBe(1)
+    expect(api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!.busyChildTitleSamples).toEqual(['B'])
+
+    // 10 页截断：每页 complete:false + cursor → TOPOLOGY_PAGE_MAX=10 后停
+    let pages = 0
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if ((q as { parent?: string } | undefined)?.parent === 'all') {
+        pages += 1
+        return gpage([], `cur-${pages}`, false)
+      }
+      return gpage([sess('A', '/p/a')], null, true)
+    })
+    await api.refresh()
+    await vi.waitFor(() => expect(pages).toBe(10))
+    expect(api.topologyComplete.value).toBe(false) // 截断拓扑不得报完整
+  })
+
+  it('C6：busyChildTitleSamples ≤3 + overflow（5 busy → 3 样本/2 溢出）', async () => {
+    const mk5 = Array.from({ length: 5 }, (_, i) => sess(`b${i}`, '/p/a', undefined, undefined, 'A'))
+    mockByParent([sess('A', '/p/a')], mk5)
+    const raw: Record<string, SessionStatusEntry> = {}
+    for (let i = 0; i < 5; i++) raw[`b${i}`] = { type: 'busy' }
+    vi.mocked(getSessionStatus).mockResolvedValue(raw)
+    const { api } = setupTopo(['/p/a'])
+    await vi.waitFor(() => expect(api.topologyComplete.value).toBe(true))
+    const c = api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!
+    expect(c.busyChildCount).toBe(5)
+    expect(c.busyChildTitleSamples).toEqual(['b0', 'b1', 'b2'])
+    expect(c.busyChildOverflowCount).toBe(2)
+  })
+
+  it('C7：rawStatusesBySid 生命周期与竞态（七则）', async () => {
+    // ① 有效代全量原子替换（经 composite 观察）；拓扑含 B、C
+    mockByParent([sess('A', '/p/a')], [
+      sess('B', '/p/a', undefined, undefined, 'A'),
+      sess('C', '/p/a', undefined, undefined, 'A'),
+    ])
+    vi.mocked(getSessionStatus).mockResolvedValue({ B: { type: 'busy' } })
+    const { api, favorites } = setupTopo(['/p/a'])
+    await vi.waitFor(() => expect(api.topologyComplete.value).toBe(true))
+    expect(api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!.busyChildCount).toBe(1)
+
+    // ② authoritative digest 按 sid 写入（directory 缺省不可解析也写入）
+    api.onDigest({ sessionID: 'C', status: 'busy' })
+    await vi.advanceTimersByTimeAsync(0)
+    const afterC = api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!
+    expect(afterC.busyChildCount).toBe(2)
+    expect(afterC.busyChildTitleSamples).toContain('C')
+
+    // ③ deleted digest 删除 sid
+    api.onDigest({ sessionID: 'C', deleted: true })
+    await vi.advanceTimersByTimeAsync(0)
+    const afterDel = api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!
+    expect(afterDel.busyChildCount).toBe(1)
+    expect(afterDel.busyChildTitleSamples).not.toContain('C')
+
+    // ⑤ 覆盖竞态：全量 status 在途（快照 B=idle）→ digest 写 B=busy → 迟到全量返回 idle → B 仍 busy
+    let resolveStatus!: (v: Record<string, SessionStatusEntry>) => void
+    vi.mocked(getSessionStatus).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStatus = resolve as typeof resolveStatus
+        }),
+    )
+    void api.refresh() // 全量 status 挂起（勿 await——Promise.all 不返回）
+    await vi.advanceTimersByTimeAsync(0)
+    api.onDigest({ sessionID: 'B', directory: '/p/a', status: 'busy' }) // epoch++ 写入 busy
+    resolveStatus({ B: { type: 'idle' } }) // 旧全量迟到（epoch 已变 → 整表替换被丢弃）
+    await vi.advanceTimersByTimeAsync(20)
+    const afterRace = api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))!
+    expect(afterRace.busyChildCount).toBe(1) // B 仍 busy，未被旧快照冲掉
+
+    // ⑥ 拓扑 pending → topologyComplete=false（不显示确定 idle）
+    vi.mocked(getSessions).mockImplementation(async (q) => {
+      if ((q as { parent?: string } | undefined)?.parent === 'all') {
+        return new Promise(() => {})
+      }
+      return gpage([sess('A', '/p/a')], null, true)
+    })
+    void api.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.topologyComplete.value).toBe(false)
+
+    // ④+⑦ clearData：清空 raw 表与拓扑；清理前迟到的全量响应不回填
+    vi.mocked(getSessionStatus).mockReset().mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStatus = resolve as typeof resolveStatus
+        }),
+    )
+    vi.mocked(getSessions).mockImplementation(
+      () => new Promise(() => {}) as Promise<ReturnType<typeof gpage>>,
+    )
+    void api.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    favorites.value = [] // 触发 clearData（epoch++/topoGen++/清表清索引）
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.topologyComplete.value).toBe(false)
+    expect(api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))).toBeUndefined()
+    resolveStatus({ B: { type: 'busy' } }) // 清理前迟到 → 不得回填
+    await vi.advanceTimersByTimeAsync(20)
+    expect(api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))).toBeUndefined()
   })
 })

@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import { getChildren } from '../../api/endpoints'
+import { sessionKey, type CompositeStatus, type SessionKey } from '../../composables/useRecentSessions'
 import { formatRelativeTime, toTs } from '../../utils/time'
 import SessionRow from './SessionRow.vue'
 import { IconAdd, IconChevronRight, IconExpandMore, IconHelpOutline, IconSearchOff } from '../chat/icons'
@@ -38,6 +39,10 @@ const props = defineProps<{
   busySessionIds?: ReadonlySet<string>
   createLoading?: boolean
   drawerOpen?: boolean
+  /** T8（ux-batch-d #6）：composite busy 状态表（键 sessionKey(directory, sid)）。 */
+  compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus>
+  /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
+  topologyIncomplete?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -49,6 +54,7 @@ const emit = defineEmits<{
   delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   toast: [message: string]
   rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  forceAbort: [payload: { rootId: string; directory: string }]
 }>()
 
 /* ---------------- 需求 2：子会话展开态（组件内缓存，不持久化） ---------------- */
@@ -132,6 +138,11 @@ function rootActivity(s: SessionSkeleton): number | null {
   const effective = Math.max(selfTs, childTs ?? 0)
   return effective || null
 }
+
+/** T8（ux-batch-d #6）：按 sessionKey（禁手写 \u0000 拼接）查 composite 状态。 */
+function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
+  return props.compositeStatuses?.get(sessionKey(s.directory, s.id))
+}
 </script>
 
 <template>
@@ -190,12 +201,15 @@ function rootActivity(s: SessionSkeleton): number | null {
           :expandable="!s.parentID"
           :expanded="expandedSids.has(s.id)"
           :descendant-selected="isDescendantSelected(s)"
+          :composite="compositeOf(s)"
+          :topology-incomplete="topologyIncomplete === true"
           @select="emit('select', $event)"
           @toggle-expand="toggleExpand(s)"
           @archive="emit('archive', $event)"
           @delete="emit('delete', $event)"
           @toast="emit('toast', $event)"
           @rename="emit('rename', $event)"
+          @force-abort="emit('forceAbort', $event)"
         />
         <!-- 需求 2：展开态子会话清单（懒加载，三态：加载中/失败/空）。 -->
         <div

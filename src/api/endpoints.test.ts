@@ -2602,3 +2602,217 @@ describe('T1-C3 端点集成（缓存时机=版本归一+envelope 校验之后�
     expect(n).toBe(2)
   })
 })
+
+/* ---------------------------------------------------------------------------
+ * T6（UX Batch D Lane A3）：actions 全局通道 + fork/revert + parentID 透传回归
+ * ------------------------------------------------------------------------- */
+
+describe('T6 actions 全局通道（/slimapi/actions——无 directory，?v=4 必带）', () => {
+  it('C1 getActions：GET /slimapi/actions?v=4，无 directory 参数；头仅 X-Client-*（GET 无 body）', async () => {
+    const catalog = {
+      enabled: true,
+      actions: [
+        { name: 'plan_limit', kind: 'query', description: '查询当前计划剩余额度', requireConfirm: false },
+        { name: 'restart', kind: 'exec', description: '重启服务', requireConfirm: true },
+      ],
+    }
+    installFetch(route(versionsV4, () => jsonResponse(catalog)))
+    const { getActions } = await loadEndpoints()
+    // C4 合法 fixture（Global Constraints 实测形状）→ ActionCatalog 闭合投影
+    await expect(getActions()).resolves.toEqual(catalog)
+    expect(calls[0].method).toBe('GET')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/actions')
+    const q = queryOf(calls[0].url)
+    expect(q.get('v')).toBe('4')
+    expect(q.get('directory')).toBeNull()
+    const h = calls[0].headers
+    expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
+    expect(headerGet(h, 'x-client-version')).toBe(APP_VERSION)
+    expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
+    expect(headerGet(h, 'content-type')).toBeUndefined()
+  })
+
+  it('C1 invokeAction：POST /slimapi/actions/a%20b?v=4 body {"confirm":true}；无 directory 参数/头', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ ok: true, exit_code: 0, duration_ms: 12 })))
+    const { invokeAction } = await loadEndpoints()
+    await invokeAction('a b', true)
+    expect(calls[0].method).toBe('POST')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/actions/a%20b')
+    const q = queryOf(calls[0].url)
+    expect(q.get('v')).toBe('4')
+    expect(q.get('directory')).toBeNull()
+    const h = calls[0].headers
+    expect(headerGet(h, 'x-opencode-directory')).toBeUndefined()
+    expect(headerGet(h, 'x-client-name')).toBe('oc-webui')
+    expect(headerGet(h, 'x-client-version')).toBe(APP_VERSION)
+    expect(headerGet(h, 'content-type')).toBe('application/json')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ confirm: true })
+  })
+
+  it('C2 exec fixture {ok,exit_code,duration_ms}（snake_case wire）→ {kind:"exec",ok,exitCode,durationMs}', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ ok: true, exit_code: 0, duration_ms: 12 })))
+    const { invokeAction } = await loadEndpoints()
+    await expect(invokeAction('restart', true)).resolves.toEqual({
+      kind: 'exec',
+      ok: true,
+      exitCode: 0,
+      durationMs: 12,
+    })
+  })
+
+  it('C2 query fixture {markdown,truncated} → {kind:"query",markdown,truncated}', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ markdown: '# x', truncated: false })))
+    const { invokeAction } = await loadEndpoints()
+    await expect(invokeAction('plan_limit', false)).resolves.toEqual({
+      kind: 'query',
+      markdown: '# x',
+      truncated: false,
+    })
+  })
+
+  it('C2 未知形状（无 ok/markdown 判别键）→ ApiError fail-closed', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ foo: 1 })))
+    const { invokeAction } = await loadEndpoints()
+    await expect(invokeAction('x', false)).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'malformed_response',
+    })
+  })
+
+  it('C3 409 {code:"action_confirm_required"} → ApiError code 原样保留', async () => {
+    installFetch(
+      route(versionsV4, () => jsonResponse({ code: 'action_confirm_required' }, { status: 409 })),
+    )
+    const { invokeAction } = await loadEndpoints()
+    await expect(invokeAction('restart', false)).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'action_confirm_required',
+      httpStatus: 409,
+    })
+  })
+
+  it('C3 429 {code:"action_throttled"} → ApiError 且不进 result parser（Response.text spy 零调用）', async () => {
+    // readLooseJson 专用 response.text()；apiErrorFromResponse 只读 response.json()
+    // （undici 的 json() 内部复用 this.text()——先 mock json 隔离错误取体路径，
+    // 使 text 成为 parser 专属探针：非 2xx 若误入 result parser 必调用 text）。
+    const res = jsonResponse({ code: 'action_throttled' }, { status: 429 })
+    vi.spyOn(res, 'json').mockResolvedValue({ code: 'action_throttled' })
+    const textSpy = vi.spyOn(res, 'text')
+    installFetch(route(versionsV4, () => res))
+    const { invokeAction } = await loadEndpoints()
+    await expect(invokeAction('restart', true)).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'action_throttled',
+      httpStatus: 429,
+    })
+    expect(textSpy).not.toHaveBeenCalled()
+  })
+
+  it('C3 503 {code:"action_unavailable"} → ApiError 且不进 result parser（Response.text spy 零调用）', async () => {
+    const res = jsonResponse({ code: 'action_unavailable' }, { status: 503 })
+    vi.spyOn(res, 'json').mockResolvedValue({ code: 'action_unavailable' })
+    const textSpy = vi.spyOn(res, 'text')
+    installFetch(route(versionsV4, () => res))
+    const { invokeAction } = await loadEndpoints()
+    await expect(invokeAction('restart', true)).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'action_unavailable',
+      httpStatus: 503,
+    })
+    expect(textSpy).not.toHaveBeenCalled()
+  })
+
+  it('C4 malformed：actions 非数组 → ApiError fail-closed', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ enabled: true, actions: {} })))
+    const { getActions } = await loadEndpoints()
+    await expect(getActions()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('C4 malformed：actions[] 项缺 name → ApiError fail-closed', async () => {
+    installFetch(
+      route(versionsV4, () =>
+        jsonResponse({ enabled: true, actions: [{ kind: 'exec', description: 'd', requireConfirm: true }] }),
+      ),
+    )
+    const { getActions } = await loadEndpoints()
+    await expect(getActions()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('C4 malformed：kind 非法 "foo" → ApiError fail-closed', async () => {
+    installFetch(
+      route(versionsV4, () =>
+        jsonResponse({
+          enabled: true,
+          actions: [{ name: 'x', kind: 'foo', description: 'd', requireConfirm: false }],
+        }),
+      ),
+    )
+    const { getActions } = await loadEndpoints()
+    await expect(getActions()).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('C4 getActions 响应体非 JSON → malformed_response ApiError', async () => {
+    installFetch(route(versionsV4, () => new Response('not json', { status: 200 })))
+    const { getActions } = await loadEndpoints()
+    await expect(getActions()).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'malformed_response',
+    })
+  })
+})
+
+describe('T6 fork/revert（modePost 模式：§10.b 收编路由 + ?v=4&directory=）', () => {
+  it('C1 forkSession：POST /slimapi/session/s1/fork?v=4&directory=%2Ftmp body {"messageID":"m1"}；skeleton 解析返回', async () => {
+    const skeleton = { id: 'ses_fork', directory: '/tmp', title: 'fork of s1' }
+    installFetch(route(versionsV4, () => jsonResponse(skeleton)))
+    const { forkSession } = await loadEndpoints()
+    await expect(forkSession('s1', 'm1', '/tmp')).resolves.toEqual(skeleton)
+    expect(calls[0].method).toBe('POST')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/session/s1/fork')
+    expect(calls[0].url).toContain('v=4')
+    expect(calls[0].url).toContain('directory=%2Ftmp')
+    expect(headerGet(calls[0].headers, 'content-type')).toBe('application/json')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ messageID: 'm1' })
+  })
+
+  it('C1 revertSession：POST /slimapi/session/s1/revert?v=4&directory=%2Ftmp body {"messageID":"m1"}；响应宽松透传', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ reverted: true, messageID: 'm1' })))
+    const { revertSession } = await loadEndpoints()
+    await expect(revertSession('s1', 'm1', '/tmp')).resolves.toEqual({ reverted: true, messageID: 'm1' })
+    expect(calls[0].method).toBe('POST')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/session/s1/revert')
+    expect(calls[0].url).toContain('v=4')
+    expect(calls[0].url).toContain('directory=%2Ftmp')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ messageID: 'm1' })
+  })
+
+  it('fork 响应畸形 skeleton（缺 directory）→ malformed_response（过既有 session skeleton parser）', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ id: 'ses_fork' })))
+    const { forkSession } = await loadEndpoints()
+    await expect(forkSession('s1', 'm1', '/tmp')).rejects.toMatchObject({ code: 'malformed_response' })
+  })
+
+  it('fork/revert：空目录 → TypeError（modeWrite §6.1 空目录守卫复用，actions 通道对比）', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ id: 'x', directory: '/tmp' })))
+    const { forkSession, revertSession } = await loadEndpoints()
+    await expect(forkSession('s1', 'm1', '')).rejects.toThrow(TypeError)
+    await expect(revertSession('s1', 'm1', '')).rejects.toThrow(TypeError)
+  })
+})
+
+describe('T6-C5 sessions parentID 透传回归（protocol.ts:357 字段既有，只加用例）', () => {
+  it('getSessions items[] 元素带 parentID → 原样保留透传', async () => {
+    installFetch(
+      route(versionsV4, () =>
+        jsonResponse({
+          items: [{ id: 's_child', directory: '/w', parentID: 's_parent' }],
+          nextCursor: null,
+          complete: true,
+        }),
+      ),
+    )
+    const { getSessions } = await loadEndpoints()
+    const page = await getSessions({})
+    expect(page.items[0]).toMatchObject({ id: 's_child', parentID: 's_parent' })
+  })
+})

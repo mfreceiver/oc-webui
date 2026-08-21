@@ -35,13 +35,13 @@ function calendarDaysBetween(a: number, b: number): number {
   return Math.round((ua - ub) / 86_400_000)
 }
 
-/** 无效/缺失输入返回 '—'（与 SessionList.relTime 既有语义一致）。 */
+/** 无效/缺失输入返回 '-'（与 SessionList.relTime 既有语义一致）。 */
 export function formatRelativeTime(
   ts: string | number | Date | null | undefined,
   now: string | number | Date = Date.now(),
 ): string {
   const t = toTs(ts)
-  if (t === null) return '—'
+  if (t === null) return '-'
   const n = toTs(now) ?? Date.now()
   const diff = n - t
   // 轻微未来（时钟偏移）按刚刚处理

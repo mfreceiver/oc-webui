@@ -2,18 +2,21 @@
  * MessageView 组件测试：mock @/api/endpoints（组件内部创建 useMessages）。
  * 覆盖：骨架渲染（文本/placeholder 混合/长文本卡片级折叠 ~200 字）、加载更早
  * （前插+游标尽隐藏）、loading/empty/error 态（含重试）、directory 透传。
- * 需求①：消息级「展开完整内容」已移除——展开收敛到卡片级（长 text/思考卡
+ * 需求①：消息级全文展开已移除——展开收敛到卡片级（长 text/思考卡
  * toggle，见 ChatMessageList.test.ts 需求① describe 与 M2 长文折叠用例）。
  */
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatView from './ChatView.vue'
+import ChatMessageList from './ChatMessageList.vue'
+import ChatComposer from './ChatComposer.vue'
 import type { MessageRow, MessageTokenUsage } from './ChatMessageList.vue'
 import RightPane from '../panes/RightPane.vue'
 import { useRightPane } from '../../composables/useRightPane'
-import { abortSession, executeCommand, getAgents, getCommands, getExpand, getMessageFull, getMessages, getProviders, sendPrompt } from '../../api/endpoints'
+import { abortSession, executeCommand, forkSession, getAgents, getCommands, getExpand, getMessageFull, getMessages, getProviders, revertSession, sendPrompt } from '../../api/endpoints'
 import { clearCacheForTests } from '../../markdown/renderCache'
-import type { AgentEntry, MessageSkeleton, Page, ProviderEntry } from '../../api/protocol'
+import type { AgentEntry, MessageSkeleton, Page, PromptAck, ProviderEntry, SessionSkeleton } from '../../api/protocol'
+import type { CompositeStatus } from '../../composables/useRecentSessions'
 
 
 // 终审 F2：mock 工厂改为 importOriginal 展开——parseFileContentHref（点击拦截
@@ -28,6 +31,8 @@ vi.mock('../../api/endpoints', async (importOriginal) => ({
   sendPrompt: vi.fn(),
   executeCommand: vi.fn(),
   abortSession: vi.fn(),
+  forkSession: vi.fn(),
+  revertSession: vi.fn(),
   // M3：并行 api lane 未合并——运行时由 mock 提供（useCatalogs 经命名空间导入调用）。
   getAgents: vi.fn(),
   getCommands: vi.fn(),
@@ -79,7 +84,7 @@ function textMsg(id: string, text: string, role = 'user'): MessageSkeleton {
   }
 }
 
-/** 缺 time 的消息骨架（§3.3 footer 回退链：clock null → 相对时间 '—'）。 */
+/** 缺 time 的消息骨架（§3.3 footer 回退链：clock null → 相对时间 '-'）。 */
 function noTimeMsg(id: string, role = 'user'): MessageSkeleton {
   return {
     info: { id, role },
@@ -118,6 +123,12 @@ function mountView(props: {
   showRightToggle?: boolean
   /** 需求④：subagent 会话只读（缺省 false = 正常可发）。 */
   subagent?: boolean
+  /** T8（ux-batch-d #6）：composite 子任务状态与拓扑完整性（MainShell 下发）。 */
+  sessionComposite?: CompositeStatus | null
+  topologyIncomplete?: boolean
+  /** T10（ux-batch-d #13）：会话级服务端状态（busy 门）；fork 许可（MainShell 由 parentID 判定）。 */
+  sessionStatus?: { type: 'busy' | 'idle' | 'retry' } | null
+  canFork?: boolean
 } = {}) {
   return mount(ChatView, {
     props: {
@@ -128,6 +139,10 @@ function mountView(props: {
       ...(props.showLeftToggle !== undefined ? { showLeftToggle: props.showLeftToggle } : {}),
       ...(props.showRightToggle !== undefined ? { showRightToggle: props.showRightToggle } : {}),
       ...(props.subagent !== undefined ? { subagent: props.subagent } : {}),
+      ...(props.sessionComposite !== undefined ? { sessionComposite: props.sessionComposite } : {}),
+      ...(props.topologyIncomplete !== undefined ? { topologyIncomplete: props.topologyIncomplete } : {}),
+      ...(props.sessionStatus !== undefined ? { sessionStatus: props.sessionStatus } : {}),
+      ...(props.canFork !== undefined ? { canFork: props.canFork } : {}),
     },
   })
 }
@@ -139,6 +154,8 @@ beforeEach(() => {
   vi.mocked(sendPrompt).mockReset().mockResolvedValue({}) // PromptAck（Record<string, unknown>）
   vi.mocked(executeCommand).mockReset().mockResolvedValue({})
   vi.mocked(abortSession).mockReset().mockResolvedValue(undefined)
+  vi.mocked(forkSession).mockReset().mockResolvedValue({ id: 'fork-1', directory: '/work' } as SessionSkeleton)
+  vi.mocked(revertSession).mockReset().mockResolvedValue(undefined)
   // M3：catalog 默认空成功（个别测试自行 override）。
   vi.mocked(getAgents).mockReset().mockResolvedValue([])
   vi.mocked(getCommands).mockReset().mockResolvedValue([])
@@ -176,8 +193,8 @@ describe('ChatView', () => {
     // 文本消息：§3.3 行 footer 改 hh:mm 时钟（旧相对时间降为缺失回退）+ 文本摘要
     expect(items[0]!.get('[data-testid="message-time"]').text()).toMatch(/^\d{2}:\d{2}$/)
     expect(items[0]!.get('[data-testid="message-text"]').text()).toBe('你好，世界')
-    // 回退链覆盖：time 缺失 → clock null → 相对时间 '—'（relTime 兜底不回归）。
-    expect(items[1]!.get('[data-testid="message-time"]').text()).toBe('—')
+    // 回退链覆盖：time 缺失 → clock null → 相对时间 '-'（relTime 兜底不回归）。
+    expect(items[1]!.get('[data-testid="message-time"]').text()).toBe('-')
     expect(items[1]!.get('[data-testid="message-text"]').text()).toBe('无时间戳')
     // placeholder 消息：静态弱提示行（需求①：消息级「加载全文」机制已移除，
     // 展开收敛到卡片级；骨架分页截断占位不再有整消息展开入口）。
@@ -234,7 +251,8 @@ describe('ChatView', () => {
     expect(userFooter).toContain('orchestrator')
     expect(userFooter).toContain('glm-5.3')
     expect(userFooter).toContain(hhmm(created))
-    expect(userFooter).not.toContain('—')
+    // 原 em-dash 占位反断言移除：占位符改半角连字符后与模型 ID 内连字符
+    // （glm-5.3）无法区分；模型完整性的回归意图已由上面的 toContain('glm-5.3') 覆盖。
     // assistant footer：只显示 completed 的 hh:mm（结束时间优先于 created）。
     expect(items[1]!.get('[data-testid="message-time"]').text()).toBe(hhmm(completed))
     // 纯数字字符串 created：同一归一路径。
@@ -2827,5 +2845,515 @@ describe('ChatView 需求④：subagent 会话只读', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(getMessages).toHaveBeenCalledTimes(2)
     expect(sendPrompt).not.toHaveBeenCalled()
+  })
+})
+
+describe('T8（ux-batch-d #6）：sessionComposite / topologyIncomplete 转发到 StatusSlot', () => {
+  const busyComposite: CompositeStatus = {
+    selfBusy: false,
+    busyChildCount: 3,
+    busyChildTitleSamples: ['子任务甲', '子任务乙', '子任务丙'],
+    busyChildOverflowCount: 0,
+  }
+
+  it('MainShell 下发的 sessionComposite/topologyIncomplete 原样到达 StatusSlot（T8-C6②）', async () => {
+    const wrapper = mountView({ sessionComposite: busyComposite, topologyIncomplete: true })
+    await flushPromises()
+    const slot = wrapper.findComponent({ name: 'StatusSlot' })
+    expect(slot.exists()).toBe(true)
+    expect(slot.props('sessionComposite')).toEqual(busyComposite)
+    expect(slot.props('topologyIncomplete')).toBe(true)
+  })
+
+  it('缺省不传 → StatusSlot 收到 null/false（链路安全缺省）', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const slot = wrapper.findComponent({ name: 'StatusSlot' })
+    expect(slot.props('sessionComposite')).toBeNull()
+    expect(slot.props('topologyIncomplete')).toBe(false)
+  })
+
+  it('topologyIncomplete=true 时 StatusSlot 渲染 unknown 次级行「?」（真实链降级语义，T8-C6③）', async () => {
+    const wrapper = mountView({ topologyIncomplete: true })
+    await flushPromises()
+    const unknown = wrapper.find('[data-testid="status-topology-unknown"]')
+    expect(unknown.exists()).toBe(true)
+    expect(unknown.attributes('title')).toBe('子任务列表不完整')
+  })
+
+  it('topologyComplete（incomplete=false）且 sessionComposite 缺席 → 不渲染 unknown（T8-C6④）', async () => {
+    const wrapper = mountView({ topologyIncomplete: false })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="status-topology-unknown"]').exists()).toBe(false)
+  })
+
+  /* rev-sgpt B1（复核轮）：中栏 RunningPill 的实际渲染源是 ChatComposer.running
+   * （composerRunning）——composite 在场以 selfBusy 为准，不可用回退 status.type，
+   * 两源不叠加。与 StatusSlot 压制语义（上面 3 用例）互补的正向可见性断言。 */
+  it('status=null + composite.selfBusy=true → ChatComposer.running=true（RunningPill 渲染源，B1 复核）', async () => {
+    const wrapper = mountView({
+      sessionStatus: null,
+      sessionComposite: { selfBusy: true, busyChildCount: 0, busyChildTitleSamples: [], busyChildOverflowCount: 0 },
+    })
+    await flushPromises()
+    expect(wrapper.findComponent(ChatComposer).props('running')).toBe(true)
+  })
+
+  it('status=busy + composite.selfBusy=false（无流式）→ running=false（composite 权威，陈旧 SSE busy 被压制）', async () => {
+    const wrapper = mountView({
+      sessionStatus: { type: 'busy' },
+      sessionComposite: { selfBusy: false, busyChildCount: 2, busyChildTitleSamples: ['甲', '乙'], busyChildOverflowCount: 0 },
+    })
+    await flushPromises()
+    expect(wrapper.findComponent(ChatComposer).props('running')).toBe(false)
+  })
+})
+
+/* ========================================================================= *
+ * T10（ux-batch-d #13）：撤回/分支延迟提交 + 两阶段状态机
+ * ========================================================================= */
+function t10Messages(): void {
+  vi.mocked(getMessages).mockReset().mockResolvedValue(
+    pageOf([
+      textMsg('m1', '第一条'),
+      textMsg('m2', '第二条'),
+      textMsg('m3', '回复内容', 'assistant'),
+    ]),
+  )
+}
+
+function toastTexts(w: VueWrapper): string[] {
+  return (w.emitted('toast') ?? []).map((a) => String(a[0]))
+}
+
+/** T10：setupState 直访（draft/pendingRevert/forkInFlight/sendError）。 */
+function t10vm(w: VueWrapper): {
+  draft: string
+  pendingRevert: { messageID: string } | null
+  forkInFlight: boolean
+  sendError: string | null
+} {
+  return w.vm as unknown as {
+    draft: string
+    pendingRevert: { messageID: string } | null
+    forkInFlight: boolean
+    sendError: string | null
+  }
+}
+
+describe('T10 C2：B1 目标校验（fail-closed 零网络）', () => {
+  it('撤回：messageID 不在消息列表 → warning toast + revertSession 零调用', async () => {
+    const w = mountView()
+    await flushPromises()
+    await w.findComponent(ChatMessageList).vm.$emit('revert', 'gone')
+    await flushPromises()
+    expect(toastTexts(w)).toEqual(['消息已不存在，已取消'])
+    expect(w.emitted('toast')?.[0]?.[1]).toBe('warning')
+    expect(vi.mocked(revertSession)).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('分支：messageID 不在消息列表 → warning toast + forkSession 零调用', async () => {
+    const w = mountView()
+    await flushPromises()
+    await w.findComponent(ChatMessageList).vm.$emit('fork', 'gone')
+    await flushPromises()
+    expect(toastTexts(w)).toEqual(['消息已不存在，已取消'])
+    expect(vi.mocked(forkSession)).not.toHaveBeenCalled()
+    w.unmount()
+  })
+})
+
+describe('T10 C3：PendingRevert 状态机', () => {
+  it('点击撤回 → armed：零网络 + 投影隐藏 target 及后续 + 挂起卡片', async () => {
+    t10Messages()
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="message-revert-btn"]')[1].trigger('click')
+    await flushPromises()
+    expect(vi.mocked(revertSession)).not.toHaveBeenCalled()
+    expect(vi.mocked(sendPrompt)).not.toHaveBeenCalled()
+    const card = w.find('[data-testid="pending-revert-card"]')
+    expect(card.exists()).toBe(true)
+    expect(card.attributes('role')).toBe('status')
+    expect(card.text()).toContain('待撤回：第二条')
+    expect(card.text()).toContain('发送下一条时生效')
+    expect(w.find('[data-testid="pending-revert-cancel"]').exists()).toBe(true)
+    expect(w.text()).toContain('第一条')
+    expect(w.findAll('[data-testid="message-item"]')).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('armed 发送 → revert→server-pending→prompt→成功清空+恢复全量', async () => {
+    t10Messages()
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="message-revert-btn"]')[1].trigger('click')
+    await flushPromises()
+    t10vm(w).draft = '下一条消息'
+    await w.findComponent(ChatComposer).vm.$emit('send', '下一条消息')
+    await flushPromises()
+    expect(vi.mocked(revertSession).mock.calls).toEqual([['sess-abcdef123456', 'm2', '/work']])
+    expect(vi.mocked(sendPrompt)).toHaveBeenCalledTimes(1)
+    expect(w.find('[data-testid="pending-revert-card"]').exists()).toBe(false)
+    expect(w.findAll('[data-testid="message-item"]')).toHaveLength(3)
+    w.unmount()
+  })
+
+  it('prompt 失败 → 保留 server-pending+投影+草稿；重试只调 prompt（revert 恰 1 次）', async () => {
+    t10Messages()
+    vi.mocked(sendPrompt).mockRejectedValueOnce(new Error('net'))
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="message-revert-btn"]')[1].trigger('click')
+    await flushPromises()
+    t10vm(w).draft = '下一条消息'
+    await w.findComponent(ChatComposer).vm.$emit('send', '下一条消息')
+    await flushPromises()
+    expect(vi.mocked(revertSession)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(sendPrompt)).toHaveBeenCalledTimes(1)
+    expect(w.find('[data-testid="pending-revert-card"]').exists()).toBe(true)
+    expect(w.findAll('[data-testid="message-item"]')).toHaveLength(1)
+    expect(w.findComponent(ChatComposer).props('modelValue')).toBe('下一条消息')
+    // 重试：第二次 send —— 只走 prompt
+    await w.findComponent(ChatComposer).vm.$emit('send', '下一条消息')
+    await flushPromises()
+    expect(vi.mocked(revertSession)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(sendPrompt)).toHaveBeenCalledTimes(2)
+    expect(w.find('[data-testid="pending-revert-card"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('revert 失败 → 保留 armed + 不发 prompt + error toast + 草稿未清', async () => {
+    t10Messages()
+    vi.mocked(revertSession).mockRejectedValueOnce(new Error('boom'))
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="message-revert-btn"]')[1].trigger('click')
+    await flushPromises()
+    t10vm(w).draft = '下一条消息'
+    await w.findComponent(ChatComposer).vm.$emit('send', '下一条消息')
+    await flushPromises()
+    expect(vi.mocked(revertSession)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(sendPrompt)).not.toHaveBeenCalled()
+    expect(w.find('[data-testid="pending-revert-card"]').exists()).toBe(true)
+    expect(w.findAll('[data-testid="message-item"]')).toHaveLength(1)
+    expect(w.findComponent(ChatComposer).props('modelValue')).toBe('下一条消息')
+    const last = w.emitted('toast')?.at(-1)
+    expect(String(last?.[0])).toContain('撤回失败')
+    expect(last?.[1]).toBe('error')
+    w.unmount()
+  })
+
+  it('B2：armed 阶段目标消失 → 中止发送 warning + 零 revert + 卡片保留可取消', async () => {
+    t10Messages()
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="message-revert-btn"]')[1].trigger('click')
+    await flushPromises()
+    // 模拟 SSE 替换后 target 不在列表（等价：messageID 查不到）
+    const pending = t10vm(w).pendingRevert as { messageID: string }
+    t10vm(w).pendingRevert = { ...pending, messageID: 'gone' }
+    await w.findComponent(ChatComposer).vm.$emit('send', '下一条消息')
+    await flushPromises()
+    expect(vi.mocked(revertSession)).not.toHaveBeenCalled()
+    expect(vi.mocked(sendPrompt)).not.toHaveBeenCalled()
+    expect(toastTexts(w).at(-1)).toBe('消息已不存在，已取消')
+    expect(w.find('[data-testid="pending-revert-card"]').exists()).toBe(true)
+    await w.get('[data-testid="pending-revert-cancel"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="pending-revert-card"]').exists()).toBe(false)
+    expect(w.findAll('[data-testid="message-item"]')).toHaveLength(3)
+    w.unmount()
+  })
+
+  it('B2：server-pending 阶段目标消失 → 不视为取消，重试只走 prompt（revert 恰 1 次）', async () => {
+    t10Messages()
+    vi.mocked(sendPrompt).mockRejectedValueOnce(new Error('net'))
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="message-revert-btn"]')[1].trigger('click')
+    await flushPromises()
+    t10vm(w).draft = '下一条消息'
+    await w.findComponent(ChatComposer).vm.$emit('send', '下一条消息')
+    await flushPromises()
+    expect(vi.mocked(revertSession)).toHaveBeenCalledTimes(1)
+    // revert 已成功 → server-pending 保留（prompt 失败）
+    const pending = t10vm(w).pendingRevert as { messageID: string } | null
+    expect(pending).not.toBeNull()
+    // server-pending 期间目标消失
+    t10vm(w).pendingRevert = { ...(pending as object), messageID: 'gone' }
+    await w.findComponent(ChatComposer).vm.$emit('send', '下一条消息')
+    await flushPromises()
+    expect(vi.mocked(revertSession)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(sendPrompt)).toHaveBeenCalledTimes(2)
+    expect(w.find('[data-testid="pending-revert-card"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('pending 期间 /command 发送路径阻断', async () => {
+    t10Messages()
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="message-revert-btn"]')[1].trigger('click')
+    await flushPromises()
+    await w.findComponent(ChatComposer).vm.$emit('send', '/clear')
+    await flushPromises()
+    expect(toastTexts(w).at(-1)).toBe('请先取消或发送待撤回消息')
+    expect(vi.mocked(executeCommand)).not.toHaveBeenCalled()
+    expect(vi.mocked(revertSession)).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('取消 → 恢复全量消息', async () => {
+    t10Messages()
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="message-revert-btn"]')[1].trigger('click')
+    await flushPromises()
+    expect(w.findAll('[data-testid="message-item"]')).toHaveLength(1)
+    await w.get('[data-testid="pending-revert-cancel"]').trigger('click')
+    await flushPromises()
+    expect(w.findAll('[data-testid="message-item"]')).toHaveLength(3)
+    w.unmount()
+  })
+})
+
+describe('T10 C4：fork（零确认 + 防重入）', () => {
+  it('点击 → forkSession(sessionId, messageID, directory) + emit fork-created', async () => {
+    const w = mountView()
+    await flushPromises()
+    await w.get('[data-testid="message-fork-btn"]').trigger('click')
+    await flushPromises()
+    expect(vi.mocked(forkSession).mock.calls).toEqual([['sess-abcdef123456', 'm1', '/work']])
+    expect(w.emitted('forkCreated')).toEqual([[{ id: 'fork-1', directory: '/work' }]])
+    w.unmount()
+  })
+
+  it('失败 → error toast + 无 forkCreated', async () => {
+    vi.mocked(forkSession).mockRejectedValueOnce(new Error('boom'))
+    const w = mountView()
+    await flushPromises()
+    await w.get('[data-testid="message-fork-btn"]').trigger('click')
+    await flushPromises()
+    expect(w.emitted('forkCreated')).toBeUndefined()
+    const last = w.emitted('toast')?.at(-1)
+    expect(String(last?.[0])).toContain('创建分支失败')
+    expect(last?.[1]).toBe('error')
+    w.unmount()
+  })
+
+  it('forkInFlight 防重入：双击只发 1 次', async () => {
+    let resolveFork!: (v: SessionSkeleton) => void
+    vi.mocked(forkSession).mockImplementation(
+      () => new Promise<SessionSkeleton>((res) => { resolveFork = res }),
+    )
+    const w = mountView()
+    await flushPromises()
+    await w.get('[data-testid="message-fork-btn"]').trigger('click')
+    await w.get('[data-testid="message-fork-btn"]').trigger('click')
+    await flushPromises()
+    expect(vi.mocked(forkSession)).toHaveBeenCalledTimes(1)
+    resolveFork({ id: 'fork-9', directory: '/work' } as SessionSkeleton)
+    await flushPromises()
+    expect(w.emitted('forkCreated')).toEqual([[{ id: 'fork-9', directory: '/work' }]])
+    w.unmount()
+  })
+
+  it('canFork=false → 分支钮不渲染（subagent 会话）', async () => {
+    const w = mountView({ canFork: false })
+    await flushPromises()
+    expect(w.find('[data-testid="message-fork-btn"]').exists()).toBe(false)
+    expect(w.find('[data-testid="message-revert-btn"]').exists()).toBe(true)
+    w.unmount()
+  })
+})
+
+describe('T10 C5：会话切换清理 + generation token', () => {
+  it('切换会话 → pendingRevert/forkInFlight 清空 + 卡片消失', async () => {
+    t10Messages()
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="message-revert-btn"]')[1].trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="pending-revert-card"]').exists()).toBe(true)
+    await w.setProps({ sessionId: 'sess-other123456789' })
+    await flushPromises()
+    expect(w.find('[data-testid="pending-revert-card"]').exists()).toBe(false)
+    expect(t10vm(w).pendingRevert).toBeNull()
+    expect(t10vm(w).forkInFlight).toBe(false)
+    w.unmount()
+  })
+
+  it('迟到 fork resolve → 不导航不 toast', async () => {
+    let resolveFork!: (v: SessionSkeleton) => void
+    vi.mocked(forkSession).mockImplementation(
+      () => new Promise<SessionSkeleton>((res) => { resolveFork = res }),
+    )
+    const w = mountView()
+    await flushPromises()
+    await w.get('[data-testid="message-fork-btn"]').trigger('click')
+    await w.setProps({ sessionId: 'sess-other123456789' })
+    await flushPromises()
+    resolveFork({ id: 'fork-late', directory: '/work' } as SessionSkeleton)
+    await flushPromises()
+    expect(w.emitted('forkCreated')).toBeUndefined()
+    expect(w.emitted('toast')).toBeUndefined()
+    w.unmount()
+  })
+
+  it('迟到 revert resolve → 不设 server-pending、不调 prompt', async () => {
+    t10Messages()
+    let resolveRevert!: () => void
+    vi.mocked(revertSession).mockImplementation(
+      () => new Promise<void>((res) => { resolveRevert = res }),
+    )
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="message-revert-btn"]')[1].trigger('click')
+    await flushPromises()
+    t10vm(w).draft = '下一条消息'
+    await w.findComponent(ChatComposer).vm.$emit('send', '下一条消息')
+    await w.setProps({ sessionId: 'sess-other123456789' })
+    await flushPromises()
+    expect(t10vm(w).pendingRevert).toBeNull() // 切换已清理
+    resolveRevert()
+    await flushPromises()
+    expect(vi.mocked(sendPrompt)).not.toHaveBeenCalled()
+    expect(t10vm(w).pendingRevert).toBeNull() // 迟到 resolve 不写状态
+    w.unmount()
+  })
+
+  it('迟到 prompt failure → 不设 sendError、不清 pending（新会话不受影响）', async () => {
+    t10Messages()
+    let rejectPrompt!: (e: Error) => void
+    vi.mocked(sendPrompt).mockImplementation(
+      () => new Promise((_, rej) => { rejectPrompt = rej }),
+    )
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="message-revert-btn"]')[1].trigger('click')
+    await flushPromises()
+    t10vm(w).draft = '下一条消息'
+    await w.findComponent(ChatComposer).vm.$emit('send', '下一条消息')
+    await flushPromises() // revert 已成功 → server-pending
+    await w.setProps({ sessionId: 'sess-other123456789' })
+    await flushPromises()
+    expect(t10vm(w).pendingRevert).toBeNull()
+    rejectPrompt(new Error('late'))
+    await flushPromises()
+    expect(t10vm(w).sendError).toBeNull()
+    expect(w.find('[data-testid="pending-revert-card"]').exists()).toBe(false)
+    expect(w.findComponent(ChatComposer).props('modelValue')).not.toBe('下一条消息')
+    w.unmount()
+  })
+})
+
+describe('T10 C6：busy 门', () => {
+  it('服务端 busy → 撤回/分支钮禁用', async () => {
+    const w = mountView({ sessionStatus: { type: 'busy' } })
+    await flushPromises()
+    expect((w.get('[data-testid="message-revert-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((w.get('[data-testid="message-fork-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    w.unmount()
+  })
+
+  it('pending + busy → 卡片与取消钮保留、发送禁用', async () => {
+    t10Messages()
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="message-revert-btn"]')[1].trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="pending-revert-card"]').exists()).toBe(true)
+    // armed 之后 busy 到达：保留卡片与取消钮，仅禁发送。
+    await w.setProps({ sessionStatus: { type: 'busy' } })
+    await flushPromises()
+    expect(w.find('[data-testid="pending-revert-card"]').exists()).toBe(true)
+    expect((w.get('[data-testid="pending-revert-cancel"]').element as HTMLButtonElement).disabled).toBe(false)
+    expect(w.findComponent(ChatComposer).props('disabled')).toBe(true)
+    w.unmount()
+  })
+})
+
+describe('rev-sgpt B2 修复：发送在途切换会话 → 新会话不被永久锁死', () => {
+  /** setupState 直访（sending/sendError——t10vm 未覆盖 sending，本组局部扩展）。 */
+  function b2vm(w: VueWrapper): { sending: boolean; sendError: string | null } {
+    return w.vm as unknown as { sending: boolean; sendError: string | null }
+  }
+
+  interface Deferred {
+    promise: Promise<PromptAck>
+    resolve: (value: PromptAck) => void
+    reject: (err: Error) => void
+  }
+
+  function deferredAck(): Deferred {
+    let resolve!: (value: PromptAck) => void
+    let reject!: (err: Error) => void
+    const promise = new Promise<PromptAck>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    return { promise, resolve, reject }
+  }
+
+  it('旧会话 prompt 挂起 → 切换 → 新会话发送正常轮转；旧请求迟到 reject 不污染新会话', async () => {
+    const w = mountView()
+    await flushPromises()
+    // 旧会话发送（挂起不 resolve）。
+    const oldP = deferredAck()
+    vi.mocked(sendPrompt).mockReturnValueOnce(oldP.promise)
+    await w.findComponent(ChatComposer).vm.$emit('send', '旧会话消息')
+    await flushPromises()
+    expect(b2vm(w).sending).toBe(true)
+    expect(vi.mocked(sendPrompt)).toHaveBeenCalledTimes(1)
+    // MainShell 复用同一 ChatView 实例切会话。
+    await w.setProps({ sessionId: 'sess-b2-next' })
+    await flushPromises()
+    // 修复点：会话级瞬态 sending 复位（旧请求的迟到完成有 gen 守卫不回写）。
+    expect(b2vm(w).sending).toBe(false)
+    // 新会话可正常发起发送（endpoint 被调用、目标会话 id 已切换、sending 正常轮转）。
+    await w.findComponent(ChatComposer).vm.$emit('send', '新会话消息')
+    await flushPromises()
+    expect(vi.mocked(sendPrompt)).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(sendPrompt).mock.calls[1]?.[0]).toBe('sess-b2-next')
+    expect(b2vm(w).sending).toBe(false)
+    // 旧请求迟到 reject：不写 sendError、不回填旧稿（新会话草稿保持干净）。
+    oldP.reject(new Error('boom'))
+    await flushPromises()
+    expect(b2vm(w).sendError).toBe(null)
+    expect(b2vm(w).sending).toBe(false)
+    expect(w.findComponent(ChatComposer).props('modelValue')).toBe('')
+    w.unmount()
+  })
+
+  it('新会话发送在途时旧请求迟到 resolve → 不错误清除新请求的 sending', async () => {
+    const w = mountView()
+    await flushPromises()
+    // 旧会话发送挂起。
+    const oldP = deferredAck()
+    vi.mocked(sendPrompt).mockReturnValueOnce(oldP.promise)
+    await w.findComponent(ChatComposer).vm.$emit('send', '旧会话消息')
+    await flushPromises()
+    expect(b2vm(w).sending).toBe(true)
+    // 切换会话。
+    await w.setProps({ sessionId: 'sess-b2-two' })
+    await flushPromises()
+    // 新会话发送同样挂起（sending=true 属于新请求）。
+    const newP = deferredAck()
+    vi.mocked(sendPrompt).mockReturnValueOnce(newP.promise)
+    await w.findComponent(ChatComposer).vm.$emit('send', '新会话消息')
+    await flushPromises()
+    expect(vi.mocked(sendPrompt)).toHaveBeenCalledTimes(2)
+    expect(b2vm(w).sending).toBe(true)
+    // 旧请求迟到 resolve：其 finally 的 gen 守卫不得清除新请求的 sending。
+    oldP.resolve({})
+    await flushPromises()
+    expect(b2vm(w).sending).toBe(true)
+    // 新请求完成 → 正常复位。
+    newP.resolve({})
+    await flushPromises()
+    expect(b2vm(w).sending).toBe(false)
+    w.unmount()
   })
 })

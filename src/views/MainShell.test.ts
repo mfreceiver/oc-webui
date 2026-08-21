@@ -22,6 +22,7 @@ import ChatView from '../components/chat/ChatView.vue'
 import LeftPane from '../components/panes/LeftPane.vue'
 import ContextTab from '../components/panes/ContextTab.vue'
 import { __resetFavoritesFromStorage } from '../composables/useProjectFavorites'
+import { sessionKey } from '../composables/useRecentSessions'
 import { clearSkeletonFetchCache } from '../composables/skeletonFetchCache'
 import { checkVersionGate, getHealth, probeEndpoints } from '../api/health'
 import type {
@@ -82,6 +83,8 @@ vi.mock('../api/endpoints', async (importOriginal) => ({
   getCommands: vi.fn(),
   sendPrompt: vi.fn(),
   abortSession: vi.fn(),
+  forkSession: vi.fn(),
+  revertSession: vi.fn(),
   archiveSession: vi.fn(),
   createSession: vi.fn(),
   deleteSession: vi.fn(),
@@ -1576,5 +1579,217 @@ describe('MainShell typed toast variants (Batch C Task 2)', () => {
     expect(src).toContain("ToastState")
     expect(src).toContain("showToast")
     expect(src).toMatch(/showToast\s*\(\s*message:\s*string\s*,\s*variant:\s*ToastVariant\s*=\s*'info'/)
+  })
+})
+
+describe('T8（ux-batch-d #6/#8）：composite 源头下发与强制中止', () => {
+  /** 默认场景：root + 两个子会话（getChildren 返回），全部可中止。 */
+  function mockTree(childrenOf: Record<string, string[]>): void {
+    vi.mocked(getChildren).mockImplementation(async (sid) =>
+      (childrenOf[sid] ?? []).map((id) => sessionOf(id, '/p/alpha')),
+    )
+  }
+
+  it('composite 数据源源头下发：topology 激活 + compositeStatuses/topologyIncomplete 到达 LeftPane（T8-C6⑤）', async () => {
+    const w = await mountShell()
+    // topology:true 已激活：parent:'all' 拓扑请求确实发生。
+    expect(
+      vi.mocked(getSessions).mock.calls.some(
+        (call) => (call[0] as { parent?: string } | undefined)?.parent === 'all',
+      ),
+    ).toBe(true)
+    const pane = w.findComponent(LeftPane)
+    const compositeStatuses = pane.props('compositeStatuses')
+    expect(compositeStatuses).toBeInstanceOf(Map)
+    expect((compositeStatuses as Map<string, unknown>).has(sessionKey('/p/alpha', 'sess-1'))).toBe(true)
+    expect(pane.props('topologyIncomplete')).toBe(false)
+  })
+
+  it('选中会话后 selectedComposite/topologyIncomplete 到达 ChatView（T8-C6⑤）', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const view = w.getComponent(ChatView)
+    expect(view.props('topologyIncomplete')).toBe(false)
+    expect(view.props('sessionComposite')).toEqual({
+      selfBusy: false,
+      busyChildCount: 0,
+      busyChildTitleSamples: [],
+      busyChildOverflowCount: 0,
+    })
+  })
+
+  it('拓扑不完整（complete=false）→ 真实链 StatusSlot 渲染「?」次级行（T8-C6③）', async () => {
+    vi.mocked(getSessions).mockImplementation(async (query) =>
+      (query as { parent?: string } | undefined)?.parent === 'all'
+        ? { items: [], nextCursor: null, complete: false }
+        : pageOf([sessionOf('sess-1', '/p/alpha')]),
+    )
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const view = w.getComponent(ChatView)
+    expect(view.props('topologyIncomplete')).toBe(true)
+    expect(w.find('[data-testid="status-topology-unknown"]').exists()).toBe(true)
+  })
+
+  it('强制中止：collect→确认→逐调用同一 directory→成功 toast→refresh（T8-C4/C5）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(pageOf([sessionOf('root', '/p/alpha')]))
+    mockTree({ root: ['child-1', 'child-2'] })
+    const confirmStub = vi.fn((_message?: string) => true)
+    vi.stubGlobal('confirm', confirmStub)
+    const w = await mountShell()
+    const refreshBase = vi.mocked(getSessions).mock.calls.length
+
+    w.findComponent({ name: 'SessionRow' }).vm.$emit('forceAbort', {
+      rootId: 'root',
+      directory: '/p/alpha',
+    })
+    await flushPromises()
+    await flushPromises()
+
+    expect(confirmStub).toHaveBeenCalledTimes(1)
+    expect(confirmStub.mock.calls[0][0]).toContain('将中止 3 个会话')
+    expect(abortSession).toHaveBeenCalledTimes(3)
+    // 逐调用同一 directory（T8-C5 directory 一致性）
+    for (const call of vi.mocked(abortSession).mock.calls) {
+      expect(call[1]).toBe('/p/alpha')
+    }
+    expect(vi.mocked(abortSession).mock.calls.map((c) => c[0]).sort()).toEqual([
+      'child-1',
+      'child-2',
+      'root',
+    ])
+    expect(w.text()).toContain('已中止 3 个')
+    expect(vi.mocked(getSessions).mock.calls.length).toBeGreaterThan(refreshBase)
+  })
+
+  it('部分子树发现失败 → warning 提示 + 仍中止已发现会话（T8-C5 partial discovery）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(pageOf([sessionOf('root', '/p/alpha')]))
+    vi.mocked(getChildren).mockImplementation(async (sid) => {
+      if (sid === 'root') return [sessionOf('child-1', '/p/alpha')]
+      throw new ApiError({ code: 'network_error', message: 'children failed', httpStatus: 0 })
+    })
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const w = await mountShell()
+
+    w.findComponent({ name: 'SessionRow' }).vm.$emit('forceAbort', {
+      rootId: 'root',
+      directory: '/p/alpha',
+    })
+    await flushPromises()
+    await flushPromises()
+
+    expect(abortSession).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(abortSession).mock.calls.map((c) => c[0]).sort()).toEqual(['child-1', 'root'])
+    expect(w.text()).toContain('已中止 2 个')
+  })
+
+  it('部分子树发现失败且用户取消 → warning toast 留存可见（T8-C5 partial discovery 文案）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(pageOf([sessionOf('root', '/p/alpha')]))
+    vi.mocked(getChildren).mockImplementation(async (sid) => {
+      if (sid === 'root') return [sessionOf('child-1', '/p/alpha')]
+      throw new ApiError({ code: 'network_error', message: 'children failed', httpStatus: 0 })
+    })
+    // 取消确认 → 流程终止，最终 toast 停留在 discovery warning（单条 toast 语义）。
+    vi.stubGlobal('confirm', vi.fn(() => false))
+    const w = await mountShell()
+
+    w.findComponent({ name: 'SessionRow' }).vm.$emit('forceAbort', {
+      rootId: 'root',
+      directory: '/p/alpha',
+    })
+    await flushPromises()
+    await flushPromises()
+
+    expect(w.text()).toContain('部分子会话未能发现（1 个），已跳过')
+    expect(abortSession).not.toHaveBeenCalled()
+  })
+
+  it('部分 abort 失败 → 计数 toast「已中止 N/M，失败 K」（T8-C5）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(pageOf([sessionOf('root', '/p/alpha')]))
+    mockTree({ root: ['child-1', 'child-2'] })
+    vi.mocked(abortSession).mockImplementation(async (sid) => {
+      if (sid === 'child-2') throw new ApiError({ code: 'network_error', message: 'abort failed', httpStatus: 0 })
+    })
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const w = await mountShell()
+
+    w.findComponent({ name: 'SessionRow' }).vm.$emit('forceAbort', {
+      rootId: 'root',
+      directory: '/p/alpha',
+    })
+    await flushPromises()
+    await flushPromises()
+
+    expect(w.text()).toContain('已中止 2/3，失败 1')
+  })
+
+  it('取消确认 → 零 abort 调用、零 refresh（T8-C5）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(pageOf([sessionOf('root', '/p/alpha')]))
+    mockTree({ root: ['child-1'] })
+    vi.stubGlobal('confirm', vi.fn(() => false))
+    const w = await mountShell()
+    const refreshBase = vi.mocked(getSessions).mock.calls.length
+
+    w.findComponent({ name: 'SessionRow' }).vm.$emit('forceAbort', {
+      rootId: 'root',
+      directory: '/p/alpha',
+    })
+    await flushPromises()
+    await flushPromises()
+
+    expect(abortSession).not.toHaveBeenCalled()
+    expect(vi.mocked(getSessions).mock.calls.length).toBe(refreshBase)
+  })
+})
+
+/* ========================================================================= *
+ * T10（ux-batch-d #13）：fork 编排（MainShell 落点）+ canFork 下发
+ * ========================================================================= */
+describe('T10（ux-batch-d #13）：fork-created 编排与 canFork 下发', () => {
+  it('ChatView fork-created → 选中新会话 + 刷新列表 + success toast', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    await flushPromises()
+    const view = w.findComponent(ChatView)
+    expect(view.props('sessionId')).toBe('sess-1')
+    const callsBefore = vi.mocked(getSessions).mock.calls.length
+    view.vm.$emit('forkCreated', { id: 'fork-9', directory: '/p/alpha' })
+    await flushPromises()
+    await flushPromises()
+    expect(view.props('sessionId')).toBe('fork-9')
+    expect(vi.mocked(getSessions).mock.calls.length).toBeGreaterThan(callsBefore)
+    const toast = w.find('.shell__toast[role="status"]')
+    expect(toast.attributes('data-variant')).toBe('success')
+    expect(toast.text()).toContain('已从该消息创建分支')
+    w.unmount()
+  })
+
+  it('canFork 下发：root 会话（parentID 空）→ true', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    await flushPromises()
+    expect(w.findComponent(ChatView).props('canFork')).toBe(true)
+    w.unmount()
+  })
+
+  it('canFork 下发：subagent 会话（parentID 非空）→ false', async () => {
+    vi.mocked(getSessions).mockResolvedValue(
+      pageOf([sessionOf('root', '/p/alpha'), { ...sessionOf('child', '/p/alpha'), parentID: 'root' }]),
+    )
+    vi.mocked(getChildren).mockImplementation(async (sid) =>
+      sid === 'root' ? [{ ...sessionOf('child', '/p/alpha'), parentID: 'root' }] : [],
+    )
+    vi.mocked(getSessionSkeleton).mockImplementation(async (sid) => {
+      if (sid === 'child') return { ...sessionOf('child', '/p/alpha'), parentID: 'root' } as SessionSkeleton
+      return { ...sessionOf(sid, '/p/alpha') } as SessionSkeleton
+    })
+    const w = await mountShell()
+    await w.find('[data-testid="session-expand"]').trigger('click')
+    await flushPromises()
+    await w.find('[data-testid="session-child-row"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+    expect(w.findComponent(ChatView).props('canFork')).toBe(false)
+    w.unmount()
   })
 })

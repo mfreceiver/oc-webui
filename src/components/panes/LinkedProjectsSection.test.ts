@@ -205,6 +205,9 @@ describe('LinkedProjectsSection：B2 展开数据完整性（projectGroups 数�
     await wrapper.get('[data-testid="linked-project-row"]').trigger('click')
     expect(wrapper.get('[data-testid="linked-project-empty"]').text()).toBe('暂无已加载的根会话')
     expect(wrapper.find('[data-testid="linked-project-coverage"]').exists()).toBe(false)
+    // #1：计数占位符为半角连字符「-」而非 em-dash「—」。
+    expect(wrapper.get('.project-row__counts').text()).toContain('- 个有效会话')
+    expect(wrapper.text()).not.toContain('— 个有效会话')
   })
 
   it('normalizeDirKey 不同书写形式（空白 + 尾斜杠）同目录归并：分组查找与 partial 命中', async () => {

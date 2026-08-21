@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // @ts-ignore - Vitest supplies node built-ins at runtime; app tsconfig omits node types.
 import { readFile } from 'node:fs/promises'
 import ChatMessageList, { type MessageRow } from './ChatMessageList.vue'
+import UserMessageRow from './UserMessageRow.vue'
 import { buildRenderBlocks } from '../../chat/blocks'
 import type { RawPart } from '../../chat/blocks'
 
@@ -398,7 +399,7 @@ describe('聊天列宽度与溢出约束', () => {
 })
 
 /* =========================================================================
- * 需求①：卡片级展开（FrameworkNoticeCard 模式）——消息级「展开完整内容」
+ * 需求①：卡片级展开（FrameworkNoticeCard 模式）——消息级全文展开
  * 机制已移除；长 text part（>200 字）与 reasoning 思考卡默认折叠，点击
  * 卡片级 toggle 展开/收起（纯本地折叠，零网络请求）。展开态由本组件级
  * Record 持有（key = blocks.ts cardKey），会话切换清空。
@@ -510,5 +511,41 @@ describe('ChatMessageList F-021（sseReplay 降级提示）', () => {
     expect(streaming.get('[data-testid="message-replay-degraded"]').text()).toContain('不支持流式断点续传')
     const idle = mountList({ replayDegraded: true, tokenStreaming: false })
     expect(idle.find('[data-testid="message-replay-degraded"]').exists()).toBe(false)
+  })
+})
+
+describe('T10（ux-batch-d #13）：revert/fork 事件转发', () => {
+  it('user 行渲染撤回/分支钮；assistant 行无泄漏', () => {
+    const w = mountList({
+      rows: [textRow('u1', '用户输入', 'user'), textRow('a1', '回复')],
+    })
+    expect(w.find('[data-testid="message-revert-btn"]').exists()).toBe(true)
+    expect(w.find('[data-testid="message-fork-btn"]').exists()).toBe(true)
+    const assistantRoot = w.findAll('[data-testid="message-item"]')[1]
+    expect(assistantRoot.attributes('can-fork')).toBeUndefined()
+    expect(assistantRoot.attributes('actions-disabled')).toBeUndefined()
+    w.unmount()
+  })
+
+  it('UserMessageRow revert/fork → 同名转发（messageID 原样）', async () => {
+    const w = mountList({ rows: [textRow('u1', '用户输入', 'user')] })
+    await w.get('[data-testid="message-revert-btn"]').trigger('click')
+    await w.get('[data-testid="message-fork-btn"]').trigger('click')
+    expect(w.emitted('revert')).toEqual([['u1']])
+    expect(w.emitted('fork')).toEqual([['u1']])
+    w.unmount()
+  })
+
+  it('actionsDisabled/canFork 透传到 user 行', () => {
+    const w = mountList({
+      rows: [textRow('u1', '用户输入', 'user')],
+      actionsDisabled: true,
+      canFork: false,
+    })
+    const userRow = w.findComponent(UserMessageRow)
+    expect(userRow.props('disabled')).toBe(true)
+    expect(userRow.props('canFork')).toBe(false)
+    expect(w.find('[data-testid="message-fork-btn"]').exists()).toBe(false)
+    w.unmount()
   })
 })

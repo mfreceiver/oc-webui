@@ -11,6 +11,7 @@ import type {
 } from '../../api/protocol'
 import ExpandCard from '../ExpandCard.vue'
 import FrameworkNoticeCard from './FrameworkNoticeCard.vue'
+import { IconCallSplit, IconUndo } from './icons'
 import {
   BODY_CLICK_KEY,
   CARD_EXPAND_KEY,
@@ -20,16 +21,26 @@ import {
   type MessageRow,
 } from './ChatMessageList.vue'
 
-const props = defineProps<{
-  row: MessageRow
-  sessionId: string
-  directory: string
-  /** 流式形态——ExpandCard 展开禁用。 */
-  tokenStreaming: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    row: MessageRow
+    sessionId: string
+    directory: string
+    /** 流式形态——ExpandCard 展开禁用。 */
+    tokenStreaming: boolean
+    /** T10（ux-batch-d #13）：busy/流式门——撤回与分支钮禁用（缺省 false）。 */
+    disabled?: boolean
+    /** T10（ux-batch-d #13）：当前会话为 subagent（parentID 非空）→ 隐藏分支钮（缺省 true）。 */
+    canFork?: boolean
+  }>(),
+  { disabled: false, canFork: true },
+)
 
 const emit = defineEmits<{
   expanded: [ref: ExpandRef, response: ExpandFragmentResponse]
+  /** T10（#13）：只发事件不接 MessageSkeleton——编排归 ChatView。 */
+  revert: [messageID: string]
+  fork: [messageID: string]
 }>()
 
 const onBodyClick = inject(BODY_CLICK_KEY, () => {})
@@ -66,6 +77,17 @@ const footerLabel = computed(() => {
   const clock = props.row.clock ?? props.row.time
   return head === '' ? clock : `${head} ${clock}`
 })
+
+/** T10（#13）：可操作的消息 id（无 id 的行不渲染操作区）。 */
+const messageID = computed(() => (typeof props.row.id === 'string' ? props.row.id : null))
+
+function onRevert(): void {
+  if (messageID.value !== null) emit('revert', messageID.value)
+}
+
+function onFork(): void {
+  if (messageID.value !== null) emit('fork', messageID.value)
+}
 </script>
 
 <template>
@@ -164,6 +186,32 @@ const footerLabel = computed(() => {
         >
       </template>
     </div>
+    <!-- T10（#13）：撤回/分支操作区——hover / 键盘 focus 显示，触屏常显。 -->
+    <div v-if="!isNoticeOnlyRow && messageID !== null" class="msg-u__actions">
+      <button
+        type="button"
+        class="msg-u__action"
+        data-testid="message-revert-btn"
+        title="撤回这条及后续消息"
+        aria-label="撤回这条及后续消息"
+        :disabled="disabled"
+        @click="onRevert"
+      >
+        <IconUndo :size="14" />
+      </button>
+      <button
+        v-if="canFork"
+        type="button"
+        class="msg-u__action"
+        data-testid="message-fork-btn"
+        title="创建未发这条之前的分支"
+        aria-label="创建未发这条之前的分支"
+        :disabled="disabled"
+        @click="onFork"
+      >
+        <IconCallSplit :size="14" />
+      </button>
+    </div>
     <footer v-if="!isNoticeOnlyRow" class="msg-u__footer" data-testid="message-time"
       >{{ footerLabel }}</footer
     >
@@ -234,5 +282,41 @@ const footerLabel = computed(() => {
   color: var(--on-surface-variant);
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+/* T10（ux-batch-d #13）：撤回/分支操作区——默认隐没，hover/focus 显现，触屏常显。 */
+.msg-u__actions {
+  display: flex;
+  gap: var(--sp-1);
+  margin-top: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.msg-u:hover .msg-u__actions,
+.msg-u:focus-within .msg-u__actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .msg-u__actions {
+    opacity: 1;
+  }
+}
+
+.msg-u__action {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  color: var(--on-surface-variant);
+  background: transparent;
+  border: none;
+  border-radius: var(--r-sm, 4px);
+  cursor: pointer;
+}
+
+.msg-u__action:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 </style>

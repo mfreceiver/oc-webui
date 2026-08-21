@@ -10,8 +10,14 @@ import { describe, expect, it } from 'vitest'
 import {
   buildRenderBlocks,
   classifyPart,
+  userTextOf,
   type RawPart,
 } from './blocks'
+import type { MessageSkeleton } from '../api/protocol'
+
+function skeletonOf(parts: RawPart[]): MessageSkeleton {
+  return { info: { id: 'm1', role: 'user' }, parts } as MessageSkeleton
+}
 
 function textPart(id: string, text: string): RawPart {
   return { id, type: 'text', text }
@@ -412,5 +418,25 @@ describe('SubAgent 字段提取', () => {
     expect(buildRenderBlocks([run], { messageId: 'm1' })[0]).toMatchObject({ status: 'running' })
     const ok = taskTool({ state: { status: 'success', input: { subagent_type: 'x' } } })
     expect(buildRenderBlocks([ok], { messageId: 'm1' })[0]).toMatchObject({ status: 'success' })
+  })
+})
+
+describe('userTextOf（T10 ux-batch-d #13：撤回 preview 源）', () => {
+  it('单 text part → 原文', () => {
+    expect(userTextOf(skeletonOf([textPart('p0', '你好，世界')]))).toBe('你好，世界')
+  })
+
+  it('多 part 取首个 text part（跳过非 text）', () => {
+    const parts: RawPart[] = [
+      { id: 'p0', type: 'image', url: 'x' } as RawPart,
+      textPart('p1', '第一条'),
+      textPart('p2', '第二条'),
+    ]
+    expect(userTextOf(skeletonOf(parts))).toBe('第一条')
+  })
+
+  it('无 text part / parts 缺失 → 空串', () => {
+    expect(userTextOf(skeletonOf([{ id: 'p0', type: 'image', url: 'x' } as RawPart]))).toBe('')
+    expect(userTextOf({ info: { id: 'm1', role: 'user' } } as MessageSkeleton)).toBe('')
   })
 })

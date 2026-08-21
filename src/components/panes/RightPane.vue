@@ -15,7 +15,8 @@ import ContextTab from './ContextTab.vue'
 import type { ContextUsage } from './UsageRing.vue'
 
 const emit = defineEmits<{
-  toast: [message: string]
+  /** T2（#12）：与 ContextTab 同签名透传（message + variant）。 */
+  toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
 }>()
 
 const props = defineProps<{
@@ -82,7 +83,7 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
         :last-request-tokens="lastRequestTokens"
         :session-page-degraded="sessionPageDegraded"
         :todos="todos"
-        @toast="emit('toast', $event)"
+        @toast="(message, variant) => emit('toast', message, variant)"
       />
 
       <template v-else-if="tab === 'files'">

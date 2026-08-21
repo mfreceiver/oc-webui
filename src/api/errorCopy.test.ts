@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { ApiError } from './client'
-import { errorCopy } from './errorCopy'
+import { actionErrorCopy, errorCopy } from './errorCopy'
 
 describe('errorCopy', () => {
   describe('T3（v4-adoption R3）：v4 provider 三码文案', () => {
@@ -73,6 +73,33 @@ describe('errorCopy', () => {
       expect(
         errorCopy(new ApiError({ code: `upstream_http_${status}`, message: 'raw', httpStatus: 502 })),
       ).toBe(expected)
+    })
+  })
+
+  // T9（ux-batch-d #5）：actions invoke 契约族 4 档错误码（429/503/504/409）→ 固定文案。
+  describe('T9（ux-batch-d #5）：actions invoke 错误码文案', () => {
+    it.each([
+      { httpStatus: 429, code: 'action_throttled', copy: '操作过于频繁，请稍后再试' },
+      { httpStatus: 503, code: 'action_disabled', copy: '操作当前不可用' },
+      { httpStatus: 503, code: 'action_busy', copy: '操作当前不可用' },
+      { httpStatus: 503, code: 'action_unavailable', copy: '操作当前不可用' },
+      { httpStatus: 504, code: 'action_timeout', copy: '操作执行超时' },
+      { httpStatus: 409, code: 'action_confirm_required', copy: '需要确认后重试' },
+    ])('$httpStatus $code → $copy', ({ httpStatus, code, copy }) => {
+      expect(errorCopy(new ApiError({ code, message: `${code} (HTTP ${httpStatus})`, httpStatus }))).toBe(copy)
+    })
+
+    it('actionErrorCopy：非 action 码返回 null（不劫持其它错误族）', () => {
+      expect(actionErrorCopy('network_error', 0)).toBeNull()
+      expect(actionErrorCopy('upstream_http_502', 502)).toBeNull()
+    })
+
+    it('actionErrorCopy：未知 action_* 码按 httpStatus 档位兜底', () => {
+      expect(actionErrorCopy('action_new_code', 429)).toBe('操作过于频繁，请稍后再试')
+      expect(actionErrorCopy('action_new_code', 503)).toBe('操作当前不可用')
+      expect(actionErrorCopy('action_new_code', 504)).toBe('操作执行超时')
+      expect(actionErrorCopy('action_new_code', 409)).toBe('需要确认后重试')
+      expect(actionErrorCopy('action_new_code', 500)).toBeNull()
     })
   })
 

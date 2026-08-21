@@ -1,19 +1,23 @@
 <script setup lang="ts">
 import type { SessionSkeleton } from '../../api/protocol'
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { IconArchive, IconDelete, IconEdit } from '../chat/icons'
+import type { CompositeStatus } from '../../composables/useRecentSessions'
+import { nextTick, onBeforeUnmount, computed, ref, watch } from 'vue'
+import { IconArchive, IconDelete, IconEdit, IconStop } from '../chat/icons'
 
 const props = defineProps<{
   open: boolean
   anchor: HTMLElement | null
   session: SessionSkeleton
   disabled?: boolean
+  /** T8（ux-batch-d #8）：composite busy 状态——selfBusy 或子树 busy 时渲染强制中止入口。 */
+  composite?: CompositeStatus
 }>()
 
 const emit = defineEmits<{
   close: []
   action: [action: 'archive' | 'delete']
   rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  forceAbort: [payload: { rootId: string; directory: string }]
 }>()
 
 const menuEl = ref<HTMLElement | null>(null)
@@ -89,6 +93,16 @@ function onRename(): void {
   emit('rename', { session: props.session, returnFocusEl: props.anchor })
   close()
 }
+
+const showForceAbort = computed(
+  () => props.composite !== undefined && (props.composite.selfBusy || props.composite.busyChildCount > 0),
+)
+
+function onForceAbort(): void {
+  if (props.disabled) return
+  emit('forceAbort', { rootId: props.session.id, directory: props.session.directory })
+  close()
+}
 </script>
 
 <template>
@@ -103,6 +117,17 @@ function onRename(): void {
     >
       <button type="button" role="menuitem" data-testid="session-action-rename" :disabled="disabled" @click="onRename">
         <IconEdit :size="16" />重命名
+      </button>
+      <button
+        v-if="showForceAbort"
+        type="button"
+        role="menuitem"
+        class="session-action-menu__danger"
+        data-testid="session-action-force-abort"
+        :disabled="disabled"
+        @click="onForceAbort"
+      >
+        <IconStop :size="16" />强制中止…
       </button>
       <button
         type="button"

@@ -211,3 +211,94 @@ describe('StatusSlot：pendingKeys 禁用（PendingCards F4 迁移）', () => {
     wrapper.unmount()
   })
 })
+
+describe('T8（ux-batch-d #6）：子代理次级行与拓扑不完整「?」', () => {
+  it('非 selfBusy 且 busyChildCount>0 → 次级行「子代理运行中 N」', () => {
+    const wrapper = mountSlot({
+      sessionComposite: { selfBusy: false, busyChildCount: 3, busyChildTitleSamples: ['a'], busyChildOverflowCount: 0 },
+    })
+    const line = wrapper.find('[data-testid="status-subagents"]')
+    expect(line.exists()).toBe(true)
+    expect(line.text()).toContain('子代理运行中 3')
+    expect(wrapper.find('[data-testid="status-topology-unknown"]').exists()).toBe(false)
+  })
+
+  it('selfBusy → 不渲染子代理次级行（运行中由 RunningPill 表达）', () => {
+    const wrapper = mountSlot({
+      sessionComposite: { selfBusy: true, busyChildCount: 2, busyChildTitleSamples: [], busyChildOverflowCount: 0 },
+    })
+    expect(wrapper.find('[data-testid="status-subagents"]').exists()).toBe(false)
+  })
+
+  it('topologyIncomplete 且无次级行 → 独立「?」行（title 子任务列表不完整）', () => {
+    const wrapper = mountSlot({ topologyIncomplete: true })
+    const unknown = wrapper.find('[data-testid="status-topology-unknown"]')
+    expect(unknown.exists()).toBe(true)
+    expect(unknown.text()).toBe('?')
+    expect(unknown.attributes('title')).toBe('子任务列表不完整')
+    expect(wrapper.find('[data-testid="status-subagents"]').exists()).toBe(false)
+  })
+
+  it('topologyIncomplete + 次级行在场 → 不渲染「?」', () => {
+    const wrapper = mountSlot({
+      topologyIncomplete: true,
+      sessionComposite: { selfBusy: false, busyChildCount: 1, busyChildTitleSamples: [], busyChildOverflowCount: 0 },
+    })
+    expect(wrapper.find('[data-testid="status-subagents"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="status-topology-unknown"]').exists()).toBe(false)
+  })
+
+  it('topologyComplete + 无 composite → 两者皆不渲染（已确认无子任务，无确定性 idle 语义泄漏）', () => {
+    const wrapper = mountSlot({ topologyIncomplete: false })
+    expect(wrapper.find('[data-testid="status-subagents"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="status-topology-unknown"]').exists()).toBe(false)
+  })
+})
+
+describe('rev-sgpt B1 修复：composite selfBusy 驱动 Running（Connecting 压制）与「?」排除', () => {
+  // RunningPill 不在本槽渲染（P5 契约）——showRunning 的可观测行为是压制「连接中」。
+  const selfBusyComposite = {
+    selfBusy: true,
+    busyChildCount: 0,
+    busyChildTitleSamples: [],
+    busyChildOverflowCount: 0,
+  }
+
+  it('status=null + sessionComposite.selfBusy=true + connecting → Running 压制「连接中」；无子代理行、无「?」', () => {
+    const wrapper = mountSlot({
+      sessionComposite: selfBusyComposite,
+      connecting: true,
+      topologyIncomplete: true,
+    })
+    expect(wrapper.find('[data-testid="status-connecting"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="status-subagents"]').exists()).toBe(false)
+    // effective self busy 在场时拓扑不完整也不得显示「?」（终审 B1 第 3 条）。
+    expect(wrapper.find('[data-testid="status-topology-unknown"]').exists()).toBe(false)
+  })
+
+  it('status.type=idle + sessionComposite.selfBusy=true + connecting → 同断言（composite 权威源压过陈旧 idle）', () => {
+    const wrapper = mountSlot({
+      status: { type: 'idle' } as SessionStatusEntry,
+      sessionComposite: selfBusyComposite,
+      connecting: true,
+      topologyIncomplete: true,
+    })
+    expect(wrapper.find('[data-testid="status-connecting"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="status-subagents"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="status-topology-unknown"]').exists()).toBe(false)
+  })
+
+  it('composite 在场且 selfBusy=false → composite 为准：陈旧 status.type=busy 不再压制「连接中」', () => {
+    const wrapper = mountSlot({
+      status: { type: 'busy' } as SessionStatusEntry,
+      sessionComposite: {
+        selfBusy: false,
+        busyChildCount: 0,
+        busyChildTitleSamples: [],
+        busyChildOverflowCount: 0,
+      },
+      connecting: true,
+    })
+    expect(wrapper.find('[data-testid="status-connecting"]').exists()).toBe(true)
+  })
+})

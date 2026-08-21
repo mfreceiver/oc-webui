@@ -31,6 +31,9 @@
  * etagCache.ts）。不手工设置 Accept-Encoding（浏览器/运行时自管）。
  */
 import type {
+  ActionCatalog,
+  ActionInfo,
+  ActionInvokeResult,
   AgentEntry,
   CommandEntry,
   CreatedSession,
@@ -1287,6 +1290,176 @@ export async function permissionReply(
   const path = `/session/${encodeURIComponent(sid)}/permissions/${encodeURIComponent(pid)}`
   const response = await modePost({ path, directory, body })
   return readLooseJson(response, 'permission reply')
+}
+
+/* ---------------------------------------------------------------------------
+ * T6（UX Batch D Lane A3）：actions 全局通道 + fork/revert 写端点。
+ * actions 是**全局通道**（无 directory——modeWrite 的 §6.1 空目录守卫不适用，
+ * 禁止复用 modePost/modeWrite）；invokeAction 走 writeFetch 直连 + 显式
+ * !response.ok 检查（writeFetch 只做 fetch + 网络错误映射，不查 ok）。
+ * fork/revert 为会话写（§6.1 directory 必带），按 modePost 模式
+ * （对照 abortSession）。
+ * -------------------------------------------------------------------------
+ */
+
+/** actions catalog（GET /slimapi/actions?v=4，modeGet 自带 ?v=4 且内建非 2xx 抛错）。 */
+export async function getActions(): Promise<ActionCatalog> {
+  const response = await modeGet({ path: API_PATHS.actions })
+  const body = await readLooseJson(response, 'action catalog')
+  return readActionCatalog(body)
+}
+
+/**
+ * 触发全局 action：POST /slimapi/actions/{name}?v=4（无 directory），
+ * body {confirm}。非 2xx（409 action_confirm_required / 429 action_throttled /
+ * 503 action_unavailable 等）逐字透传为 ApiError（code 原样），绝不进入
+ * result parser。
+ */
+export async function invokeAction(name: string, confirm: boolean): Promise<ActionInvokeResult> {
+  const params = new URLSearchParams()
+  params.set(...wireVersionParam(WIRE_VERSION))
+  const response = await writeFetch(
+    `${writePath(`/actions/${encodeURIComponent(name)}`)}?${params.toString()}`,
+    'POST',
+    {
+      'X-Client-Name': CLIENT_NAME,
+      'X-Client-Version': CLIENT_VERSION,
+      'Content-Type': 'application/json',
+    },
+    { confirm },
+  )
+  // writeFetch 不查 response.ok——此处必须显式检查（计划 Step 2 固定流程）。
+  if (!response.ok) {
+    throw await apiErrorFromResponse(response)
+  }
+  const body = await readLooseJson(response, 'invoke action')
+  return readActionInvokeResult(body)
+}
+
+/**
+ * fork 会话：POST /slimapi/session/{sid}/fork?v=4&directory= body {messageID}
+ * （modePost 模式，对照 abortSession）。响应过既有 session skeleton parser
+ * （fail-closed）；副本 skeleton 无 parentID 字段（服务端契约）。
+ */
+export async function forkSession(
+  sid: string,
+  messageID: string,
+  directory: string,
+): Promise<SessionSkeleton> {
+  const response = await modePost({
+    path: `/session/${encodeURIComponent(sid)}/fork`,
+    directory,
+    body: { messageID },
+  })
+  const body = await readLooseJson(response, 'fork session')
+  if (!isRecord(body) || Array.isArray(body)) {
+    throw malformed('fork session 响应非对象')
+  }
+  assertSessionSkeletons([body], 'fork session')
+  return body as SessionSkeleton
+}
+
+/** revert 会话：POST /slimapi/session/{sid}/revert?v=4&directory= body {messageID}；响应宽松透传。 */
+export async function revertSession(
+  sid: string,
+  messageID: string,
+  directory: string,
+): Promise<unknown> {
+  const response = await modePost({
+    path: `/session/${encodeURIComponent(sid)}/revert`,
+    directory,
+    body: { messageID },
+  })
+  return readLooseJson(response, 'revert session')
+}
+
+/**
+ * catalog 专用 fail-closed parser（wire 键 camelCase——requireConfirm）：
+ * 对象 + enabled 布尔 + actions 数组；条目 name 非空字符串、kind ∈ {exec,query}、
+ * requireConfirm 布尔（必填）、description 出现须字符串（缺失容忍投影 ''）。
+ * 未知形状抛 ApiError（malformed_response），禁止 as 直转。
+ */
+function readActionCatalog(body: unknown): ActionCatalog {
+  if (!isRecord(body) || Array.isArray(body)) {
+    throw malformed('actions catalog 响应非对象')
+  }
+  if (typeof body['enabled'] !== 'boolean') {
+    throw malformed('actions catalog enabled 缺失或非布尔')
+  }
+  if (!Array.isArray(body['actions'])) {
+    throw malformed('actions catalog actions 缺失或非数组')
+  }
+  const actions: ActionInfo[] = body['actions'].map((raw) => {
+    if (!isRecord(raw) || Array.isArray(raw)) {
+      throw malformed('actions catalog actions[] 含非对象元素')
+    }
+    if (typeof raw['name'] !== 'string' || raw['name'] === '') {
+      throw malformed('actions catalog actions[] 元素缺非空 name')
+    }
+    if (raw['kind'] !== 'exec' && raw['kind'] !== 'query') {
+      throw malformed('actions catalog actions[] 元素 kind 非法（须 exec|query）')
+    }
+    const description = raw['description']
+    if (description !== undefined && typeof description !== 'string') {
+      throw malformed('actions catalog actions[] 元素 description 非字符串')
+    }
+    if (typeof raw['requireConfirm'] !== 'boolean') {
+      throw malformed('actions catalog actions[] 元素 requireConfirm 缺失或非布尔')
+    }
+    return {
+      name: raw['name'],
+      kind: raw['kind'],
+      description: description ?? '',
+      requireConfirm: raw['requireConfirm'],
+    }
+  })
+  return { enabled: body['enabled'], actions }
+}
+
+/**
+ * invoke 结果专用 fail-closed parser（wire 键 snake_case：exit_code/duration_ms）。
+ * wire 响应不回显 kind——按形状判别：exec 携带布尔 ok；query 携带 markdown；
+ * 均无（未知形状）→ ApiError。可选列出现即须类型合法（exit_code 整数 /
+ * duration_ms 非负有限数 / markdown 字符串 / truncated 布尔），畸形一律
+ * fail-closed。
+ */
+function readActionInvokeResult(body: unknown): ActionInvokeResult {
+  if (!isRecord(body) || Array.isArray(body)) {
+    throw malformed('invoke action 响应非对象')
+  }
+  if (typeof body['ok'] === 'boolean') {
+    const result: Extract<ActionInvokeResult, { kind: 'exec' }> = { kind: 'exec', ok: body['ok'] }
+    const exitCode = body['exit_code']
+    if (exitCode !== undefined) {
+      if (typeof exitCode !== 'number' || !Number.isInteger(exitCode)) {
+        throw malformed('invoke action exec exit_code 非整数')
+      }
+      result.exitCode = exitCode
+    }
+    const durationMs = body['duration_ms']
+    if (durationMs !== undefined) {
+      if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) {
+        throw malformed('invoke action exec duration_ms 非非负有限数')
+      }
+      result.durationMs = durationMs
+    }
+    return result
+  }
+  if (typeof body['markdown'] === 'string') {
+    const result: Extract<ActionInvokeResult, { kind: 'query' }> = {
+      kind: 'query',
+      markdown: body['markdown'],
+    }
+    const truncated = body['truncated']
+    if (truncated !== undefined) {
+      if (typeof truncated !== 'boolean') {
+        throw malformed('invoke action query truncated 非布尔')
+      }
+      result.truncated = truncated
+    }
+    return result
+  }
+  throw malformed('invoke action 响应未知形状（无 exec ok / query markdown 判别键）')
 }
 /* ---------------------------------------------------------------------------
  * M2 Wave2-Q：q/p 跨目录聚合读端点（契约 :60/:62）。

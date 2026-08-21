@@ -301,10 +301,17 @@ export interface SubAgentFields {
   status: string
 }
 
+/** 用户消息的显示文本：首个 text part 的原文（T10 ux-batch-d #13 撤回 preview 源）。
+ *  无 text part / parts 缺失 → 空串。 */
+export function userTextOf(m: MessageSkeleton): string {
+  const parts = Array.isArray(m.parts) ? m.parts : []
+  const first = parts.find((p) => (p as { type?: unknown }).type === 'text') as { text?: unknown } | undefined
+  return typeof first?.text === 'string' ? first.text : ''
+}
+
 /** task tool part 的子会话 id：metadata.sessionId（camelCase 优先）→ sessionID
  *  → state.output 内 `<task id="...">` XML（服务器在 task 启动后写回）。 */
-export function sessionRefOf(part: RawPart): string | null {
-  const state = recordOf(part['state'])
+export function sessionRefOf(part: RawPart): string | null {  const state = recordOf(part['state'])
   const metadata = recordOf(state['metadata'])
   const fromMeta = strOf(metadata['sessionId']) ?? strOf(metadata['sessionID'])
   if (fromMeta !== null) return fromMeta

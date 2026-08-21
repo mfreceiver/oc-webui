@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
+import type { CompositeStatus } from '../../composables/useRecentSessions'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import { projectColorOf } from '../../utils/projectColor'
 import { dirBasename } from '../../utils/path'
@@ -39,6 +40,10 @@ const props = defineProps<{
   expanded?: boolean
   /** 需求⑦：该行有子会话被选中（仅影响未展开时三角高亮，行本身不高亮）。 */
   descendantSelected?: boolean
+  /** T8（ux-batch-d #6）：composite busy 状态（自身或子树 busy）。 */
+  composite?: CompositeStatus
+  /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
+  topologyIncomplete?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -49,6 +54,7 @@ const emit = defineEmits<{
   archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  forceAbort: [payload: { rootId: string; directory: string }]
 }>()
 
 const menuOpen = ref(false)
@@ -66,7 +72,7 @@ const title = computed(() => {
 const subtitle = computed(() => {
   const dir = dirBasename(props.session.directory)
   // wire v4 time.updated 为 epoch ms 数字——裸 Date.parse(数字) → NaN → 误显
-  // '—'；统一经 toTs 归一（number 直取 / ISO 与纯数字字符串走解析，缺失→null）。
+  // '-'；统一经 toTs 归一（number 直取 / ISO 与纯数字字符串走解析，缺失→null）。
   const ts = props.activity ?? toTs(props.session.time?.updated)
   const rel = formatRelativeTime(ts, Date.now())
   return rel ? `${dir} · ${rel}` : dir
@@ -80,9 +86,42 @@ const projectDotColor = computed(() => projectColorOf(props.session.directory))
 const badge = computed<'pending' | 'retry' | 'busy' | null>(() => {
   if (props.hasPending) return 'pending'
   if (props.status?.type === 'retry') return 'retry'
+  // rev-sgpt B1：composite（T7 rollup 权威）在场时以 selfBusy 为准驱动主 busy 徽标；
+  // 不可用（null/undefined）时回退 SSE status.type——两个状态源不叠加。
+  if (props.composite !== undefined && props.composite !== null) {
+    return props.composite.selfBusy ? 'busy' : null
+  }
   if (props.status?.type === 'busy') return 'busy'
   return null
 })
+
+/**
+ * T8（ux-batch-d #6）：子任务徽标。selfBusy 时现有「忙碌中」徽标已表达（不重复渲染）；
+ * 否则子树有 busy 后代 → 次要徽标「子任务 N」。title 列出样本标题（溢出附「另 N 个」）。
+ */
+const subBadge = computed(() => {
+  if (badge.value !== null) return null
+  const composite = props.composite
+  if (composite === undefined || composite.selfBusy || composite.busyChildCount <= 0) return null
+  return composite
+})
+
+const subBadgeTitle = computed(() => {
+  const composite = subBadge.value
+  if (composite === null) return undefined
+  const samples = composite.busyChildTitleSamples.join('、')
+  return composite.busyChildOverflowCount > 0
+    ? `${samples}、另 ${composite.busyChildOverflowCount} 个`
+    : samples
+})
+
+/**
+ * T8：拓扑不完整且无任何 busy 徽标 → 独立「?」徽标（子任务列表不完整）。
+ * rev-sgpt B1：effective self busy 在场（badge='busy'，含 composite 驱动）时排除。
+ */
+const showUnknownBadge = computed(
+  () => props.topologyIncomplete === true && badge.value === null && subBadge.value === null,
+)
 
 function onClick(): void {
   emit('select', { id: props.session.id, directory: props.session.directory })
@@ -148,6 +187,21 @@ function requestAction(action: 'archive' | 'delete'): void {
       <span v-else-if="badge === 'busy'" class="session-row__badge" data-testid="badge-busy">
         <span class="spinner" title="忙碌中" aria-label="忙碌中" />
       </span>
+      <span
+        v-else-if="subBadge !== null"
+        class="session-row__badge badge--sub"
+        data-testid="badge-sub"
+        :title="subBadgeTitle"
+        >子任务 {{ subBadge.busyChildCount }}</span
+      >
+      <span
+        v-else-if="showUnknownBadge"
+        class="session-row__badge badge--sub"
+        data-testid="badge-unknown"
+        title="子任务列表不完整"
+        aria-label="子任务列表不完整"
+        >?</span
+      >
       <span v-if="busy" class="spinner" data-testid="session-operation-spinner" title="操作中" aria-label="操作中" />
     </button>
     <button
@@ -169,9 +223,11 @@ function requestAction(action: 'archive' | 'delete'): void {
       :anchor="menuButton"
       :session="session"
       :disabled="busy"
+      :composite="composite"
       @close="menuOpen = false"
       @action="requestAction($event)"
       @rename="emit('rename', $event)"
+      @force-abort="emit('forceAbort', $event)"
     />
   </div>
 </template>
@@ -310,5 +366,10 @@ function requestAction(action: 'archive' | 'delete'): void {
   gap: var(--sp-1);
   font-size: var(--fs-caption);
   color: var(--state-warning-fg);
+}
+
+/* T8（ux-batch-d #6）：子任务/拓扑「?」次要徽标——弱化色（区别于主徽标）。 */
+.badge--sub {
+  color: var(--on-surface-variant);
 }
 </style>

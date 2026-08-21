@@ -42,7 +42,7 @@
  * 数据源改用 `projectGroups`（normalizeDirKey → 完整已加载分组，不截断）；
  * `partial` 键统一 normalizeDirKey，且「成功但可能被分页/合并上限截断」也算不完整。
  */
-import { computed, onScopeDispose, reactive, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, onScopeDispose, reactive, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import { ApiError } from '../api/client'
 import { getSessions, getSessionStatus } from '../api/endpoints'
 import type { DigestPayload, SessionSkeleton, SessionStatusEntry, SessionsPage } from '../api/protocol'
@@ -76,10 +76,149 @@ const CURSOR_RETRY_BASE_MS = 250
  */
 const CHANGED_DISCOVERY_LIMIT = 20
 
+/* ---------------- T7（ux-batch-d #6）：composite busy 拓扑 ---------------- */
+
+/** 拓扑分页单页 limit（与全局列表同值；v4-contract §4.1 域 1..500）。 */
+const TOPOLOGY_PAGE_LIMIT = 500
+/** 拓扑翻页硬上限 10 页（≤5000 会话）；超限 → partial + topologyComplete=false。 */
+const TOPOLOGY_PAGE_MAX = 10
+
+/** T7 统一复合键 `${directory}\u0000${sid}`（Global Constraints；禁止手写拼接）。 */
+export type SessionKey = `${string}\u0000${string}`
+
+/** T7 复合键构造 helper（唯一合法构造途径，防分隔符漂移）。 */
+export function sessionKey(directory: string, sid: string): SessionKey {
+  return `${directory}\u0000${sid}`
+}
+
+/** T7：复合忙碌状态（selfBusy=自身 busy；busy* = 子树内 busy 后代聚合）。 */
+export interface CompositeStatus {
+  selfBusy: boolean
+  busyChildCount: number
+  /** ≤3 个 busy 后代原始标题样本（不掺「另 N 个」文案）。 */
+  busyChildTitleSamples: string[]
+  /** = max(0, busy 后代总数 - 3)。 */
+  busyChildOverflowCount: number
+}
+
+/** 拓扑索引孩子条目（subagentIndex 值元素）。 */
+interface TopoChild {
+  id: string
+  parentID: string
+  directory: string
+  title?: string
+}
+
+/** 邻接最小接口（rollup 消费；便于测试以计数代理包装）。 */
+interface TopoAdjacency {
+  get(key: SessionKey): TopoChild[] | undefined
+  values(): IterableIterator<TopoChild[]>
+}
+
+/** busy 后代聚合（只累计 count/≤3 标题样本/overflow，不保存后代集合）。 */
+interface BusyAgg {
+  count: number
+  samples: string[]
+  overflow: number
+}
+
+/**
+ * T7 迭代 postorder rollup（三色环防护，O(V+E)，每节点至多两次邻接 get）：
+ * 对 nodes ∪ 拓扑引用节点 计算 CompositeStatus。纯函数（可独立 spy 测试）。
+ * 语义：busyChildCount/samples/overflow = 子树内 busy **后代**（不含自身）。
+ */
+export function rollupCompositeStatuses(
+  nodes: Array<{ key: SessionKey; sid: string; title?: string }>,
+  adjacency: TopoAdjacency,
+  raw: Record<string, SessionStatusEntry>,
+): Map<SessionKey, CompositeStatus> {
+  const registry = new Map<SessionKey, { sid: string; title?: string }>()
+  for (const n of nodes) if (!registry.has(n.key)) registry.set(n.key, { sid: n.sid, title: n.title })
+  // 拓扑引用的 child/parent 节点也入 registry（中间节点与未入列表的根都要有 entry）。
+  for (const children of adjacency.values()) {
+    for (const c of children) {
+      const ck = sessionKey(c.directory, c.id)
+      if (!registry.has(ck)) registry.set(ck, { sid: c.id, title: c.title })
+      const pk = sessionKey(c.directory, c.parentID)
+      if (!registry.has(pk)) registry.set(pk, { sid: c.parentID })
+    }
+  }
+  const busy = (sid: string): boolean => raw[sid]?.type === 'busy'
+  const EMPTY: BusyAgg = { count: 0, samples: [], overflow: 0 }
+  // 三色：1=gray（在栈上）2=black（agg 已算毕）；absent=white。
+  const color = new Map<SessionKey, 1 | 2>()
+  const agg = new Map<SessionKey, BusyAgg>()
+  for (const startKey of [...registry.keys()]) {
+    if (color.has(startKey)) continue
+    const stack: Array<[SessionKey, 0 | 1]> = [[startKey, 0]]
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1]
+      const key = frame[0]
+      if (frame[1] === 0) {
+        if (color.has(key)) {
+          stack.pop() // gray=环回边跳过 / black=已算毕（共享子树）
+          continue
+        }
+        color.set(key, 1)
+        frame[1] = 1
+        const seen = new Set<SessionKey>()
+        for (const ch of adjacency.get(key) ?? []) {
+          const ck = sessionKey(ch.directory, ch.id)
+          if (seen.has(ck)) continue // 重复边去重
+          seen.add(ck)
+          if (!color.has(ck)) stack.push([ck, 0])
+        }
+      } else {
+        stack.pop()
+        let count = 0
+        let overflow = 0
+        const samples: string[] = []
+        const seen = new Set<SessionKey>()
+        for (const ch of adjacency.get(key) ?? []) {
+          const ck = sessionKey(ch.directory, ch.id)
+          if (seen.has(ck)) continue
+          seen.add(ck)
+          const childAgg = agg.get(ck) ?? EMPTY
+          count += childAgg.count
+          overflow += childAgg.overflow
+          for (const t of childAgg.samples) {
+            if (samples.length < 3) samples.push(t)
+            else overflow += 1
+          }
+          if (busy(ch.id)) {
+            count += 1
+            if (samples.length < 3) samples.push(ch.title ?? '')
+            else overflow += 1
+          }
+        }
+        agg.set(key, { count, samples, overflow })
+        color.set(key, 2)
+      }
+    }
+  }
+  const out = new Map<SessionKey, CompositeStatus>()
+  for (const [key, node] of registry) {
+    const a = agg.get(key) ?? EMPTY
+    out.set(key, {
+      selfBusy: busy(node.sid),
+      busyChildCount: a.count,
+      busyChildTitleSamples: a.samples,
+      busyChildOverflowCount: a.overflow,
+    })
+  }
+  return out
+}
+
 export interface UseRecentSessionsOptions {
   favorites: Ref<string[]>
   /** 合并后保留条数（缺省 10；两模式共用——v4 各收藏组 top-N 同值）。 */
   top?: number
+  /**
+   * T7（ux-batch-d #6）：启用 composite busy 拓扑（默认关闭）。
+   * 开启后 refresh 追加 `parent:'all'` 拓扑分页请求，并暴露
+   * compositeStatuses/topologyComplete。关闭时零额外请求（既有消费者不变）。
+   */
+  topology?: boolean
 }
 
 export interface UseRecentSessionsReturn {
@@ -135,6 +274,16 @@ export interface UseRecentSessionsReturn {
    * 返回是否命中条目。SSE digest 后续到达时自然校正。
    */
   updateLocalTitle(sid: string, title: string): boolean
+  /**
+   * T7（ux-batch-d #6）：复合忙碌状态表（键 sessionKey(directory,sid)）。
+   * selfBusy=自身；busy* = 子树内 busy 后代聚合（迭代 postorder，O(V+E)）。
+   */
+  compositeStatuses: ComputedRef<Map<SessionKey, CompositeStatus>>
+  /**
+   * T7：拓扑快照完整性（全局属性，不藏在 map entry 里）。初始 false；
+   * refreshTopology 进行中 false；仅完整快照原子提交后 true；clearData 清空。
+   */
+  topologyComplete: Readonly<Ref<boolean>>
 }
 
 /** updated → epoch ms；缺失/非法 → 0（沉底语义，既有断言见 useRecentSessions.test.ts）。
@@ -183,6 +332,7 @@ interface GlobalRunResult {
 
 export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSessionsReturn {
   const top = opts.top ?? RECENT_TOP
+  const topologyEnabled = opts.topology === true
 
   const sessions = ref<SessionSkeleton[]>([])
   /** N2：截断前全量快照（activityByKey 数据源；随 sessions 同代落地/清空）。 */
@@ -215,6 +365,84 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   let globalCursor: string | null = null
   let globalItems: SessionSkeleton[] = []
 
+  /* ---------------- T7（ux-batch-d #6）：composite busy 状态源 ---------------- */
+
+  /**
+   * 原始状态表（严格以 wire sid 为键，不调 sessionKey()）：全量 status 请求
+   * 原子替换（gen+epoch 双门）；digest authoritative/deleted 直接增删；
+   * clearData 清空并 ++epoch（清理前的迟到全量响应不得回填）。
+   */
+  const rawStatusesBySid = shallowRef<Record<string, SessionStatusEntry>>({})
+  /** epoch 防覆盖竞态：digest/deleted/clearData 写表前自增；全量响应按捕获值比对。 */
+  let rawStatusEpoch = 0
+
+  /** digest 帧驱动的 raw 表增删（先 ++epoch 再写——压过在途全量响应的整表替换）。 */
+  function applyRawStatusDigest(sid: string, entry: SessionStatusEntry | null): void {
+    rawStatusEpoch++
+    const next = { ...rawStatusesBySid.value }
+    if (entry === null) delete next[sid]
+    else next[sid] = entry
+    rawStatusesBySid.value = next
+  }
+
+  /** 子会话拓扑索引（parent 键一律 sessionKey(child.directory, child.parentID)）。 */
+  const subagentIndex = shallowRef<Map<SessionKey, TopoChild[]>>(new Map())
+  /** 拓扑完整性（全局属性；初始 false——首份完整快照提交前不得显示确定 idle）。 */
+  const topologyComplete = ref(false)
+  /** 拓扑代次：refreshTopology 自增；迟到轮在联合提交门整轮丢弃（index+complete 一并）。 */
+  let topoGen = 0
+
+  /**
+   * T7 独立拓扑刷新：分页 `parent:'all'` 取全量（含子会话）至取完/硬上限 10 页。
+   * 提交策略：局部临时 Map 构建 → 一次性原子提交；页失败重试一次，仍失败 →
+   * 提交 partial + complete=false；10 页截断 → partial + complete=false。
+   * 触发：初次 load / digest 节流刷新 / 手工 refresh（favorites 非空路径）。
+   */
+  async function refreshTopology(): Promise<void> {
+    const myGen = ++topoGen
+    topologyComplete.value = false // 刷新期间 incomplete（防间隙短暂误报完整）
+    const next = new Map<SessionKey, TopoChild[]>()
+    let cursor: string | undefined
+    let complete = false
+    let pages = 0
+    for (;;) {
+      if (pages >= TOPOLOGY_PAGE_MAX) break // 截断：complete 保持 false
+      let page: SessionsPage | null = null
+      for (let attempt = 0; attempt <= 1 && page === null; attempt++) {
+        try {
+          const p = await getSessions({ parent: 'all', limit: TOPOLOGY_PAGE_LIMIT, cursor })
+          if (myGen !== topoGen) return
+          if (p === null || typeof p !== 'object' || !Array.isArray(p.items)) {
+            throw new TypeError('bad topology page')
+          }
+          page = p
+        } catch {
+          page = null // 本attempt失败；attempt<=1 → 同 cursor 重试一次
+        }
+      }
+      if (page === null) break // 两连败 → 停止翻页，提交本轮 partial
+      pages += 1
+      for (const s of page.items) {
+        if (!s.parentID) continue // 根会话不入孩子索引（其忙碌经 raw 表 selfBusy 表达）
+        const pk = sessionKey(s.directory, s.parentID)
+        const list = (next.get(pk) ?? []).filter((c) => c.id !== s.id) // 跨页同 id 后者覆盖
+        list.push({ id: s.id, parentID: s.parentID, directory: s.directory, title: s.title })
+        next.set(pk, list)
+      }
+      if (page.complete) {
+        complete = true
+        break
+      }
+      const nxt = page.nextCursor
+      if (nxt === null || nxt === undefined || nxt === '') break
+      cursor = nxt
+    }
+    // generation 联合提交门（三种结束路径统一经此段；迟到轮 index+complete 一并丢弃）
+    if (myGen !== topoGen) return
+    subagentIndex.value = next
+    topologyComplete.value = complete
+  }
+
   /** 取消在途 trailing timer（强制 refresh 前置，M4A-002）。 */
   function cancelScheduled(): void {
     if (timer !== null) {
@@ -235,6 +463,12 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     precise.value = false
     hasMore.value = false
     childActivityByRootKey.clear()
+    // T7：raw 状态表 + 拓扑同步清空；epoch/topoGen 递增使清理前的迟到响应全部作废。
+    rawStatusEpoch++
+    rawStatusesBySid.value = {}
+    topoGen++
+    subagentIndex.value = new Map()
+    topologyComplete.value = false
   }
 
   /**
@@ -435,18 +669,31 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   async function refreshGlobal(myGen: number, myKey: string, dirs: string[]): Promise<void> {
     globalItems = []
     globalCursor = null
+    const requestEpoch = rawStatusEpoch // T7：全量 status 请求发出前捕获 epoch
     const [run, statusMap] = await Promise.all([runGlobalLoop(myGen), fetchStatus()])
     if (myGen !== gen || run.aborted) return
+    // T7：全量刷新落地即触发拓扑刷新（settle 之前发出请求；独立 topoGen，
+    // fire-and-forget）。仅在显式开启 topology 时（默认关闭——既有消费者零变化）。
+    if (topologyEnabled) void refreshTopology()
+    // T7 epoch 门：请求窗口内无 digest 写入（epoch 未变）→ 原子替换 raw 表；
+    // 失败（null）不替换（保留 digest 已写入的更新鲜状态）。迟到 epoch → 静默丢弃。
+    if (statusMap != null && requestEpoch === rawStatusEpoch) {
+      rawStatusesBySid.value = statusMap
+    }
     settleGlobal(run, statusMap, dirs, myKey)
   }
 
   /** 手动续拉（loadMore：从已存 cursor 续读，累积去重；不复用自动循环触发）。 */
   async function loadMoreGlobal(myGen: number, myKey: string, dirs: string[]): Promise<void> {
+    const requestEpoch = rawStatusEpoch
     const [run, statusMap] = await Promise.all([
       runGlobalLoop(myGen, { items: globalItems, cursor: globalCursor ?? undefined }),
       fetchStatus(),
     ])
     if (myGen !== gen || run.aborted) return
+    if (statusMap !== null && requestEpoch === rawStatusEpoch) {
+      rawStatusesBySid.value = statusMap
+    }
     settleGlobal(run, statusMap, dirs, myKey)
   }
 
@@ -543,6 +790,18 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       if (pendingRefresh) void refresh()
     }, wait)
   }
+
+  /**
+   * T7：复合忙碌状态表——依赖 rawStatusesBySid（sid 直查）+ subagentIndex（SessionKey
+   * 邻接）→ 迭代 postorder rollup；节点集 = fullMerged 根会话 ∪ 拓扑引用节点。
+   */
+  const compositeStatuses: ComputedRef<Map<SessionKey, CompositeStatus>> = computed(() =>
+    rollupCompositeStatuses(
+      fullMerged.value.map((s) => ({ key: sessionKey(s.directory, s.id), sid: s.id, title: s.title })),
+      subagentIndex.value,
+      rawStatusesBySid.value,
+    ),
+  )
 
   /**
    * 任务 2（changed-refinement）：global 模式单 skeleton 定向 upsert 落地。
@@ -677,6 +936,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     // deleted 帧：从 fullMerged 移除 + 清 statuses（定点移除，零网络）
     if (payload.deleted === true) {
       fullMerged.value = fullMerged.value.filter((s) => s.id !== payload.sessionID)
+      applyRawStatusDigest(payload.sessionID, null) // T7：raw 表同步删除（先 ++epoch）
       if (dir !== null) {
         const key = `${dir}\u0000${payload.sessionID}`
         const next = { ...statuses.value }
@@ -696,6 +956,16 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       // 重派生 sessions top-N
       sessions.value = fullMerged.value.slice(0, top)
       return
+    }
+
+    // T7：raw 表按 sid 直写（directory 不可解析也写入——raw 表以 sid 为键，
+    // 先 ++epoch 压过在途全量响应的整表替换）。
+    if (isAuthoritativeStatus(payload.status)) {
+      applyRawStatusDigest(payload.sessionID, {
+        type: payload.status as 'busy' | 'idle',
+        turnIncarnation: payload.turnIncarnation,
+        turn: payload.turn,
+      })
     }
 
     // 权威 status → 写 recent.statuses（directory 不可解析 → 跳过，不触发全量兜底）
@@ -790,5 +1060,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     onResync: scheduleThrottled,
     childActivityOf,
     updateLocalTitle,
+    compositeStatuses,
+    topologyComplete,
   }
 }
