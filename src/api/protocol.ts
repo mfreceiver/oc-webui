@@ -397,10 +397,33 @@ export interface MessageSkeleton {
   [key: string]: unknown
 }
 
-/** Projected message part; expandRefs is present only when a field was thinned. */
+/**
+ * slimapi 4.9.0：skeleton files 条目形状（{path, additions?, deletions?, status?}）。
+ * patch part 顶层 `files` 与 tool `state.metadata.files` 投影同形，均 cap 10；
+ * 超限时附 `filesTotal`（源计数，含畸形条目，≥ 条目数）。wire 版本不变（4,4），
+ * EDITS expand 通道（part_state_metadata_full）返回无 cap 完整 files。
+ */
+export interface PartSkeletonFilesItem {
+  path: string
+  additions?: number
+  deletions?: number
+  status?: string
+}
+
+/**
+ * Projected message part; expandRefs is present only when a field was thinned.
+ * slimapi 4.9.0 加性投影：顶层 `files`（对象条目，cap 10）+ 超限 `filesTotal`；
+ * tool state 侧 `outputBytes`（output 省略时的 JSON wire 字节数）与
+ * `metadata.files`/`metadata.filesTotal` 无显式接口——经索引签名宽松透传，
+ * 消费端（PartCards）以 asNumber/asRecord 防御读取。
+ */
 export interface MessagePartSkeleton {
   id?: string
   expandRefs?: ExpandRef[]
+  /** slimapi 4.9.0：patch part 顶层 files 投影（cap 10；4.9.0 前旧形状为 string[]，消费端防御兼容）。 */
+  files?: PartSkeletonFilesItem[]
+  /** slimapi 4.9.0：files 截断时的源计数（含畸形条目，≥ files.length；未截断缺省）。 */
+  filesTotal?: number
   [key: string]: unknown
 }
 

@@ -151,7 +151,7 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--on-surface-variant);
-  font-size: 14px;
+  font-size: var(--fs-body);
   font-variant-numeric: tabular-nums;
   cursor: pointer;
 }

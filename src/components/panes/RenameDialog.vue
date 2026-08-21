@@ -93,7 +93,7 @@ function cancel(): void {
 <style scoped>
 .rename-dialog__title {
   margin: 0 0 12px;
-  font-size: 17px;
+  font-size: var(--fs-title);
 }
 
 .rename-dialog__input {
@@ -101,11 +101,11 @@ function cancel(): void {
   width: 100%;
   box-sizing: border-box;
   border: 1px solid var(--outline-variant);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   padding: 10px 12px;
   background: var(--surface-c);
   color: var(--text-primary);
-  font-size: 14px;
+  font-size: var(--fs-body);
   outline: none;
 }
 
@@ -126,7 +126,7 @@ function cancel(): void {
 
 .rename-dialog__actions button {
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   padding: 8px 14px;
   background: var(--surface-hover);
   color: var(--text-primary);

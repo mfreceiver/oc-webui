@@ -28,8 +28,6 @@ describe('Task 1: Semantic Tokens, Type Scale, and Numeric Typography', () => {
     expect(styleSource).toContain('--fs-title: 16px')
     expect(styleSource).toContain('--fs-large: 20px')
     expect(styleSource).toContain('--fs-code: 13px')
-    expect(styleSource).toContain('--fs-16: 16px')
-    expect(styleSource).toContain('--fs-20: 20px')
     // Noto fallback preserved
     expect(styleSource).toContain("'Noto Sans CJK SC'")
 
@@ -63,7 +61,7 @@ describe('Task 1: Semantic Tokens, Type Scale, and Numeric Typography', () => {
 
     // FolderPickerDialog: 17px replaced, mono + tabular nums for path/code
     expect(folderPickerSource).not.toMatch(/font-size:\s*17px/)
-    expect(folderPickerSource).toContain('var(--fs-16)')
+    expect(folderPickerSource).toContain('var(--fs-title)')
     expect(folderPickerSource).toContain('var(--font-mono)')
     expect(folderPickerSource).toContain('tabular-nums')
 

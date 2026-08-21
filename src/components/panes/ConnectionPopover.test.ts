@@ -27,7 +27,6 @@ function props() {
       frames: [],
     },
     tokenDiagnostics: null,
-    mode: 'v3' as const,
     wireVersion: 4,
   }
 }

@@ -20,7 +20,7 @@
 // @digest/@resync 上抛再下投）。
 //
 // 断点（§1.3）：three ≥1280 / two ≥768 / one <768；two 档右栏 fixed 抽屉，
-// one 档双侧抽屉（遮罩 rgba(0,0,0,.32)，200ms ease-out）。
+// one 档双侧抽屉（遮罩 var(--scrim)，200ms ease-out）。
 import { computed, defineComponent, h, onMounted, reactive, ref, watch } from 'vue'
 import { ApiError } from '../api/client'
 import { errorCopy } from '../api/errorCopy'
@@ -1558,7 +1558,7 @@ onMounted(() => {
   overflow-x: hidden;
 }
 
-/* 抽屉（two 档右栏 / one 档双侧）：200ms ease-out，遮罩 rgba(0,0,0,.32)。 */
+/* 抽屉（two 档右栏 / one 档双侧）：200ms ease-out，遮罩 var(--scrim)。 */
 :deep(.shell__left--drawer),
 :deep(.shell__right--drawer) {
   position: fixed;
@@ -1591,7 +1591,7 @@ onMounted(() => {
   position: fixed;
   inset: 0;
   z-index: 20;
-  background: rgba(0, 0, 0, 0.32);
+  background: var(--scrim);
 }
 
 /* two/one 档顶栏：抽屉按钮移顶栏两侧。 */
@@ -1619,7 +1619,7 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   border-radius: var(--r-pill);
-  font-size: 18px;
+  font-size: var(--icon-sm);
   color: var(--on-surface-variant);
 }
 

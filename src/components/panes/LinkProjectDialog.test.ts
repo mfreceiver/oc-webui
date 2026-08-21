@@ -1,0 +1,130 @@
+// LinkProjectDialog 单测（redesign §2.4）：打开时 getDirectories() 过滤已收藏，
+// 行 = 色点 + basename + 完整路径 + rootSessionCount；点击 = 幂等收藏并关闭；
+// 空态「没有更多可关联的项目」；错误态带重试。
+// 与 LeftPane 实际用法一致：组件常驻挂载（open=false），靠 open 切换触发加载。
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getDirectories } from '../../api/endpoints'
+import type { DirectoryEntry } from '../../api/protocol'
+import { __resetFavoritesFromStorage, useProjectFavorites } from '../../composables/useProjectFavorites'
+import LinkProjectDialog from './LinkProjectDialog.vue'
+
+vi.mock('../../api/endpoints', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api/endpoints')>()),
+  getDirectories: vi.fn(),
+}))
+
+beforeEach(() => {
+  localStorage.clear()
+  __resetFavoritesFromStorage()
+  vi.mocked(getDirectories).mockReset().mockResolvedValue([])
+})
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+function mountDialog(): VueWrapper {
+  return mount(LinkProjectDialog, {
+    attachTo: document.body,
+    props: { open: false },
+    global: { stubs: { Teleport: true } },
+  })
+}
+
+describe('LinkProjectDialog', () => {
+  it('open=false 不渲染弹层、不拉取目录', () => {
+    const wrapper = mountDialog()
+    expect(wrapper.find('.dialog').exists()).toBe(false)
+    expect(wrapper.text()).toBe('')
+    expect(getDirectories).not.toHaveBeenCalled()
+  })
+
+  it('切 open=true 拉取目录：加载中 spinner 文案，成功后渲染 basename/完整路径/会话数', async () => {
+    let resolveDirs!: (v: DirectoryEntry[]) => void
+    vi.mocked(getDirectories).mockReturnValue(
+      new Promise<DirectoryEntry[]>((resolve) => {
+        resolveDirs = resolve
+      }),
+    )
+    const wrapper = mountDialog()
+    await wrapper.setProps({ open: true })
+    expect(getDirectories).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.dialog__state').text()).toContain('加载目录')
+
+    resolveDirs([
+      { directory: '/work/alpha', rootSessionCount: 3 },
+      { directory: '/work/beta' },
+    ])
+    await flushPromises()
+    const rows = wrapper.findAll('.dialog__row')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('alpha')
+    expect(rows[0].text()).toContain('/work/alpha')
+    expect(rows[0].text()).toContain('3 会话')
+    expect(rows[0].find('.dialog__dot').exists()).toBe(true)
+    expect(rows[1].text()).toContain('beta')
+    expect(rows[1].text()).not.toContain('会话') // rootSessionCount 缺省不渲染计数
+  })
+
+  it('候选过滤已收藏目录（normalize 键比较，同键不同形态同样视为已收藏）', async () => {
+    localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/work/alpha']))
+    __resetFavoritesFromStorage()
+    vi.mocked(getDirectories).mockResolvedValue([
+      { directory: '/work/alpha' },
+      { directory: '/work/beta' },
+      { directory: '/work/alpha/' },
+    ])
+    const wrapper = mountDialog()
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    const rows = wrapper.findAll('.dialog__row')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].text()).toContain('/work/beta')
+  })
+
+  it('没有可关联目录时空态文案', async () => {
+    vi.mocked(getDirectories).mockResolvedValue([])
+    const wrapper = mountDialog()
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    expect(wrapper.get('.dialog__state').text()).toBe('没有更多可关联的项目')
+  })
+
+  it('加载失败显示错误文案，重试成功后恢复列表', async () => {
+    vi.mocked(getDirectories)
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce([{ directory: '/work/beta' }])
+    const wrapper = mountDialog()
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    expect(wrapper.get('.dialog__state--error').text()).toContain('目录加载失败：network down')
+
+    await wrapper.get('.dialog__retry').trigger('click')
+    await flushPromises()
+    expect(getDirectories).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('.dialog__row')).toHaveLength(1)
+  })
+
+  it('点击行：addFavorite 入收藏并 emit linked(directory) + close', async () => {
+    vi.mocked(getDirectories).mockResolvedValue([{ directory: '/work/beta' }])
+    const wrapper = mountDialog()
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    await wrapper.get('.dialog__row').trigger('click')
+    expect(useProjectFavorites().favorites.value).toEqual(['/work/beta'])
+    expect(wrapper.emitted('linked')).toEqual([['/work/beta']])
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('点击遮罩空白处仅 emit close（不收藏、不 emit linked）', async () => {
+    vi.mocked(getDirectories).mockResolvedValue([{ directory: '/work/beta' }])
+    const wrapper = mountDialog()
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    await wrapper.get('.dialog-overlay').trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(wrapper.emitted('linked')).toBeUndefined()
+    expect(useProjectFavorites().favorites.value).toEqual([])
+  })
+})

@@ -434,7 +434,7 @@ defineExpose({ load })
   background: var(--surface-variant);
   border-radius: var(--r-sm);
   font-family: var(--font-mono, monospace);
-  font-size: 13px;
+  font-size: var(--fs-code);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 60vh;

@@ -257,7 +257,7 @@ function requestAction(action: 'archive' | 'delete'): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   color: var(--on-surface-variant);
 }
 
@@ -306,9 +306,9 @@ function requestAction(action: 'archive' | 'delete'): void {
   width: 34px;
   height: 34px;
   margin-right: 4px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   color: var(--on-surface-variant);
-  font-size: 18px;
+  font-size: var(--icon-sm);
   line-height: 1;
 }
 

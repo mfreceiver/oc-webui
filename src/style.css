@@ -243,6 +243,7 @@
   --z-modal: 1300;
   --z-toast: 1400;
   --scrim: rgb(0 0 0 / 40%);
+  --composer-on-accent: #fff;
   --shadow-popover: 0 12px 32px rgb(0 0 0 / 24%);
   --shadow-modal: 0 18px 50px rgb(0 0 0 / 30%);
   --fw-medium: 500;
@@ -250,8 +251,6 @@
   --focus-ring-color: color-mix(in srgb, var(--primary) 55%, transparent);
   /* 新增 type scale 档位（批次 A1：只新增不重映射；title/large 批次 C 收束） */
   --fs-code: 13px;
-  --fs-16: 16px;
-  --fs-20: 20px;
 }
 
 /* 焦点环 fallback：不支持 color-mix 的旧引擎使用实色描边 */

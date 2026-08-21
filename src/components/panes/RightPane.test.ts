@@ -10,7 +10,6 @@ function mountPane() {
     props: {
       sessionId: 'sess-1',
       directory: '/work',
-      mode: 'v3',
       wireVersion: 3,
       session: { id: 'sess-1', directory: '/work' },
       messages: [],

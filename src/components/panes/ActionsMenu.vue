@@ -292,7 +292,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
   margin: 4px 8px;
   padding: 8px 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-code);
   text-align: center;
 }
 
@@ -306,14 +306,14 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 .actions-menu__error p {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-code);
 }
 
 .actions-menu__error button {
   align-self: flex-end;
   padding: 6px 12px;
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--surface-hover);
   color: var(--text-primary);
   cursor: pointer;
@@ -335,7 +335,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
   width: 100%;
   padding: 8px 10px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: transparent;
   color: var(--text-primary);
   text-align: left;
@@ -360,14 +360,14 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 }
 
 .actions-menu__item-name {
-  font-size: 13px;
+  font-size: var(--fs-code);
   font-weight: 600;
 }
 
 .actions-menu__item-desc {
   overflow: hidden;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-small);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -380,20 +380,20 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 
 .actions-menu__dialog-title {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--fs-title);
   line-height: 1.4;
 }
 
 .actions-menu__dialog-description {
   margin: 8px 0 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-code);
   line-height: 1.5;
 }
 
 .actions-menu__dialog-prompt {
   margin: 12px 0 0;
-  font-size: 14px;
+  font-size: var(--fs-body);
 }
 
 .actions-menu__dialog-actions {
@@ -406,7 +406,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 .actions-menu__dialog-actions button {
   padding: 6px 14px;
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--surface-hover);
   color: var(--text-primary);
   cursor: pointer;
@@ -433,7 +433,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 .actions-menu__result-header button {
   padding: 2px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
@@ -442,7 +442,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 .actions-menu__result-body {
   min-height: 0;
   overflow: auto;
-  font-size: 13px;
+  font-size: var(--fs-code);
   line-height: 1.6;
 }
 
@@ -454,7 +454,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
   margin: 0;
   padding: 16px 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-code);
   text-align: center;
 }
 
@@ -484,7 +484,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 .actions-menu__result-truncated {
   margin: 8px 0 0;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-small);
   text-align: center;
 }
 </style>

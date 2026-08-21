@@ -2366,8 +2366,8 @@ describe('ChatView 上下文圆环兜底：providers limit 缺失时的回退链
  * 点击委托拦截（preventDefault，不发生浏览器原始 JSON 导航）→ useRightPane
  * .openFile({directory,path})（tab 切 files + 请求投递；旧模态 FileViewer 已于
  * P4 删除）→ 右栏 FilesTab 同款 props 挂 FilePreview（真实 getFileContent →
- * detectApiMode → modeGet v3）→ fetch 规范
- * /slimapi/file/content?path=&v=3&directory= 请求。五分类逐例覆盖。
+ * detectApiMode → modeGet v4）→ fetch 规范
+ * /slimapi/file/content?path=&v=4&directory= 请求。五分类逐例覆盖。
  * ======================================================================= */
 
 describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePreview', () => {
@@ -2465,7 +2465,6 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
       props: {
         sessionId: 'sess-1',
         directory: req.directory,
-        mode: 'v3',
         wireVersion: 3,
         session: { id: 'sess-1', directory: req.directory },
         messages: [],
@@ -2516,7 +2515,7 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
     expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('text')
     expect(preview.get('[data-testid="file-text"]').text()).toBe('文件内容 ABC')
 
-    // 规范请求：modeGet v3 → /slimapi/file/content?path=…&v=3&directory=…
+    // 规范请求：modeGet v4 → /slimapi/file/content?path=…&v=4&directory=…
     const contentCall = calls.find((c) => pathOf(c.url) === '/slimapi/file/content')
     expect(contentCall).toBeDefined()
     expect(queryOf(contentCall!.url).get('directory')).toBe('/work')

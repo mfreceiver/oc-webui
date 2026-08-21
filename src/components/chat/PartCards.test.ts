@@ -538,6 +538,199 @@ describe('PartCards 需求①：思考卡展开门槛', () => {
 })
 
 /* =========================================================================
+ * slimapi 4.9.0（wire 4,4 不变，纯客户端消费）：
+ *  - filesTotal：cap 10 超限时折叠行披露「共 N 个文件（已载前 M）」，
+ *    副标题「x 等 N 个文件」的 N 取 filesTotal ?? files.length；
+ *  - outputBytes：output 省略时 meta 徽标展示格式化 wire 字节（B/KB/MB）；
+ *  - files 条目 status：展开态文件行渲染 status 小徽标；
+ *  - 旧形状防御锁定：string 条目跳过、无 filesTotal 维持「N 个文件」。
+ * ======================================================================= */
+describe('PartCards slimapi 4.9.0：filesTotal/outputBytes/status 徽标', () => {
+  it('EDITS（patch）：filesTotal 超限时折叠行披露总数 + 副标题 N 取 filesTotal；无 filesTotal 维持现状', () => {
+    const files = Array.from({ length: 10 }, (_, i) => ({ path: `/f${i}.ts`, additions: 1, deletions: 0 }))
+    const capped = mount(PartCards, {
+      props: {
+        part: { id: 'p0', type: 'patch', files, filesTotal: 25, state: { status: 'success' } },
+        category: 'EDITS',
+      },
+    })
+    expect(capped.get('[data-testid="tool-card-subtitle"]').text()).toBe('/f0.ts 等 24 个文件')
+    expect(linesOf(capped)).toEqual(['共 25 个文件（已载前 10）'])
+
+    const plain = mount(PartCards, {
+      props: {
+        part: { id: 'p1', type: 'patch', files: files.slice(0, 2), state: { status: 'success' } },
+        category: 'EDITS',
+      },
+    })
+    expect(plain.get('[data-testid="tool-card-subtitle"]').text()).toBe('/f0.ts 等 1 个文件')
+    expect(linesOf(plain)).toEqual(['2 个文件'])
+  })
+
+  it('EDITS（tool）：skeleton state.metadata.files/filesTotal 驱动折叠态副标题与总数披露；string 旧形状跳过', () => {
+    const metaFiles = [
+      ...Array.from({ length: 3 }, (_, i) => ({ path: `/m${i}.ts`, additions: 1, deletions: 0 })),
+      ...Array.from({ length: 2 }, (_, i) => ({ path: `/x${i}.ts` })),
+    ]
+    const wrapper = mount(PartCards, {
+      props: {
+        part: toolOf({
+          tool: 'edit',
+          state: {
+            status: 'success',
+            input: { path: '/w/src/a.ts' },
+            metadata: { files: metaFiles, filesTotal: 8 },
+          },
+        }),
+        category: 'EDITS',
+      },
+    })
+    // 折叠态无需 expand：skeleton state.metadata 即得文件列表与源计数。
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe('/m0.ts 等 7 个文件')
+    expect(linesOf(wrapper)).toEqual(['共 8 个文件（已载前 5）'])
+
+    // filesTotal 未超 cap（= 已载条数）→ 维持「N 个文件」现状文案。
+    const within = mount(PartCards, {
+      props: {
+        part: toolOf({
+          tool: 'edit',
+          state: { status: 'success', input: { path: '/w/a.ts' }, metadata: { files: metaFiles.slice(0, 2), filesTotal: 2 } },
+        }),
+        category: 'EDITS',
+      },
+    })
+    expect(within.get('[data-testid="tool-card-subtitle"]').text()).toBe('/m0.ts 等 1 个文件')
+    expect(linesOf(within)).toEqual(['2 个文件'])
+
+    // 旧形状防御锁定：string[] 条目全部跳过 → 无文件列表，副标题回退 input path。
+    const legacy = mount(PartCards, {
+      props: {
+        part: toolOf({
+          tool: 'edit',
+          state: { status: 'success', input: { path: '/w/src/a.ts' }, metadata: { files: ['/a.ts', '/b.ts'] } },
+        }),
+        category: 'EDITS',
+      },
+    })
+    expect(linesOf(legacy)).toEqual([])
+    expect(legacy.get('[data-testid="tool-card-subtitle"]').text()).toBe('/w/src/a.ts')
+
+    // 畸形计数防御：负数/小数 filesTotal 视为缺失（asCount 过滤）。
+    const malformed = mount(PartCards, {
+      props: {
+        part: toolOf({
+          tool: 'edit',
+          state: { status: 'success', input: { path: '/w/a.ts' }, metadata: { files: metaFiles.slice(0, 2), filesTotal: -1 } },
+        }),
+        category: 'EDITS',
+      },
+    })
+    expect(linesOf(malformed)).toEqual(['2 个文件'])
+    const fractional = mount(PartCards, {
+      props: {
+        part: toolOf({
+          tool: 'edit',
+          state: { status: 'success', input: { path: '/w/a.ts' }, metadata: { files: metaFiles.slice(0, 2), filesTotal: 2.5 } },
+        }),
+        category: 'EDITS',
+      },
+    })
+    expect(fractional.get('[data-testid="tool-card-subtitle"]').text()).toBe('/m0.ts 等 1 个文件')
+    expect(linesOf(fractional)).toEqual(['2 个文件'])
+  })
+
+  it('outputBytes：output 省略时 meta 显示格式化大小（含 title 说明）；无 outputBytes / output 在场均不显示', () => {
+    const withBytes = mount(PartCards, {
+      props: {
+        part: toolOf({ tool: 'bash', state: { status: 'success', input: { command: 'pnpm test' }, outputBytes: 1234 } }),
+        category: 'SHELL',
+      },
+    })
+    const badge = withBytes.get('[data-testid="output-size"]')
+    expect(badge.text()).toBe('1.2KB')
+    expect(badge.attributes('title')).toBe('输出内容大小（压缩前 wire 字节）')
+    expect(badge.attributes('aria-label')).toBe('输出内容大小（压缩前 wire 字节）')
+    expect(withBytes.get('[data-testid="tool-card-meta"]').text()).toContain('1.2KB')
+
+    const tiny = mount(PartCards, {
+      props: {
+        part: toolOf({ tool: 'bash', state: { status: 'success', input: { command: 'ls' }, outputBytes: 512 } }),
+        category: 'SHELL',
+      },
+    })
+    expect(tiny.get('[data-testid="output-size"]').text()).toBe('512B')
+
+    const withoutBytes = mount(PartCards, {
+      props: { part: toolOf({ tool: 'bash', state: { status: 'success', input: { command: 'pnpm test' } } }), category: 'SHELL' },
+    })
+    expect(withoutBytes.find('[data-testid="output-size"]').exists()).toBe(false)
+
+    // 畸形字节数防御：负数 outputBytes 视为缺失（asCount 过滤）。
+    const negativeBytes = mount(PartCards, {
+      props: {
+        part: toolOf({ tool: 'bash', state: { status: 'success', input: { command: 'ls' }, outputBytes: -3 } }),
+        category: 'SHELL',
+      },
+    })
+    expect(negativeBytes.find('[data-testid="output-size"]').exists()).toBe(false)
+
+    const inline = mount(PartCards, {
+      props: {
+        part: toolOf({ tool: 'bash', state: { status: 'success', input: { command: 'ls' }, output: '小输出', outputBytes: 2048 } }),
+        category: 'SHELL',
+      },
+    })
+    expect(inline.find('[data-testid="output-size"]').exists()).toBe(false)
+  })
+
+  it('EDITS 展开态：metadata.files 条目带 status 时渲染徽标；string 旧形状条目防御跳过', async () => {
+    getExpand.mockResolvedValueOnce({
+      category: 'part_state_metadata_full', messageID: 'm1', partID: 'p0',
+      data: {
+        metadata: {
+          files: [
+            { path: '/w/a.ts', additions: 1, deletions: 0, status: 'modified' },
+            { path: '/w/b.ts', additions: 0, deletions: 1, status: 'added' },
+            '/w/string-entry.ts',
+          ],
+          filesTotal: 3,
+        },
+      },
+    })
+    const expanded = ref(false)
+    const wrapper = mount(PartCards, {
+      props: {
+        part: toolOf({ tool: 'edit', state: { status: 'success', input: { path: '/w/a.ts' } } }),
+        category: 'EDITS', cardKey: 'm1|p0', sessionId: 'ses-1', directory: '/work',
+        expandRefs: [{ category: 'part_state_metadata_full', messageID: 'm1', partID: 'p0', href: '/expand/m1/p0' }],
+      },
+      global: { provide: { [CARD_EXPAND_KEY as symbol]: { isCardExpanded: () => expanded.value, toggleCard: () => { expanded.value = !expanded.value } } } },
+    })
+    await wrapper.get('[data-testid="part-card"]').trigger('click')
+    await flushPromises()
+    const rows = wrapper.findAll('[data-testid="part-card-detail-line"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.text()).toContain('/w/a.ts')
+    expect(rows[0]!.get('[data-testid="file-status-badge"]').text()).toBe('modified')
+    expect(rows[0]!.get('[data-testid="file-status-badge"]').classes()).toContain('part-card__file-status')
+    expect(rows[1]!.get('[data-testid="file-status-badge"]').text()).toBe('added')
+    expect(wrapper.get('[data-testid="tool-card-detail"]').text()).not.toContain('/w/string-entry.ts')
+  })
+
+  it('patch files 旧形状（string 条目）：防御跳过，折叠行/副标题回落（现状锁定）', () => {
+    const part = {
+      id: 'p0',
+      type: 'patch',
+      files: ['/a.ts', '/b.ts'],
+      state: { status: 'success' },
+    } as unknown as RawPart
+    const wrapper = mount(PartCards, { props: { part, category: 'EDITS' } })
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
+    expect(linesOf(wrapper)).toEqual([])
+  })
+})
+
+/* =========================================================================
  * T5-C4：streaming 思考卡点击不触发 getExpand 全文拉取，本地增长文本不丢。
  * ======================================================================= */
 describe('PartCards T5-C4：streaming 回归', () => {

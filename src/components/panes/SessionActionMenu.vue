@@ -160,7 +160,7 @@ function onForceAbort(): void {
   gap: 2px;
   padding: 8px;
   border: 1px solid var(--outline-variant);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--surface-raised);
   box-shadow: var(--shadow-popover);
 }
@@ -170,7 +170,7 @@ function onForceAbort(): void {
   align-items: center;
   gap: 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   padding: 9px 10px;
   background: transparent;
   color: var(--text-primary);

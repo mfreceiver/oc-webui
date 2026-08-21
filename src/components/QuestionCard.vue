@@ -288,7 +288,7 @@ function toggleCollapsed(): void {
 <style scoped>
 .qcard {
   border: 1px solid var(--question-accent, var(--outline));
-  border-radius: 8px;
+  border-radius: var(--r-md);
   padding: 0.75rem;
   margin: 0.5rem 0;
   background: inherit;
@@ -310,7 +310,7 @@ function toggleCollapsed(): void {
 .qcard-badge {
   font-size: var(--fs-caption);
   padding: 0.1rem 0.5rem;
-  border-radius: 1rem;
+  border-radius: var(--r-pill);
   background: var(--primary-container);
   color: var(--on-primary-container);
 }
@@ -382,7 +382,7 @@ function toggleCollapsed(): void {
   gap: 0.4rem;
   align-items: baseline;
   padding: 0.2rem 0.4rem;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   cursor: pointer;
 }
 .qcard-opt input[type='radio'],
@@ -402,7 +402,7 @@ function toggleCollapsed(): void {
   min-width: 100px;
   padding: 0.15rem 0.4rem;
   border: 1px solid var(--outline-variant);
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   font-size: var(--fs-code);
 }
 .qcard-actions {
@@ -420,7 +420,7 @@ function toggleCollapsed(): void {
   background: var(--primary);
   color: var(--on-primary);
   border: none;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   height: 36px;
   padding: 0 1rem;
   cursor: pointer;
@@ -433,7 +433,7 @@ function toggleCollapsed(): void {
   background: var(--error);
   color: var(--on-error);
   border: none;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   height: 36px;
   padding: 0 1rem;
   cursor: pointer;

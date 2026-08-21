@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * 聊天输入区（redesign §3.7 ChatComposer，自 MessageInput 迁移）：
- *  - 处理中状态条（RunningPill，§3.6 自 StatusSlot 移入）与 Agent / Model
- *    chip 同行：chips 居左、「运行中」居右，仅 running 时占行；
+ *  - 处理中状态条（RunningPill）已移除，处理中仅保留停止按钮；
+ *    Agent / Model chip 行常驻；
  *  - Agent / Model chip + 共享键盘弹出层；catalog 已在数据层过滤；
  *  - textarea 自动增高，max 3 行；Enter 发送 / Shift+Enter 换行；
  *  - v4.5.2：/command 自动补全建议面板（对照 ocdroid ComposerStateInputs
@@ -32,8 +32,8 @@ const props = defineProps<{
   disabled?: boolean
   /** 流式进行中：显示 Stop 按钮、隐藏发送按钮。 */
   streaming?: boolean
-  /** 处理中（busy 或流式）：chip 行右端渲染 RunningPill（§3.6 自 StatusSlot
-   *  移入同行；仅处理中占位，空闲不占行，窄屏随行折行）。 */
+  /** 处理中（busy 或流式）：渲染停止按钮（原 RunningPill 已移除，仅保留
+   *  停止按钮；空闲不占行，窄屏随行折行）。 */
   running?: boolean
   /** 子代理忙碌数量：不依赖当前会话是否同时运行。 */
   busyChildCount?: number
@@ -420,9 +420,8 @@ const placeholder = computed(() => {
 
 <template>
   <div class="composer" data-testid="message-input" :style="composerStyle">
-    <!-- Agent / Model chips 与处理中状态条同行：chips 居左常驻、「运行中」
-         RunningPill 居右仅 running 时渲染（§3.6 自 StatusSlot 移入，空闲不
-         占行）；chips 尺寸规格对齐 RunningPill（小号胶囊）；单开弹层共享
+    <!-- Agent / Model chips 常驻左侧；处理中状态条（RunningPill）已移除，
+         处理中仅保留停止按钮；chips 为小号胶囊；单开弹层共享
          键盘协议；窄屏整行 flex-wrap 折行。 -->
     <div
       class="composer__pickers"
@@ -692,7 +691,7 @@ const placeholder = computed(() => {
   padding: var(--sp-2) var(--sp-4) var(--sp-3);
 }
 
-/* Agent / Model chips 常驻左侧；处理中「运行中」RunningPill 居右（同一行） */
+/* Agent / Model chips 常驻左侧；处理中状态条已移除（仅保留停止按钮） */
 .composer__pickers {
   display: flex;
   align-items: center;
@@ -716,8 +715,8 @@ const placeholder = computed(() => {
   margin-left: auto;
 }
 
-/* 与 RunningPill 共享相同的尺寸、底色、阴影与动效语言。独立出现时贴右；
- * 与 RunningPill 共存时两者保持相邻。 */
+/* 沿用原 RunningPill 的尺寸、底色、阴影与动效语言（RunningPill 已移除）。
+ * 独立出现时贴右。 */
 .composer__subagents-pill {
   display: inline-flex;
   align-items: center;
@@ -781,7 +780,7 @@ const placeholder = computed(() => {
 }
 
 /*
- * chip 尺寸规格对齐 RunningPill（用户要求两者样式/大小一致）：同字号
+ * chip 尺寸规格（原对齐 RunningPill，该组件已移除）：同字号
  * （--fs-small）、同 padding（--sp-1 × --sp-3）、同圆角（--r-pill）、
  * 同底色（--surface-c-high）与 --elev-1 投影；仅保留可点击的 hover 反馈，
  * 交互与键盘协议不受影响。
@@ -941,7 +940,7 @@ const placeholder = computed(() => {
 
 .composer__btn--send {
   background: var(--composer-accent, var(--primary));
-  color: #fff;
+  color: var(--composer-on-accent);
 }
 
 .composer__btn--send svg {

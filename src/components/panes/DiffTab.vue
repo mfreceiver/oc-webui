@@ -341,7 +341,7 @@ const STATUS_LABEL: Record<DiffFileEntry['status'], string> = {
   border: none;
   background: transparent;
   color: var(--on-surface);
-  font-size: 13px;
+  font-size: var(--fs-code);
   text-align: left;
   cursor: pointer;
 }

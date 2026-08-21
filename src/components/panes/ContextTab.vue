@@ -485,7 +485,7 @@ const todoCompletedText = computed(() => {
 
 .context-todo-check {
   color: var(--todo-accent, var(--state-success-fg));
-  font-size: 14px;
+  font-size: var(--fs-body);
   font-weight: bold;
 }
 

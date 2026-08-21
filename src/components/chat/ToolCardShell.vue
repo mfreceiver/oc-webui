@@ -171,7 +171,7 @@ function onClick(): void {
 .tool-card__title {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--fs-code);
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -200,7 +200,7 @@ function onClick(): void {
 .tool-card__status--success { color: var(--state-success-fg); }
 .tool-card__status--pending { color: var(--outline); }
 .tool-card__status :deep(svg) { flex: none; }
-.tool-card__status-x { font-size: 10px; }
+.tool-card__status-x { font-size: var(--fs-caption); }
 .tool-card__status-dot {
   display: inline-block;
   width: 6px;
@@ -227,7 +227,7 @@ function onClick(): void {
 }
 .tool-card__subtitle {
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--fs-code);
   color: var(--on-surface-variant);
   white-space: nowrap;
   overflow: hidden;

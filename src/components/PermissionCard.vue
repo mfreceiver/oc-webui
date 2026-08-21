@@ -127,7 +127,7 @@ function onRejectClick(): void {
 .pcard {
   border: 1px solid var(--outline-variant);
   border-left: 3px solid var(--primary);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   padding: 0.75rem;
   margin: 0.5rem 0;
   background: inherit;
@@ -141,7 +141,7 @@ function onRejectClick(): void {
 .pcard-badge {
   font-size: var(--fs-caption);
   padding: 0.1rem 0.5rem;
-  border-radius: 1rem;
+  border-radius: var(--r-pill);
   background: var(--primary-container);
   color: var(--on-primary-container);
 }
@@ -187,7 +187,7 @@ function onRejectClick(): void {
   background: var(--primary);
   color: var(--on-primary);
   border: none;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   height: 36px;
   padding: 0 1rem;
   cursor: pointer;
@@ -196,7 +196,7 @@ function onRejectClick(): void {
   background: var(--error);
   color: var(--on-error);
   border: none;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   height: 36px;
   padding: 0 1rem;
   cursor: pointer;
@@ -216,7 +216,7 @@ function onRejectClick(): void {
 .pcard-reject textarea {
   resize: vertical;
   border: 1px solid var(--outline-variant);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   padding: 0.4rem;
   background: inherit;
   color: inherit;

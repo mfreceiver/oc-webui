@@ -63,6 +63,12 @@ function asNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
+/** 计数类字段防御：有限、非负、整数，否则视为缺失（防 -1 / 小数等畸形值）。 */
+function asCount(value: unknown): number | null {
+  const n = asNumber(value)
+  return n !== null && n >= 0 && Number.isInteger(n) ? n : null
+}
+
 const state = computed(() => asRecord(props.part['state']))
 const input = computed(() => asRecord(state.value['input']))
 const metadata = computed(() => asRecord(state.value['metadata']))
@@ -84,10 +90,11 @@ const path = computed(
     asString(input.value['file_path']),
 )
 const command = computed(() => asString(input.value['command']))
-/** patch part：files[] 白名单投影 {path, additions, deletions, status}。 */
+/** patch part：files[] 白名单投影 {path, additions, deletions, status?}（slimapi
+ * 4.9.0 对象条目形状；string 条目为旧形状，防御跳过）。 */
 const files = computed(() => {
   const raw = props.part['files']
-  if (!Array.isArray(raw)) return [] as Array<{ path: string; additions: number; deletions: number }>
+  if (!Array.isArray(raw)) return [] as Array<{ path: string; additions: number; deletions: number; status?: string }>
   return raw.flatMap((item) => {
     const rec = asRecord(item)
     const p = asString(rec['path'])
@@ -97,6 +104,7 @@ const files = computed(() => {
         path: p,
         additions: asNumber(rec['additions']) ?? 0,
         deletions: asNumber(rec['deletions']) ?? 0,
+        status: asString(rec['status']),
       },
     ]
   })
@@ -234,7 +242,9 @@ const detailTodos = computed(() => {
   const raw = detailInput.value['todos']
   return Array.isArray(raw) ? raw.map(asRecord) : []
 })
-function toFiles(value: unknown): Array<{ path: string; additions: number; deletions: number }> {
+function toFiles(
+  value: unknown,
+): Array<{ path: string; additions: number; deletions: number; status?: string }> {
   return Array.isArray(value) ? value.flatMap((item) => {
     const record = asRecord(item)
     const filePath = asString(record['path'])
@@ -242,6 +252,7 @@ function toFiles(value: unknown): Array<{ path: string; additions: number; delet
       path: filePath,
       additions: asNumber(record['additions']) ?? 0,
       deletions: asNumber(record['deletions']) ?? 0,
+      status: asString(record['status']),
     }]
   }) : []
 }
@@ -249,6 +260,24 @@ const detailFiles = computed(() => {
   const full = toFiles(detailMetadata.value['files'])
   return full.length > 0 ? full : files.value
 })
+/** slimapi 4.9.0：EDITS 文件统一来源——tool skeleton 走 state.metadata.files
+ * （折叠态即得，无需 expand），patch 走顶层 files 回退；展开后以
+ * part_state_metadata_full 的无 cap 全量投影为准。 */
+const filesTotal = computed<number | null>(
+  () => asCount(detailMetadata.value['filesTotal']) ?? asCount(props.part['filesTotal']),
+)
+/** slimapi 4.9.0：state.output 省略时附的 JSON wire 字节数；仅当 output 内容
+ * 不可得（内联省略且未拉取到展开值）时展示，避免与已见正文冗余。 */
+const outputBytes = computed<number | null>(() =>
+  detailOutput.value === undefined ? asCount(state.value['outputBytes']) : null,
+)
+
+/** slimapi 4.9.0：B/KB/MB 三档字节数格式化（KB/MB 1 位小数，如 512B、1.2KB、3.4MB）。 */
+function formatBytes(n: number): string {
+  if (n < 1024) return `${Math.round(n)}B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`
+  return `${(n / (1024 * 1024)).toFixed(1)}MB`
+}
 
 function expandRefFor(category: ExpandCategory): ExpandRef | undefined {
   return (props.expandRefs ?? []).find(
@@ -405,9 +434,11 @@ const subtitle = computed<string>(() => {
       value = path.value ?? asString(input.value['pattern']) ?? ''
       break
     case 'EDITS':
-      if (files.value.length > 0) {
-        const first = files.value[0]!.path
-        value = files.value.length > 1 ? `${first} 等 ${files.value.length - 1} 个文件` : first
+      if (detailFiles.value.length > 0) {
+        const first = detailFiles.value[0]!.path
+        // slimapi 4.9.0：N 取 filesTotal ?? detailFiles.length（超 cap 披露源计数）。
+        const total = filesTotal.value ?? detailFiles.value.length
+        value = total > 1 ? `${first} 等 ${total - 1} 个文件` : first
         break
       }
       value = path.value ?? ''
@@ -444,7 +475,15 @@ const bodyLines = computed<string[]>(() => {
       }
       break
     case 'EDITS':
-      if (files.value.length > 0) lines.push(`${files.value.length} 个文件`)
+      if (detailFiles.value.length > 0) {
+        // slimapi 4.9.0：files 超 cap（filesTotal > 已载条数）时披露源计数。
+        const total = filesTotal.value
+        lines.push(
+          total !== null && total > detailFiles.value.length
+            ? `共 ${total} 个文件（已载前 ${detailFiles.value.length}）`
+            : `${detailFiles.value.length} 个文件`,
+        )
+      }
       break
     case 'SHELL':
       break
@@ -462,6 +501,13 @@ const bodyLines = computed<string[]>(() => {
   return lines
 })
 
+/** slimapi 4.9.0：EDITS 展开态文件行（path + 可选 status 徽标数据）；error 态
+ *  沿用 detailLines 的错误正文，不混排文件列表。 */
+const detailFileEntries = computed(() => {
+  if (props.category !== 'EDITS' || status.value === 'error') return []
+  return detailFiles.value.map((file) => ({ path: file.path, status: file.status }))
+})
+
 const detailLines = computed<string[]>(() => {
   if (status.value === 'error') return detailError.value === undefined ? [] : [detailError.value]
   switch (props.category) {
@@ -471,7 +517,8 @@ const detailLines = computed<string[]>(() => {
     case 'OTHER':
       return detailOutput.value === undefined ? [] : [detailOutput.value]
     case 'EDITS': {
-      const result = detailFiles.value.map((file) => file.path)
+      // 文件行由 detailFileEntries 单独渲染（带 status 徽标），此处只留汇总与 output。
+      const result: string[] = []
       if (diffStats.value !== null) {
         const parts = [
           diffStats.value.fileCount === null ? undefined : `${diffStats.value.fileCount} 个文件`,
@@ -507,13 +554,23 @@ const detailLines = computed<string[]>(() => {
     data-testid="part-card"
     @select="onCardSelect"
   >
-    <template #meta v-if="hasDiffStats">
-      <span aria-hidden="true"> · </span>
+    <template #meta v-if="hasDiffStats || outputBytes !== null">
+      <span v-if="hasDiffStats" aria-hidden="true"> · </span>
       <span v-if="diffAdditions !== null" class="part-card__diff-add" data-testid="diff-add">
         +{{ diffAdditions }}
       </span>
       <span v-if="diffDeletions !== null" class="part-card__diff-delete" data-testid="diff-delete">
         −{{ diffDeletions }}
+      </span>
+      <!-- slimapi 4.9.0：output 省略时的 wire 字节数提示（与 ±徽标同排）。 -->
+      <span
+        v-if="outputBytes !== null"
+        class="part-card__output-size"
+        data-testid="output-size"
+        title="输出内容大小（压缩前 wire 字节）"
+        aria-label="输出内容大小（压缩前 wire 字节）"
+      >
+        {{ formatBytes(outputBytes) }}
       </span>
     </template>
     <!-- T5 #10：折叠摘要区（#preview）——旧 subtitle（工具名）+ 摘要行/流式
@@ -566,6 +623,19 @@ const detailLines = computed<string[]>(() => {
         加载失败，点击重试
       </p>
       <template v-else>
+        <!-- slimapi 4.9.0：EDITS 展开态文件行（path + 可选 status 徽标）。 -->
+        <p
+          v-for="(file, k) in detailFileEntries"
+          :key="`file-${k}`"
+          class="part-card__line"
+          data-testid="part-card-detail-line"
+        >
+          {{ file.path }}<span
+            v-if="file.status !== undefined"
+            class="part-card__file-status"
+            data-testid="file-status-badge"
+          >{{ file.status }}</span>
+        </p>
         <p
           v-for="(line, k) in category === 'THINKING' ? bodyLines : detailLines"
           :key="k"
@@ -595,6 +665,24 @@ const detailLines = computed<string[]>(() => {
 .part-card__line {
   margin: 0;
   overflow-wrap: anywhere;
+}
+/* slimapi 4.9.0：EDITS 展开态文件行 status 小徽标（design tokens，无 px/hex 字面量）。 */
+.part-card__file-status {
+  display: inline-block;
+  margin-left: var(--sp-1);
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-caption);
+  border-radius: var(--r-pill);
+  background: var(--surface-variant);
+  color: var(--on-surface-variant);
+}
+/* slimapi 4.9.0：output 省略时的 wire 字节数提示（沿用 meta 徽标模式，令牌化）。 */
+.part-card__output-size {
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-caption);
+  border-radius: var(--r-pill);
+  background: var(--surface-variant);
+  color: var(--on-surface-variant);
 }
 .part-card__line--mono {
   max-height: 18rem;

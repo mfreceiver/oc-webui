@@ -208,7 +208,6 @@ describe('FilesTab：目录浏览', () => {
       props: {
         sessionId: 'sess-1',
         directory: '/work',
-        mode: 'v3',
         wireVersion: 3,
         session: { id: 'sess-1', directory: '/work' },
         messages: [],

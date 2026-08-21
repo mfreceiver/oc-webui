@@ -365,7 +365,7 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
       /\.composer__btn--send:not\(:disabled\):hover\s*\{[\s\S]*?var\(--composer-accent, var\(--primary\)\)/,
     )
     expect(composerSource).toMatch(
-      /\.composer__btn--send\s*\{[\s\S]*?color:\s*#fff/,
+      /\.composer__btn--send\s*\{[\s\S]*?color:\s*var\(--composer-on-accent\)/,
     )
     expect(composerSource).toMatch(
       /\.composer__btn--send\s+svg\s*\{[\s\S]*?transform:\s*rotate\(-45deg\)/,

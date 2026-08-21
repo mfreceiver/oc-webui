@@ -83,10 +83,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </template>
 
 <style scoped>
-.session-confirm__title { margin: 0 0 12px; font-size: 17px; }
+.session-confirm__title { margin: 0 0 12px; font-size: var(--fs-title); }
 .session-confirm__text { margin: 8px 0; color: var(--text-secondary); }
 .session-confirm__impact { display: flex; align-items: center; gap: 4px; color: var(--warning) !important; }
 .session-confirm__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
-.session-confirm__actions button { border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 14px; background: var(--surface-hover); color: var(--text-primary); cursor: pointer; }
+.session-confirm__actions button { border: 1px solid var(--border-color); border-radius: var(--r-md); padding: 8px 14px; background: var(--surface-hover); color: var(--text-primary); cursor: pointer; }
 .session-confirm__btn--danger { border-color: var(--error) !important; background: var(--error) !important; color: var(--on-error) !important; }
 </style>
