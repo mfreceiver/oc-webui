@@ -125,7 +125,7 @@ onUnmounted(() => {
   gap: 6px;
   font-size: var(--fs-title);
   font-weight: 600;
-  color: var(--warning);
+  color: var(--state-warning-fg);
   margin: 0 0 var(--sp-2);
 }
 

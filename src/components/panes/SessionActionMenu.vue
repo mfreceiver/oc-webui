@@ -173,7 +173,7 @@ function onForceAbort(): void {
   border-radius: var(--r-sm);
   padding: 9px 10px;
   background: transparent;
-  color: var(--text-primary);
+  color: var(--on-surface);
   text-align: left;
   cursor: pointer;
 }

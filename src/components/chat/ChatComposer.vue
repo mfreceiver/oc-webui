@@ -21,7 +21,7 @@ import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import type { ProviderEntry } from '../../api/protocol'
 import type { AgentEntry, CommandEntry } from '../../composables/useCatalogs'
 import type { SelectedModel } from '../../composables/useModelCatalog'
-import { directoryColor } from '../../composables/useDirectoryColor'
+import { accentForeground, directoryColor } from '../../composables/useDirectoryColor'
 import StopConfirmDialog from './StopConfirmDialog.vue'
 import { IconCheck, IconMemory, IconSend, IconSmartToy, IconStop } from './icons'
 
@@ -77,7 +77,10 @@ const text = computed({
 
 const composerStyle = computed(() => {
   const directory = props.directory?.trim()
-  return directory ? { '--composer-accent': directoryColor(directory) } : undefined
+  if (!directory) return undefined
+  const accent = directoryColor(directory)
+  // 双注入：accent 底色 + 按对比度择优的前景（B1 P0）
+  return { '--composer-accent': accent, '--composer-on-accent': accentForeground(accent) }
 })
 
 /** 空白或中止在途不可发送（streaming 期在非中止状态允许排队发送）。 */
@@ -951,6 +954,12 @@ const placeholder = computed(() => {
   background: color-mix(in srgb, var(--composer-accent, var(--primary)) 85%, black);
 }
 
+/* :active 背景=hover 背景（不再额外压暗），仅以缩放反馈按压（B1）。 */
+.composer__btn--send:not(:disabled):active {
+  background: color-mix(in srgb, var(--composer-accent, var(--primary)) 85%, black);
+  transform: scale(0.92);
+}
+
 .composer__btn--send:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -958,7 +967,7 @@ const placeholder = computed(() => {
 
 .composer__btn--stop {
   background: var(--error);
-  color: var(--on-primary);
+  color: var(--on-error);
 }
 
 .composer__btn--stop:not(:disabled):hover {

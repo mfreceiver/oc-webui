@@ -20,10 +20,10 @@
   --bg: #fafafa;
   --on-bg: #161616;
   --surface: #ffffff;
-  /* 容器标题带：浅色以最亮 surface 提起，深色区单独反转到 high。 */
-  --surface-band: var(--surface);
+  /* 容器标题带：浅色用浅灰带与 surface 拉开层次，深色区单独反转到 high。 */
+  --surface-band: #f4f4f5;
   --on-surface: #161616;
-  --surface-variant: #f2f2f2;
+  --surface-variant: var(--surface-c);
   --on-surface-variant: #5c5c5c;
   --surface-c-low: #fafafa;
   --surface-c: #f2f2f2;
@@ -31,12 +31,9 @@
   --surface-c-highest: #dbdbdb;
   /* 别名 token（Wave2 新组件引用；缺定义曾致菜单/弹窗透明——见 SessionActionMenu/SessionConfirmDialog） */
   --surface-raised: #ffffff;
-  --surface-hover: #f2f2f2;
-  --surface-container-high: #eeeeee;
+  --surface-hover: #eaeaea;
+  --surface-container-high: var(--surface-c-high);
   --border-color: rgba(20, 0, 0, 0.12);
-  --text-primary: #161616;
-  --text-secondary: #5c5c5c;
-  --warning: #8a5a00;
   /* lines */
   --outline: #808080;
   --outline-variant: rgba(20, 0, 0, 0.08); /* #14000000 */
@@ -69,6 +66,10 @@
   /* inverse */
   --inverse-surface: #242424;
   --inverse-primary: #9db5f5;
+  /* 链接与 composer 前景（B1：--composer-on-accent 由全局迁入主题块；新增 --link/--link-hover 地基） */
+  --link: var(--primary);
+  --link-hover: color-mix(in srgb, var(--primary) 75%, var(--on-surface));
+  --composer-on-accent: #ffffff; /* #ffffff on #3b5cf6 CR 5.17 */
 
   color-scheme: light;
 }
@@ -85,20 +86,17 @@
   --surface: #161616;
   --surface-band: var(--surface-c-high);
   --on-surface: #fafafa;
-  --surface-variant: #2e2e2e;
+  --surface-variant: var(--surface-c);
   --on-surface-variant: #aeaeae;
-  --surface-c-low: #242424;
-  --surface-c: #2e2e2e;
-  --surface-c-high: #3a3a3a;
-  --surface-c-highest: #5c5c5c;
+  --surface-c-low: #202020;
+  --surface-c: #2c2c2c;
+  --surface-c-high: #3d3d3d;
+  --surface-c-highest: #575757;
   /* 别名 token（同 light 块注释；深色取值对齐 surface 层级） */
-  --surface-raised: #1e1e1e;
-  --surface-hover: #2e2e2e;
-  --surface-container-high: #3a3a3a;
+  --surface-raised: #252525;
+  --surface-hover: #353535;
+  --surface-container-high: var(--surface-c-high);
   --border-color: rgba(255, 255, 255, 0.12);
-  --text-primary: #fafafa;
-  --text-secondary: #aeaeae;
-  --warning: #ffb74d;
   --outline: #808080;
   --outline-variant: rgba(255, 255, 255, 0.08); /* #14ffffff */
   --error: #f17471;
@@ -116,9 +114,9 @@
   --state-warning-fg: #ffb74d;
   --state-slim-fg: #64b5f6;
   /* diff（深色值保持高饱和） */
-  --diff-modified-fg: #ffa726;
-  --diff-added-fg: #66bb6a;
-  --diff-deleted-fg: #ef5350;
+  --diff-modified-fg: #d29a4a;
+  --diff-added-fg: #6faf73;
+  --diff-deleted-fg: #d1655f;
   --diff-untracked-fg: #90a4ae;
   /* usage（资源消耗语义，本批定义不消费） */
   --usage-low-fg: var(--primary);
@@ -127,6 +125,10 @@
   --usage-critical-fg: var(--error);
   --inverse-surface: #5c5c5c;
   --inverse-primary: #1b5fd3;
+  /* 链接与 composer 前景（B1；显式暗色与系统暗色必须保持同值） */
+  --link: var(--primary);
+  --link-hover: color-mix(in srgb, var(--primary) 75%, var(--on-surface));
+  --composer-on-accent: var(--on-primary); /* #0f1a4e on #8fa3f8 CR≈7.0 */
 
   color-scheme: dark;
 }
@@ -145,20 +147,17 @@
     --surface: #161616;
     --surface-band: var(--surface-c-high);
     --on-surface: #fafafa;
-    --surface-variant: #2e2e2e;
+    --surface-variant: var(--surface-c);
     --on-surface-variant: #aeaeae;
-    --surface-c-low: #242424;
-    --surface-c: #2e2e2e;
-    --surface-c-high: #3a3a3a;
-    --surface-c-highest: #5c5c5c;
+    --surface-c-low: #202020;
+    --surface-c: #2c2c2c;
+    --surface-c-high: #3d3d3d;
+    --surface-c-highest: #575757;
     /* 别名 token（同上） */
-    --surface-raised: #1e1e1e;
-    --surface-hover: #2e2e2e;
-    --surface-container-high: #3a3a3a;
+    --surface-raised: #252525;
+    --surface-hover: #353535;
+    --surface-container-high: var(--surface-c-high);
     --border-color: rgba(255, 255, 255, 0.12);
-    --text-primary: #fafafa;
-    --text-secondary: #aeaeae;
-    --warning: #ffb74d;
     --outline: #808080;
     --outline-variant: rgba(255, 255, 255, 0.08); /* #14ffffff */
     --error: #f17471;
@@ -176,9 +175,9 @@
     --state-warning-fg: #ffb74d;
     --state-slim-fg: #64b5f6;
     /* diff（深色值保持高饱和） */
-    --diff-modified-fg: #ffa726;
-    --diff-added-fg: #66bb6a;
-    --diff-deleted-fg: #ef5350;
+    --diff-modified-fg: #d29a4a;
+    --diff-added-fg: #6faf73;
+    --diff-deleted-fg: #d1655f;
     --diff-untracked-fg: #90a4ae;
     /* usage（资源消耗语义，本批定义不消费） */
     --usage-low-fg: var(--primary);
@@ -187,6 +186,10 @@
     --usage-critical-fg: var(--error);
     --inverse-surface: #5c5c5c;
     --inverse-primary: #1b5fd3;
+    /* 链接与 composer 前景（B1；显式暗色与系统暗色必须保持同值） */
+    --link: var(--primary);
+    --link-hover: color-mix(in srgb, var(--primary) 75%, var(--on-surface));
+    --composer-on-accent: var(--on-primary); /* #0f1a4e on #8fa3f8 CR≈7.0 */
 
     color-scheme: dark;
   }
@@ -201,10 +204,12 @@
 
 :root {
   /* 4px 网格 */
+  --sp-0: 2px; /* 1–3px 微调档 */
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
   --sp-4: 16px;
+  --sp-5: 20px;
   --sp-6: 24px;
   --sp-8: 32px;
   --chat-inline-gutter: var(--sp-4);
@@ -243,7 +248,6 @@
   --z-modal: 1300;
   --z-toast: 1400;
   --scrim: rgb(0 0 0 / 40%);
-  --composer-on-accent: #fff;
   --shadow-popover: 0 12px 32px rgb(0 0 0 / 24%);
   --shadow-modal: 0 18px 50px rgb(0 0 0 / 30%);
   --fw-medium: 500;

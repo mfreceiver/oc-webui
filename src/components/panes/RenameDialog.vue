@@ -104,7 +104,7 @@ function cancel(): void {
   border-radius: var(--r-md);
   padding: 10px 12px;
   background: var(--surface-c);
-  color: var(--text-primary);
+  color: var(--on-surface);
   font-size: var(--fs-body);
   outline: none;
 }
@@ -129,7 +129,7 @@ function cancel(): void {
   border-radius: var(--r-md);
   padding: 8px 14px;
   background: var(--surface-hover);
-  color: var(--text-primary);
+  color: var(--on-surface);
   cursor: pointer;
 }
 

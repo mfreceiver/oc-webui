@@ -111,7 +111,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   border-radius: var(--r-xl);
   padding: 20px;
   background: var(--surface-raised);
-  color: var(--text-primary);
+  color: var(--on-surface);
   box-shadow: var(--shadow-modal);
 }
 

@@ -78,12 +78,13 @@
   background: var(--surface-c);
 }
 
-/* ---- Links（--primary, hover 下划线） ---- */
+/* ---- Links（B1：--link/--link-hover 令牌；hover 下划线+提亮） ---- */
 .markdown-content a {
-  color: var(--primary);
+  color: var(--link);
   text-decoration: none;
 }
 .markdown-content a:hover {
+  color: var(--link-hover);
   text-decoration: underline;
 }
 

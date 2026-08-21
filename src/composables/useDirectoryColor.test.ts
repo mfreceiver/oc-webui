@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { ref, type ComputedRef } from 'vue'
-import { DIRECTORY_PALETTE, directoryColor, djb2, useDirectoryColor } from './useDirectoryColor'
+import {
+  DIRECTORY_PALETTE,
+  accentForeground,
+  directoryColor,
+  djb2,
+  useDirectoryColor,
+} from './useDirectoryColor'
 
 describe('djb2', () => {
   it('空串返回种子值 5381', () => {
@@ -72,5 +78,54 @@ describe('useDirectoryColor', () => {
     // 类型断言：确为 ComputedRef 形态
     const asComputed: ComputedRef<string> = color
     expect(asComputed.value).toBe(directoryColor('/other/dir'))
+  })
+})
+
+describe('accentForeground（B1：彩色 accent 上的前景对比度择优）', () => {
+  // 以下辅助函数为测试内独立实现（WCAG 亮度/对比度/color-mix 量化），
+  // 刻意不 import 生产代码的亮度逻辑，作为独立契约自证。
+  function luminance(hex: string): number {
+    const channels = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    const linear = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+    return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!
+  }
+
+  function contrast(a: string, b: string): number {
+    const la = luminance(a)
+    const lb = luminance(b)
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+  }
+
+  /** color-mix(in srgb, hex share, black)：每通道 round(hex*share) 后量化为 8bit hex。 */
+  function mixWithBlack(hex: string, share: number): string {
+    const mixed = [1, 3, 5].map((i) =>
+      Math.round(parseInt(hex.slice(i, i + 2), 16) * share)
+        .toString(16)
+        .padStart(2, '0')
+        .toUpperCase(),
+    )
+    return `#${mixed.join('')}`
+  }
+
+  it.each(DIRECTORY_PALETTE)('%s：normal 与 85% 混黑 hover 前景 CR 均 ≥3（图标级）', (color) => {
+    const fg = accentForeground(color)
+    expect(contrast(fg, color)).toBeGreaterThanOrEqual(3)
+    expect(contrast(fg, mixWithBlack(color, 0.85))).toBeGreaterThanOrEqual(3)
+  })
+
+  it('最坏样本 #9B72CF：85% 混黑量化为 #8461B0，暗前景 CR≈3.18 ≥3', () => {
+    const hover = mixWithBlack('#9B72CF', 0.85)
+    // 三审核正：155/114/207 × 0.85 = 131.75/96.9/175.95 → round → #8461B0（非 #845FB0）
+    expect(hover).toBe('#8461B0')
+    // 该色两候选中暗前景胜出（normal CR 4.19 > 白前景 3.68）
+    expect(accentForeground('#9B72CF')).toBe('#1d2530')
+    const ratio = contrast('#1d2530', hover)
+    expect(ratio).toBeGreaterThanOrEqual(3)
+    expect(ratio).toBeCloseTo(3.18, 1)
+  })
+
+  it('静态主色补充：#ffffff on #3b5cf6 ≥4.5；#0f1a4e on #8fa3f8 ≥4.5', () => {
+    expect(contrast('#ffffff', '#3b5cf6')).toBeGreaterThanOrEqual(4.5)
+    expect(contrast('#0f1a4e', '#8fa3f8')).toBeGreaterThanOrEqual(4.5)
   })
 })

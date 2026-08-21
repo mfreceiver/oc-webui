@@ -1263,7 +1263,7 @@ describe('MainShell 聊天可用宽度', () => {
     expect(leftPane).toMatch(/\.left-pane__header\s*\{[\s\S]*background: var\(--surface-band\)/)
     expect(filesTab).toMatch(/\.files-toolbar\s*\{[\s\S]*background: var\(--surface-band\)/)
     expect(filePreview).toMatch(/\.file-viewer__head\s*\{[\s\S]*background: var\(--surface-band\)/)
-    expect(tokens).toMatch(/:root,\s*:root\[data-theme='light'\][\s\S]*--surface-band: var\(--surface\)/)
+    expect(tokens).toMatch(/:root,\s*:root\[data-theme='light'\][\s\S]*--surface-band: #f4f4f5/)
     expect(tokens).toMatch(/:root\[data-theme='dark'\]\s*\{[\s\S]*--surface-band: var\(--surface-c-high\)/)
     expect(tokens).toMatch(/@media \(prefers-color-scheme: dark\)[\s\S]*--surface-band: var\(--surface-c-high\)/)
   })

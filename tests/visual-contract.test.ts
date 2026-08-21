@@ -137,3 +137,65 @@ describe('visual token contracts', () => {
     }
   })
 })
+
+describe('B1 theme contracts: 三主题块形状与关键值（P0 对比度 + 颜色令牌地基）', () => {
+  function themeBlocks(css: string): { light: string; dark: string; systemDark: string } {
+    return {
+      light: css.match(/:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? '',
+      dark: css.match(/:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? '',
+      systemDark:
+        css.match(/@media \(prefers-color-scheme: dark\)\s*\{[\s\S]*?:root\s*\{([\s\S]*?)\n\s*\}\n\}/)?.[1] ?? '',
+    }
+  }
+
+  function tokenNames(block: string): Set<string> {
+    return new Set([...block.matchAll(/(--[a-z0-9-]+)\s*:/g)].map(([, name]) => name))
+  }
+
+  function tokenMap(block: string): Map<string, string> {
+    return new Map(
+      [...block.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()]),
+    )
+  }
+
+  it('三主题块各恰 49 个颜色令牌，且名称集合全等', async () => {
+    const css = await source('../src/style.css')
+    const { light, dark, systemDark } = themeBlocks(css)
+    const names = { light: tokenNames(light), dark: tokenNames(dark), systemDark: tokenNames(systemDark) }
+    expect(names.light.size).toBe(49)
+    expect(names.dark.size).toBe(49)
+    expect(names.systemDark.size).toBe(49)
+    expect(names.dark).toEqual(names.light)
+    expect(names.systemDark).toEqual(names.light)
+  })
+
+  it('B1 关键值：composer 前景、surface hover、diff 降饱和、链接令牌；旧别名已删除', async () => {
+    const css = await source('../src/style.css')
+    const { light, dark, systemDark } = themeBlocks(css)
+    const tokens = { light: tokenMap(light), dark: tokenMap(dark), systemDark: tokenMap(systemDark) }
+    // composer 前景：light 用白（on #3b5cf6 CR 5.17），dark 两块对齐 --on-primary（CR≈7.0）
+    expect(tokens.light.get('--composer-on-accent')).toBe('#ffffff')
+    expect(tokens.dark.get('--composer-on-accent')).toBe('var(--on-primary)')
+    expect(tokens.systemDark.get('--composer-on-accent')).toBe('var(--on-primary)')
+    // surface hover（light 微修 / dark 阶梯上移）
+    expect(tokens.light.get('--surface-hover')).toBe('#eaeaea')
+    expect(tokens.dark.get('--surface-hover')).toBe('#353535')
+    expect(tokens.systemDark.get('--surface-hover')).toBe('#353535')
+    // dark diff 降饱和（untracked #90a4ae 保持不动）
+    expect(tokens.dark.get('--diff-modified-fg')).toBe('#d29a4a')
+    expect(tokens.dark.get('--diff-added-fg')).toBe('#6faf73')
+    expect(tokens.dark.get('--diff-deleted-fg')).toBe('#d1655f')
+    expect(tokens.dark.get('--diff-untracked-fg')).toBe('#90a4ae')
+    // 链接令牌在三块存在；旧别名在三块及全文件均无定义
+    for (const [theme, map] of Object.entries(tokens) as [string, Map<string, string>][]) {
+      expect(map.has('--link'), theme).toBe(true)
+      expect(map.has('--link-hover'), theme).toBe(true)
+      expect(map.has('--warning'), theme).toBe(false)
+      expect(map.has('--text-primary'), theme).toBe(false)
+      expect(map.has('--text-secondary'), theme).toBe(false)
+    }
+    expect(css).not.toMatch(/^\s*--warning:/m)
+    expect(css).not.toMatch(/^\s*--text-primary:/m)
+    expect(css).not.toMatch(/^\s*--text-secondary:/m)
+  })
+})

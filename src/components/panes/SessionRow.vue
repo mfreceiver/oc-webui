@@ -240,7 +240,7 @@ function requestAction(action: 'archive' | 'delete'): void {
 }
 
 .session-row:hover {
-  background: var(--surface-c);
+  background: var(--surface-hover);
 }
 
 .session-row--selected,
