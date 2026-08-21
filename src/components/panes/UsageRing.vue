@@ -137,12 +137,12 @@ function formatDetail(label: string, value: number): string {
 
 .usage-ring--compact {
   display: block;
-  width: 2rem;
+  width: var(--icon-md);
 }
 
 .usage-ring--compact .usage-ring__visual {
-  width: 2rem;
-  height: 2rem;
+  width: var(--icon-md);
+  height: var(--icon-md);
 }
 
 .usage-ring--compact .usage-ring__track,

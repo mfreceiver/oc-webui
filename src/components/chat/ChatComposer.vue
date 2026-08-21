@@ -86,7 +86,7 @@ function send(): void {
 const confirming = ref(false)
 
 function requestAbort(): void {
-  if (props.aborting || !props.streaming || props.disabled) return
+  if (props.aborting || (!props.streaming && !props.running) || props.disabled) return
   if (props.abortError?.trim()) {
     emit('abort')
     return
@@ -589,7 +589,22 @@ const placeholder = computed(() => {
         </div>
       </div>
       </div>
-      <RunningPill v-if="running" />
+      <!-- 运行组：RunningPill 与其停止按钮绑定为同一 inline 组（margin-left:auto
+           居右），避免 space-between 三子元素把 pill 挤到中间。 -->
+      <div v-if="running" class="composer__running">
+        <RunningPill />
+        <button
+          type="button"
+          class="composer__running-stop"
+          data-testid="running-pill-abort"
+          :disabled="disabled || aborting || !running"
+          aria-label="停止生成"
+          title="停止生成"
+          @click="requestAbort"
+        >
+          <IconStop :size="14" />
+        </button>
+      </div>
     </div>
 
     <div class="composer__row">
@@ -713,6 +728,35 @@ const placeholder = computed(() => {
 .composer__pickers--running {
   align-self: stretch;
   justify-content: space-between;
+}
+
+/* 运行组：pill 与停止按钮绑定为整体，居右；窄屏折行时整组一起换行。 */
+.composer__running {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-left: auto;
+}
+
+/* 运行时间旁的停止入口复用输入行 Stop 的确认链；仅活跃流可操作。 */
+.composer__running-stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-pill);
+  background: var(--error);
+  color: var(--on-error);
+}
+
+.composer__running-stop:not(:disabled):hover {
+  filter: brightness(1.08);
+}
+
+.composer__running-stop:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .composer__chips {

@@ -12,7 +12,7 @@
  *    纯受控：prop expanded + emit toggle(messageId)；
  *  - 图标区分：task → 完成对勾圆；notify → 双气泡（IconForum）。
  */
-import { computed } from 'vue'
+import { ref, watch } from 'vue'
 import { renderMarkdown } from '../../markdown/renderer'
 import { handleCodeCopyClick } from '../../markdown/codeCopy'
 import { IconCheckCircle, IconForum } from './icons'
@@ -31,15 +31,22 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{ toggle: [messageId: string] }>()
 
-/** 展开态正文 HTML（renderMarkdown 纯函数 + sanitize；rows 预计算同源）。 */
-const bodyHtml = computed(() => renderMarkdown(props.body))
+/** 正文只在第一次展开时生成并缓存，折叠通知不支付 markdown 渲染成本。 */
+const bodyHtml = ref('')
+watch(
+  () => [props.expanded, props.body] as const,
+  ([expanded]) => {
+    if (expanded && bodyHtml.value === '') bodyHtml.value = renderMarkdown(props.body)
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
   <div
     class="notice"
     :class="{ 'notice--open': expanded }"
-    :style="{ maxWidth: 'min(100%, 720px)' }"
+    :style="{ maxWidth: 'min(100%, var(--chat-measure))' }"
     data-testid="framework-notice"
     :data-kind="kind"
   >
@@ -83,7 +90,7 @@ const bodyHtml = computed(() => renderMarkdown(props.body))
 /* 展开态：浅底 + 边框（ocdroid CompletedTaskCard 规格）。 */
 .notice--open {
   background: var(--surface-c);
-  border: 1px solid var(--outline-variant);
+  border: 1px solid var(--outline);
 }
 
 .notice__body {

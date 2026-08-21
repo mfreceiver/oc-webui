@@ -96,8 +96,8 @@ describe('LeftPane：分区折叠持久化', () => {
     const img = wrapper.get('img.left-pane__logo')
     expect(img.attributes('src')).toBeTruthy()
     expect(img.attributes('aria-hidden')).toBe('true')
-    expect(img.attributes('width')).toBe('22')
-    expect(img.attributes('height')).toBe('22')
+    expect(img.attributes('width')).toBe('24')
+    expect(img.attributes('height')).toBe('24')
   })
 
   it('重新挂载恢复合法状态；畸形 JSON fail-closed 回退为展开', async () => {

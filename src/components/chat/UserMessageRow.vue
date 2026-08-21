@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 用户消息行（redesign §3.3）：右侧气泡（primaryContainer、圆角 12px 右上角
- * 4px、max-width min(66%,480px)）；正文纯文本（{{ }} 插值天然转义）；
+ * 4px、max-width 66%）；正文纯文本（{{ }} 插值天然转义）；
  * footer 右对齐 `agent·model hh:mm`（缺失项省略，分隔 · 连接）。
  */
 import { computed, inject } from 'vue'
@@ -228,7 +228,7 @@ function onFork(): void {
 }
 
 .msg-u__bubble {
-  max-width: min(66%, 480px);
+  max-width: 66%;
   padding: var(--sp-2) var(--sp-3);
   background: var(--primary-container);
   color: var(--on-primary-container);

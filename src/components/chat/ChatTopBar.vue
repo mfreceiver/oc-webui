@@ -18,7 +18,7 @@ defineProps<{
   subtitle?: string
   /** 控制面 SSE 连接状态（副标题状态点）。 */
   connected?: boolean
-  /** one 档：显示左抽屉按钮。 */
+  /** 兼容旧调用方；左栏开关现于所有断点常显。 */
   showLeftToggle?: boolean
   /** two/one 档：显示右抽屉按钮。 */
   showRightToggle?: boolean
@@ -35,14 +35,13 @@ const emit = defineEmits<{
   <header class="chat-topbar" data-testid="chat-topbar">
     <div class="chat-topbar__left">
       <button
-        v-if="showLeftToggle"
         type="button"
         class="chat-topbar__btn"
         data-testid="chat-topbar-left"
-        aria-label="打开左栏"
+        aria-label="切换左栏"
         @click="emit('toggleLeft')"
       >
-        <IconMenu :size="18" />
+        <IconMenu :size="24" />
       </button>
     </div>
     <div class="chat-topbar__center">

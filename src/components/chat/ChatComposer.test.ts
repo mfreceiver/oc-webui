@@ -297,7 +297,7 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
     wrapper.unmount()
   })
 
-  it('running 时 chips 居左、「运行中」RunningPill 居右同行；空闲不渲染（不占行）', async () => {
+  it('running 时 chips 居左、「运行中」与右侧停止按钮同行；空闲不渲染（不占行）', async () => {
     const idle = mountComposer({ providers: PROVIDERS })
     await flushPromises()
     expect(idle.find('[data-testid="running-pill"]').exists()).toBe(false)
@@ -307,14 +307,48 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
     await flushPromises()
     const row = busy.get('.composer__pickers')
     const pill = busy.get('[data-testid="running-pill"]')
-    // 与 agent/model chips 同行：chips 为行内首子节点（左），RunningPill 为
-    // 末子节点（右），位于 .composer__pickers 内。
+    const stop = busy.get('[data-testid="running-pill-abort"]')
+    // 与 agent/model chips 同行：chips 为行内首子节点（左），运行组
+    // （RunningPill + 停止按钮，.composer__running）为末子节点（右），
+    // 位于 .composer__pickers 内。
     expect(pill.element.closest('.composer__pickers')).not.toBeNull()
     expect(row.element.firstElementChild?.classList.contains('composer__chips')).toBe(true)
     expect(busy.find('.composer__pickers .composer__chips').exists()).toBe(true)
-    expect(pill.element.previousElementSibling?.classList.contains('composer__chips')).toBe(true)
-    expect(pill.element.nextElementSibling).toBeNull()
+    const group = pill.element.closest('.composer__running')
+    expect(group).not.toBeNull()
+    expect(group?.previousElementSibling?.classList.contains('composer__chips')).toBe(true)
+    expect(row.element.lastElementChild).toBe(group)
+    expect(stop.element.closest('.composer__running')).toBe(group)
+    expect(stop.element.previousElementSibling).toBe(pill.element)
+    expect(stop.element.nextElementSibling).toBeNull()
     busy.unmount()
+  })
+
+  it('运行状态条右侧停止按钮复用同一确认链，确认前不 emit abort', async () => {
+    const wrapper = mountComposer({ providers: PROVIDERS, running: true, streaming: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="running-pill-abort"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('abort')).toBeUndefined()
+    wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+    expect(wrapper.emitted('abort')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('服务端 busy 但尚未进入 token 流时，运行中止按钮仍可点击', async () => {
+    const wrapper = mountComposer({ providers: PROVIDERS, running: true, streaming: false })
+    await flushPromises()
+
+    const stop = wrapper.get('[data-testid="running-pill-abort"]')
+    expect(stop.attributes('disabled')).toBeUndefined()
+
+    await stop.trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'StopConfirmDialog' }).exists()).toBe(true)
+    expect(wrapper.emitted('abort')).toBeUndefined()
+
+    wrapper.unmount()
   })
 
   it('disabled（authority 刷新在途）不锁输入框：textarea 无 disabled 属性、可聚焦可编辑', async () => {

@@ -67,10 +67,10 @@ describe('FrameworkNoticeCard', () => {
     expect(wrapper.emitted('toggle')).toEqual([['msg_1']])
   })
 
-  it('根容器内联 style 包含 min(100%,720px)（窄屏不溢出）', () => {
+  it('根容器内联 style 使用统一聊天度量（窄屏不溢出）', () => {
     const wrapper = mountCard()
     const root = wrapper.get('[data-testid="framework-notice"]')
-    expect(root.attributes('style')).toMatch(/min\(100%,\s*720px\)/i)
+    expect(root.attributes('style')).toMatch(/min\(100%,\s*var\(--chat-measure\)\)/i)
   })
 
   it('T3-C6: chevron 由 ToolCardShell 提供（200ms ease-out）', async () => {

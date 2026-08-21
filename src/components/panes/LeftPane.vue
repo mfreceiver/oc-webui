@@ -155,7 +155,7 @@ watch(() => props.drawerOpen, (open) => {
         :aria-expanded="actionsOpen"
         @click="actionsOpen = !actionsOpen"
       >
-        <img :src="logoUrl" alt="" class="left-pane__logo" width="22" height="22" aria-hidden="true" />
+        <img :src="logoUrl" alt="" class="left-pane__logo" width="24" height="24" aria-hidden="true" />
       </button>
       <span class="left-pane__wordmark">{{ APP_DISPLAY_NAME }}</span>
       <button
@@ -170,7 +170,7 @@ watch(() => props.drawerOpen, (open) => {
         @click="connectionOpen = !connectionOpen"
       >
         <!-- Wave 3 F4：Material `dns`，颜色沿用连接状态 tint 类。 -->
-        <IconDns :size="18" />
+        <IconDns :size="24" />
       </button>
     </header>
 

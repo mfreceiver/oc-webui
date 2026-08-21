@@ -4,6 +4,8 @@ import { getExpand, getMessageFull, snapshotMode } from '../api/endpoints'
 import { errorCopy } from '../api/errorCopy'
 import { expandCapabilityGate, extractFullPartText, isThinRouteNotFound } from '../api/readiness'
 import type { ExpandFragmentResponse, ExpandRef } from '../api/protocol'
+import ToolCardShell from './chat/ToolCardShell.vue'
+import { IconArticle } from './chat/icons'
 
 const props = withDefaults(defineProps<{
   sessionId: string
@@ -125,12 +127,16 @@ function fragmentText(): string {
 }
 
 const isText = computed(() => props.expandRef.category === 'part_text' || props.expandRef.category === 'part_reasoning')
+const cardStatus = computed<'success' | 'error' | 'running' | 'pending'>(() => {
+  if (effectiveState.value === 'expanded') return 'success'
+  if (effectiveState.value === 'failed' || effectiveState.value === 'exhausted' || effectiveState.value === 'unavailable') return 'error'
+  if (effectiveState.value === 'loading') return 'running'
+  return 'pending'
+})
 </script>
 
 <template>
-  <!-- T5 #9：删除独立展开按钮——整卡可点触发展开（idle 态为
-       role=button；failed 的重试按钮 stop 冒泡）。#10：折叠态 500px 限宽，
-       展开态占满正文列。 -->
+  <!-- 省略内容也沿用工具卡信息头；详情只在请求完成后挂载。 -->
   <section
     class="expand-card"
     data-testid="expand-card"
@@ -142,52 +148,51 @@ const isText = computed(() => props.expandRef.category === 'part_text' || props.
     @keydown.enter.prevent="expand"
     @keydown.space.prevent="expand"
   >
-    <template v-if="effectiveState === 'expanded'">
-      <!-- The parent also receives the response and may replace the source part. -->
-      <div v-if="isText" class="expand-card__text" data-testid="expand-result-text">{{ fragmentText() }}</div>
-      <pre v-else class="expand-card__pre" data-testid="expand-result-pre">{{ fragmentText() }}</pre>
-    </template>
-    <template v-else-if="effectiveState === 'failed'">
-      <span data-testid="expand-error">展开失败：{{ failure }}</span>
-      <button type="button" data-testid="expand-retry" @click.stop="expand">重试</button>
-    </template>
-    <template v-else-if="effectiveState === 'exhausted'">
-      <span data-testid="expand-exhausted">{{ failure }}</span>
-    </template>
-    <template v-else-if="effectiveState === 'unavailable'">
-      <!-- F-008 确定性降级：能力不可用/矛盾——无重试（重试无意义）。 -->
-      <span data-testid="expand-unavailable">{{ failure }}</span>
-    </template>
-    <template v-else>
-      <span v-if="props.streaming" data-testid="expand-skeleton">内容生成中…</span>
-      <span v-else-if="effectiveState === 'loading'" data-testid="expand-loading">加载中…</span>
-      <span v-else class="expand-card__hint" data-testid="expand-hint">展开</span>
-    </template>
+    <ToolCardShell
+      :icon="IconArticle"
+      title="已省略内容"
+      :status="cardStatus"
+      :expanded="effectiveState === 'expanded'"
+      :chevron="effectiveState === 'idle' || effectiveState === 'loading'"
+    >
+      <template #preview>
+        <span v-if="props.streaming" data-testid="expand-skeleton">内容生成中…</span>
+        <span v-else-if="effectiveState === 'loading'" data-testid="expand-loading">加载中…</span>
+        <template v-else-if="effectiveState === 'failed'">
+          <span data-testid="expand-error">展开失败：{{ failure }}</span>
+          <button type="button" data-testid="expand-retry" @click.stop="expand">重试</button>
+        </template>
+        <span v-else-if="effectiveState === 'exhausted'" data-testid="expand-exhausted">{{ failure }}</span>
+        <!-- F-008 确定性降级：能力不可用/矛盾——无重试（重试无意义）。 -->
+        <span v-else-if="effectiveState === 'unavailable'" data-testid="expand-unavailable">{{ failure }}</span>
+        <span v-else class="expand-card__hint" data-testid="expand-hint">点击加载完整内容</span>
+      </template>
+      <template #detail>
+        <!-- The parent also receives the response and may replace the source part. -->
+        <div v-if="isText" class="expand-card__text" data-testid="expand-result-text">{{ fragmentText() }}</div>
+        <pre v-else class="expand-card__pre" data-testid="expand-result-pre">{{ fragmentText() }}</pre>
+      </template>
+    </ToolCardShell>
   </section>
 </template>
 
 <style scoped>
-/* §3.5 工具卡族换 token：surfaceVariant 半透明底、6px 圆角、虚线换 outlineVariant。
- * T5 #10：折叠卡 max-width 500px，展开后占满可用宽度。 */
+/* 折叠卡 500px 限宽，详情展开后占满正文列；容器外观由 ToolCardShell 单源提供。 */
 .expand-card {
   max-width: min(100%, 500px);
-  padding: 6px 10px;
-  border: 1px dashed var(--outline-variant);
-  border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--surface-variant) 50%, transparent);
-  color: var(--on-surface);
-  font-size: var(--fs-small);
 }
 .expand-card[data-state='idle'],
 .expand-card[data-state='loading'] {
   cursor: pointer;
 }
-.expand-card[data-state='idle']:hover,
-.expand-card[data-state='loading']:hover {
+.expand-card[data-state='idle']:hover :deep(.tool-card),
+.expand-card[data-state='loading']:hover :deep(.tool-card) {
   background: var(--surface-c);
 }
 .expand-card[data-state='idle']:focus-visible {
   outline: none;
+}
+.expand-card[data-state='idle']:focus-visible :deep(.tool-card) {
   box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
 .expand-card[data-state='expanded'] {
@@ -197,7 +202,7 @@ const isText = computed(() => props.expandRef.category === 'part_text' || props.
 .expand-card__hint {
   color: var(--primary);
 }
-.expand-card button {
+.expand-card :deep(.tool-card__preview) button {
   margin-left: var(--sp-2);
   font: inherit;
   font-size: var(--fs-small);

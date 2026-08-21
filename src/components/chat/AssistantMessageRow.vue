@@ -164,7 +164,8 @@ function footerLabel(): string {
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
-  width: min(720px, 100%);
+  /* 列表内边距已建立阅读边界，正文占满同一聊天度量。 */
+  width: 100%;
   min-width: 0;
 }
 

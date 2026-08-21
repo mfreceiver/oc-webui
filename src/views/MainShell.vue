@@ -109,18 +109,25 @@ const ReadyShell = defineComponent({
     const subtree = useSessionSubtree()
 
     /**
-     * 断点（§1.3）与抽屉态：two 档右栏抽屉、one 档双侧抽屉；three 档 rightOpen
-     * 语义升级为「右栏可见性」（初始进入 three 默认可见）。断点切换一律重置：
-     * 进入 three → 右栏可见；进入 two/one → 双侧收起。
+     * 断点（§1.3）与抽屉态：宽屏偏好与当前开关分层。two 档右栏、one 档双侧
+     * 都是临时抽屉；three 档 rightOpen 则表示常驻右栏的可见性。进入 one 只收起
+     * 临时抽屉，回到宽屏按用户上次的折叠偏好恢复。
      */
     const layout = useBreakpoint()
     const leftOpen = ref(false)
     const rightOpen = ref(false)
+    const leftCollapsedByUser = ref(false)
+    const rightHiddenByUser = ref(false)
     watch(
       layout,
       (next) => {
-        leftOpen.value = false
-        rightOpen.value = next === 'three'
+        if (next === 'one') {
+          leftOpen.value = false
+          rightOpen.value = false
+          return
+        }
+        leftOpen.value = !leftCollapsedByUser.value
+        rightOpen.value = next === 'three' && !rightHiddenByUser.value
       },
       { immediate: true },
     )
@@ -617,10 +624,13 @@ const ReadyShell = defineComponent({
       }
       selected.value = { id: s.id, directory: s.directory }
       if (!preserveProject) selectedProjectDirectory.value = null
-      // 抽屉态选择后收起（two/one 档左栏/右栏抽屉不遮挡中栏）；three 档右栏是
-      // 常驻可见列（rightOpen=可见性），选择会话不收。
-      leftOpen.value = false
-      if (layout.value !== 'three') rightOpen.value = false
+      // 仅临时抽屉会在选择后收起，不能改写宽屏常驻栏的可见偏好。
+      if (layout.value === 'one') {
+        leftOpen.value = false
+        rightOpen.value = false
+      } else if (layout.value === 'two') {
+        rightOpen.value = false
+      }
     }
 
     /** 项目本体只负责展开/收起；已有子会话由共享 recent 列表选择。 */
@@ -629,6 +639,12 @@ const ReadyShell = defineComponent({
     }
 
     function toggleLeft(): void {
+      // three/two 档把左栏作为可收起的 grid 列；one 档保留既有抽屉互斥行为。
+      if (layout.value !== 'one') {
+        leftCollapsedByUser.value = !leftCollapsedByUser.value
+        leftOpen.value = !leftCollapsedByUser.value
+        return
+      }
       const next = toggleDrawer(layout.value, 'left', {
         leftOpen: leftOpen.value,
         rightOpen: rightOpen.value,
@@ -638,6 +654,11 @@ const ReadyShell = defineComponent({
     }
 
     function toggleRight(): void {
+      if (layout.value === 'three') {
+        rightHiddenByUser.value = !rightHiddenByUser.value
+        rightOpen.value = !rightHiddenByUser.value
+        return
+      }
       const next = toggleDrawer(layout.value, 'right', {
         leftOpen: leftOpen.value,
         rightOpen: rightOpen.value,
@@ -840,6 +861,7 @@ const ReadyShell = defineComponent({
         class: [
           'shell',
           `shell--${layout.value}`,
+          layout.value !== 'one' && !leftOpen.value ? `shell--${layout.value}-no-left` : null,
           // three 档右栏隐藏：grid 收为两列（左+中）。
           layout.value === 'three' && !rightOpen.value ? 'shell--three-no-right' : null,
         ],
@@ -861,6 +883,7 @@ const ReadyShell = defineComponent({
             class: [
               'shell__left',
               layout.value === 'one' ? 'shell__left--drawer' : null,
+              layout.value !== 'one' && !leftOpen.value ? 'is-collapsed' : null,
               layout.value === 'one' && leftOpen.value ? 'is-open' : null,
             ],
           },
@@ -985,7 +1008,7 @@ const ReadyShell = defineComponent({
                 pendingKeys: pendingKeys.value,
                 actionErrors: cardErrors.value,
                 staleNotice: staleNotice.value ? '该卡片已被处理，列表已刷新' : null,
-                showLeftToggle: layout.value === 'one',
+                showLeftToggle: true,
                 showRightToggle: true,
                 // T10（#13）：分支许可（root 会话才可 fork）+ 编排反馈与分支落点。
                 canFork: (selectedSkeleton.value?.parentID ?? null) === null,
@@ -1020,34 +1043,30 @@ const ReadyShell = defineComponent({
                 },
               })
             : [
-                // 空态（§3.1）：非 three 档保留抽屉入口顶栏（图标体系 icons.ts）。
-                layout.value !== 'three'
-                  ? h('header', { class: 'shell__topbar' }, [
-                      layout.value === 'one'
-                        ? h(
-                            'button',
-                            {
-                              type: 'button',
-                              class: 'shell__topbtn',
-                              'aria-label': '打开左栏',
-                              onClick: toggleLeft,
-                            },
-                            [h(IconMenu, { size: 18 })],
-                          )
-                        : null,
-                      h('span', { class: 'shell__topbar-title' }, APP_DISPLAY_NAME),
-                      h(
-                        'button',
-                        {
-                          type: 'button',
-                          class: 'shell__topbtn',
-                          'aria-label': '打开右栏',
-                          onClick: toggleRight,
-                        },
-                        [h(IconInfo, { size: 18 })],
-                      ),
-                    ])
-                  : null,
+                // 空态同样保留常显左栏开关与右栏入口。
+                h('header', { class: 'shell__topbar' }, [
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'shell__topbtn',
+                      'aria-label': '切换左栏',
+                      onClick: toggleLeft,
+                    },
+                    [h(IconMenu, { size: 24 })],
+                  ),
+                  h('span', { class: 'shell__topbar-title' }, APP_DISPLAY_NAME),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'shell__topbtn',
+                      'aria-label': '打开右栏',
+                      onClick: toggleRight,
+                    },
+                    [h(IconInfo, { size: 24 })],
+                  ),
+                ]),
                 // 空态（Wave 3 F4：Material `forum` + 引导文案）。
                 h('div', { class: 'shell__placeholder' }, [
                   h(IconForum, { size: 24 }),
@@ -1422,8 +1441,20 @@ onMounted(() => {
   grid-template-columns: clamp(280px, 22vw, 320px) minmax(0, 1fr);
 }
 
+:deep(.shell--three.shell--three-no-left) {
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 26vw, 400px);
+}
+
+:deep(.shell--three.shell--three-no-left.shell--three-no-right) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 :deep(.shell--two) {
   grid-template-columns: clamp(280px, 30vw, 320px) minmax(0, 1fr);
+}
+
+:deep(.shell--two.shell--two-no-left) {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 :deep(.shell--one) {
@@ -1432,14 +1463,20 @@ onMounted(() => {
 
 :deep(.shell__left) {
   min-height: 0;
-  border-right: 1px solid var(--outline-variant);
-  background: var(--surface-c-low);
+  box-sizing: border-box;
+  border-inline-end: 1px solid var(--outline-variant);
+  background: var(--surface);
 }
 
 :deep(.shell__right) {
   min-height: 0;
-  border-left: 1px solid var(--outline-variant);
-  background: var(--surface-c-low);
+  box-sizing: border-box;
+  border-inline-start: 1px solid var(--outline-variant);
+  background: var(--surface);
+}
+
+:deep(.shell__left.is-collapsed) {
+  display: none;
 }
 
 :deep(.shell__center) {

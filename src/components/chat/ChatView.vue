@@ -1406,6 +1406,19 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
   background: var(--bg);
 }
 
+/* 与消息列（ChatMessageList 的 --chat-measure 居中）对齐：状态条、横幅、撤回卡、
+   StatusSlot 与 composer 等直接子元素同宽居中，宽窗口下不与消息列错位；
+   ChatTopBar 保持通栏。 */
+.chat-view > :deep(.chat-view__state),
+.chat-view > :deep(.chat-view__banner),
+.chat-view > :deep(.chat-view__pending-revert),
+.chat-view > :deep(.status-slot),
+.chat-view > :deep(.composer),
+.chat-view > :deep(.chat-view__readonly) {
+  width: min(100%, var(--chat-measure));
+  align-self: center;
+}
+
 .chat-view__state {
   margin: var(--sp-4);
   font-size: var(--fs-body);

@@ -942,7 +942,7 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     expect(drawerStates(w)).toEqual({ left: false, right: false })
   })
 
-  it('断档迁移 three→two→one：右栏可见性/抽屉态随档位重置（three 可见，two/one 收起）', async () => {
+  it('断档迁移 three→two→one：抽屉态收起，但宽屏侧栏偏好保持', async () => {
     breakpointRef.value = 'three'
     const w = await mountShell()
     await selectFirstSession(w)
@@ -958,7 +958,19 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     await openRightViaTopBar(w)
     expect(drawerStates(w)).toEqual({ left: false, right: true })
 
-    breakpointRef.value = 'one' // two→one：抽屉态重置（双收）
+    // three 档手动折叠左栏；进入 two 后仍保持折叠。
+    breakpointRef.value = 'three'
+    await nextTick()
+    await flushPromises()
+    await openLeftViaTopBar(w)
+    expect(w.get('[data-testid="shell"]').classes()).toContain('shell--three-no-left')
+
+    breakpointRef.value = 'two'
+    await nextTick()
+    await flushPromises()
+    expect(w.get('[data-testid="shell"]').classes()).toContain('shell--two-no-left')
+
+    breakpointRef.value = 'one' // two→one：仅临时抽屉态重置（双收）
     await nextTick()
     await flushPromises()
     expect(drawerStates(w)).toEqual({ left: false, right: false })
@@ -968,6 +980,30 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     expect(drawerStates(w)).toEqual({ left: true, right: false })
     await openRightViaTopBar(w)
     expect(drawerStates(w)).toEqual({ left: false, right: true })
+
+    // one 档的抽屉操作不污染偏好；回到 two 仍恢复之前的左栏折叠。
+    breakpointRef.value = 'two'
+    await nextTick()
+    await flushPromises()
+    expect(w.get('[data-testid="shell"]').classes()).toContain('shell--two-no-left')
+  })
+
+  it('three 档右栏手动隐藏后跨断点返回，仍保持隐藏', async () => {
+    breakpointRef.value = 'three'
+    const w = await mountShell()
+    await selectFirstSession(w)
+    await openRightViaTopBar(w)
+    expect(w.get('[data-testid="shell"]').classes()).toContain('shell--three-no-right')
+
+    breakpointRef.value = 'one'
+    await nextTick()
+    await flushPromises()
+    await openRightViaTopBar(w) // one 档临时打开，不改三栏偏好
+
+    breakpointRef.value = 'three'
+    await nextTick()
+    await flushPromises()
+    expect(w.get('[data-testid="shell"]').classes()).toContain('shell--three-no-right')
   })
 
   it('three 档点击圆环 → shell--three-no-right + 右栏消失；再点恢复', async () => {

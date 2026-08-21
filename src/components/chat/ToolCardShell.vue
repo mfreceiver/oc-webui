@@ -114,21 +114,26 @@ function onClick(): void {
 </template>
 
 <style scoped>
-/* §3.5 无边框工具卡 + UX Batch D #10：折叠卡 500px 限宽，展开卡占满正文列。 */
+/* 所有工具类条目共用：清晰边界、低对比容器与固定信息头。 */
 .tool-card {
   width: 100%;
-  background: color-mix(in srgb, var(--surface-variant) 50%, transparent);
-  border-radius: var(--r-sm);
+  background: var(--surface-c-low);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-md);
   padding: 6px 10px;
   color: var(--on-surface);
   text-align: left;
   font-size: inherit;
   font-family: inherit;
-  border: none;
   cursor: default;
+  transition: background 160ms ease-out, border-color 160ms ease-out;
 }
 .tool-card--collapsed { width: min(100%, 500px); }
 .tool-card--expanded { width: 100%; }
+.tool-card--expanded {
+  background: var(--surface-c);
+  border-color: var(--outline);
+}
 .tool-card--interactive {
   cursor: pointer;
 }

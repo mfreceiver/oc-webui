@@ -3,6 +3,17 @@ import { describe, expect, it } from 'vitest'
 import ChatTopBar from './ChatTopBar.vue'
 
 describe('ChatTopBar：上下文 ring 作为右栏入口', () => {
+  it('所有断点均保留 24px 左栏开关', async () => {
+    const wrapper = mount(ChatTopBar, {
+      props: { title: '会话', showLeftToggle: false },
+    })
+    const button = wrapper.get('[data-testid="chat-topbar-left"]')
+    expect(button.attributes('aria-label')).toBe('切换左栏')
+    expect(button.find('svg').attributes('width')).toBe('24')
+    await button.trigger('click')
+    expect(wrapper.emitted('toggleLeft')).toHaveLength(1)
+  })
+
   it('three 档常驻 ring；two/one 档点击 ring 只触发右栏 toggle', async () => {
     const wrapper = mount(ChatTopBar, {
       props: {

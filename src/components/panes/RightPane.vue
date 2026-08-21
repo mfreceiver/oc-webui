@@ -118,7 +118,7 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
   height: 100%;
   min-height: 0;
   background: var(--surface-c-low);
-  border-left: 1px solid var(--outline-variant);
+  /* 外层 shell 负责左右边界，避免与之叠成双线。 */
 }
 
 /* §5.3 Tab 条：surface 底 1px outline-variant；选中下划线 2px primary。 */

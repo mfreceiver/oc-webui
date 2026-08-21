@@ -389,12 +389,26 @@ describe('ChatMessageList 渲染态与事件转发', () => {
 })
 
 describe('聊天列宽度与溢出约束', () => {
-  it('以统一 gutter 填充可用宽度，且聊天滚动容器不会建立横向滚动', async () => {
+  it('使用统一聊天度量并居中，且滚动容器不会建立横向滚动', async () => {
     const source = await readFile('src/components/chat/ChatMessageList.vue', 'utf8')
-    expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?width:\s*100%/)
+    expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?width:\s*min\(100%,\s*var\(--chat-measure\)\)/)
+    expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?align-self:\s*center/)
     expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?min-width:\s*0/)
     expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?overflow-x:\s*hidden/)
+    expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?scrollbar-gutter:\s*stable/)
+    expect(source).toMatch(/\.chat-list\.is-scrolling::?-webkit-scrollbar-thumb/)
     expect(source).toMatch(/\.chat-list\s*\{[\s\S]*?padding:\s*var\(--sp-3\)\s+var\(--chat-inline-gutter\)\s+var\(--sp-4\)/)
+  })
+
+  it('滚动时显示细滚动条，停止 800ms 后收起', async () => {
+    vi.useFakeTimers()
+    const wrapper = mountList()
+    const list = wrapper.get('[data-testid="message-scroll"]')
+    await list.trigger('scroll')
+    expect(list.classes()).toContain('is-scrolling')
+    await vi.advanceTimersByTimeAsync(800)
+    expect(list.classes()).not.toContain('is-scrolling')
+    wrapper.unmount()
   })
 })
 

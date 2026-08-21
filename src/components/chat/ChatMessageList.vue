@@ -104,6 +104,7 @@ export function formatClock(iso?: string): string | null {
 import {
   computed,
   nextTick,
+  onBeforeUnmount,
   onMounted,
   provide,
   ref,
@@ -211,6 +212,8 @@ const AT_BOTTOM_THRESHOLD = 80
 const LOAD_MORE_THRESHOLD = 200
 const scrollEl = ref<HTMLElement | null>(null)
 const atBottom = ref(true)
+const isScrolling = ref(false)
+let scrollEndTimer: ReturnType<typeof setTimeout> | null = null
 
 function updateAtBottom(): void {
   const el = scrollEl.value
@@ -236,9 +239,19 @@ function maybeLoadMore(): void {
 }
 
 function onScroll(): void {
+  isScrolling.value = true
+  if (scrollEndTimer !== null) clearTimeout(scrollEndTimer)
+  scrollEndTimer = setTimeout(() => {
+    isScrolling.value = false
+    scrollEndTimer = null
+  }, 800)
   updateAtBottom()
   maybeLoadMore()
 }
+
+onBeforeUnmount(() => {
+  if (scrollEndTimer !== null) clearTimeout(scrollEndTimer)
+})
 
 /** 解锁且有消息时悬浮「回到底部」。 */
 const showJumpToBottom = computed(() => !atBottom.value && props.rows.length > 0)
@@ -327,7 +340,7 @@ watch(
 </script>
 
 <template>
-  <div ref="scrollEl" class="chat-list" data-testid="message-scroll" @scroll="onScroll">
+  <div ref="scrollEl" class="chat-list" :class="{ 'is-scrolling': isScrolling }" data-testid="message-scroll" @scroll="onScroll">
     <!-- 恢复指示与列表并存；挂起恢复常显强制重试出口。 -->
     <p v-if="recovering" class="chat-list__recovering" data-testid="message-recovering">
       <!-- Wave 3 F4：Material `sync` / `cloud_off` 横幅前缀。 -->
@@ -412,17 +425,32 @@ watch(
 .chat-list {
   position: relative;
   flex: 1;
-  width: 100%;
+  width: min(100%, var(--chat-measure));
+  align-self: center;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-gutter: stable;
+  /* Firefox 不支持伪元素动画，保留细滚动条作为稳定降级。 */
+  scrollbar-width: thin;
   box-sizing: border-box;
   padding: var(--sp-3) var(--chat-inline-gutter) var(--sp-4);
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
 }
+
+/* Chromium/WebKit：仅在实际滚动时显露发丝滚动条，停止后淡出。 */
+.chat-list::-webkit-scrollbar { width: 6px; }
+.chat-list::-webkit-scrollbar-track { background: transparent; }
+.chat-list::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--on-surface-variant) 48%, transparent);
+  border-radius: var(--r-pill);
+  opacity: 0;
+  transition: opacity 180ms ease-out;
+}
+.chat-list.is-scrolling::-webkit-scrollbar-thumb { opacity: 1; }
 
 .chat-list__recovering {
   font-size: var(--fs-small);
