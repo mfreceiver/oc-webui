@@ -79,12 +79,11 @@ function entryFor(directory: string): DirectoryEntry | undefined {
   return dirIndex.value.get(normalizeDirKey(directory))
 }
 
-function countLine(directory: string): string | null {
-  if (props.directories === null) return `- 个有效会话 · ${directory}`
-  const entry = entryFor(directory)
-  if (!entry) return `- 个有效会话 · ${directory}`
-  const active = entry.activeRootSessionCount ?? 0
-  return `${active} 个有效会话 · ${directory}`
+/** 标题行右侧计数徽标：`N session(s)`（1 session / N sessions）；计数未知 → null 不渲染。 */
+function countBadge(directory: string): string | null {
+  const active = entryFor(directory)?.activeRootSessionCount
+  if (active === undefined || active < 0) return null
+  return `${active} ${active === 1 ? 'session' : 'sessions'}`
 }
 
 function sessionsFor(directory: string): SessionSkeleton[] {
@@ -162,11 +161,11 @@ function onUnlink(directory: string): void {
       'linked--fill': !collapsed && fill,
       'linked--content': !collapsed && !fill,
     }"
-    aria-label="已关联的项目"
+    aria-label="已关联项目"
   >
     <header class="linked__header">
       <h2 class="pane-title">
-        已关联的项目 <span class="pane-count" data-testid="projects-section-count">{{ favorites.length }}</span>
+        已关联项目 <span class="pane-count" data-testid="projects-section-count">{{ favorites.length }}</span>
       </h2>
       <div class="linked__actions">
         <button
@@ -194,7 +193,7 @@ function onUnlink(directory: string): void {
           class="collapse-toggle"
           data-testid="projects-collapse-toggle"
           :aria-expanded="!collapsed"
-          :aria-label="collapsed ? '展开已关联的项目' : '折叠已关联的项目'"
+          :aria-label="collapsed ? '展开已关联项目' : '折叠已关联项目'"
           @click="emit('toggleCollapse')"
         >
           <!-- Wave 3 F4：折叠态 Material `chevron_right`，展开态 `expand_more`。 -->
@@ -206,7 +205,7 @@ function onUnlink(directory: string): void {
 
     <div v-if="!collapsed" class="linked__scroll">
       <p v-if="favorites.length === 0" class="linked__empty">
-        还没有已关联的项目，点右上角「＋」浏览目录或「查找」从有会话的目录关联
+        还没有已关联项目，点右上角「＋」浏览目录或「查找」从有会话的目录关联
       </p>
       <template v-for="dir in favorites" :key="dir">
         <div
@@ -227,8 +226,11 @@ function onUnlink(directory: string): void {
             data-testid="project-dot"
           />
           <span class="project-row__text">
-            <span class="project-row__name">{{ names.get(dir) ?? dirBasename(dir) }}</span>
-            <span class="project-row__counts">{{ countLine(dir) }}</span>
+            <span class="project-row__name-line">
+              <span class="project-row__name">{{ names.get(dir) ?? dirBasename(dir) }}</span>
+              <span v-if="countBadge(dir) !== null" class="project-row__count">{{ countBadge(dir) }}</span>
+            </span>
+            <span class="project-row__dir">{{ dir }}</span>
           </span>
           <!-- B4：取消关联按钮移到名称/计数右侧（同一文本行组之后）。 -->
           <button
@@ -399,6 +401,13 @@ function onUnlink(directory: string): void {
   flex: 1;
 }
 
+.project-row__name-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
 .project-row__name {
   font-size: var(--fs-body);
   font-weight: 500;
@@ -408,7 +417,15 @@ function onUnlink(directory: string): void {
   text-overflow: ellipsis;
 }
 
-.project-row__counts {
+/* 标题行计数徽标：`N session(s)`（语义同近期会话行的 pane-count 弱化计数）。 */
+.project-row__count {
+  flex: none;
+  font-size: var(--fs-caption);
+  color: var(--on-surface-variant);
+  white-space: nowrap;
+}
+
+.project-row__dir {
   font-size: var(--fs-caption);
   color: var(--on-surface-variant);
   white-space: nowrap;

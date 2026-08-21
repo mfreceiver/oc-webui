@@ -251,9 +251,8 @@ function requestAction(action: 'archive' | 'delete'): void {
 .session-row__expand {
   flex: none;
   align-self: stretch;
-  width: 28px;
+  width: 24px;
   min-height: 36px;
-  margin-left: 2px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -297,7 +296,9 @@ function requestAction(action: 'archive' | 'delete'): void {
   min-height: 36px;
   height: 100%;
   flex: 1;
-  padding: var(--sp-2) 4px var(--sp-2) var(--sp-3);
+  /* 左内边距 6px：标题文字左缘与已关联项目行名称对齐（chevron 24px + 6px ==
+   * 色点行 12px padding + 10px dot + 8px gap），同时收敛三角与文字间隙。 */
+  padding: var(--sp-2) 4px var(--sp-2) 6px;
   text-align: left;
 }
 

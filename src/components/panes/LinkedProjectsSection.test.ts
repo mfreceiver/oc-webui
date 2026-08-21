@@ -48,11 +48,11 @@ describe('LinkedProjectsSection：Link 双入口（Wave 3 F1 拆分为直开按�
     expect(wrapper.emitted('openFolderPicker')).toBeUndefined()
   })
 
-  it('栏目标题为「已关联的项目」', () => {
+  it('栏目标题为「已关联项目」', () => {
     const wrapper = mount(LinkedProjectsSection, {
       props: { collapsed: false, favorites: [], directories: [] },
     })
-    expect(wrapper.get('h2').text()).toContain('已关联的项目')
+    expect(wrapper.get('h2').text()).toContain('已关联项目')
     expect(wrapper.get('h2').text()).not.toContain('linked')
   })
 
@@ -213,9 +213,10 @@ describe('LinkedProjectsSection：B2 展开数据完整性（projectGroups 数�
     await wrapper.get('[data-testid="linked-project-row"]').trigger('click')
     expect(wrapper.get('[data-testid="linked-project-empty"]').text()).toBe('暂无已加载的根会话')
     expect(wrapper.find('[data-testid="linked-project-coverage"]').exists()).toBe(false)
-    // #1：计数占位符为半角连字符「-」而非 em-dash「—」。
-    expect(wrapper.get('.project-row__counts').text()).toContain('- 个有效会话')
-    expect(wrapper.text()).not.toContain('— 个有效会话')
+    // 计数未知（条目缺失）→ 不渲染 `N session(s)` 徽标；第二行只显示完整路径。
+    expect(wrapper.find('.project-row__count').exists()).toBe(false)
+    expect(wrapper.get('.project-row__dir').text()).toBe('/p/unknown')
+    expect(wrapper.text()).not.toContain('有效会话')
   })
 
   it('normalizeDirKey 不同书写形式（空白 + 尾斜杠）同目录归并：分组查找与 partial 命中', async () => {
