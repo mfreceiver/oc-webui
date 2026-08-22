@@ -98,6 +98,9 @@ describe('FilePreview：标题栏视觉规格', () => {
     expect(FilePreviewSource).not.toMatch(/atob\s*\(/)
     expect(FilePreviewSource).not.toMatch(/getFileContent/)
     expect(FilePreviewSource).not.toMatch(/from '\.\.\/\.\.\/api\/protocol'/)
+    // hygiene 收敛：下载导航走共享 utils/fileDownload，本地 triggerDownload 副本已拆
+    expect(FilePreviewSource).not.toMatch(/function triggerDownload/)
+    expect(FilePreviewSource).toMatch(/from '\.\.\/\.\.\/utils\/fileDownload'/)
   })
 
   it('标题左侧的返回按钮发出 close 事件', async () => {

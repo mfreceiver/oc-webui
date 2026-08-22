@@ -45,6 +45,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/client'
 import { errorCopy } from '../../api/errorCopy'
 import { getFileRaw } from '../../api/endpoints'
+import { triggerDownload } from '../../utils/fileDownload'
 import {
   TEXT_PREVIEW_MAX_CHARS,
   classifyRawContentType,
@@ -81,6 +82,10 @@ const imageSrc = ref('')
 /** 「过大」分流 a)：超阈值文本全文（在手 content，供转 Blob 下载）。 */
 const heldText = ref<string | null>(null)
 
+/** 展示名：显式 filename prop 优先，否则 path 末段（末段空回退整段 path）。
+ *  保留本地实现而非收敛 basenameFromPath：后者面向「下载文件名」（全空回退
+ *  'download'、跳空段取末非空段），此处是展示语义（标题栏/alt），空 path 展示
+ *  空串、不以 'download' 兜底——preview 专属，不共用。 */
 const displayName = computed(
   () => props.filename ?? (props.path.split('/').pop() || props.path),
 )
@@ -201,26 +206,13 @@ function errorHint(error: unknown): string {
   return errorCopy(error)
 }
 
-/** 构造下载导航（a[download] + blob href）。filename 为任务发起时捕获的快照——
- *  不读响应式 displayName（A 请求返回时不得改用 B 的文件名）。click 抛异常也
- *  经 finally revoke（用后即回收，不留泄漏窗口）。 */
-function triggerDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  try {
-    anchor.click()
-  } finally {
-    URL.revokeObjectURL(url)
-  }
-}
-
 /** 下载按钮：超阈值文本（已持有）直接转 Blob；其余 binary 经 getFileRaw 重拉
  *  裸字节（不在展示期持有 body；Blob type 由响应 Content-Type 保真派生）。
- *  批次⑤评审 BLOCK②：发起时捕获 directory/path/文件名/请求快照——A→B 切换
- *  或卸载后，旧任务在 getFileRaw()/blob() 两个 await 后均检查有效性：过期
- *  返回不触发下载、失败不污染新文件状态。 */
+ *  下载导航收敛到共享 utils/fileDownload（hygiene 批次；与 FilesTab/ChatView
+ *  同一实现，含 click 抛异常经 finally revoke）。批次⑤评审 BLOCK②：发起时
+ *  捕获 directory/path/文件名/请求快照——A→B 切换或卸载后，旧任务在
+ *  getFileRaw()/blob() 两个 await 后均检查有效性：过期返回不触发下载、失败
+ *  不污染新文件状态；下载文件名用捕获的 filename，不读响应式 displayName。 */
 function onDownload(): void {
   if (heldText.value !== null) {
     triggerDownload(new Blob([heldText.value], { type: 'text/plain;charset=utf-8' }), displayName.value)
