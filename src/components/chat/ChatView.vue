@@ -239,6 +239,7 @@ const {
   error,
   recoveryError,
   hasMore,
+  authorityWriteGen,
   loadInitial,
   loadMore,
   refresh,
@@ -696,10 +697,15 @@ const lastRequestTokens = computed<{
  * （跨端提问等）→ undefined，单次读取不重试）。kind 由本层定为 'question'
  * ——MainShell 只报事件不感知 kind/hint（C4 最小 plumbing：沿用 msgView 模板
  * ref 链路，与 onDigest/onResync 同款）。
+ *
+ * rev-1 BLOCK3：memory-limit 断流后 liveMessageID 已清空——fallback 到冻结
+ * 快照 messageID（question 打断的仍是该 generation，其终稿行落库即完整性
+ * 判据；两 SSE 通道无顺序保证，竞态真实）。useMessages 层另有结构性继承
+ * （activeBarrierHint），此处 fallback 保证入口即携带最强条件。
  */
 function onQuestionAsked(questionID: string): void {
-  const hint = token.liveMessageID.value
-  syncAfterBarrier('question', hint === null ? undefined : hint, questionID)
+  const hint = token.liveMessageID.value ?? token.frozenLive.value?.messageID
+  syncAfterBarrier('question', hint, questionID)
 }
 
 /**
@@ -1090,25 +1096,55 @@ const frozenInList = computed(() => {
  * ChatView 同时持有 messages 与 token 两实例，membership watch 即全部
  * plumbing（零新增 props/emit，C4）——barrier 读 / refresh / loadMore /
  * recovery 任何权威写列表的路径都经 messages 流转，统一在此收敛。
+ *
+ * rev-1 BLOCK1：membership 单独不作数——流式 skeleton 在断流前已入列表是
+ * liveInList 的正常场景，冻结瞬间就凭**断流前旧列表**清冻会丢最新 live 文本。
+ * 引入证据门：冻结回合快照 authorityWriteGen（useMessages 权威写入代次），
+ * 仅当代次前进（冻结后确实发生过成功权威读落地）才允许成员关系清冻。
+ * 快照在 frozenLive watch（冻结建立的同一次响应式刷新）中取，先于任何
+ * post-freeze 权威读落地（barrier 读的 getMessages 在冻结之后的微任务才
+ * 结算，watcher 先入队先执行），分区精确。
  */
+/**
+ * Q2 + rev-1 BLOCK1/BLOCK2：冻结回合证据机制。
+ *  - 回合身份 = frozenLive 快照对象身份（每次 freeze 新对象）；
+ *  - 首次评估时**懒建立**基线 {snapshot, gen}（登记拍不判清——断流前旧列表的
+ *    陈旧成员关系不作数：流式 skeleton 早已在列表是 liveInList 的正常场景，
+ *    冻结瞬间凭旧列表清冻会丢最新 live 文本）。懒建消除同拍 watch 注册顺序
+ *    依赖（快照 watch 与清冻 watch 谁先 flush 都正确）；
+ *  - 清冻条件 = 成员关系成立 **且** 冻结后确有权威写入（authorityWriteGen >
+ *    基线；useMessages 每次成功权威读落地列表自增，reset/单消息替换不自增）；
+ *  - 缺席告警（一次/回合）同以「冻结后权威写入」为触发证据——成功读返回
+ *    **空列表**亦构成结算（旧 messages watch + 空列表守卫会永久吞告警）；
+ *    会话切换竞态天然排除：reset 清列表不自增代次，新会话读结算时冻结已被
+ *    token 层会话切换清除。
+ */
+let frozenRound: { snapshot: { messageID: string; text: string }; gen: number } | null = null
+let frozenWarnDone = false
 watch(
-  () => [token.frozenLive.value?.messageID ?? null, frozenInList.value] as const,
-  ([frozenID, inList]) => {
-    if (frozenID !== null && inList) token.clearFrozenLive(frozenID)
+  () => [token.frozenLive.value, frozenInList.value, authorityWriteGen.value] as const,
+  ([frozen, inList]) => {
+    if (frozen === null) {
+      frozenRound = null
+      return
+    }
+    if (frozenRound === null || frozenRound.snapshot !== frozen) {
+      frozenRound = { snapshot: frozen, gen: authorityWriteGen.value } // 新回合：建立证据基线
+      frozenWarnDone = false // 重新武装缺席告警
+      return
+    }
+    if (!inList) return
+    if (authorityWriteGen.value <= frozenRound.gen) return // BLOCK1：冻结后无权威读 → 证据不足，保留冻结
+    token.clearFrozenLive(frozen.messageID)
+    frozenRound = null
   },
 )
-
-/** Q2：观测告警一次/冻结回合（权威列表更新后冻结消息仍缺席——服务端可能已
- *  弃 LivePart；frozen 常驻可接受，告警不阻断任何路径）。空列表跳过（会话
- *  切换 reset 与冻结清除的 watch 排序竞态下不误报）。 */
-let frozenWarnDone = false
-watch(token.frozenLive, (frozen) => {
-  if (frozen !== null) frozenWarnDone = false // 新冻结回合重新武装
-})
-watch(messages, () => {
+watch(authorityWriteGen, (gen) => {
   const frozen = token.frozenLive.value
   if (frozen === null || frozenWarnDone || frozenInList.value) return
-  if (messages.value.length === 0) return
+  const round = frozenRound
+  if (round === null || round.snapshot !== frozen) return // 回合未登记（瞬态拍）
+  if (gen <= round.gen) return // 冻结回合之前的写入不构成缺席证据
   frozenWarnDone = true
   console.warn('[ChatView] 冻结 live 消息未被权威确认，快照常驻展示', frozen.messageID)
 })
@@ -1318,13 +1354,19 @@ const showLive = computed(() => token.active.value && !liveHandover.value)
  * live 且冻结快照在）且权威列表未含冻结消息 → 复用 live 行形态渲染冻结文本。
  * 权威落地（frozenInList → 上方 watch 清冻）或流重建（snapshot → token 清冻，
  * live 接管）后自然消失；快照不跨 session/generation（token 层已隔离）。
+ *
+ * rev-1 BLOCK1：成员关系隐藏冻结行需证据加持——冻结后无权威读时，列表里的
+ * 同 ID 行是断流前陈旧骨架（最新文本只在冻结快照里），冻结行必须显示；证据
+ * 到位且权威页含该 ID 时清冻 watch 已定点清除（此处复合守卫防御同拍瞬态）。
  */
-const showFrozen = computed(
-  () =>
-    !showLive.value &&
-    token.frozenLive.value !== null &&
-    !frozenInList.value,
-)
+const showFrozen = computed(() => {
+  const frozen = token.frozenLive.value
+  if (showLive.value || frozen === null) return false
+  if (!frozenInList.value) return true
+  const round = frozenRound
+  if (round === null || round.snapshot !== frozen) return true // 回合未登记（同拍瞬态）→ 显示
+  return authorityWriteGen.value <= round.gen // 证据未到位（陈旧行不作数）→ 显示；到位 → 清冻在途，让位
+})
 
 /** Q2：冻结快照文本（静态，无 pacer——展示的是断流前最后拼接结果）。 */
 const frozenText = computed(() => token.frozenLive.value?.text ?? '')

@@ -139,6 +139,10 @@ export interface UseMessagesReturn {
   expanding: Ref<Set<string>>
   /** mid → 展开失败错误信息（该消息独立错误态 + 重试，R4）。 */
   expandErrors: Ref<Record<string, string>>
+  /** rev-1 BLOCK1/BLOCK2：权威写入代次——每次成功权威读落地列表自增；
+   *  冻结回合快照此值作证据基线（代次未前进 = 冻结后无权威读，陈旧成员
+   *  关系既不清冻也不触发缺席告警）。 */
+  authorityWriteGen: Ref<number>
   /** 全量重置并重拉最新一页（初始 / 重试 / 会话切换后自动触发）。 */
   loadInitial(): Promise<void>
   /** 用 before 游标向旧翻页，前插列表。 */
@@ -347,6 +351,28 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   let barrierChain = 0
   let barrierRetryTimer: ReturnType<typeof setTimeout> | null = null
   let barrierRetryCancel: (() => void) | null = null
+  /**
+   * rev-1 BLOCK1/BLOCK2（question-sync）：权威写入代次——每次成功权威读落地
+   * 列表（首页 merge / 更旧页前插 / 差分增量 / 冷启动整体替换）自增。冻结
+   * 回合（useTokenStream.frozenLive）以快照此代次为证据基线：只有代次前进
+   * （冻结之后确实发生过权威读取）才允许「成员关系清冻」与「缺席告警」——
+   * 断流前旧列表的陈旧成员关系不作数（流式 skeleton 早已在列表是 liveInList
+   * 的正常场景，冻结瞬间就凭旧列表清冻会丢最新 live 文本）。reset 清空与
+   * fetchAndSwapFull 单消息替换不自增（非列表级权威证据；会话切换不构成
+   * 「权威确认」）。
+   */
+  const authorityWriteGen = ref(0)
+  /**
+   * rev-1 BLOCK3：当前在途/挂起 barrier 链携带的完整性 hint。新 barrier 无
+   * hint（典型：memory-limit 断流清空 live 后到达的 question.asked）而近期
+   * 链携带 hint 时继承之——两 SSE 通道（token 流 / 控制流）无顺序保证，
+   * 竞态真实；继承保留最强完整性条件（重试梯 + barrierPending 兜底），否则
+   * 替代链降级为无 hint 单读。hint 语义仍是「期望终稿落库的 messageID」，
+   * 与 kind / (sid,qid) 去重 Map 无关。仅在 hint 落地确认时清除（重试梯耗尽
+   * → barrierPending 期间保留——完整性仍未确认）；会话切换/卸载随 barrier
+   * 状态一并清空。
+   */
+  let activeBarrierHint: string | undefined
 
   /** 作废 barrier 重试定时器并唤醒挂起等待的旧链（chain 校验使其立即终止，
    *  防悬挂 promise 泄漏）。 */
@@ -474,6 +500,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
    * 无重叠（如一次性涌入 >50 条新消息）→ 全量保留旧列表在前（旧消息更旧）。
    */
   function mergeFirstPage(fresh: MessageSkeleton[], replaceExpandedID?: string): MessageSkeleton[] {
+    authorityWriteGen.value += 1 // rev-1：权威首页落地（调用点：refresh/refreshImmediate/barrier/差分全量形）
     const old = messages.value
     if (old.length === 0) return fresh
     const oldById = new Map<string, MessageSkeleton>()
@@ -519,6 +546,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
 
   /** 翻页数据前插（去重边界重叠）并推进游标（loadMore 与 resync drain 共用）。 */
   function applyOlderPage(page: Page<MessageSkeleton>): void {
+    authorityWriteGen.value += 1 // rev-1：权威更旧页落地（loadMore / resync 深翻）
     const seen = new Set<string>()
     for (const m of messages.value) {
       const id = midOf(m)
@@ -556,6 +584,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
    *    全量收敛；不做二分插入）。
    */
   function applyIncremental(items: MessageSkeleton[], removed: string[]): void {
+    authorityWriteGen.value += 1 // rev-1：差分增量落地（成功 since 读 = 权威结算，空批亦然）
     // 不变量（派生缓存单点闭合）：midIndex 严格是「当前 messages.value 的派生
     // 缓存」。结构性写入（loadMore 前插 / 全量 mergeFirstPage / resync 整体
     // 替换 / reset 全量形状分支等）**不在此处记忆失效**——本函数开头无条件
@@ -666,6 +695,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
         )
       }
       if (gen !== epoch || seq !== refreshSeq) return
+      authorityWriteGen.value += 1 // rev-1：权威首页落地（冷启动整体替换）
       messages.value = page.items
       nextCursor = page.nextCursor
       hasMore.value = page.nextCursor !== null
@@ -866,11 +896,15 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       if (questionBarrierKeys.has(key)) return // 去重：同 (sid,qid) 已触发
       questionBarrierKeys.add(key)
     }
+    // rev-1 BLOCK3：无 hint 入口继承在途/挂起链的 hint（保留最强完整性条件——
+    // 重试梯 + barrierPending 兜底；典型：memory-limit 清空 live 后到达的
+    // question.asked，若不继承则替代链降级为无 hint 单读）。
+    const effectiveHint = hintMessageID ?? activeBarrierHint
     if (recovering.value || pendingAction === 'resync') {
-      pendingBarrier = { kind, hintMessageID } // 挂起（新 barrier 覆盖旧挂起）
+      pendingBarrier = { kind, hintMessageID: effectiveHint } // 挂起（新 barrier 覆盖旧挂起，hint 取较强者）
       return
     }
-    void runBarrierRead(kind, hintMessageID)
+    void runBarrierRead(kind, effectiveHint)
   }
 
   /**
@@ -921,6 +955,9 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     }
     cancelBarrierRetry() // 旧链的重试定时器作废（新链接管）
     const chain = ++barrierChain
+    if (hintMessageID !== undefined) {
+      activeBarrierHint = hintMessageID // BLOCK3：本链携带 hint → 记录供后续无 hint barrier 继承
+    }
     const maxAttempts = hintMessageID !== undefined ? 1 + BARRIER_RETRY_DELAYS_MS.length : 1
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       // 复审 BLOCK：重试梯基础截止按 attempt 起点固定锚定；等待**循环**化——
@@ -981,7 +1018,10 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
         error.value = null
         adoptTokenFromFullPage(dir, page) // P1：全量页落 token（有则 SYNCED）
         if (hintMessageID === undefined) return // 无完整性判据：单次即止
-        if (page.items.some((m) => midOf(m) === hintMessageID)) return // hint 落地
+        if (page.items.some((m) => midOf(m) === hintMessageID)) {
+          activeBarrierHint = undefined // BLOCK3：hint 落地确认 → 继承源终结
+          return // hint 落地
+        }
         continue // hint 缺席 → 退避重试
       } catch (err) {
         if (chain !== barrierChain || gen !== epoch) return
@@ -1147,6 +1187,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     try {
       const first = await getMessages(sessionId.value, messagesQuery(dir))
       if (gen !== epoch || seq !== refreshSeq) return
+      authorityWriteGen.value += 1 // rev-1：权威首页落地（resync 恢复整体替换）
       messages.value = first.items // 权威首页整体替换（无锚点合并）
       nextCursor = first.nextCursor
       hasMore.value = first.nextCursor !== null
@@ -1492,6 +1533,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     barrierChain += 1
     pendingBarrier = null
     barrierPending = false
+    activeBarrierHint = undefined // BLOCK3：继承源随会话域终结
     questionBarrierKeys.clear()
     lastSeenRevision = -1 // 新会话从零观察 revision（进程级单调不跨会话延续）
     // P1：新会话差分状态从零（token Map 不清——key 自带域隔离，切回可续）。
@@ -1534,6 +1576,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     barrierChain += 1
     pendingBarrier = null
     barrierPending = false
+    activeBarrierHint = undefined // BLOCK3：继承源随作用域终结
     questionBarrierKeys.clear()
   })
 
@@ -1552,6 +1595,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     expanded,
     expanding,
     expandErrors,
+    authorityWriteGen,
     loadInitial,
     loadMore,
     refresh,

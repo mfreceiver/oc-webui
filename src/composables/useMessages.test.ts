@@ -3036,3 +3036,53 @@ describe('useMessages Q1 复审修复（退避等待循环重读 + 转存不立�
     expect(list.recoveryError.value).toBeNull()
   })
 })
+
+describe('useMessages rev-1 BLOCK3（barrier hint 继承——结构性仲裁合并）', () => {
+  it('memory-limit barrier 等待中到达无 hint question → 替代链继承 hint 续梯 + 耗尽兜底全量', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '一')], 't1')) // #1 init
+      .mockImplementation(async () => fullPage([textMsg('m1', '一')], 't2')) // 后续恒缺 lm-live
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.syncAfterBarrier('memory-limit', 'lm-live') // 首读缺 hint → 进 500ms 等待
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+
+    // question 无 hint（live 已被 memory-limit 清空——两 SSE 通道无顺序保证）
+    // → 继承 lm-live：替代链立即读（首读零延迟），不降级为无 hint 单读
+    list.syncAfterBarrier('question', undefined, 'q1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+
+    // 替代链携 hint：重试梯两档续行
+    await vi.advanceTimersByTimeAsync(500)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(getMessages).toHaveBeenCalledTimes(5)
+    // 梯耗尽 → barrierPending：60s 兜底 tick 发全量 refresh（无 since）
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(getMessages).toHaveBeenCalledTimes(6)
+    expect(getMessages).toHaveBeenLastCalledWith('sess-1', { limit: 50, directory: '/work' })
+  })
+
+  it('hint 落地确认 → 继承源终结：后续无 hint barrier 恢复单读不重试', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '一')], 't1')) // #1 init
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '一'), textMsg('lm-live', '终稿')], 't2')) // #2 barrier（hint 落地）
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '一')], 't3')) // #3 后续无 hint question 单读
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.syncAfterBarrier('memory-limit', 'lm-live')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2) // hint 落地 → 链结束、继承源清
+
+    // 之后的跨端 question（无 live 无冻结）→ 不再继承 → 单读不重试
+    list.syncAfterBarrier('question', undefined, 'q2')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(2_500) // 重试梯全过点：无 hint 无梯
+    expect(getMessages).toHaveBeenCalledTimes(3)
+  })
+})
