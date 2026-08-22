@@ -8,9 +8,14 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/client'
-import { getFileContent } from '../../api/endpoints'
+import { getFileRaw } from '../../api/endpoints'
 import { errorCopy } from '../../api/errorCopy'
-import type { LegacyContent } from '../../api/protocol'
+import {
+  TEXT_PREVIEW_MAX_CHARS,
+  classifyRawContentType,
+  looksBinaryText,
+  normalizeContentType,
+} from '../../utils/fileContentType'
 import { IconClose } from '../chat/icons'
 
 const props = withDefaults(defineProps<{
@@ -38,17 +43,33 @@ let requestGeneration = 0
 
 const displayName = computed(() => props.filename || props.path.split('/').pop() || props.path)
 
+/** 在途图片 objectURL（blob: 预览；替换新图前/关闭/卸载时 revoke——生命周期闭合）。 */
+let imageObjectUrl: string | null = null
+
+function revokeImageObjectUrl(): void {
+  if (imageObjectUrl !== null) {
+    URL.revokeObjectURL(imageObjectUrl)
+    imageObjectUrl = null
+  }
+  imageSrc.value = ''
+}
+
 async function load(): Promise<void> {
   const gen = ++requestGeneration
   state.value = 'loading'
   failure.value = ''
   reason.value = ''
   textContent.value = ''
-  imageSrc.value = ''
+  // 终轮评审建议项：新加载开始即回收旧图——图片 → 文本/unsupported 切换时
+  // 不再走 image 分支的「替换前 revoke」，旧 objectURL 会滞留到关闭/卸载才
+  // 回收（Blob 白占内存）。统一在入口先收（revokeImageObjectUrl 兼清 imageSrc）。
+  revokeImageObjectUrl()
   try {
-    const body = await getFileContent(props.directory, props.path)
+    // P5（批次⑥）：裸字节直读（/file/raw），按响应 Content-Type 分流——
+    // 与 FilePreview 共用 utils/fileContentType.ts 的同一分流事实源。
+    const response = await getFileRaw(props.directory, props.path)
     if (gen !== requestGeneration) return
-    apply(body)
+    await apply(response, gen)
   } catch (error) {
     if (gen !== requestGeneration) return
     state.value = 'failed'
@@ -91,24 +112,40 @@ function focusableElements(): HTMLElement[] {
   ).filter((el) => el.offsetParent !== null)
 }
 
-function apply(body: LegacyContent): void {
-  if (body.type === 'text') {
-    textContent.value = body.content
+/** Content-Type 分流落地（dialog 语义：无下载按钮，binary/超限走 unsupported 提示）：
+ *  image 白名单 → blob objectURL；text 族 → 文本；缺类型探测失败/白名单外/
+ *  超渲染阈值 → unsupported（提示改走文件列表下载）。 */
+async function apply(response: Response, gen: number): Promise<void> {
+  const contentType = response.headers.get('Content-Type')
+  const normalized = normalizeContentType(contentType)
+  const kind = classifyRawContentType(contentType)
+  if (kind === 'image') {
+    const blob = await response.blob()
+    if (gen !== requestGeneration) return // body 消费期间参数已替换
+    revokeImageObjectUrl() // 替换新图前 revoke 旧的
+    imageObjectUrl = URL.createObjectURL(blob)
+    imageSrc.value = imageObjectUrl
+    state.value = 'image'
+    return
+  }
+  if (kind === 'text' || kind === 'text-probe') {
+    const text = await response.text()
+    if (gen !== requestGeneration) return
+    if (kind === 'text-probe' && looksBinaryText(text)) {
+      reason.value = '文件内容含二进制字节，不提供预览；请在文件列表中下载查看'
+      state.value = 'unsupported'
+      return
+    }
+    if (text.length > TEXT_PREVIEW_MAX_CHARS) {
+      reason.value = `文本超过渲染阈值（${TEXT_PREVIEW_MAX_CHARS} 字符）；请在文件列表中下载查看`
+      state.value = 'unsupported'
+      return
+    }
+    textContent.value = text
     state.value = 'text'
     return
   }
-  if (body.type === 'binary') {
-    const mimeType = body.mimeType
-    if (mimeType && ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType.toLowerCase())) {
-      imageSrc.value = `data:${mimeType};base64,${body.content}`
-      state.value = 'image'
-      return
-    }
-    reason.value = `MIME ${mimeType ?? '未知'} 不在预览白名单`
-    state.value = 'unsupported'
-    return
-  }
-  reason.value = `未知内容类型：${String(body.type)}`
+  reason.value = `MIME ${normalized || '未知'} 不在预览白名单`
   state.value = 'unsupported'
 }
 
@@ -164,6 +201,11 @@ watch(
       void load()
       void focusDialog()
     } else {
+      // 批次⑤评审同型竞态修复：关闭即作废在途任务——挂起 blob()/text() 期间
+      // 关闭 dialog，gen 不再匹配 → 不落地 objectURL、不写状态（原实现仅靠
+      // 卸载兜底，关闭后完成的图片会创建无人回收的 blob: URL）。
+      requestGeneration++
+      revokeImageObjectUrl() // 关闭即回收（内容已不可见，不留悬挂 blob: URL）
       restoreFocus()
     }
   },
@@ -189,6 +231,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  requestGeneration++ // 卸载作废在途任务（挂起 blob()/text() 期间卸载 → 不落地 objectURL/不写状态）
+  revokeImageObjectUrl() // 卸载兜底回收
   restoreFocus()
 })
 </script>

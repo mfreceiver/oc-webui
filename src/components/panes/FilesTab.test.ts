@@ -2,7 +2,7 @@ import { defineComponent, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ApiError } from '../../api/client'
-import { getFileContent, listDir } from '../../api/endpoints'
+import { getFileRaw, listDir } from '../../api/endpoints'
 import { useRightPane } from '../../composables/useRightPane'
 import FilesTab from './FilesTab.vue'
 import FilesTabSource from './FilesTab.vue?raw'
@@ -11,7 +11,7 @@ import RightPane from './RightPane.vue'
 vi.mock('../../api/endpoints', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/endpoints')>()),
   listDir: vi.fn(),
-  getFileContent: vi.fn(),
+  getFileRaw: vi.fn(),
 }))
 
 const FilePreviewStub = defineComponent({
@@ -37,7 +37,7 @@ function mountFiles(directory = '/work') {
 
 beforeEach(() => {
   vi.mocked(listDir).mockReset().mockResolvedValue([])
-  vi.mocked(getFileContent).mockReset()
+  vi.mocked(getFileRaw).mockReset()
   const pane = useRightPane()
   pane.tab.value = 'context'
   pane.fileRequest.value = null
@@ -301,14 +301,22 @@ describe('FilesTab：目录浏览', () => {
       expect(dialog.attributes('data-path')).toBe('README.md')
     })
 
-    it('点击「下载」调用 getFileContent 并触发 Blob 下载', async () => {
+    it('点击「下载」调用 getFileRaw 并以响应 Blob 触发下载（Content-Type 保真、无 atob）', async () => {
       vi.mocked(listDir).mockResolvedValue([
         { name: 'data.txt', path: 'data.txt', absolute: '/work/data.txt', type: 'file', ignored: false },
       ])
-      vi.mocked(getFileContent).mockResolvedValue({ type: 'text', content: 'hello world' })
+      vi.mocked(getFileRaw).mockResolvedValue(
+        new Response('hello world', { status: 200, headers: { 'Content-Type': 'text/plain' } }),
+      )
 
       const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock')
       const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const anchorClicks: HTMLAnchorElement[] = []
+      const anchorClick = vi
+        .spyOn(HTMLAnchorElement.prototype, 'click')
+        .mockImplementation(function (this: HTMLAnchorElement) {
+          anchorClicks.push(this)
+        })
 
       const wrapper = mountFiles()
       await flushPromises()
@@ -318,10 +326,28 @@ describe('FilesTab：目录浏览', () => {
       await wrapper.get('[data-testid="files-menu-download"]').trigger('click')
       await flushPromises()
 
-      expect(getFileContent).toHaveBeenCalledWith('/work', 'data.txt')
-      expect(createObjectURL).toHaveBeenCalled()
-      expect(revokeObjectURL).toHaveBeenCalled()
+      expect(getFileRaw).toHaveBeenCalledWith('/work', 'data.txt')
+      expect(createObjectURL).toHaveBeenCalledTimes(1)
+      // Blob type 由响应 Content-Type 派生（response.blob()），不再手工指定
+      const blob = createObjectURL.mock.calls[0]![0] as Blob
+      expect(blob.type).toBe('text/plain')
+      // base64 手工解码链路已拆除（匹配调用形态 atob(，注释提及不算）
+      expect(FilesTabSource).not.toMatch(/atob\s*\(/)
 
+      // 批次⑤ C.2（评审遗留）：下载导航形态 + Blob URL 生命周期
+      const anchor = anchorClicks[0]!
+      expect(anchor).toBeInstanceOf(HTMLAnchorElement)
+      expect(anchor.download).toBe('data.txt') // a[download] = 条目名
+      expect(anchor.href).toContain('blob:mock') // blob href（非 data:/外链）
+      expect(createObjectURL.mock.calls[0]![0]).toBe(blob) // 创建 URL 的正是下载 Blob
+      expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock') // revoke 的是创建出的同一 URL
+      // 顺序：revoke 必须发生在 anchor.click() 之后（否则导航尚未发生 URL 即被回收）
+      expect(anchorClick.mock.invocationCallOrder[0]!).toBeLessThan(
+        revokeObjectURL.mock.invocationCallOrder[0]!,
+      )
+
+      anchorClick.mockRestore()
       createObjectURL.mockRestore()
       revokeObjectURL.mockRestore()
     })
@@ -347,7 +373,7 @@ describe('FilesTab：目录浏览', () => {
       vi.mocked(listDir).mockResolvedValue([
         { name: 'data.txt', path: 'data.txt', absolute: '/work/data.txt', type: 'file', ignored: false },
       ])
-      vi.mocked(getFileContent).mockRejectedValue(new Error('network error'))
+      vi.mocked(getFileRaw).mockRejectedValue(new Error('network error'))
 
       const wrapper = mountFiles()
       await flushPromises()
@@ -365,8 +391,10 @@ describe('FilesTab：目录浏览', () => {
       vi.mocked(listDir).mockResolvedValue([
         { name: 'data.txt', path: 'data.txt', absolute: '/work/data.txt', type: 'file', ignored: false },
       ])
-      vi.mocked(getFileContent).mockRejectedValueOnce(new Error('first fail'))
-        .mockResolvedValueOnce({ type: 'text', content: 'ok' })
+      vi.mocked(getFileRaw).mockRejectedValueOnce(new Error('first fail'))
+        .mockResolvedValueOnce(
+          new Response('ok', { status: 200, headers: { 'Content-Type': 'text/plain' } }),
+        )
 
       const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock')
       const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
@@ -396,7 +424,7 @@ describe('FilesTab：目录浏览', () => {
       vi.mocked(listDir).mockResolvedValue([
         { name: 'data.txt', path: 'data.txt', absolute: '/work/data.txt', type: 'file', ignored: false },
       ])
-      vi.mocked(getFileContent).mockRejectedValue(new Error('network error'))
+      vi.mocked(getFileRaw).mockRejectedValue(new Error('network error'))
 
       const wrapper = mountFiles()
       await flushPromises()
@@ -462,7 +490,10 @@ describe('FilesTab：目录浏览', () => {
       vi.mocked(listDir).mockResolvedValue([
         { name: 'data.txt', path: 'data.txt', absolute: '/work/data.txt', type: 'file', ignored: false },
       ])
-      vi.mocked(getFileContent).mockResolvedValue({ type: 'text', content: 'hello world' })
+      // P5（批次⑥）：FileBrowseDialog 已迁 /file/raw——裸 Response + Content-Type 分流
+      vi.mocked(getFileRaw).mockImplementation(
+        async () => new Response('hello world', { headers: { 'Content-Type': 'text/plain' } }),
+      )
 
       // 使用真实 FileBrowseDialog（无 stub），attach 到 body
       const wrapper = mount(FilesTab, {

@@ -289,6 +289,11 @@
   /* 控件统一高度：问询卡动作钮与 composer 圆钮同源（审计⑥）。
    * oracle 裁决 5：本轮单令牌不成族；第二个真实高度出现（≥3 消费点）时再重构为 sm/md 系列。 */
   --control-height: 36px;
+  /* 已关联项目行/子会话共享右侧两列：状态（项目取消关联）与菜单（项目新建）。 */
+  --pane-row-menu-hit: calc(var(--control-height) - var(--sp-0));
+  --pane-row-action-lane: calc(var(--pane-row-menu-hit) + var(--pane-row-menu-hit) + var(--sp-1) + var(--sp-1));
+  /* 已关联项目目录文本起点：chevron + project-row 间距；项目色点只属于名称行。 */
+  --pane-project-title-offset: calc(var(--icon-md) + var(--sp-2));
   /* 子会话/嵌套清单缩进（RecentSessions 子行等，R6.5 收敛为令牌） */
   --pane-child-indent: 30px;
 }

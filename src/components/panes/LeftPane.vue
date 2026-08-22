@@ -56,7 +56,8 @@ const props = defineProps<{
   /** Lane J2：子活动时间戳查询函数，传给 RecentSessionsSection 用于每根行副标题计算。 */
   childActivityOf?: ((directory: string, rootSid: string) => number | null) | null
   busySessionIds?: ReadonlySet<string>
-  createLoading?: boolean
+  /** MainShell 控制 FolderPickerDialog 开闭，浏览事件由近期会话区上抛。 */
+  folderPickerOpen?: boolean
   /** T8（ux-batch-d #6）：composite busy 状态表（MainShell useRecentSessions 下发）。 */
   compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus>
   /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
@@ -70,7 +71,8 @@ const emit = defineEmits<{
   selectProjectSession: [payload: { id: string; directory: string }]
   unlink: [directory: string]
   linked: [directory: string]
-  createSession: []
+  browseDirectory: []
+  closeFolderPicker: []
   archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   /** T9（ux-batch-d）：toast 双参（message + 可选 variant）——ActionsMenu/
@@ -83,7 +85,6 @@ const emit = defineEmits<{
 }>()
 
 const linkDialogOpen = ref(false)
-const folderPickerOpen = ref(false)
 const connectionOpen = ref(false)
 const connectionAnchor = ref<HTMLButtonElement | null>(null)
 const COLLAPSED_STORAGE_KEY = 'oc-webui:leftpane-collapsed'
@@ -206,7 +207,6 @@ watch(() => props.drawerOpen, (open) => {
         :selected-parent-id="selectedParentId ?? null"
         :child-activity-of="childActivityOf ?? undefined"
         :busy-session-ids="busySessionIds"
-        :create-loading="createLoading"
         :drawer-open="drawerOpen"
         :collapsed="collapsed.recent"
         :fill="sectionLayout === 'projects-collapsed'"
@@ -214,7 +214,7 @@ watch(() => props.drawerOpen, (open) => {
         :topology-incomplete="topologyIncomplete === true"
         @select="emit('select', $event)"
         @load-more="emit('loadMore')"
-        @create-session="emit('createSession')"
+        @browse-directory="emit('browseDirectory')"
         @archive="emit('archive', $event)"
         @delete="emit('delete', $event)"
         @toast="emit('toast', $event)"
@@ -236,7 +236,6 @@ watch(() => props.drawerOpen, (open) => {
         @select-session="emit('selectProjectSession', $event)"
         @unlink="emit('unlink', $event)"
         @open-link-dialog="linkDialogOpen = true"
-        @open-folder-picker="folderPickerOpen = true"
         @toggle-collapse="toggleSection('projects')"
         @create-in-project="emit('createInProject', $event)"
         @archive="emit('archive', $event)"
@@ -252,9 +251,9 @@ watch(() => props.drawerOpen, (open) => {
       @linked="emit('linked', $event)"
     />
     <FolderPickerDialog
-      :open="folderPickerOpen"
+      :open="folderPickerOpen === true"
       :linked-directories="favorites"
-      @close="folderPickerOpen = false"
+      @close="emit('closeFolderPicker')"
       @linked="emit('linked', $event)"
     />
     <ConnectionPopover
@@ -295,6 +294,18 @@ watch(() => props.drawerOpen, (open) => {
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
+  /* 滚动条视觉隐藏（滚动能力保留）：显隐切换会挤压内容宽度、
+     造成右缘控件（时间列/动作列）横向位移——零占位从根本上消除该抖动。
+     与 ChatComposer textarea 同型做法（scrollbar-width: none + ::-webkit-scrollbar）。
+     注意：基础块不能加 scrollbar-color 等「标准」滚动条属性——Chromium 121+
+     一旦命中标准属性就会整体忽略 ::-webkit-scrollbar 定制（见 style.css 全局
+     滚动条块与 ChatMessageList 的同类注释）。 */
+  scrollbar-width: none;
+}
+
+.left-pane__sections::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 .left-pane__sections--both-collapsed {

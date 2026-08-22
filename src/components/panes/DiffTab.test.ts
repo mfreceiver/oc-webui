@@ -8,11 +8,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import DiffTab from './DiffTab.vue'
 import type { MessageSkeleton, SessionSkeleton } from '../../api/protocol'
 
-const { getExpand, snapshotMode } = vi.hoisted(() => ({
-  getExpand: vi.fn(),
+const { getDiff, snapshotMode } = vi.hoisted(() => ({
+  getDiff: vi.fn(),
   snapshotMode: vi.fn(),
 }))
-vi.mock('../../api/endpoints', () => ({ getExpand, snapshotMode }))
+vi.mock('../../api/endpoints', () => ({ getDiff, snapshotMode }))
 
 /** F-008 能力门开启的 v4 协商快照。 */
 function modeV4(): unknown {
@@ -54,7 +54,7 @@ function tab(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
-  getExpand.mockReset()
+  getDiff.mockReset()
   snapshotMode.mockReset().mockReturnValue(modeV4() as never)
 })
 
@@ -79,22 +79,15 @@ describe('DiffTab 渲染', () => {
 })
 
 describe('DiffTab 逐文件 diff（含 F-008 分支）', () => {
-  it('成功：getExpand 解析 → 文件行 + 内联 diff 文本', async () => {
-    getExpand.mockResolvedValueOnce({
-      category: 'info_summary_diffs',
-      messageID: 'm1',
-      data: {
-        diffs: [
-          { path: 'src/a.ts', status: 'modified', diff: '@@ -1 +1 @@\n-old\n+new' },
-          { file: 'docs/b.md', kind: 'added' },
-        ],
-      },
-    })
+  it('成功：getDiff 裸数组解析 → 文件行 + 内联 diff 文本', async () => {
+    // P6（批次⑥ C）：GET /slimapi/sessions/{sid}/diff?messageID=m1 裸 FileDiff[]
+    getDiff.mockResolvedValueOnce([
+      { path: 'src/a.ts', status: 'modified', diff: '@@ -1 +1 @@\n-old\n+new' },
+      { file: 'docs/b.md', kind: 'added' },
+    ])
     const wrapper = tab({ session: sessionWith({ additions: 1, deletions: 1, files: 2 }), messages: [diffMessage()] })
     await flushPromises()
-    expect(getExpand).toHaveBeenCalledWith('ses-1', 'info_summary_diffs', 'm1', undefined, {
-      directory: '/work',
-    })
+    expect(getDiff).toHaveBeenCalledWith('ses-1', 'm1', '/work')
     expect(wrapper.find('[data-testid="diff-files"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="diff-file-src/a.ts"]').exists()).toBe(true)
     // 手风琴默认折叠 → 点击展开后可见内联 diff 文本
@@ -106,12 +99,12 @@ describe('DiffTab 逐文件 diff（含 F-008 分支）', () => {
     wrapper.unmount()
   })
 
-  it('失败分支：getExpand 一般错误 → diff-error + 重试可恢复', async () => {
-    getExpand.mockRejectedValueOnce(new Error('network down'))
+  it('失败分支：getDiff 一般错误 → diff-error + 重试可恢复', async () => {
+    getDiff.mockRejectedValueOnce(new Error('network down'))
     const wrapper = tab({ messages: [diffMessage()] })
     await flushPromises()
     expect(wrapper.get('[data-testid="diff-error"]').text()).toContain('network down')
-    getExpand.mockResolvedValueOnce({ data: { diffs: [] } })
+    getDiff.mockResolvedValueOnce([])
     await wrapper.get('[data-testid="diff-retry"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="diff-files"]').exists()).toBe(true)
@@ -123,14 +116,14 @@ describe('DiffTab 逐文件 diff（含 F-008 分支）', () => {
     snapshotMode.mockReturnValue(null)
     const wrapper = tab({ messages: [diffMessage()] })
     await flushPromises()
-    expect(getExpand).not.toHaveBeenCalled()
+    expect(getDiff).not.toHaveBeenCalled()
     expect(wrapper.get('[data-testid="diff-unavailable"]').text()).toContain('未开放逐文件 diff 展开')
     expect(wrapper.find('[data-testid="diff-retry"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
   it('F-008 404 thin_route_not_found → 确定性降级（不重试）', async () => {
-    getExpand.mockRejectedValueOnce(Object.assign(new Error('route'), { code: 'thin_route_not_found' }))
+    getDiff.mockRejectedValueOnce(Object.assign(new Error('route'), { code: 'thin_route_not_found' }))
     const wrapper = tab({ messages: [diffMessage()] })
     await flushPromises()
     expect(wrapper.get('[data-testid="diff-unavailable"]').text()).toContain('未开放逐文件 diff 展开')

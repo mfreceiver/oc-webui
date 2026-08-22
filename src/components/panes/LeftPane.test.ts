@@ -82,11 +82,11 @@ describe('LeftPane：分区折叠持久化', () => {
     expect(document.body.querySelector('[data-testid="connection-reconnect"]')).toBeNull()
   })
 
-  it('标题行显示计数；折叠仅隐藏内容并写入 localStorage', async () => {
+  it('标题行不显示计数；折叠仅隐藏内容并写入 localStorage', async () => {
     const wrapper = mountPane()
     await flushPromises()
-    expect(wrapper.get('[data-testid="recent-section-count"]').text()).toBe('1')
-    expect(wrapper.get('[data-testid="projects-section-count"]').text()).toBe('1')
+    expect(wrapper.find('[data-testid="recent-section-count"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="projects-section-count"]').exists()).toBe(false)
     expect(wrapper.find('.session-row').exists()).toBe(true)
 
     const recentToggle = wrapper.get('[data-testid="recent-collapse-toggle"]')
@@ -104,6 +104,15 @@ describe('LeftPane：分区折叠持久化', () => {
       recent: true,
       projects: true,
     })
+  })
+
+  it('近期会话浏览目录事件转发给 MainShell；FolderPickerDialog 开闭由上层控制', async () => {
+    const wrapper = mountPane()
+    const recent = wrapper.getComponent({ name: 'RecentSessionsSection' })
+
+    await (recent.vm as unknown as { $emit: (event: string) => void }).$emit('browseDirectory')
+    expect(wrapper.emitted('browseDirectory')).toHaveLength(1)
+    expect(wrapper.findComponent({ name: 'FolderPickerDialog' }).props('open')).toBe(false)
   })
 
   it('显示统一的 V3 版本字标并将非错误连接状态灰度化', () => {

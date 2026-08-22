@@ -357,6 +357,36 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe('MainShell P6 auxiliary 降级展示（health.auxiliary 可选块）', () => {
+  it('auxiliary.available=false → ready 态可关闭降级 banner；不影响启动', async () => {
+    vi.mocked(getHealth).mockResolvedValue({ ...health, auxiliary: { available: false, mode: 'degraded' } })
+    const w = await mountShell()
+
+    // 启动照常完成（降级不阻塞版本门闩/探测）
+    expect(getHealth).toHaveBeenCalledTimes(1)
+    expect(probeEndpoints).toHaveBeenCalledTimes(1)
+    const banner = w.find('[data-testid="auxiliary-banner"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('辅助索引降级中')
+
+    // 可关闭
+    await banner.get('button').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="auxiliary-banner"]').exists()).toBe(false)
+  })
+
+  it('auxiliary 缺席（旧服务端响应）→ 不展示 banner', async () => {
+    const w = await mountShell()
+    expect(w.find('[data-testid="auxiliary-banner"]').exists()).toBe(false)
+  })
+
+  it('auxiliary.available=true → 不展示 banner', async () => {
+    vi.mocked(getHealth).mockResolvedValue({ ...health, auxiliary: { available: true } })
+    const w = await mountShell()
+    expect(w.find('[data-testid="auxiliary-banner"]').exists()).toBe(false)
+  })
+})
+
 describe('MainShell 启动状态机（fail-closed，迁移自 HomeView rev-sgpt F1）', () => {
   it('gate fail → 探测/SSE/下游数据请求全不发生，原因可见', async () => {
     vi.mocked(checkVersionGate).mockReturnValue(gateFail)
@@ -917,7 +947,7 @@ describe('MainShell Wave 2 会话动作与新建会话', () => {
     const beta = w.findAll('[data-testid="linked-project-row"]').find((row) => row.text().includes('/p/beta'))
     if (beta === undefined) throw new Error('未找到 Beta 项目')
     await beta.trigger('click')
-    await w.get('[data-testid="create-session"]').trigger('click')
+    await beta.get('[data-testid="linked-project-new-session"]').trigger('click')
     await flushPromises()
     await flushPromises()
 
@@ -925,11 +955,10 @@ describe('MainShell Wave 2 会话动作与新建会话', () => {
     expect(w.getComponent(ChatView).props()).toMatchObject({ sessionId: 'sess-new', directory: '/p/beta' })
   })
 
-  it('无项目偏好时使用当前选中会话目录创建；失败显示 toast', async () => {
+  it('项目行新建会话失败时显示 toast', async () => {
     const w = await mountShell()
-    await selectFirstSession(w)
     vi.mocked(createSession).mockRejectedValueOnce(new Error('create boom'))
-    await w.get('[data-testid="create-session"]').trigger('click')
+    await w.get('[data-testid="linked-project-new-session"]').trigger('click')
     await flushPromises()
     expect(createSession).toHaveBeenCalledWith('/p/alpha')
     expect(w.text()).toContain('新建会话失败')
@@ -1659,13 +1688,13 @@ describe('MainShell typed toast variants (Batch C Task 2)', () => {
     expect(toast.text()).toMatch(/成功.*失败/)
   })
 
-  it('create 缺目录与 create 异常 → error toast', async () => {
+  it('项目行 create 异常 → error toast', async () => {
     vi.useFakeTimers()
     // 异常路径：createSession reject → error
     vi.mocked(createSession).mockRejectedValue(new Error('create boom'))
     vi.mocked(getSessions).mockResolvedValue(pageOf([sessionOf('sess-1', '/p/alpha')]))
     const w2 = await mountShellFake()
-    await w2.get('[data-testid="create-session"]').trigger('click')
+    await w2.get('[data-testid="linked-project-new-session"]').trigger('click')
     await flushPromises()
     await vi.advanceTimersByTimeAsync(0)
     await flushPromises()
@@ -1674,26 +1703,21 @@ describe('MainShell typed toast variants (Batch C Task 2)', () => {
     expect(toast.attributes('data-variant')).toBe('error')
     expect(toast.classes()).toContain('shell__toast--error')
     expect(toast.text()).toContain('新建会话失败')
-    w2.unmount()
-    // 缺目录路径：无收藏 + 无选中 → directory undefined → error
-    // mountShellFake 内部会重置为 ['/p/alpha']，因此先正常挂载，再在外部将收藏清空并通过单例重置触发响应式更新
-    vi.mocked(createSession).mockReset().mockResolvedValue({ id: 'sess-new2' })
-    vi.mocked(getSessions).mockResolvedValue(pageOf([]))
-    vi.mocked(getChildren).mockResolvedValue([])
-    const w3 = await mountShellFake()
-    localStorage.setItem('oc-webui:project-favorites', JSON.stringify([]))
-    __resetFavoritesFromStorage()
+  })
+
+  it('Recent 浏览目录事件经 LeftPane 由 MainShell 控制 FolderPickerDialog 开闭', async () => {
+    vi.useFakeTimers()
+    const w = await mountShellFake()
+    const left = w.findComponent(LeftPane)
+    expect(left.props('folderPickerOpen')).toBe(false)
+
+    await (left.vm as unknown as { $emit: (event: string) => void }).$emit('browseDirectory')
     await flushPromises()
-    await vi.advanceTimersByTimeAsync(0)
-    const left3 = w3.findComponent(LeftPane)
-    await (left3.vm as unknown as { $emit: (e: string) => void }).$emit('createSession')
-    await vi.advanceTimersByTimeAsync(0)
+    expect(left.props('folderPickerOpen')).toBe(true)
+
+    await (left.vm as unknown as { $emit: (event: string) => void }).$emit('closeFolderPicker')
     await flushPromises()
-    toast = w3.find('.shell__toast[role="status"]')
-    expect(toast.exists()).toBe(true)
-    expect(toast.attributes('data-variant')).toBe('error')
-    expect(toast.classes()).toContain('shell__toast--error')
-    expect(toast.text()).toBe('没有可用于新建会话的目录')
+    expect(left.props('folderPickerOpen')).toBe(false)
   })
 
   it('LeftPane onToast 默认 info（省略 variant）', async () => {

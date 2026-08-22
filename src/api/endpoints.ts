@@ -40,10 +40,9 @@ import type {
   CreatedSession,
   DirectoryEntry,
   LegacyEntry,
-  LegacyContent,
   CommandRequest,
   MessageSkeleton,
-  Page,
+  MessagesPage,
   PermissionEntry,
   PermissionReplyValue,
   PromptAck,
@@ -55,6 +54,7 @@ import type {
   SessionStatusEntry,
   SessionTokenColumns,
   SessionsPage,
+  FileDiff,
   TextPromptInput,
   VersionsResponse,
   VersionCapabilities,
@@ -74,6 +74,7 @@ import {
   messageFullPath,
   messagesPath,
   sessionChildrenPath,
+  sessionDiffPath,
   sessionPath,
   wireVersionParam,
 } from './protocol'
@@ -462,15 +463,60 @@ export async function getProviders(directory: string): Promise<ProviderEntry[]> 
   return projectProviders(await readJsonBody(response, 'providers'))
 }
 
-/** 子会话列表：thin 路径 /slimapi/sessions/{sid}/children。 */
+/** 子会话列表：thin 路径 /slimapi/sessions/{sid}/children。
+ *  P2 thin ETag：接入 modeGet 条件通道——If-None-Match → 304 → 回放缓存
+ *  （与 getSessions/getSessionStatus 同型）；key = path + ?v=4 + directory
+ *  （cacheKey 第三参，目录作用域隔离：不同 directory 的缓存互不命中）。 */
 export async function getChildren(sid: string, directory: string): Promise<SessionSkeleton[]> {
   if (sid === '') throw new TypeError('getChildren: sid 不得为空')
   if (directory === '') throw new TypeError('getChildren: directory 不得为空')
-  const response = await modeGet({ path: sessionChildrenPath(sid), directory })
-  const body = await readJsonBody(response, 'session children')
+  const path = sessionChildrenPath(sid)
+  const etagKey = cacheKey(path, withWireParam([]), directory)
+  const got = await modeGet({ path, directory, etagKey })
+  if (got.response.status === 304) {
+    return etagSnapshotBody<SessionSkeleton[]>(got.matched, 'session children')
+  }
+  const body = await readJsonBody(got.response, 'session children')
   if (!Array.isArray(body)) throw malformed('session children 响应非裸数组')
   assertSessionSkeletons(body, 'session children')
-  return body as SessionSkeleton[]
+  const skeletons = body as SessionSkeleton[]
+  cacheEtagResult(etagKey, got.response, skeletons, got.capturedGeneration, got.capturedGlobalGeneration)
+  return skeletons
+}
+
+/** 逐文件 diff（P6 thin 路由，slimapi 4.11.0）：GET /slimapi/sessions/{sid}/diff。
+ *  裸 JSON 数组（FileDiff 近恒等投影：file/patch/additions/deletions/status——
+ *  大 patch 串保留，gzip 是节流杠杆）。messageID 可选、verbatim 转发上游：
+ *  缺省/未知/非 user 角色 → 200 []（空结果是正常体，非错误）——调用方
+ *  （DiffTab）恒传扫描到的 mid 以对齐原 info_summary_diffs expand 语义。
+ *  ETag 接入同 getChildren（thin 三路由之一）：If-None-Match → 304 回放缓存；
+ *  key 含 directory + messageID（消息作用域——同会话不同消息的 diff 互不串）。
+ *  消费频率依据（批次⑥ C）：DiffTab 以 :key=sessionId 挂载 + tab 切换即卸载
+ *  重挂 → 每次打开 diff 视图/切会话都重拉（expand 通道不进 expandCache），
+ *  而 diff 内容不可变 → 304 收益实存。 */
+export async function getDiff(
+  sid: string,
+  messageID: string,
+  directory: string,
+): Promise<FileDiff[]> {
+  if (sid === '') throw new TypeError('getDiff: sid 不得为空')
+  if (messageID === '') throw new TypeError('getDiff: messageID 不得为空')
+  if (directory === '') throw new TypeError('getDiff: directory 不得为空')
+  const path = sessionDiffPath(sid)
+  const query: [string, string][] = [['messageID', messageID]]
+  const etagKey = cacheKey(path, withWireParam(query), directory)
+  const got = await modeGet({ path, query, directory, etagKey })
+  if (got.response.status === 304) {
+    return etagSnapshotBody<FileDiff[]>(got.matched, 'session diff')
+  }
+  const body = await readJsonBody(got.response, 'session diff')
+  if (!Array.isArray(body)) throw malformed('session diff 响应非裸数组')
+  for (const item of body) {
+    if (!isRecord(item) || Array.isArray(item)) throw malformed('session diff 含非对象元素')
+  }
+  const diffs = body as FileDiff[]
+  cacheEtagResult(etagKey, got.response, diffs, got.capturedGeneration, got.capturedGlobalGeneration)
+  return diffs
 }
 
 /** 会话列表查询（v4 §4.1 全局列表参数矩阵）。 */
@@ -735,12 +781,24 @@ export interface MessagesQuery {
   limit?: number
   mode?: 'merged'
   directory?: string
+  /** slimapi 4.11.0 差分续接 token（来自上一页 nextSince）。**与 before 互斥**
+   * （调用方契约——差分只描述「token 之后的变化」，无翻页语义）。 */
+  since?: string
 }
 
-export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<MessageSkeleton>> {
+export async function getMessages(sid: string, q?: MessagesQuery): Promise<MessagesPage> {
+  const hasSince = typeof q?.since === 'string' && q.since !== ''
+  // 开发期断言（调用方契约）：since 与 before 不同现——violate 即客户端 bug，
+  // fail-fast 抛错（服务端终会以 400 invalid_params 拒绝，客户端更早暴露）。
+  if (hasSince && typeof q?.before === 'string' && q.before !== '') {
+    throw new Error('getMessages: since 与 before 不可同现（调用方契约违反）')
+  }
   const query: Array<[string, string]> = []
   if (typeof q?.before === 'string' && q.before !== '') {
     query.push(['before', q.before])
+  }
+  if (hasSince) {
+    query.push(['since', q!.since!])
   }
   if (typeof q?.limit === 'number' && Number.isFinite(q.limit)) {
     query.push(['limit', String(q.limit)])
@@ -748,37 +806,69 @@ export async function getMessages(sid: string, q?: MessagesQuery): Promise<Page<
   if (q?.mode === 'merged') {
     query.push(['mode', 'merged'])
   }
-  const etagKey = cacheKey(messagesPath(sid), withWireParam(query), q?.directory)
-  const got = await modeGet({
-    path: messagesPath(sid),
-    query,
-    directory: q?.directory,
-    etagKey,
-  })
-  if (got.response.status === 304) {
-    return etagSnapshotBody<Page<MessageSkeleton>>(got.matched, 'messages')
+  // since 请求省略 etagKey：增量响应不可缓存（每个 token 只对应一次差分语义，
+  // 304 化会把陈旧差分重放成「无变更」）——不发 If-None-Match、不写缓存。
+  // 非 since 请求维持 ETag 条件通道（304 → 回放该次 lookup 捕获的快照）。
+  let response: Response
+  let cached304: MessagesPage | null = null
+  let cacheWrite: (() => void) | null = null
+  if (hasSince) {
+    response = await modeGet({ path: messagesPath(sid), query, directory: q?.directory })
+  } else {
+    const etagKey = cacheKey(messagesPath(sid), withWireParam(query), q?.directory)
+    const got = await modeGet({ path: messagesPath(sid), query, directory: q?.directory, etagKey })
+    response = got.response
+    if (got.response.status === 304) {
+      cached304 = etagSnapshotBody<MessagesPage>(got.matched, 'messages')
+    } else {
+      // 200 落缓存放行至解析后（page 含条件键再写）。
+      cacheWrite = () =>
+        cacheEtagResult(etagKey, response, page as MessagesPage, got.capturedGeneration, got.capturedGlobalGeneration)
+    }
   }
-  const response = got.response
+  if (cached304 !== null) {
+    return cached304
+  }
   const body = await readJsonBody(response, 'messages')
   // rev4 §4.1：{items, nextCursor}——nextCursor 须显式 string|null（rev-gpt F2：
   // 缺失/空串/其它类型 → reject）；complete 仅类型检查（出现须为布尔），值不采用，
   // complete ≡ nextCursor===null（推导为准，与显式 complete 矛盾不报错）。
+  // since 差分响应例外：nextCursor 缺席合法（增量无翻页语义）→ 归一 null。
   if (!isRecord(body) || !Array.isArray(body[PAGE_ENVELOPE_KEYS.items])) {
     throw malformed('messages（v4）响应缺 items 数组')
   }
   const items = body[PAGE_ENVELOPE_KEYS.items] as unknown[]
   assertMessageSkeletons(items, 'messages（v4）')
-  const nextCursor = requireV3Cursor(body[PAGE_ENVELOPE_KEYS.nextCursor], 'messages（v4）nextCursor')
+  const rawCursor = body[PAGE_ENVELOPE_KEYS.nextCursor]
+  const nextCursor =
+    hasSince && rawCursor === undefined
+      ? null
+      : requireV3Cursor(rawCursor, 'messages（v4）nextCursor')
   const rawComplete = body[PAGE_ENVELOPE_KEYS.complete]
   if (rawComplete !== undefined && typeof rawComplete !== 'boolean') {
     throw malformed('messages（v4）complete 非布尔')
   }
-  const page: Page<MessageSkeleton> = {
+  const page: MessagesPage = {
     items: items as MessageSkeleton[],
     nextCursor,
     complete: nextCursor === null,
   }
-  cacheEtagResult(etagKey, response, page, got.capturedGeneration, got.capturedGlobalGeneration)
+  // 条件键原样透传（形状即语义，分支判定归 useMessages 状态机）；出现即强校验。
+  const rawRemoved = body.removed
+  if (rawRemoved !== undefined) {
+    if (!Array.isArray(rawRemoved) || !rawRemoved.every((v) => typeof v === 'string')) {
+      throw malformed('messages（v4）removed 非字符串数组')
+    }
+    page.removed = rawRemoved
+  }
+  const rawNextSince = body.nextSince
+  if (rawNextSince !== undefined) {
+    if (typeof rawNextSince !== 'string' || rawNextSince === '') {
+      throw malformed('messages（v4）nextSince 非非空字符串')
+    }
+    page.nextSince = rawNextSince
+  }
+  cacheWrite?.()
   return page
 }
 
@@ -1781,30 +1871,36 @@ export async function getPermissions(): Promise<QpEnvelope<PermissionEntry>> {
 
 /* ---------------------------------------------------------------------------
  * B5b-3（PHASE-5 L7）：/file 通路
- * v3-contract §10.a file 组：GET /slimapi/file/content 是 directory 消费集路由
- * （FileQuery 族——directory 以 query 承载）。
+ * v3-contract §10.a file 组：GET /slimapi/file/raw 是 directory 消费集路由
+ * （FileQuery 族——directory 以 query 承载；P5 起取代 legacy /file/content
+ * JSON 信封通道）。
  * -------------------------------------------------------------------------
  */
 
-/** /file 通路 v3 路由（markdown 链接 href 的唯一放行形态，renderer 白名单同源）。 */
-export const FILE_CONTENT_PATH = '/slimapi/file/content'
+/** P5（slimapi 4.11.0）：/file/raw 裸字节直读路由——省 base64 4/3 膨胀（约 -25% 传输）。
+ *  markdown 链接 href 的唯一放行形态（renderer 白名单同源）；legacy
+ *  /file/content JSON 信封通道已随批次⑥ FileBrowseDialog 迁移整链拆除。 */
+export const FILE_RAW_PATH = '/slimapi/file/raw'
 
 /**
- * 文件内容链接 href（B5b-3）：产出 query 形态
- * `/slimapi/file/content?directory=<enc>&path=<enc>`。
- * 显式双 encodeURIComponent（不用 toQueryString/URLSearchParams——其保留字符
- * 编码集不同，`&`/`=`/空格 会被编成 + 形态；此处要求 href 与 renderer 白名单、
- * fileUrl 自身可逆解析严格同源）。
+ * 文件裸字节链接 href（批次⑥自 /file/content 迁移）：产出 query 形态
+ * `/slimapi/file/raw?path=<enc>&v=4&directory=<enc>`（与 getFileRaw 实际 wire
+ * 同形——path/v=4/directory；v=4 使直开导航（新标签页/中键）命中服务端，
+ * 点击拦截路径 parseFileContentHref 同规反解）。raw 响应 Content-Type 保真，
+ * 浏览器原生渲染/下载。显式双 encodeURIComponent（不用 toQueryString/
+ * URLSearchParams——其保留字符编码集不同，`&`/`=`/空格 会被编成 + 形态；
+ * 此处要求 href 与 renderer 白名单、fileUrl 自身可逆解析严格同源）。
  */
 export function fileUrl(directory: string, path: string): string {
-  return `${FILE_CONTENT_PATH}?directory=${encodeURIComponent(directory)}&path=${encodeURIComponent(path)}`
+  return `${FILE_RAW_PATH}?path=${encodeURIComponent(path)}&v=4&directory=${encodeURIComponent(directory)}`
 }
 
 /** path 参数安全前置校验（与 renderer.ts isAllowedFileContentLink 同规，防御纵深）：
- *  dot-segment（含拆段后 `.`/`..`）、反斜杠段分隔、前导 `/` 绝对路径逃逸一律拒绝。 */
-function assertSafeFilePath(path: string): void {
+ *  dot-segment（含拆段后 `.`/`..`）、反斜杠段分隔、前导 `/` 绝对路径逃逸一律拒绝。
+ *  op = 调用方端点名（错误消息归属，批次⑤ C.1 参数化）。 */
+function assertSafeFilePath(path: string, op: string): void {
   if (path === '') {
-    throw new TypeError('getFileContent: path 不得为空')
+    throw new TypeError(`${op}: path 不得为空`)
   }
   if (path.includes('\\') || path.startsWith('/')) {
     throw new ApiError({
@@ -1823,48 +1919,33 @@ function assertSafeFilePath(path: string): void {
 }
 
 /**
- * 拉取文件内容（GET /slimapi/file/content?v=4&directory=&path=）。响应为 JSON
- * LegacyContent {type, content}（非原始字节），结构校验 fail-closed：type 仅
- * "text"|"binary"、content 必须 string；encoding/mimeType 出现即须 string
- * （缺失合法——分类降级由 FileViewer 处理）。4xx 错误体逐字透传为 ApiError
- * （413 response_too_large / 403 directory_not_allowed）。
+ * 拉取文件裸字节（GET /slimapi/file/raw?v=4&directory=&path=，P5 slimapi 4.11.0）。
+ * 响应为裸 bytes（非 JSON 信封）：**返回裸 Response**，由调用方自行 .blob()/.text()
+ * 消费；Content-Type 由服务端按文件真实 MIME 保真下发（非法/未知回退
+ * application/octet-stream，type=text 按 text/plain）。错误面与既有 GET 端点
+ * 完全一致（modeGet 无 etagKey 通道：非 2xx 经 apiErrorFromResponse 统一抛
+ * ApiError——上游 4xx verbatim 透传（413 response_too_large / 403），502
+ * raw_decode_failed / 503 upstream_unavailable 按错误体解析）。
+ * 下载为一次性消费：不带 etagKey（不发 If-None-Match，304 无意义）；413 就地
+ * 报错，不回退 /file/content（无兼容包袱决策）。
  */
-export async function getFileContent(
-  directory: string,
-  path: string,
-): Promise<LegacyContent> {
+export async function getFileRaw(directory: string, path: string): Promise<Response> {
   if (directory === '') {
-    throw new TypeError('getFileContent: directory 不得为空')
+    throw new TypeError('getFileRaw: directory 不得为空')
   }
-  assertSafeFilePath(path)
-  const response = await modeGet({
-    path: FILE_CONTENT_PATH,
+  assertSafeFilePath(path, 'getFileRaw')
+  return await modeGet({
+    path: FILE_RAW_PATH,
     query: [['path', path]],
     directory,
   })
-  const body = await readJsonBody(response, 'file content')
-  if (!isRecord(body) || Array.isArray(body)) {
-    throw malformed('file content 响应非对象')
-  }
-  if (body['type'] !== 'text' && body['type'] !== 'binary') {
-    throw malformed('file content type 非 "text"|"binary"')
-  }
-  if (typeof body['content'] !== 'string') {
-    throw malformed('file content 缺 content 字符串')
-  }
-  for (const optional of ['encoding', 'mimeType'] as const) {
-    if (body[optional] !== undefined && typeof body[optional] !== 'string') {
-      throw malformed(`file content ${optional} 非字符串`)
-    }
-  }
-  return body as LegacyContent
 }
 
 /**
  * fileUrl 域反解（终审 F2：MessageView 点击拦截用）——href → 业务参数。
  * 严格规范：同源 + pathname 归一化（decode + 去空白/控制符 + dot-segment）后严格
- * 等于 /slimapi/file/content（大小写敏感，与 renderer 白名单同规）+ query 携带
- * 非空 directory/path 且 path 无 dot-segment/反斜杠/前导斜杠。
+ * 等于 /slimapi/file/raw（大小写敏感，与 renderer 白名单同规）+ query 携带
+ * v=4 与非空 directory/path 且 path 无 dot-segment/反斜杠/前导斜杠。
  * 非 DOM 环境或任一不中 → null（调用方不拦截，放行默认行为）。
  */
 export function parseFileContentHref(href: string): { directory: string; path: string } | null {
@@ -1896,9 +1977,10 @@ export function parseFileContentHref(href: string): { directory: string; path: s
     segs.push(seg)
   }
   const joined = segs.join('/')
-  if (`/${joined}` !== FILE_CONTENT_PATH) return null
+  if (`/${joined}` !== FILE_RAW_PATH) return null
   const directory = parsed.searchParams.get('directory')
   const path = parsed.searchParams.get('path')
+  if (parsed.searchParams.get('v') !== '4') return null // 与 renderer gate 同规（直开导航需 v=4）
   if (directory === null || directory === '' || path === null || path === '') return null
   if (path.includes('\\') || path.startsWith('/')) return null
   if (path.split('/').some((segment) => segment === '.' || segment === '..')) return null

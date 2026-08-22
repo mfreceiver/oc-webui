@@ -42,7 +42,6 @@ const props = defineProps<{
   /** 单一中轨中，另一个分区收起时填满剩余空间。 */
   fill?: boolean
   busySessionIds?: ReadonlySet<string>
-  createLoading?: boolean
   drawerOpen?: boolean
   /** T8（ux-batch-d #6）：composite busy 状态表（键 sessionKey(directory, sid)）。 */
   compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus>
@@ -54,7 +53,7 @@ const emit = defineEmits<{
   select: [payload: { id: string; directory: string }]
   loadMore: []
   toggleCollapse: []
-  createSession: []
+  browseDirectory: []
   archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   toast: [message: string]
@@ -185,23 +184,18 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
     aria-label="近期会话"
   >
     <header class="recent__header">
-      <h2 class="pane-title">
-        近期会话 <span class="pane-count" data-testid="recent-section-count">{{ sessions.length }}</span>
-      </h2>
+      <h2 class="pane-title">近期会话</h2>
       <div class="recent__actions">
         <SyncedSpinner v-if="loading" aria-label="刷新中" />
         <button
           type="button"
-          class="recent__create"
-          data-testid="create-session"
-          :disabled="createLoading"
-          aria-label="新会话"
-          title="新会话"
-          @click="emit('createSession')"
+          class="recent__browse"
+          data-testid="link-project-add"
+          aria-label="浏览目录关联"
+          title="浏览目录关联"
+          @click="emit('browseDirectory')"
         >
-          <!-- Wave 3 F4：Material `add`；加载中回退「…」文本。 -->
-          <span v-if="createLoading">…</span>
-          <IconAdd v-else :size="18" />
+          <IconAdd :size="18" />
         </button>
         <button
           type="button"
@@ -364,11 +358,6 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
   letter-spacing: var(--ls-label);
 }
 
-.pane-count {
-  color: var(--on-surface-variant);
-  font-weight: var(--fw-regular);
-}
-
 .recent__actions {
   display: flex;
   align-items: center;
@@ -385,7 +374,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
   border-radius: var(--r-pill);
 }
 
-.recent__create {
+.recent__browse {
   width: 24px;
   height: 24px;
   display: inline-flex;
@@ -396,8 +385,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
   font-size: var(--fs-title);
 }
 
-.recent__create:hover:not(:disabled) { background: var(--surface-c); color: var(--on-surface); }
-.recent__create:disabled { opacity: var(--opacity-disabled); }
+.recent__browse:hover { background: var(--surface-c); color: var(--on-surface); }
 
 .collapse-toggle:hover,
 .collapse-toggle[aria-expanded='true'] {

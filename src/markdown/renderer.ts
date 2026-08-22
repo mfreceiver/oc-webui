@@ -219,13 +219,21 @@ md.renderer.rules.image = (tokens, idx) => escapeHtml(tokens[idx].content)
 // 开头，但浏览器导航时按 URL 规则解析为 /file/x（rev-sgpt 复审 F7）。
 const FORBIDDEN_PATH_PREFIXES = ['/file']
 
-// B5b-3（PHASE-5 L7）：/file 通路解禁——legacy /file 前缀维持拦截（sidecar 无 /file
-// 路由，走 catch-all 也 404；「UI 任何 /file 流量都视为异常」不变），唯一放行形态是
-// `/slimapi/file/content?directory=<enc>&path=<enc>`（v3-contract §10.a file 组 query
-// 形态，工单冻结；路径段形态上游 404）。渲染开关 VITE_ENABLE_FILE_LINKS 默认关
-// （工单 §6 R2 回退项「安全缺口时一键回禁」）：关闭时该形态链接一律不渲染为可点击
-// 链接（markdown-it validateLink false → 纯文本），维持现状。
-const FILE_CONTENT_PATH = '/slimapi/file/content'
+// B5b-3（PHASE-5 L7）→ 批次⑥ P5 收官 → 终审 BLOCK①（评审修复）：/file 通路
+// ——legacy /file 前缀维持拦截（sidecar 无 /file 路由，走 catch-all 也 404；
+// 「UI 任何 /file 流量都视为异常」不变），唯一识别形态是
+// `/slimapi/file/raw?path=<enc>&v=4&directory=<enc>`（P5 裸字节直读，
+// v4-contract §19；路径段形态上游 404）。**gate 通过的文件链接不产出真实
+// href**——服务端按文件真实 Content-Type 裸返回（envelope 任意值，含
+// text/html、image/svg+xml；无 attachment/nosniff），真实 href 可被右键新标签/
+// 中键/复制地址用作**同源顶层文档导航**执行工作区活动内容，preventDefault
+// 覆盖不了非左键向量 → 渲染层结构性中和为 `href="#" + data-file-path`（见
+// link_open 规则），消费由 ChatView 点击委托走 getFileRaw 下载。渲染开关
+// VITE_ENABLE_FILE_LINKS 默认关（工单 §6 R2 回退项「安全缺口时一键回禁」）：
+// 关闭时该形态链接一律不渲染为可点击链接（markdown-it validateLink false →
+// 纯文本），维持现状。md.disable(['image'])（:208）与 DOMPurify FORBID_TAGS
+// （:467）不动——XSS 封锁与本次迁移无关。
+const FILE_RAW_PATH = '/slimapi/file/raw'
 
 /** /file 链接渲染开关（工单 §6 R2）：显式置 "true" 才开，缺省/其它值均为关。 */
 function isFileLinksEnabled(): boolean {
@@ -241,11 +249,12 @@ export function fileLinksEnabled(): boolean {
  * 文件内容链接白名单核心（B5b-3 + 终审 F3 统一入口）——所有 URL 形态
  * （相对 / 绝对 / 协议相对）识别为 /slimapi/file 路由家族后，一律经此判定：
  * - 开关关闭 → 一律拒绝；
- * - 家族内唯一放行路由是 `/slimapi/file/content`（**大小写严格**：上游按区分
+ * - 家族内唯一放行路由是 `/slimapi/file/raw`（**大小写严格**：上游按区分
  *   大小写路由，大写变体 404）；
  * - 同源要求：绝对 / 协议相对形态须与当前 origin 一致（跨 origin 的家族形态
  *   fail-closed 拒绝——生产 href 由 fileUrl() 产出，仅相对形态）；
- * - 必须是 query 形态且同时携带非空 directory 与 path；
+ * - 必须是 query 形态且同时携带 v=4 与非空 directory、path（缺 v 的 raw 链接
+ *   直开导航无法命中服务端，不构成可放行形态）；
  * - path 参数值（URLSearchParams 已 decode 一层，覆盖 %2e%2e 编码变体）含
  *   `.`/`..` 段、反斜杠（浏览器把 `\` 当段分隔符）或前导 `/` → 拒绝。
  */
@@ -255,8 +264,9 @@ function passesFileContentGate(
   sameOrigin: boolean,
 ): boolean {
   if (!isFileLinksEnabled()) return false
-  if (pathname !== FILE_CONTENT_PATH) return false
+  if (pathname !== FILE_RAW_PATH) return false
   if (!sameOrigin) return false
+  if (params.get('v') !== '4') return false
   const directory = params.get('directory')
   const path = params.get('path')
   if (directory === null || directory === '' || path === null || path === '') return false
@@ -284,7 +294,7 @@ function isAllowedFileContentLink(url: string): boolean {
     .replace(WHITESPACE_OR_CONTROL, '')
     .replace(/^\/+/, '')}`
   const normalizedPath = removeDotSegments(compactPath)
-  if (normalizedPath !== FILE_CONTENT_PATH) return false
+  if (normalizedPath !== FILE_RAW_PATH) return false
   if (queryIndex === -1) return false // 必须是 query 形态（无 query = 路径段形态）
   return passesFileContentGate(
     normalizedPath,
@@ -300,15 +310,17 @@ function currentOriginBase(): string | undefined {
 }
 
 /**
- * 终审 F3：文件端点探测（全形态统一入口）。按归一化后的同源 pathname 识别
- * `/slimapi/file` 路由家族——相对（`/slimapi/file/content?…`）、绝对同源
- * （`http://<origin>/slimapi/file/content?…`）、协议相对（`//<origin>/slimapi/…`）
- * 与跨 origin（`//evil.com/slimapi/…`，识别后由同源检查 fail-closed）均命中，
- * 再统一应用开关 + 唯一 query 形态 + dot-segment 检查。
- * 返回 null = 非文件端点（调用方继续通用规则）；非 null = gate 判定（终局）。
- * 非 http(s) scheme（file:、javascript: 等）不属端点探测，交回 scheme 白名单拒绝。
+ * 终审 F3：文件端点探测（全形态统一入口）的细粒度形态——按归一化后的同源
+ * pathname 识别 `/slimapi/file` 路由家族（相对 / 绝对同源 / 协议相对 / 跨
+ * origin），命中返回归一化 pathname、query 与同源判定（供 gate 与 path 取参
+ * 复用）；非家族 / 非 http(s) 返回 null。非 http(s) scheme（file:、
+ * javascript: 等）不属端点探测，交回 scheme 白名单拒绝。
  */
-function fileEndpointProbe(url: string): boolean | null {
+function probeFileEndpointDetail(url: string): {
+  normalized: string
+  params: URLSearchParams
+  sameOrigin: boolean
+} | null {
   const base = currentOriginBase()
   let parsed: URL
   try {
@@ -329,7 +341,17 @@ function fileEndpointProbe(url: string): boolean | null {
   const lowered = normalized.toLowerCase()
   if (lowered !== '/slimapi/file' && !lowered.startsWith('/slimapi/file/')) return null
   const sameOrigin = base !== undefined && parsed.origin === new URL(base).origin
-  return passesFileContentGate(normalized, parsed.searchParams, sameOrigin)
+  return { normalized, params: parsed.searchParams, sameOrigin }
+}
+
+/**
+ * 终审 F3：文件端点探测（全形态统一入口，validateLink 消费）。返回 null =
+ * 非文件端点（调用方继续通用规则）；非 null = gate 判定（终局）。
+ */
+function fileEndpointProbe(url: string): boolean | null {
+  const detail = probeFileEndpointDetail(url)
+  if (detail === null) return null
+  return passesFileContentGate(detail.normalized, detail.params, detail.sameOrigin)
 }
 
 /**
@@ -383,6 +405,38 @@ md.validateLink = (url: string): boolean => {
     )
   }
   return scheme === 'http' || scheme === 'https'
+}
+
+// ---------------------------------------------------------------------------
+// 终审 BLOCK①（评审修复）：同源 raw 链接结构性中和——不可导航的应用内入口。
+// validateLink 放行的文件链接在 link_open 渲染层降级为 `href="#" +
+// data-file-path="<解码 path>"`：任何产出的 anchor 都不携带 /slimapi/file/raw
+// 真实 URL（右键新标签/中键/复制地址/直接导航全部只得到 '#'，浏览器无从把
+// 工作区 HTML/SVG 当同源顶层文档执行）；target 一律不产出（DOMPurify 钩子对
+// 非 http(s) 绝对形态 href 剥除 target/rel，'#' 同道）。gate 判定（开关 +
+// 同源 + 唯一 query 形态 + dot-segment）不变——它决定哪些链接升级为文件
+// 入口；非文件链接（外链、普通相对路径）不受影响。键盘可达性保留：Enter
+// 触发 click 走 ChatView BODY_CLICK_KEY 委托同一道（getFileRaw 下载）。
+// markdown-it attrSet 输出经 renderAttrs 转义（引号/尖括号等），DOM 侧
+// getAttribute 取回原值。
+// ---------------------------------------------------------------------------
+md.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
+  const token = tokens[idx]
+  const href = token.attrGet('href')
+  if (typeof href === 'string' && href !== '') {
+    const detail = probeFileEndpointDetail(href)
+    if (
+      detail !== null &&
+      passesFileContentGate(detail.normalized, detail.params, detail.sameOrigin)
+    ) {
+      const path = detail.params.get('path')
+      if (path !== null && path !== '') {
+        token.attrSet('href', '#')
+        token.attrSet('data-file-path', path)
+      }
+    }
+  }
+  return self.renderToken(tokens, idx, options)
 }
 
 // ---------------------------------------------------------------------------

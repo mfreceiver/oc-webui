@@ -31,14 +31,17 @@
  *
  * 竞态防护——统一「代次-闸门所有权」策略（rev 第五轮系统性收敛）：
  *  - epoch（会话世代）：切换会话作废一切在途响应；
- *  - refreshSeq（代次）：loadInitial / refresh / resyncRecovery 启动时经
- *    bumpSeq() **原子切换**——自增代次 + 归还全部旧代次闸门（loading /
- *    loadingMore / refreshing / expanding / expandingSeq / recovering；
- *    调用方随后各自重新占用所需闸门）。此后任何在途旧请求：响应落地被
- *    (gen, seq) 校验整包丢弃零副作用（含失败分支）；
- *  - 代次跟随者（loadMore / fetchAndSwapFull）：入口捕获当前代次、不切换；
- *    首页加载/刷新/恢复在途期间 loadMore 被守卫拒绝（loading / refreshing /
- *    recovering 任一为真——游标未稳）；旧翻页/旧 full 晚到一律按代次丢弃；
+  *  - refreshSeq（代次）：loadInitial / refresh / resyncRecovery 启动时经
+  *    bumpSeq() **原子切换**——自增代次 + 归还全部旧代次闸门（loading /
+  *    loadingMore / refreshing / expanding / expandingSeq / recovering，
+  *    以及在途差分：deltaEpoch 推进 + deltaInFlight 释放 + pendingDelta
+  *    清账；调用方随后各自重新占用所需闸门）。此后任何在途旧请求：响应
+  *    落地被 (gen, seq) 校验整包丢弃零副作用（含失败分支；差分另受
+  *    deltaEpoch 序列号闸——永不结算的差分不再锁死差分通道）；
+  *  - 代次跟随者（loadMore / fetchAndSwapFull / fetchDelta）：入口捕获当前
+  *    代次、不切换；首页加载/刷新/恢复在途期间 loadMore 被守卫拒绝
+  *    （loading / refreshing / recovering 任一为真——游标未稳）；旧翻页/
+  *    旧 full/旧差分晚到一律按代次（差分加 deltaEpoch）丢弃；
  *  - 所有权释放通则：每个异步操作的 finally 释放闸门前必须验证
  *    gen===epoch && seq===refreshSeq（fetchAndSwapFull 用槽位所有权
  *    expandingSeq.get(mid)===seq）——bumpSeq 清空后的 stale finally 直接
@@ -57,8 +60,9 @@
  *    默认目录——会打到错会话，契约 §6.1 资源目录绑定）。
  */
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
+import { ApiError } from '../api/client'
 import { getMessageFull, getMessages, type MessagesQuery } from '../api/endpoints'
-import type { DigestPayload, MessageSkeleton, Page } from '../api/protocol'
+import type { DigestPayload, MessageSkeleton, MessagesPage, Page } from '../api/protocol'
 
 const PAGE_LIMIT = 50
 /** 首开分页：loadInitial 首屏一次取 100 条（服务端 messages limit 上限 200，
@@ -69,6 +73,8 @@ const INITIAL_LIMIT = 100
 const REFRESH_THROTTLE_MS = 5_000
 /** T5 兜底对账间隔：覆盖 message.removed 不进 digest 与 SSE 断连两盲区。 */
 const CATCH_UP_INTERVAL_MS = 60_000
+/** P1 差分连续网络失败上限：≥3 → DEGRADED（等兜底 tick 全量自愈，成功归零）。 */
+const DELTA_FAIL_LIMIT = 3
 const DIR_MISSING_LIST_MSG = '缺少会话目录，无法加载消息'
 const DIR_MISSING_FULL_MSG = '缺少会话目录，无法加载全文'
 
@@ -139,6 +145,58 @@ function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+/* ---------------------------------------------------------------------------
+ * P1 since 差分 token 存储（模块级，composable 工厂外；slimapi 4.11.0）：
+ * token 是**进程域**信号（服务端重启即失效），绝不 localStorage——跨重启
+ * 比较无意义，必 reset。key = `${directory}\n${sid}` 自带域隔离：切 session
+ * 不清 Map（快速切回仍可续差分）；容量 LRU（命中重插尾部，超容 FIFO 逐出
+ * 最旧）。SSE epoch 变（服务端代次变）→ 旧 token 全部作废：MainShell
+ * decideEpochRecovery 在 epochBump() 同分支接 clearSyncTokens()（提前清，
+ * 省一次注定 400 的往返）。
+ * ------------------------------------------------------------------------- */
+const SYNC_TOKEN_CAP = 8
+const syncTokens = new Map<string, string>()
+
+function syncTokenKey(directory: string, sid: string): string {
+  return `${directory}\n${sid}`
+}
+
+/** 落/滚 token（LRU 触碰：重插尾部；超容 FIFO 逐出最旧）。 */
+function setToken(directory: string, sid: string, token: string): void {
+  const key = syncTokenKey(directory, sid)
+  syncTokens.delete(key)
+  syncTokens.set(key, token)
+  while (syncTokens.size > SYNC_TOKEN_CAP) {
+    const oldest = syncTokens.keys().next().value
+    if (oldest === undefined) break
+    syncTokens.delete(oldest)
+  }
+}
+
+/** 取 token（命中即触碰 → 移尾部）。 */
+function getToken(directory: string, sid: string): string | undefined {
+  const key = syncTokenKey(directory, sid)
+  const token = syncTokens.get(key)
+  if (token !== undefined) {
+    syncTokens.delete(key)
+    syncTokens.set(key, token)
+  }
+  return token
+}
+
+/** 弃 token（竞争降级 / 400 熔断）。 */
+function dropToken(directory: string, sid: string): void {
+  syncTokens.delete(syncTokenKey(directory, sid))
+}
+
+/** SSE epoch 变（服务端代次变）→ 旧 token 全部作废（供 MainShell 接线）。 */
+export function clearSyncTokens(): void {
+  syncTokens.clear()
+}
+
+/** P1 差分状态轴（每实例；触发矩阵分发依据）。 */
+type SyncState = 'NO_TOKEN' | 'SYNCED' | 'DELTA_IN_FLIGHT' | 'DEGRADED'
+
 export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): UseMessagesReturn {
   const messages = ref<MessageSkeleton[]>([])
   const loading = ref(false)
@@ -196,13 +254,58 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   /** T5 兜底对账 interval（60s）。 */
   let catchUpTimer: ReturnType<typeof setInterval> | null = null
   let lastFetchAt = 0
+  /** digest messagesRevision（slimapi 4.11.0）：进程级单调递增，仅在会话内
+   *  比较（不跨重启）；-1 = 尚未见过 revision 帧（旧 sidecar 恒为此态）。 */
+  let lastSeenRevision = -1
+  /** P1 差分状态（slimapi 4.11.0 since 协议）：NO_TOKEN →（全量页带
+   *  nextSince）落 token → SYNCED → digest/tick 走差分；网络连败 / 竞争
+   *  降级 / 400 熔断 → DEGRADED → 全量自愈回 SYNCED。 */
+  let syncState: SyncState = 'NO_TOKEN'
+  /** 差分在途序列化闸（true = 有差分请求在途；与 syncState 标签分立——
+   *  全量 token 钩子写标签须避开在途期，防重入双差分）。 */
+  let deltaInFlight = false
+  /** 差分序列号：区分在途差分新旧（会话切换释放闸后旧差的 finally 零触碰）。 */
+  let deltaEpoch = 0
+  /** 差分在途期到达的触发 → 合并为一次尾随差分（finally 单点消费，不排队）。 */
+  let pendingDelta = false
+  /** 差分连续网络失败计数（成功归零；≥ DELTA_FAIL_LIMIT → DEGRADED）。 */
+  let deltaFailCount = 0
+  /** 400 invalid_params 熔断标志：拿到全量页新 token 前不再发 since。 */
+  let sinceBlocked = false
+  /** P6 auxiliary 退避（slimapi 4.11.0，批次⑥ B）：503 auxiliary_unavailable（或
+   *  任意携带 Retry-After 的 503）后，digest/tick 驱动的**自动**重发推迟到
+   *  Retry-After 到期（缺省 30s——handover §3.3「按 503 语义退避」）；用户显式
+   *  操作（重试按钮/发送）不受限。任意成功的 messages 读取（全量钩子/差分）清零。
+   *  仅作用于本 composable 的自动调度面；60s 兜底 tick 与 digest 5s trailing 均
+   *  被门住——不引入通用重试框架。 */
+  let auxBackoffUntil = 0
+
+  function inAuxBackoff(): boolean {
+    return Date.now() < auxBackoffUntil
+  }
+
+  function noteAuxBackoff(err: unknown): void {
+    if (!(err instanceof ApiError)) return
+    if (err.code !== 'auxiliary_unavailable' && err.httpStatus !== 503) return
+    const seconds = err.retryAfterSeconds ?? 30
+    auxBackoffUntil = Math.max(auxBackoffUntil, Date.now() + seconds * 1000)
+  }
+
+  function clearAuxBackoff(): void {
+    auxBackoffUntil = 0
+  }
+  /** applyIncremental 的非响应式 mid→index 索引（每批结束 O(n) 重建）。 */
+  let midIndex: Map<string, number> | null = null
 
   /**
    * 代次切换原子点（统一策略）：自增 refreshSeq 作废一切在途旧请求，并同步
    * **归还全部旧代次闸门**——loading / loadingMore / refreshing / expanding /
-   * expandingSeq / recovering。调用方（代次切换者：loadInitial / refresh /
+   * expandingSeq / recovering / 在途差分（deltaEpoch 推进 + deltaInFlight
+   * 释放 + pendingDelta 清账）。调用方（代次切换者：loadInitial / refresh /
    * resyncRecovery）随后各自重新占用所需闸门；旧请求的 finally 按所有权
-   * 校验跳过释放——永不结算的旧请求不再永久占用任何闸门。
+   * 校验跳过释放——永不结算的旧请求不再永久占用任何闸门（含差分：无超时
+   * 保证的 fetch 永挂时，权威代次切换即刻解锁差分通道，晚到响应被
+   * deltaEpoch/gen 双闸整包丢弃，权威页的 token 钩子正常恢复 SYNCED）。
    */
   function bumpSeq(): number {
     const seq = ++refreshSeq
@@ -212,6 +315,15 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     recovering.value = false
     expanding.value = new Set()
     expandingSeq.clear()
+    // 在途差分所有权同步废止：推进序列号使旧差分的一切状态触碰（响应处理
+    // 与 finally）零触碰；逻辑闸门即刻释放，防「永不结算的旧差分永久锁死
+    // 差分通道」。pendingDelta 清账：合并的触发语义已被本次权威请求覆盖
+    //（其 fetch 晚于那些 digest 到达）。标签归一 NO_TOKEN——新 token 由
+    // 权威页钩子（adoptTokenFromFullPage）重 adopting 后回 SYNCED。
+    deltaEpoch += 1
+    deltaInFlight = false
+    pendingDelta = false
+    if (syncState === 'DELTA_IN_FLIGHT') syncState = 'NO_TOKEN'
     return seq
   }
 
@@ -250,15 +362,15 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     }
   }
 
-  /** T5：启动兜底对账 interval（会话稳定后每 60s 一次背景条件对账）。 */
+  /** T5：启动兜底 interval（会话稳定后每 60s 一次 fallbackTick）。 */
   function startCatchUp(): void {
     stopCatchUp()
     catchUpTimer = setInterval(() => {
-      void catchUpPoll()
+      fallbackTick()
     }, CATCH_UP_INTERVAL_MS)
   }
 
-  /** T5：停止兜底对账 interval。 */
+  /** T5：停止兜底 interval。 */
   function stopCatchUp(): void {
     if (catchUpTimer !== null) {
       clearInterval(catchUpTimer)
@@ -267,40 +379,23 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   }
 
   /**
-   * T5：兜底对账（60s interval tick）。跳过繁忙期（已有刷新/恢复在途），
-   * 复用 refresh 路径走既有代次闸门落地。覆盖 message.removed 不进 digest
-   * 与 SSE 断连两盲区。
+   * Phase C：兜底 tick（60s interval；原「无条件全量对账轮询」已删——SSE
+   * digest/revision 已覆盖变更面，盲全量轮询是流量反模式）。三态分发：
+   *  - SYNCED → 低频差分（空增量 ≈ 零成本；顺带覆盖 message.removed 不进
+   *    digest 的盲区——removed 走差分响应可见）；
+   *  - DEGRADED → 全量自愈（竞争降级 / 400 熔断 / 连续网络失败）；
+   *  - NO_TOKEN → 无操作（SSE 重连 resync 是恢复出口，不造全量流量）；
+   *  - DELTA_IN_FLIGHT → 跳过（下个 tick 再看）。
+   * hidden 页签不跑（不加 visibilitychange 监听，tick 内检查即够——回前台
+   * 由 SSE/digest 驱动，无需补偿轮询）。
    */
-  async function catchUpPoll(): Promise<void> {
+  function fallbackTick(): void {
+    if (document.visibilityState === 'hidden') return
+    if (inAuxBackoff()) return // P6：Retry-After 退避期内不自动重发（下个 tick 再看）
     if (loading.value || refreshing.value || recovering.value) return
-    // 目录缺失：对账无意义，跳过（F3 fail-closed 不报错）
-    const dir = dirOrFail('catchUpPoll')
-    if (dir === null) return
-    const gen = epoch
-    const seq = refreshSeq
-    try {
-      const page = await getMessages(sessionId.value, { limit: PAGE_LIMIT, directory: dir })
-      if (gen !== epoch || seq !== refreshSeq) return
-      // 与当前首页末 PAGE_LIMIT 条比对 id 集：全同 → 无变更，跳过落地
-      const tailStart = Math.max(0, messages.value.length - PAGE_LIMIT)
-      const current = new Set<string>()
-      for (let i = tailStart; i < messages.value.length; i++) {
-        const id = midOf(messages.value[i])
-        if (id !== undefined) current.add(id)
-      }
-      const fresh = new Set<string>()
-      for (const m of page.items) {
-        const id = midOf(m)
-        if (id !== undefined) fresh.add(id)
-      }
-      if (current.size === fresh.size && [...current].every((id) => fresh.has(id))) {
-        return // 304 等价：视图零变更
-      }
-      // 200 等价：有变更 → 走 refresh 闸门落地（bumpSeq + mergeFirstPage）
-      await refresh()
-    } catch {
-      // 对账失败静默（网络瞬断不污染 error）
-    }
+    if (syncState === 'DELTA_IN_FLIGHT') return
+    if (syncState === 'SYNCED') void fetchDelta()
+    else if (syncState === 'DEGRADED') void refresh()
   }
 
   /**
@@ -370,6 +465,108 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     pagesLoaded += 1
   }
 
+  /** 重建非响应式 mid→index 索引（applyIncremental 批间维护；n≤~200，选
+   *  正确性不选 splice 移位维护——O(n) 重建成本可忽略）。 */
+  function rebuildMidIndex(): Map<string, number> {
+    const idx = new Map<string, number>()
+    messages.value.forEach((m, i) => {
+      const id = midOf(m)
+      if (id !== undefined && !idx.has(id)) idx.set(id, i)
+    })
+    return idx
+  }
+
+  /**
+   * P1 增量落地（since 差分响应；slimapi 4.11.0）：
+   *  - removed：逐 mid 删（未知 mid 静默跳过——P1 无假阳性，本地缺席非错误）；
+   *    命中 expanded 集合的联动清 expanded/expandErrors（对齐 resyncRecovery
+   *    的 dropped 清理语义）；
+   *  - items upsert：已知 mid 原位替换保序（展开中的消息保留旧 full 对象不
+   *    回退 skeleton——对齐 mergeFirstPage 的展开保护）；新 mid 尾部 push
+   *    （token 后产生的消息天然在全序尾部，稳态精确；瞬态偏差由下次权威
+   *    全量收敛；不做二分插入）。
+   */
+  function applyIncremental(items: MessageSkeleton[], removed: string[]): void {
+    // 不变量（派生缓存单点闭合）：midIndex 严格是「当前 messages.value 的派生
+    // 缓存」。结构性写入（loadMore 前插 / 全量 mergeFirstPage / resync 整体
+    // 替换 / reset 全量形状分支等）**不在此处记忆失效**——本函数开头无条件
+    // 重建，任何写入点的漂移都被此步吸收；结尾再重建保持落地后一致。否则
+    // 陈旧下标会让已知 mid 的原位替换覆盖错误位置（消息丢失 + 重复 mid）。
+    midIndex = rebuildMidIndex()
+    if (removed.length > 0) {
+      const removedSet = new Set(removed)
+      messages.value = messages.value.filter((m) => {
+        const id = midOf(m)
+        return id === undefined || !removedSet.has(id)
+      })
+      // 联动清理（对齐 resyncRecovery 的 dropped 语义）：expanded 与
+      // expandErrors 各自独立判定（展开失败的消息不在 expanded 但有错误）。
+      const e = new Set(expanded.value)
+      let touchedExpanded = false
+      for (const id of removedSet) {
+        if (e.delete(id)) touchedExpanded = true
+      }
+      if (touchedExpanded) expanded.value = e
+      const errs = { ...expandErrors.value }
+      let touchedErrs = false
+      for (const id of removedSet) {
+        if (id in errs) {
+          delete errs[id]
+          touchedErrs = true
+        }
+      }
+      if (touchedErrs) expandErrors.value = errs
+      // 在途 /full 展开所有权撤销（孤儿竞态防御 a）：removed 的 mid 若有在途
+      // 展开，其晚到响应不得回写状态——此处撤销槽位所有权后，fetchAndSwapFull
+      // 的 finally 所有权校验（expandingSeq.get(mid)===seq）自然跳过，响应侧
+      // 由成员校验（防御 b）兜底。
+      const exp = new Set(expanding.value)
+      let touchedExpanding = false
+      for (const id of removedSet) {
+        expandingSeq.delete(id)
+        if (exp.delete(id)) touchedExpanding = true
+      }
+      if (touchedExpanding) expanding.value = exp
+    }
+    if (items.length > 0) {
+      // 删除会让索引整体移位 → 重建后再 upsert（否则原位替换错位）；
+      // 无删除时用开头刚重建的索引（与列表严格一致）。
+      const idx = removed.length > 0 ? rebuildMidIndex() : midIndex
+      const next = messages.value.slice()
+      for (const m of items) {
+        const id = midOf(m)
+        if (id === undefined) {
+          next.push(m) // 无 id 骨架不可匹配：按新消息尾插（与 applyOlderPage 的宽容一致）
+          continue
+        }
+        const at = idx.get(id)
+        if (at !== undefined) {
+          if (!expanded.value.has(id)) next[at] = m // 展开中的消息保留旧 full
+        } else {
+          next.push(m)
+          idx.set(id, next.length - 1)
+        }
+      }
+      messages.value = next
+    }
+    midIndex = rebuildMidIndex() // 批后统一重建（含权威全量替换后的索引复位）
+  }
+
+  /**
+   * 全量页 token 落库钩子（loadInitial/refresh/refreshImmediate/resyncRecovery
+   * 共用）：全量响应条件携带 nextSince（slimapi 4.11.0 全量恒有）→ 落 token
+   * 并进 SYNCED；差分在途期只落 token 不写标签（防在途差分状态被覆盖后重入
+   * 双差分——标签归位交给差分自己的 finally 归一分支）。
+   */
+  function adoptTokenFromFullPage(dir: string, page: MessagesPage): void {
+    clearAuxBackoff() // P6：全量页成功 → auxiliary 退避清零
+    if (page.nextSince === undefined) return
+    setToken(dir, sessionId.value, page.nextSince)
+    if (!deltaInFlight) syncState = 'SYNCED'
+    sinceBlocked = false
+    deltaFailCount = 0
+  }
+
   async function loadInitial(): Promise<void> {
     if (loading.value) return // 防重入（当前代次的 loadInitial 在途）
     const dir = dirOrFail('loadInitial')
@@ -386,7 +583,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     // 首开分页：首屏 = INITIAL_LIMIT=100；loadMore 仍按 PAGE_LIMIT 预算向旧翻页。
     const q: MessagesQuery = { ...messagesQuery(dir), limit: INITIAL_LIMIT }
     try {
-      let page: Page<MessageSkeleton>
+      let page: MessagesPage
       try {
         page = await getMessages(sessionId.value, q)
       } catch (err) {
@@ -411,6 +608,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       // 最新 50 条页的游标覆盖——否则第一次 loadMore 会重复取回已缓存的第二组
       // 50 条（去重零新增却推进游标、虚增 resync 预算一页）。
       pagedDeep = pagesLoaded > 1
+      adoptTokenFromFullPage(dir, page) // P1：全量页落 token（有则 SYNCED）
       loaded = true
       pendingRecoveryCtx = null // 列表已整页替换：旧恢复上下文作废
       startCatchUp() // T5：首次成功加载后启动兜底对账 interval
@@ -490,10 +688,12 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       }
       loaded = true
       error.value = null
+      adoptTokenFromFullPage(dir, page) // P1：全量页落 token（有则 SYNCED）
       // 补偿消费在 finally 单点执行（成功/失败两路统一，合并语义）。
     } catch (err) {
       if (gen !== epoch || seq !== refreshSeq) return
       error.value = errMsg(err) // 刷新失败不动列表（stale-but-valid）
+      noteAuxBackoff(err) // P6：503 auxiliary/Retry-After → 自动重发退避
     } finally {
       if (gen === epoch && seq === refreshSeq) {
         refreshing.value = false
@@ -560,6 +760,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
         pagedDeep = false
       }
       error.value = null
+      adoptTokenFromFullPage(dir, page) // P1：全量页落 token（有则 SYNCED）
       return { status: 'refreshed', freshIds }
     } catch (err) {
       if (gen !== epoch || seq !== refreshSeq) return { status: 'failed' }
@@ -594,6 +795,12 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     try {
       const full = await getMessageFull(sessionId.value, mid, dir)
       if (gen !== epoch || seq !== refreshSeq) return // 旧 full：连 expanded.add 都不做
+      // 孤儿竞态防御 b（P1 removed × 在途 /full）：消息已被增量 removed 移出
+      // 列表（该路径不 bump 代次，gen/seq 校验拦不住）→ 整包丢弃，不回写
+      // expanded——否则已删 mid 的展开态泄漏（死集合成员，永不再被清）。
+      // 成员判定以 messages.value 为准（midIndex 是派生缓存，跨结构写入可能
+      // 陈旧；此处 O(n) 扫描成本可忽略）。
+      if (!messages.value.some((m) => midOf(m) === mid)) return
       expanded.value = new Set(expanded.value).add(mid)
       const idx = messages.value.findIndex((m) => midOf(m) === mid)
       if (idx !== -1) {
@@ -603,6 +810,11 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       }
     } catch (err) {
       if (gen !== epoch || seq !== refreshSeq) return // stale 失败同样零副作用
+      // 孤儿竞态防御 b（失败侧）：与成功路径同规——MID 已被增量 removed 移出
+      // 列表（不 bump 代次，gen/seq 拦不住）→ 静默整包丢弃，不回写
+      // expandErrors。否则：removed 刚清掉错误后又凭空出现「不可见消息」的
+      // 孤儿错误；若该 MID 后续重新出现（fork/重发），还会展示陈旧错误。
+      if (!messages.value.some((m) => midOf(m) === mid)) return
       // 失败 → 回退未展开态（skeleton 原样保留）：重试按钮才能重新走 expandMessage
       // （resync 重验证失败同样回退——R4 独立错误 + 可重试）。
       const e = new Set(expanded.value)
@@ -685,6 +897,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       nextCursor = first.nextCursor
       hasMore.value = first.nextCursor !== null
       pagesLoaded = 1
+      adoptTokenFromFullPage(dir, first) // P1：全量页落 token（有则 SYNCED）
       let covered = anchor !== undefined && first.items.some((m) => midOf(m) === anchor)
       while (!covered && pagesLoaded < pageCap && nextCursor !== null) {
         const page = await getMessages(sessionId.value, messagesQuery(dir, nextCursor))
@@ -722,6 +935,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       // F2 分立：恢复失败 → recoveryError（pendingRecoveryCtx 保留供重试）；
       // 部分落地的权威数据继续过渡显示。
       recoveryError.value = errMsg(err)
+      noteAuxBackoff(err) // P6：503 auxiliary/Retry-After → 自动重发退避
     } finally {
       // 所有权释放：仅当前代次持有时清 recovering 并补偿调度（stale 恢复的
       // finally 不得误清接管者的标志——其闸已在接管者的 bumpSeq 归还）。
@@ -743,6 +957,142 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   }
 
   /**
+   * P1 since 差分拉取（slimapi 4.11.0）。代次跟随者（同 loadMore 模式）：
+   * 捕获 (epoch, refreshSeq) 但**不 bump**——差分不取消并发 loadMore/expand；
+   * 反向，权威操作（loadInitial/refresh/refreshImmediate/resyncRecovery）
+   * bumpSeq 时本差分响应按代次丢弃（token 以全量为准）。响应按**纯形状**
+   * 判定（见 MessagesPage 条件键语义）：
+   *  ① removed 键在（增量形状）→ applyIncremental；nextSince 缺席 = 竞争
+   *     降级信号 → 弃 token 降级 + 全量兜底；
+   *  ② 无 removed 有 nextSince（since 请求返回全量形状）= 服务端 reset 正常
+   *     路径 → mergeFirstPage 语义全量替换（pagedDeep 时不动深层游标）+ 滚
+   *     token；
+   *  ③ 既无 removed 又无 nextSince = 畸形 → 弃 token 降级 + 全量兜底；
+   *  ④ 400 invalid_params（token 损坏/sid 失配/since+before 同现/超长）→
+   *     熔断（sinceBlocked）+ 弃 token + 全量兜底；
+   *  ⑤ 网络失败（非 400）→ 服务端状态没变：token 保留、回 SYNCED 重试；
+   *     连续 DELTA_FAIL_LIMIT 次 → DEGRADED（下次兜底 tick 全量自愈，
+   *     成功归零并清 sinceBlocked——同全量钩子）。
+   */
+  async function fetchDelta(): Promise<void> {
+    if (deltaInFlight) {
+      pendingDelta = true // 在途期触发合并为一次尾随（finally 单点消费，不排队）
+      return
+    }
+    const dir = dirOrFail('fetchDelta')
+    if (dir === null) return
+    const sid = sessionId.value
+    const token = getToken(dir, sid)
+    if (token === undefined || sinceBlocked) return // 无 token / 400 熔断等自愈
+    const gen = epoch
+    const seq = refreshSeq // 不 bump：差分与并发翻页/展开互不作废
+    const my = ++deltaEpoch
+    deltaInFlight = true
+    syncState = 'DELTA_IN_FLIGHT'
+    pendingDelta = false
+    try {
+      const page = await getMessages(sid, { ...messagesQuery(dir), since: token })
+      if (gen !== epoch || seq !== refreshSeq) return // 代次切换：整包丢弃
+      if (Array.isArray(page.removed)) {
+        applyIncremental(page.items, page.removed)
+        if (page.nextSince === undefined) {
+          dropToken(dir, sid)
+          syncState = 'DEGRADED'
+          scheduleRefresh('refresh') // 竞争降级：全量兜底
+        } else {
+          setToken(dir, sid, page.nextSince)
+          syncState = 'SYNCED'
+          deltaFailCount = 0
+          clearAuxBackoff()
+        }
+      } else if (page.nextSince !== undefined) {
+        // 服务端 reset 正常路径：全量形状替换（pagedDeep 时不动深层游标）
+        messages.value = mergeFirstPage(page.items)
+        if (!pagedDeep) {
+          nextCursor = page.nextCursor
+          hasMore.value = page.nextCursor !== null
+        }
+        setToken(dir, sid, page.nextSince)
+        syncState = 'SYNCED'
+        deltaFailCount = 0
+        clearAuxBackoff()
+        console.info('[useMessages] since 差分返回全量形状（服务端 reset）→ 已全量替换并滚动 token')
+      } else {
+        dropToken(dir, sid)
+        syncState = 'DEGRADED'
+        scheduleRefresh('refresh') // 畸形：全量兜底
+      }
+    } catch (err) {
+      if (gen !== epoch || seq !== refreshSeq) return
+      if (err instanceof ApiError && err.httpStatus === 400) {
+        console.error(
+          '[useMessages] since 差分 400 invalid_params（token 失效/sid 失配/since+before 同现/超长）→ 熔断 + 全量兜底：',
+          errMsg(err),
+        )
+        dropToken(dir, sid)
+        sinceBlocked = true
+        syncState = 'DEGRADED'
+        scheduleRefresh('refresh')
+      } else {
+        // 网络失败：token 保留（服务端状态没变），回 SYNCED；连续失败降级
+        deltaFailCount += 1
+        syncState = deltaFailCount >= DELTA_FAIL_LIMIT ? 'DEGRADED' : 'SYNCED'
+        noteAuxBackoff(err) // P6：503 auxiliary/Retry-After → 自动重发退避
+      }
+    } finally {
+      if (my !== deltaEpoch) return // 新差分已接管（切会话后重启序列）：零触碰
+      deltaInFlight = false
+      if (gen === epoch && seq === refreshSeq) {
+        // 闸门内尾随（终轮 BLOCK②）：先清 pendingDelta 账目，再统一走退避感知
+        // 分发 dispatchSyncTrigger——旧实现 SYNCED 即 void fetchDelta()，绕过
+        // inAuxBackoff()：503 catch 置退避后 finally 仍在 Retry-After 窗口内立即
+        // 续发差分（持续 digest + 快速 503 → 连续重试链）。窗内分发降级为
+        // scheduleRefresh('refresh')：到期一次全量恢复（F1 因果留痕不丢），成功
+        // 页经 adoptTokenFromFullPage 清零退避并落新 token；窗外 SYNCED 语义
+        // 不变（token 在 → 续一次差分），DEGRADED 仍由全量兜底（合并进同一节流窗）。
+        const trailing = pendingDelta
+        pendingDelta = false
+        if (trailing) dispatchSyncTrigger()
+      } else {
+        // 代次切换：状态由接管者归位（resetForNewSession → NO_TOKEN；全量钩子
+        // → 落 token 不写标签）。此处按 token 存在性归一标签，防 DELTA_IN_FLIGHT
+        // 卡死（仅当仍在本会话域时——跨会话不越界触碰）。
+        pendingDelta = false
+        if (sid === sessionId.value && syncState === 'DELTA_IN_FLIGHT') {
+          syncState = getToken(dir, sid) !== undefined ? 'SYNCED' : 'NO_TOKEN'
+        }
+      }
+    }
+  }
+
+  /**
+   * P1 触发矩阵分发（revision 前进 / 无 revision 帧的差分优先）：在途差分
+   * 合并尾随；SYNCED 且 token 可用 → 差分；NO_TOKEN/DEGRADED（含 token 已
+   * 被 clearSyncTokens 清空的边缘态）→ 全量（经 token 钩子同时拿新 token）。
+   */
+  function dispatchSyncTrigger(): void {
+    if (deltaInFlight) {
+      pendingDelta = true
+      return
+    }
+    // P6：auxiliary 退避期内不做差分——降级走 scheduleRefresh 的退避感知定时器
+    //（保留 F1 因果留痕，到期后一次全量刷新重建同步）。
+    if (inAuxBackoff()) {
+      scheduleRefresh('refresh')
+      return
+    }
+    if (syncState === 'SYNCED' && !sinceBlocked) {
+      const d = opts?.directory?.value
+      if (typeof d === 'string' && d !== '' && getToken(d, sessionId.value) !== undefined) {
+        void fetchDelta()
+        return
+      }
+      // token 已不在（clearSyncTokens 后）或目录不可得：降全量经钩子重建
+    }
+    scheduleRefresh('refresh')
+  }
+
+  /**
    * trailing 节流 ≤1/5s（复用 useRecentSessions 模式）：窗口内多次 digest/resync
    * 合并为一次（resync 升级覆盖 refresh——权威恢复优先级高）；权威加载在途时
    * 到达的帧挂起补偿，不丢弃。
@@ -759,8 +1109,22 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       if (pendingAction === null) pendingAction = 'refresh'
     }
     if (digestTimer !== null) return // 已在窗口内 → 合并
-    const wait = Math.max(0, REFRESH_THROTTLE_MS - (Date.now() - lastFetchAt))
-    digestTimer = setTimeout(() => {
+    // P6：auxiliary 退避感知——窗口至少推到退避到期（F1 因果留痕不丢，仅延后执行）。
+    let wait = Math.max(0, REFRESH_THROTTLE_MS - (Date.now() - lastFetchAt))
+    const backoffRem = auxBackoffUntil - Date.now()
+    if (backoffRem > wait) wait = backoffRem
+    digestTimer = setTimeout(fireDigestTimer, wait)
+  }
+
+  /** digest 共享定时器实体（P6 从内联箭头抽出：退避被延长时可自重排）。 */
+  function fireDigestTimer(): void {
+    {
+      const rem = auxBackoffUntil - Date.now()
+      if (rem > 0) {
+        // P6：调度后退避被延长（新 503）→ 自重排到新到期点，pending 动作保留。
+        digestTimer = setTimeout(fireDigestTimer, rem + 50)
+        return
+      }
       digestTimer = null
       // F1（rev 第七/八轮）：resync 是更高优先级的权威动作——最迟本节流窗口
       // 到期时必须能接管在途的任何首页拉取/旧恢复（loading/refreshing/
@@ -789,7 +1153,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       if (!loaded) void loadInitial() // 初始曾失败 → 帧驱动整页重试
       else if (act === 'resync') void resyncRecovery()
       else void refresh()
-    }, wait)
+    }
   }
 
   /**
@@ -826,11 +1190,29 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   }
 
   function onDigest(payload: DigestPayload): void {
+    // Phase A→B（slimapi 4.11.0 messagesRevision）：带 revision 的本会话帧走
+    // 差分去重——仅前进（rev > 已见）才分发，重复/回退忽略，消化完即返回；
+    // 无 revision 键（旧 sidecar / session-only digest）→ 旧语义分支（但
+    // SYNCED 时同样差分优先）。
+    const rev = payload.messagesRevision
+    if (typeof rev === 'number' && payload.sessionID === sessionId.value) {
+      if (rev > lastSeenRevision) {
+        lastSeenRevision = rev
+        dispatchSyncTrigger() // 状态机分发：SYNCED 差分 / NO_TOKEN、DEGRADED 全量 / 在途合并尾随
+      }
+      return
+    }
     if (payload.sessionID !== sessionId.value) return // 他会话忽略
-    scheduleRefresh('refresh')
+    // 旧语义降级（无 revision 键）：SYNCED 时差分优先（有 token 走 fetchDelta
+    // 而非全量），其余状态维持全量节流路径。
+    dispatchSyncTrigger()
   }
 
   function onResync(): void {
+    // 服务端重启边界的客户端镜像：revision 进程级单调、不跨重启比较——resync
+    // 即「连续性断裂 + 权威恢复」信号，先复位水位再调度（否则新进程从低位
+    // 重新计数的 revision 会被 rev > lastSeenRevision 判回退吞掉 → 漏刷新）。
+    lastSeenRevision = -1
     scheduleRefresh('resync')
   }
 
@@ -842,6 +1224,15 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     pendingAction = null
     pendingResyncGen = 0
     pendingRefreshGen = 0
+    lastSeenRevision = -1 // 新会话从零观察 revision（进程级单调不跨会话延续）
+    // P1：新会话差分状态从零（token Map 不清——key 自带域隔离，切回可续）。
+    syncState = 'NO_TOKEN'
+    deltaEpoch += 1 // 在途旧差分所有权废止（同 bumpSeq）：finally 因序列号失配零触碰
+    deltaInFlight = false
+    pendingDelta = false
+    deltaFailCount = 0
+    sinceBlocked = false
+    midIndex = null
     pendingRecoveryCtx = null
     loaded = false
     pagedDeep = false

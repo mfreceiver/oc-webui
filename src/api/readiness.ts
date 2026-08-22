@@ -2,11 +2,12 @@
  * readiness 分类器与 expand 能力门（F-007/F-008，2026-08 审计整改批 3）。
  *
  * 权威依据（冻结契约 contract-notes.md）：
- * - C-030：U 十项全集 = selector.v4 / session.list.global.v4 /
+ * - C-030：U 十一项全集（slimapi 4.11.0 起 readiness.required 由十项扩为
+ *   十一项）= selector.v4 / session.list.global.v4 /
  *   session.single.projection.v4 / messages.expand.v4 / providers.redacted.v4 /
  *   events.global.replay.v4 / events.token.replay.v4 / representation.vary.v4 /
- *   method.boundary.v4 / session.post-actions.v4。服务端恒发全集 required；
- *   satisfied ⊆ U。
+ *   method.boundary.v4 / session.post-actions.v4 / sessions.details.v4。
+ *   服务端恒发全集 required；satisfied ⊆ U。
  * - C-031：门控 = 按 feature ID 独立门控；ready 仅聚合指示器
  *   （ready ⇔ f(required)⊆f(satisfied)），不作全局闸门、不得由 current 推断。
  * - C-032 opt-in 公式：optIn(F) = localV4RevisionEnabled && (4 in available)
@@ -36,7 +37,7 @@
 import type { ModeInfo } from './endpoints'
 import type { MessageSkeleton } from './protocol'
 
-/** C-030 U 十项全集（frozen）。 */
+/** C-030 U 十一项全集（slimapi 4.11.0 新增第 11 项 sessions.details.v4）。 */
 export const READINESS_FEATURE_IDS: ReadonlySet<string> = new Set([
   'selector.v4',
   'session.list.global.v4',
@@ -48,6 +49,7 @@ export const READINESS_FEATURE_IDS: ReadonlySet<string> = new Set([
   'representation.vary.v4',
   'method.boundary.v4',
   'session.post-actions.v4',
+  'sessions.details.v4',
 ])
 
 /** C-032 公式第一条件：本项目 v4-only 构建，本地修订开关恒开（注释化依据）。 */

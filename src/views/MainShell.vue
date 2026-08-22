@@ -54,6 +54,7 @@ import { toggleDrawer } from '../composables/useDrawerState'
 import { usePendingCards } from '../composables/usePendingCards'
 import { useProjectFavorites } from '../composables/useProjectFavorites'
 import { epochBump } from '../api/etagCache'
+import { clearSyncTokens } from '../composables/useMessages'
 import { useRecentSessions, sessionKey } from '../composables/useRecentSessions'
 import { useDirectories } from '../composables/useDirectories'
 import { useSessionSubtree } from '../composables/useSessionSubtree'
@@ -168,6 +169,7 @@ const ReadyShell = defineComponent({
     const msgView = ref<InstanceType<typeof ChatView> | null>(null)
     const busySessionIds = reactive(new Set<string>())
     const createLoading = ref(false)
+    const folderPickerOpen = ref(false)
 
     /** 重命名流状态。 */
     const renameTarget = ref<{ session: SessionSkeleton; returnFocusEl: HTMLElement | null } | null>(null)
@@ -581,6 +583,7 @@ const ReadyShell = defineComponent({
       if (epoch !== lastSeenEpoch) {
         lastSeenEpoch = epoch
         epochBump()
+        clearSyncTokens() // epoch 变 = 服务端代次变，旧 since token 必 reset（省一次注定 400 的往返）
         runFullSseRecovery()
         return
       }
@@ -918,27 +921,6 @@ const ReadyShell = defineComponent({
       }
     }
 
-    async function onCreateSession(): Promise<void> {
-      if (createLoading.value) return
-      const directory = selectedProjectDirectory.value
-        ?? selected.value?.directory
-        ?? favs.favorites.value[0]
-      if (directory === undefined || directory === '') {
-        showToast('没有可用于新建会话的目录', 'error')
-        return
-      }
-      createLoading.value = true
-      try {
-        const created = await createSession(directory)
-        onSelectSession({ id: created.id, directory }, selectedProjectDirectory.value !== null)
-        void recent.refresh()
-      } catch (error) {
-        showToast(`新建会话失败：${errorCopy(error)}`, 'error')
-      } finally {
-        createLoading.value = false
-      }
-    }
-
     return () => {
       // 浮窗态（空间压力 auto 折叠后用户临时展开）：优先于 is-collapsed/aria-hidden。
       const leftFloating = space.value.leftAuto && leftFloated.value
@@ -1016,7 +998,7 @@ const ReadyShell = defineComponent({
               selectedParentId: selectedParentId.value,
               childActivityOf: recent.childActivityOf,
                busySessionIds,
-               createLoading: createLoading.value,
+               folderPickerOpen: folderPickerOpen.value,
                compositeStatuses: recent.compositeStatuses.value,
                topologyIncomplete: topologyIncomplete.value,
                onSelect: (p: SelectedSession) => onSelectSession(p),
@@ -1037,7 +1019,8 @@ const ReadyShell = defineComponent({
                 void requestSessionAction(payload, 'delete')
               },
               onToast: showToast,
-              onCreateSession: () => { void onCreateSession() },
+              onBrowseDirectory: () => { folderPickerOpen.value = true },
+              onCloseFolderPicker: () => { folderPickerOpen.value = false },
               onRename: (payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }) => {
                 handleRename(payload)
               },
@@ -1064,6 +1047,32 @@ const ReadyShell = defineComponent({
                 'div',
                 { class: 'shell__thin-banner shell__cards-sync', 'data-testid': 'cards-sync-banner', role: 'status' },
                 cardsSyncIssue.value,
+              )
+            : null,
+          // P6 auxiliary 降级提示（health.auxiliary.available===false；可关闭）。
+          !auxBannerDismissed.value && auxiliaryDegraded.value
+            ? h(
+                'div',
+                { class: 'shell__thin-banner shell__warn', 'data-testid': 'auxiliary-banner', role: 'status' },
+                [
+                  h(
+                    'span',
+                    { class: 'shell__warn-text' },
+                    '辅助索引降级中：会话/消息可能暂时受限，稍后自动恢复',
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'shell__warn-dismiss',
+                      'aria-label': '关闭降级提示',
+                      onClick: () => {
+                        auxBannerDismissed.value = true
+                      },
+                    },
+                    '×',
+                  ),
+                ],
               )
             : null,
           !warnBannerDismissed.value && probeWarnings.value.length > 0
@@ -1259,6 +1268,13 @@ const probeWarnings = computed(() =>
   (probe.value?.results ?? []).filter((r) => r.status === 'warn'),
 )
 
+/** P6（批次⑥ B）：health auxiliary 块（slimapi 4.11.0）投影——available=false
+ *  即 DB 投影源降级（sessions/messages 系可能间歇 503 auxiliary_unavailable +
+ *  Retry-After；useMessages 已按 Retry-After 自动退避）。缺省（旧响应无该块）
+ *  视为可用，不展示。 */
+const auxBannerDismissed = ref(false)
+const auxiliaryDegraded = computed(() => health.value?.auxiliary?.available === false)
+
 const isBusy = computed(() => running.value)
 
 async function runStartup(): Promise<void> {
@@ -1270,6 +1286,7 @@ async function runStartup(): Promise<void> {
   versionGate.value = null
   probe.value = null
   warnBannerDismissed.value = false
+  auxBannerDismissed.value = false
   serverMerge.value = false
   let modeDetected = false
   try {

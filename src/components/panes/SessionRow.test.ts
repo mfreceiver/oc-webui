@@ -460,6 +460,32 @@ describe('审计③/⑫：glyph 双变量注入 + 选中底 color-mix 化', () =
 })
 
 describe('SessionRow hideDirectoryMeta（目录模式：已关联项目展开的子会话行）', () => {
+  it('超长紧凑标题只占可收缩标题列，活动时间及两个固定动作列仍保留', () => {
+    const wrapper = mount(SessionRow, {
+      props: {
+        session: makeSession({
+          title: '超长会话标题'.repeat(40),
+          time: { updated: Date.now() - 90_000 },
+        }),
+        compact: true,
+        hideDirectoryMeta: true,
+        busy: true,
+      },
+    })
+
+    expect(wrapper.get('.session-row__title').classes()).toContain('truncate-single')
+    expect(wrapper.get('.session-row__activity')).toBeDefined()
+    expect(wrapper.get('.session-row__status')).toBeDefined()
+    expect(wrapper.get('[data-testid="session-operation-spinner"]')).toBeDefined()
+    expect(wrapper.get('[data-testid="session-menu-trigger"]')).toBeDefined()
+    expect(sessionRowSource).toMatch(
+      /\.session-row--compact \.session-row__select\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0, 1fr\) max-content/,
+    )
+    expect(sessionRowSource).toMatch(/\.session-row__select\s*\{[\s\S]*?flex:\s*1 1 0/)
+    expect(sessionRowSource).toMatch(/\.session-row--compact \.session-row__status\s*\{[\s\S]*?flex:\s*0 0 var\(--pane-row-menu-hit\)/)
+    expect(sessionRowSource).toMatch(/\.session-row__menu\s*\{[\s\S]*?flex:\s*0 0 var\(--pane-row-menu-hit\)/)
+  })
+
   it('副标题只留相对时间：无 hash 色点、无目录名前缀', () => {
     const wrapper = mount(SessionRow, {
       props: { session: makeSession({ time: { updated: Date.now() - 90_000 } }), hideDirectoryMeta: true },

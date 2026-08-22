@@ -28,16 +28,14 @@ describe('LinkedProjectsSection：Link 双入口（Wave 3 F1 拆分为直开按�
     expect(linkedSource).not.toContain('overflow-y: auto')
   })
 
-  it('加号直接发出 FolderPicker（浏览目录）事件，无中间菜单层', async () => {
+  it('标题只保留「查找」关联入口；浏览目录入口已移至近期会话区', async () => {
     const wrapper = mount(LinkedProjectsSection, {
       props: { collapsed: false, favorites: [], directories: [] },
     })
-    await wrapper.get('[data-testid="link-project-add"]').trigger('click')
-    expect(wrapper.emitted('openFolderPicker')).toHaveLength(1)
-    expect(wrapper.emitted('openLinkDialog')).toBeUndefined()
-    // 菜单层已删除：不再有 menuitem / Teleport 弹层。
+    expect(wrapper.find('[data-testid="link-project-add"]').exists()).toBe(false)
+    expect(wrapper.find('.linked__empty').text()).toContain('近期会话区右上角「＋」浏览目录')
+    expect(wrapper.emitted('openFolderPicker')).toBeUndefined()
     expect(wrapper.findAll('[role="menuitem"]')).toHaveLength(0)
-    expect(document.querySelector('.linked-add-menu')).toBeNull()
   })
 
   it('查找按钮（manage_search）直接发出 LinkProjectDialog（有会话的目录）事件', async () => {
@@ -46,14 +44,13 @@ describe('LinkedProjectsSection：Link 双入口（Wave 3 F1 拆分为直开按�
     })
     await wrapper.get('[data-testid="link-project-find"]').trigger('click')
     expect(wrapper.emitted('openLinkDialog')).toHaveLength(1)
-    expect(wrapper.emitted('openFolderPicker')).toBeUndefined()
   })
 
   it('栏目标题为「已关联项目」', () => {
     const wrapper = mount(LinkedProjectsSection, {
       props: { collapsed: false, favorites: [], directories: [] },
     })
-    expect(wrapper.get('h2').text()).toContain('已关联项目')
+    expect(wrapper.get('h2').text()).toBe('已关联项目')
     expect(wrapper.get('h2').text()).not.toContain('linked')
   })
 
@@ -479,7 +476,7 @@ describe('LinkedProjectsSection：item 统一（子会话行 SessionRow 同款 +
     })
   }
 
-  it('子会话行渲染 SessionRow 同款：同款标题 + 相对时间 + 右侧菜单按钮；无 chevron、无 hash 点', async () => {
+  it('子会话行渲染紧凑 SessionRow：单行标题/活动时间 + 右侧状态/菜单；无图标、chevron、指示点、hash 点', async () => {
     const now = Date.now()
     const wrapper = mountUnified({
       projectGroups: {
@@ -490,17 +487,22 @@ describe('LinkedProjectsSection：item 统一（子会话行 SessionRow 同款 +
     })
     await wrapper.get('[data-testid="linked-project-row"]').trigger('click')
     const row = wrapper.get('[data-testid="linked-project-session"]')
-    // 样式基座 = SessionRow（两区 item 同款）
+    // 样式基座 = SessionRow；项目子行启用紧凑单行模式。
     expect(row.classes()).toContain('session-row')
-    // 同款标题 + 相对时间副标题
+    expect(row.classes()).toContain('session-row--compact')
+    // 标题与活动时间同列，不再占用目录副标题行。
     expect(row.get('.session-row__title').text()).toBe('甲')
-    expect(row.get('.session-row__subtitle').text()).toMatch(/^\d+ min$/)
-    // 右侧菜单按钮（与近期会话行相同）
+    expect(row.find('.session-row__subtitle').exists()).toBe(false)
+    expect(row.get('.session-row__activity').text()).toMatch(/^\d+ min$/)
+    expect(row.find('[data-testid="session-indent-dot"]').exists()).toBe(false)
+    // 右侧状态/菜单分别与项目行的取消关联/新建会话操作列同轴。
     expect(row.find('[data-testid="session-menu-trigger"]').exists()).toBe(true)
-    // 目录模式：无展开 chevron、无 hash 点、无目录名前缀
+    expect(linkedSource).toMatch(/\.project-row__actions\s*\{[\s\S]*?width:\s*var\(--pane-row-action-lane\)/)
+    expect(linkedSource).toMatch(/\.project-row__unlink\s*\{[\s\S]*?width:\s*var\(--pane-row-menu-hit\)/)
+    // 目录模式：无 chat 图标、展开 chevron、hash 点、目录名前缀。
+    expect(row.find('.session-row__glyph').exists()).toBe(false)
     expect(row.find('[data-testid="session-expand"]').exists()).toBe(false)
     expect(row.find('[data-testid="session-project-dot"]').exists()).toBe(false)
-    expect(row.get('.session-row__subtitle').text()).not.toContain('·')
     // 行点击仍走 selectSession（SessionRow select 链复刻原行为）
     await row.get('[data-testid="session-select"]').trigger('click')
     expect(wrapper.emitted('selectSession')?.[0]).toEqual([{ id: 's1', directory: '/p/a' }])
@@ -574,9 +576,10 @@ describe('LinkedProjectsSection：item 统一（子会话行 SessionRow 同款 +
     expect(time.text()).not.toContain('hr')
   })
 
-  it('两区行样式基座统一（源码级）：项目行 48px 行高对齐 SessionRow，子行直接复用 SessionRow', () => {
+  it('两区行样式基座统一（源码级）：项目行保留 48px，子行直接复用紧凑 SessionRow', () => {
     expect(linkedSource).toContain('min-height: 48px')
     expect(linkedSource).toMatch(/<SessionRow/)
+    expect(linkedSource).toContain(':compact="true"')
     // 项目行保留既有「断开关联」「新建会话」独立按钮（不加菜单）
     expect(linkedSource).toMatch(/data-testid="linked-project-unlink"/)
     expect(linkedSource).toMatch(/data-testid="linked-project-new-session"/)

@@ -73,6 +73,13 @@ export interface HealthResponse {
     clientMax: number
   }
   features: HealthFeatures
+  /** P6（slimapi 4.11.0，文档性）：DB 投影源状态。可选加性块——旧响应缺省视为
+   *  available（不降级）；degraded（available=false）时 sessions/messages 系
+   *  可能 503 auxiliary_unavailable + Retry-After: 30（按 503 语义退避）。 */
+  auxiliary?: {
+    available: boolean
+    mode?: string
+  }
 }
 
 export const HEALTH_PATH = '/slimapi/health'

@@ -10,9 +10,9 @@
 // FileDiff 为松散索引签名对象（protocol.ts:629-636 未定义字段）——path/status/
 // diff 文本全部防御性提取，畸形条目跳过而不是崩溃（R3 同款纪律）。
 import { computed, ref, watch } from 'vue'
-import { getExpand, snapshotMode } from '../../api/endpoints'
+import { getDiff, snapshotMode } from '../../api/endpoints'
 import { expandCapabilityGate, isThinRouteNotFound } from '../../api/readiness'
-import type { InfoSummaryDiffsFragmentData, MessageSkeleton, SessionSkeleton } from '../../api/protocol'
+import type { MessageSkeleton, SessionSkeleton } from '../../api/protocol'
 
 const props = defineProps<{
   sessionId: string
@@ -116,12 +116,12 @@ async function expandDiffs(): Promise<void> {
   expandState.value = 'loading'
   expandError.value = null
   try {
-    const resp = await getExpand(sid, 'info_summary_diffs', mid, undefined, {
-      directory: props.directory,
-    })
+    // P6 thin diff 路由（slimapi 4.11.0，批次⑥ C）：GET /slimapi/sessions/{sid}/diff
+    // ?messageID=<mid>——与原 info_summary_diffs expand 同上游语义（该 user 消息的
+    // 汇总 diffs，FileDiff 近恒等投影裸数组），改走独立路由 + ETag/304（tab 切换/
+    // 切会话重挂载是重复拉取模式，diff 内容不可变 → 304 回放收益实存）。
+    const rawList = await getDiff(sid, mid, props.directory)
     if (seq !== expandSeq || props.sessionId !== sid) return
-    const data = resp.data as InfoSummaryDiffsFragmentData | undefined
-    const rawList = Array.isArray(data?.diffs) ? data.diffs : []
     const entries = rawList
       .map((d, i) => toDiffFileEntry(d, i))
       .filter((e): e is DiffFileEntry => e !== null)

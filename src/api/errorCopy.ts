@@ -40,6 +40,8 @@ const CONTRACT_CODE_COPY: Record<string, string> = {
   // directory/file 族
   directory_not_allowed: '该请求不接受 directory 参数',
   invalid_file_path: '文件路径无效',
+  // P5（批次④ file/raw）：上游信封畸形 → 裸读解码失败（upstream_unavailable 已有独立文案，不在此列）
+  raw_decode_failed: '上游文件解码失败',
 }
 
 /** F-009：thin_route_not_found 语义=「sidecar 版本过旧未挂该路由 / 路由不存在」，

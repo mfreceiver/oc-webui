@@ -20,6 +20,21 @@ function healthy(overrides: Record<string, unknown> = {}): HealthResponse {
   } as HealthResponse
 }
 
+describe('P6 auxiliary 块（可选加性——旧响应缺省视为 available）', () => {
+  it('auxiliary.available=false 可解析（health 投影源降级信号），checkVersionGate 不受影响', () => {
+    const degraded = healthy({ auxiliary: { available: false, mode: 'degraded' } })
+    expect(degraded.auxiliary).toEqual({ available: false, mode: 'degraded' })
+    // 降级不阻塞版本门闩（auxiliary 只影响展示/退避，不影响 wire 协商）
+    expect(checkVersionGate(degraded).status).toBe('pass')
+  })
+
+  it('auxiliary 缺席（旧服务端）→ undefined，门闩行为不变', () => {
+    const legacy = healthy()
+    expect(legacy.auxiliary).toBeUndefined()
+    expect(checkVersionGate(legacy).status).toBe('pass')
+  })
+})
+
 describe('checkVersionGate（F-033 边界表）', () => {
   it('区间内：client=4 ∈ [3,4] → pass，accepted 回传 [min,max]', () => {
     const result = checkVersionGate(healthy())

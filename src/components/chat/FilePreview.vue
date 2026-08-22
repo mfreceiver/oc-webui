@@ -1,138 +1,57 @@
 <script lang="ts">
-// FilePreview（redesign §4.1）：/file 通路内容预览，由 FileViewer.vue 逐字迁入
-// （右栏 FilesTab 下半区；FileViewer 本体 P4 删除）。分类与安全语义不变：
-// 消费 GET /slimapi/file/content 的 LegacyContent {type, content}（JSON 载荷，
-// 非原始字节；v3-contract §10.a file 组）。四分类（工单 §2.2 B5b-3）：
-//  1) type "text" → 纯文本节点展示（插值即 textContent，无 v-html/无注入面）；
-//  2) "binary" + encoding base64 + mimeType ∈ 显式白名单 {png,jpeg,webp,gif}
-//     → data URL <img> 预览（仅 data: URL，不接受任何外链 src）；
-//  3) 其它合法 binary（白名单外 MIME，如 svg/html——绝不默认预览）→ Blob + a[download]
-//     下载（文件名取 path 末段）；
-//  4) 未知 type / 非 base64 encoding / 缺失或非法 mimeType → fail-safe 不预览，
-//     降级提示。
+// FilePreview（redesign §4.1）：/file 通路内容预览。P5 收官（批次⑤）：数据源为
+// GET /slimapi/file/raw 裸字节通道（endpoints.getFileRaw 返回裸 Response；旧
+// /file/content LegacyContent 信封通路已整体拆除，不复存在 base64/4-3 膨胀形态）。
+// 分类不再依赖信封 metadata，改按响应 Content-Type 分流（服务端按文件真实
+// MIME 保真下发；非法/未知回退 application/octet-stream，type=text 按
+// text/plain）。四路（与旧四分类语义对应）：
+//  1) Content-Type ∈ 显式白名单 {png,jpeg,webp,gif} → response.blob() →
+//     objectURL <img> 预览（仅 blob: URL，不接受任何外链 src；objectURL
+//     生命周期闭合：替换新图前 revoke 旧的、unmount/复位时兜底回收）；
+//  2) text/*、application/json（含 +json 后缀）；缺 Content-Type 时字节可读
+//     → response.text() 纯文本节点展示（插值即 textContent，无 v-html/无注入面）；
+//  3) 白名单外/未知类型 binary（含缺类型且字节含 NUL——svg/html 一律不预览）→
+//     不内联预览，下载按钮点击时经 getFileRaw 重拉裸字节 → Blob + a[download]
+//     （文件名取 path 末段；不在展示期持有 body）；
+//  4) 「过大」分流 a)：文本超过渲染阈值（已持有 text）→ 转 Blob 下载。
 // 工程要求（工单 + prompt）：
 //  - 413 response_too_large → 错误提示 + 指引（非下载——客户端未持有 content）；
 //    403 directory_not_allowed → 「目录不可用」；其余 ApiError 走 errorCopy 文案；
-//  - 「过大」分流 a)：渲染阈值超限但已持有 content → 转 Blob 下载（预览入口降级
-//    为下载按钮）；
-//  - Blob URL 用后 revoke（点击下载后立即；组件卸载/参数替换时兜底回收）。
-import type { LegacyContent } from '../../api/protocol'
-
-/** data URL 预览白名单（工单：显式四项；SVG/HTML 一律不预览——白名单外走下载）。 */
-export const IMAGE_PREVIEW_MIME_WHITELIST: ReadonlySet<string> = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'image/gif',
-])
-
-/**
- * 文本渲染阈值（工单 §2.2 B5b-3「过大」分流 a)：渲染阈值超限但已持有 content →
- * 转 Blob 下载）。工单未定具体数值——此处为客户端展示层保守阈值：超限文本不再
- * 注入 DOM（防超大字符串拖垮消息流渲染），content 已在手，降级为下载按钮。
- */
-export const TEXT_PREVIEW_MAX_CHARS = 200_000
-
-/** 分类结果（kind 集合与工单四分类一一对应；download = 分类 ③ 或文本超限分流）。 */
-export type FileViewClass =
-  | { kind: 'text' }
-  | { kind: 'image'; mimeType: string }
-  | { kind: 'download'; reason: string }
-  | { kind: 'unsupported'; reason: string }
-
-/** base64 可解码性探测（atob 严格拒绝非法字符；失败 → fail-safe 不预览不下载）。 */
-function isDecodableBase64(content: string): boolean {
-  if (content === '') return false
-  try {
-    atob(content)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * 合法 MIME 语法（终审 F6 + rev-2 F6）：`type/subtype` 结构 + 可选参数段
- * （`; key=value`，value 允许 token 或带引号形式）。
- * rev-2 修正：type/subtype 用 **RFC 6838 §4.2 restricted-name** 独立校验——
- * 首字符必须字母/数字，后续仅 alnum + `!#$&^_.+-`，单个 name 总长 ≤127；
- * 通用 HTTP token（含 `%`、`'`、`*`、反引号、`|`、`~`、标点首字符）仅用于
- * **参数名/未引号参数值**。因此通配 subtype、通配 type（`*` 首字符亦非法）、
- * `foo%bar/baz`（% 仅属 token 集）、`!foo/bar`（标点起始）、超长 name 不再
- * 被接受，一律按分类 ④ fail-safe：不预览、不建 Blob、无下载按钮。
- * 分类位置决策：仅 FileViewer 单层（endpoints 保持传输层结构校验——非法 MIME
- * 仍须到达查看器才能落入 unsupported 分类，而非变成请求失败）。
- */
-/** RFC 7230 通用 token（仅参数名 / 未引号参数值使用）。 */
-const MIME_TOKEN = "[A-Za-z0-9!#$%&'*+.^_`|~-]+"
-/** RFC 6838 §4.2 restricted-name：首字符 alnum；后续 alnum+`!#$&^_.+-`；总长 ≤127。 */
-const RESTRICTED_NAME = '[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}'
-const MIME_TYPE_RE = new RegExp(
-  `^${RESTRICTED_NAME}\\/${RESTRICTED_NAME}(?:\\s*;\\s*${MIME_TOKEN}=(?:${MIME_TOKEN}|"[^"\\\\]*"))*$`,
-)
-
-/** MIME 语法校验（F6）：缺失/空在调用方先行拦截，此处只做结构合法性。 */
-export function isLegalMimeType(value: string): boolean {
-  return MIME_TYPE_RE.test(value.trim())
-}
-
-/**
- * LegacyContent → 展示分类（纯函数，导出供测试）。
- * 防御纵深：type 已由 endpoints.getFileContent 收敛为 "text"|"binary"，此处对
- * 未知 type 仍 fail-safe（分类 ④ 兜底，正常 wire 不可达）。
- */
-export function classifyLegacyContent(body: LegacyContent): FileViewClass {
-  if (body.type === 'text') {
-    if (body.content.length > TEXT_PREVIEW_MAX_CHARS) {
-      return {
-        kind: 'download',
-        reason: `文本超过渲染阈值（${TEXT_PREVIEW_MAX_CHARS} 字符），已转为下载`,
-      }
-    }
-    return { kind: 'text' }
-  }
-  if (body.type !== 'binary') {
-    // 正常 wire 不可达（endpoints 层已强校验）；防御层 fail-safe。
-    return { kind: 'unsupported', reason: `未知内容类型：${String(body.type)}` }
-  }
-  if (body.encoding !== 'base64') {
-    return {
-      kind: 'unsupported',
-      reason: `不支持的内嵌编码（${body.encoding ?? '缺失'}），已拒绝预览与下载`,
-    }
-  }
-  const mimeType = body.mimeType
-  if (typeof mimeType !== 'string' || mimeType === '') {
-    return { kind: 'unsupported', reason: '响应缺失或非法 mimeType，已拒绝预览' }
-  }
-  if (!isLegalMimeType(mimeType)) {
-    // 终审 F6 + rev-2：非法 MIME（无 type/subtype 结构 / 通配 / restricted-name
-    // 外字符或标点起始 / 超 127 长 / 未引号空白 / 截断参数段）→ 分类 ④
-    // fail-safe，绝不落入「其它 binary」启用 Blob 下载。
-    return {
-      kind: 'unsupported',
-      reason: `MIME 语法非法（${mimeType}），已拒绝预览与下载`,
-    }
-  }
-  if (!isDecodableBase64(body.content)) {
-    return { kind: 'unsupported', reason: 'base64 内容无法解码，已拒绝预览与下载' }
-  }
-  if (IMAGE_PREVIEW_MIME_WHITELIST.has(mimeType.toLowerCase())) {
-    return { kind: 'image', mimeType }
-  }
-  // 白名单外合法 binary（svg/html/pdf/…）：不预览，转 Blob 下载。
-  return { kind: 'download', reason: `MIME ${mimeType} 不在预览白名单，转为下载` }
-}
+//  - 下载用 Blob URL 点击后立即 revoke；图片 objectURL 见 1) 的闭合规则。
+//
+// 批次⑥：Content-Type 分流纯函数抽至 src/utils/fileContentType.ts（与
+// FileBrowseDialog 共享单一事实源）；此处 re-export 维持既有测试导入面。
+//
+// 批次⑤评审修复（BLOCK①/②）： disposed 存活标志 + 请求快照双重 fencing——
+// 每个 await 后同时检查两者（卸载不改 directory/path，请求快照单独拦不住
+// 卸载竞态）：
+//  ① 在途 response.blob() 完成时组件已卸载 → 不再创建 objectURL（零净泄漏，
+//     原实现仅比 requestKey，卸载后仍 createObjectURL 且无钩子 revoke）；
+//  ② 下载任务发起时捕获 directory/path/文件名/快照，A→B 切换或卸载后旧任务
+//     的返回（成功/失败）一律丢弃：不触发「A 内容 B 文件名」下载、不把新文件
+//     状态改 failed；triggerDownload 改收捕获的 filename，不读响应式 displayName。
+export {
+  IMAGE_PREVIEW_MIME_WHITELIST,
+  TEXT_PREVIEW_MAX_CHARS,
+  normalizeContentType,
+  classifyRawContentType,
+  looksBinaryText,
+} from '../../utils/fileContentType'
+export type { RawViewKind } from '../../utils/fileContentType'
 </script>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/client'
 import { errorCopy } from '../../api/errorCopy'
-import { getFileContent } from '../../api/endpoints'
+import { getFileRaw } from '../../api/endpoints'
+import {
+  TEXT_PREVIEW_MAX_CHARS,
+  classifyRawContentType,
+  looksBinaryText,
+  normalizeContentType,
+} from '../../utils/fileContentType'
 import { IconArrowBack, IconOpenInNew } from './icons'
-// LegacyContent 类型复用上方 <script> 模块作用域导入（两 script 块合并为同一模块，
-// 重复 import 同名绑定会造成 TS 重复标识符）。
 
 const props = withDefaults(defineProps<{
   /** 工作目录（§6.1 红线：资源按目录绑定，必填非空）。 */
@@ -146,34 +65,41 @@ const props = withDefaults(defineProps<{
 }>(), { autoLoad: true })
 
 const emit = defineEmits<{
-  /** 内容拉取成功（父层可据此缓存/替换展示）。 */
-  loaded: [body: LegacyContent]
+  /** 内容拉取成功（payload=归一化 Content-Type，父层可据此缓存/替换展示）。 */
+  loaded: [contentType: string]
   /** 返回文件列表（由 FilesTab 清除当前选中文件）。 */
   close: []
 }>()
 
-type State = 'idle' | 'loading' | 'text' | 'image' | 'download' | 'unsupported' | 'failed'
+type State = 'idle' | 'loading' | 'text' | 'image' | 'download' | 'failed'
 const state = ref<State>('idle')
 const failure = ref('')
 /** 分类 ③/超大分流 的降级说明文案。 */
 const reason = ref('')
 const textContent = ref('')
 const imageSrc = ref('')
-const held = ref<LegacyContent | null>(null)
+/** 「过大」分流 a)：超阈值文本全文（在手 content，供转 Blob 下载）。 */
+const heldText = ref<string | null>(null)
 
 const displayName = computed(
   () => props.filename ?? (props.path.split('/').pop() || props.path),
 )
 
-/** 在途 Blob URL（点击下载路径创建；用后/卸载/替换时 revoke）。 */
-let objectUrl: string | null = null
+/** 在途图片 objectURL（blob: 预览；替换新图前/复位/卸载时 revoke——生命周期闭合）。 */
+let imageObjectUrl: string | null = null
 
-function revokeObjectUrl(): void {
-  if (objectUrl !== null) {
-    URL.revokeObjectURL(objectUrl)
-    objectUrl = null
+function revokeImageObjectUrl(): void {
+  if (imageObjectUrl !== null) {
+    URL.revokeObjectURL(imageObjectUrl)
+    imageObjectUrl = null
   }
+  imageSrc.value = ''
 }
+
+/** 组件已卸载（批次⑤评审 BLOCK①）：卸载不改 directory/path，请求快照拦不住
+ *  卸载竞态——置位后所有在途任务（挂起的 blob()/text()/下载）一律失效，
+ *  blob() 完成时已卸载则不创建 objectURL（零净泄漏）。 */
+let disposed = false
 
 function reset(): void {
   state.value = 'idle'
@@ -181,12 +107,17 @@ function reset(): void {
   reason.value = ''
   textContent.value = ''
   imageSrc.value = ''
-  held.value = null
-  revokeObjectUrl()
+  heldText.value = null
+  revokeImageObjectUrl()
 }
 
 function requestKey(): string {
   return `${props.directory}\u0000${props.path}`
+}
+
+/** 在途任务过期判定：请求快照被替换（A→B 切换）或组件已卸载。 */
+function stale(snapshot: string): boolean {
+  return disposed || snapshot !== requestKey()
 }
 
 async function load(): Promise<void> {
@@ -196,44 +127,63 @@ async function load(): Promise<void> {
   reason.value = ''
   const snapshot = requestKey()
   try {
-    const body = await getFileContent(props.directory, props.path)
-    if (snapshot !== requestKey()) return // 参数已替换：丢弃过期响应
-    apply(body)
-    emit('loaded', body)
+    const response = await getFileRaw(props.directory, props.path)
+    if (stale(snapshot)) return // 参数已替换/已卸载：丢弃过期响应
+    await apply(response, snapshot)
   } catch (error) {
-    if (snapshot !== requestKey()) return
+    if (stale(snapshot)) return
     state.value = 'failed'
     failure.value = errorHint(error)
   }
 }
 
-function apply(body: LegacyContent): void {
-  const cls = classifyLegacyContent(body)
-  held.value = null
+async function apply(response: Response, snapshot: string): Promise<void> {
+  heldText.value = null
   textContent.value = ''
-  imageSrc.value = ''
   reason.value = ''
-  switch (cls.kind) {
-    case 'text':
-      held.value = null
-      textContent.value = body.content
-      state.value = 'text'
-      break
-    case 'image':
-      // 仅 data: URL + 白名单 MIME（classify 已保证）；不接受外链。
-      imageSrc.value = `data:${cls.mimeType};base64,${body.content}`
+  const contentType = response.headers.get('Content-Type')
+  const normalized = normalizeContentType(contentType)
+  const kind = classifyRawContentType(contentType)
+  switch (kind) {
+    case 'image': {
+      // 白名单 Content-Type → blob: objectURL 预览（仅 blob:，不接受外链）。
+      const blob = await response.blob()
+      if (stale(snapshot)) return // body 消费期间参数已替换/已卸载：不创建新 objectURL（零泄漏）
+      revokeImageObjectUrl() // 替换新图前 revoke 旧的
+      imageObjectUrl = URL.createObjectURL(blob)
+      imageSrc.value = imageObjectUrl
       state.value = 'image'
       break
-    case 'download':
-      held.value = body
-      reason.value = cls.reason
+    }
+    case 'text':
+    case 'text-probe': {
+      const text = await response.text()
+      if (stale(snapshot)) return
+      if (kind === 'text-probe' && looksBinaryText(text)) {
+        // 缺类型且字节不可读 → 按二进制处理（下载时重拉原始字节）。
+        reason.value = '文件内容含二进制字节，不提供预览，已转为下载'
+        state.value = 'download'
+        break
+      }
+      if (text.length > TEXT_PREVIEW_MAX_CHARS) {
+        // 「过大」分流 a)：超阈值不注入 DOM，已持有 text → 转 Blob 下载。
+        heldText.value = text
+        reason.value = `文本超过渲染阈值（${TEXT_PREVIEW_MAX_CHARS} 字符），已转为下载`
+        state.value = 'download'
+        break
+      }
+      textContent.value = text
+      state.value = 'text'
+      break
+    }
+    default: {
+      // 白名单外/未知类型（含 application/octet-stream）：不预览，转下载。
+      reason.value = `MIME ${normalized || '未知'} 不在预览白名单，转为下载`
       state.value = 'download'
-      break
-    case 'unsupported':
-      reason.value = cls.reason
-      state.value = 'unsupported'
-      break
+    }
   }
+  if (stale(snapshot)) return
+  emit('loaded', normalized)
 }
 
 /** 413/403 专属文案；其余走 errorCopy 风格（工单工程要求）。 */
@@ -251,61 +201,64 @@ function errorHint(error: unknown): string {
   return errorCopy(error)
 }
 
-function decodeBase64ToBytes(content: string): Uint8Array<ArrayBuffer> | null {
+/** 构造下载导航（a[download] + blob href）。filename 为任务发起时捕获的快照——
+ *  不读响应式 displayName（A 请求返回时不得改用 B 的文件名）。click 抛异常也
+ *  经 finally revoke（用后即回收，不留泄漏窗口）。 */
+function triggerDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
   try {
-    const binary = atob(content)
-    // 显式 ArrayBuffer 背书（TS 6 BlobPart 要求 ArrayBufferView<ArrayBuffer>）。
-    const buffer = new ArrayBuffer(binary.length)
-    const bytes = new Uint8Array(buffer)
-    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
-    return bytes
-  } catch {
-    return null
+    anchor.click()
+  } finally {
+    URL.revokeObjectURL(url)
   }
 }
 
-/** 分类 ③ / 超大文本分流：已持有 content → 构造 Blob 下载（用后 revoke）。 */
-function download(): void {
-  const body = held.value
-  if (body === null) return
-  let blob: Blob
-  if (body.type === 'text') {
-    blob = new Blob([body.content], { type: 'text/plain;charset=utf-8' })
-  } else {
-    const bytes = decodeBase64ToBytes(body.content)
-    if (bytes === null) {
-      state.value = 'unsupported'
-      reason.value = 'base64 内容无法解码，已拒绝下载'
-      return
-    }
-    const mime =
-      typeof body.mimeType === 'string' && body.mimeType !== ''
-        ? body.mimeType
-        : 'application/octet-stream'
-    blob = new Blob([bytes], { type: mime })
+/** 下载按钮：超阈值文本（已持有）直接转 Blob；其余 binary 经 getFileRaw 重拉
+ *  裸字节（不在展示期持有 body；Blob type 由响应 Content-Type 保真派生）。
+ *  批次⑤评审 BLOCK②：发起时捕获 directory/path/文件名/请求快照——A→B 切换
+ *  或卸载后，旧任务在 getFileRaw()/blob() 两个 await 后均检查有效性：过期
+ *  返回不触发下载、失败不污染新文件状态。 */
+function onDownload(): void {
+  if (heldText.value !== null) {
+    triggerDownload(new Blob([heldText.value], { type: 'text/plain;charset=utf-8' }), displayName.value)
+    return
   }
-  const url = URL.createObjectURL(blob)
-  objectUrl = url
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = displayName.value
-  anchor.click()
-  // 用后 revoke：下载导航已同步发起，立即回收 Blob URL。
-  URL.revokeObjectURL(url)
-  objectUrl = null
+  const directory = props.directory
+  const path = props.path
+  const snapshot = requestKey()
+  const filename = displayName.value
+  void (async () => {
+    try {
+      const response = await getFileRaw(directory, path)
+      if (stale(snapshot)) return
+      const blob = await response.blob()
+      if (stale(snapshot)) return
+      triggerDownload(blob, filename)
+    } catch (error) {
+      if (stale(snapshot)) return // 旧任务失败不得写入新文件状态
+      state.value = 'failed'
+      failure.value = errorHint(error)
+    }
+  })()
 }
 
 onMounted(() => {
   if (props.autoLoad) void load()
 })
 
-// 参数替换：清空在途状态与 Blob URL（过期响应按 snapshot 丢弃）。
+// 参数替换：清空在途状态与 objectURL（过期响应按 snapshot 丢弃）。
 watch(() => [props.directory, props.path] as const, () => {
   reset()
   if (props.autoLoad) void load()
 })
 
-onBeforeUnmount(revokeObjectUrl)
+onBeforeUnmount(() => {
+  disposed = true // 作废所有在途任务（挂起的 blob()/text()/下载；BLOCK①/②）
+  revokeImageObjectUrl()
+})
 
 defineExpose({ load })
 </script>
@@ -334,6 +287,7 @@ defineExpose({ load })
       <pre class="file-viewer__pre" data-testid="file-text">{{ textContent }}</pre>
     </template>
     <template v-else-if="state === 'image'">
+      <!-- 仅 blob: objectURL + 白名单 Content-Type（classify 已保证）；不接受外链。 -->
       <img
         class="file-viewer__img"
         data-testid="file-image"
@@ -343,12 +297,9 @@ defineExpose({ load })
     </template>
     <template v-else-if="state === 'download'">
       <span class="file-viewer__hint" data-testid="file-download-hint">{{ reason }}</span>
-      <button type="button" data-testid="file-download" @click="download">
+      <button type="button" data-testid="file-download" @click="onDownload">
         <IconOpenInNew :size="14" />下载 {{ displayName }}
       </button>
-    </template>
-    <template v-else-if="state === 'unsupported'">
-      <span class="file-viewer__hint" data-testid="file-unsupported">{{ reason }}</span>
     </template>
     <template v-else-if="state === 'failed'">
       <span class="file-viewer__hint" data-testid="file-error">{{ failure }}</span>

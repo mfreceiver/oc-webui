@@ -48,6 +48,8 @@ const props = defineProps<{
   /** 目录模式（已关联项目展开的子会话行）：副标题隐藏目录名与 hash 色点，
    *  只留相对时间——项目名/色点语境已由所属项目行提供。 */
   hideDirectoryMeta?: boolean
+  /** 紧凑目录子行：无会话图标与副标题，标题/活动时间同列呈现。 */
+  compact?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -155,7 +157,7 @@ function requestAction(action: 'archive' | 'delete'): void {
 <template>
   <div
     class="session-row"
-    :class="{ 'session-row--selected': selected }"
+    :class="{ 'session-row--selected': selected, 'session-row--compact': compact }"
     :style="hashStyle"
   >
     <!-- 左栏改造需求 2：根会话行左侧色点/图标位置改为独立展开/收起 chevron 按钮
@@ -183,12 +185,12 @@ function requestAction(action: 'archive' | 'delete'): void {
     >
       <!-- Wave 3 F4：前缀 Material `chat`，沿用目录色 tint（原 10px 色点升级）。
            expandable 行此前缀让位给 chevron，避免双图标。 -->
-      <IconChat v-if="!expandable" class="session-row__glyph" :size="18" :style="glyphStyle" />
+      <IconChat v-if="!expandable && !compact" class="session-row__glyph" :size="18" :style="glyphStyle" />
       <span class="session-row__text">
         <span class="session-row__title truncate-single">{{ title }}</span>
         <!-- 左栏改造 ②：项目名（目录名）左侧的主题色圆点（同 key 恒同色）。
              目录模式（hideDirectoryMeta）隐藏圆点——项目行已提供 hash 色。 -->
-        <span class="session-row__subtitle truncate-single">
+        <span v-if="!compact" class="session-row__subtitle truncate-single">
           <span
             v-if="!hideDirectoryMeta"
             class="session-row__project-dot"
@@ -199,6 +201,29 @@ function requestAction(action: 'archive' | 'delete'): void {
           <span class="session-row__subtitle-text truncate-single">{{ subtitle }}</span>
         </span>
       </span>
+      <!-- 紧凑目录子行把相对时间移至标题同列，与所属项目行的活动时间同轴。 -->
+      <span v-if="compact && subtitle" class="session-row__activity">{{ subtitle }}</span>
+      <span v-if="!compact && badge === 'pending'" class="session-row__badge" data-testid="badge-pending" title="有待处理项" aria-label="有待处理项">
+        <IconHelpOutline :size="14" />
+      </span>
+      <span v-else-if="!compact && badge === 'retry'" class="session-row__badge session-row__badge--retry" data-testid="badge-retry">
+        <IconErrorOutline :size="14" aria-hidden="true" />重试中
+      </span>
+      <span v-else-if="!compact && badge === 'busy'" class="session-row__badge" data-testid="badge-busy">
+        <SyncedSpinner :title="busyBadgeLabel" :aria-label="busyBadgeLabel" />
+      </span>
+      <span
+        v-else-if="!compact && showUnknownBadge"
+        class="session-row__badge session-row__badge--unknown"
+        data-testid="badge-unknown"
+        title="子任务列表不完整"
+        aria-label="子任务列表不完整"
+        >?</span
+      >
+      <SyncedSpinner v-if="!compact && busy" data-testid="session-operation-spinner" title="操作中" aria-label="操作中" />
+    </button>
+    <!-- 项目子会话的状态列与项目行的取消关联按钮同宽同位；常规行仍保持原有行内状态。 -->
+    <div v-if="compact" class="session-row__status">
       <span v-if="badge === 'pending'" class="session-row__badge" data-testid="badge-pending" title="有待处理项" aria-label="有待处理项">
         <IconHelpOutline :size="14" />
       </span>
@@ -217,7 +242,7 @@ function requestAction(action: 'archive' | 'delete'): void {
         >?</span
       >
       <SyncedSpinner v-if="busy" data-testid="session-operation-spinner" title="操作中" aria-label="操作中" />
-    </button>
+    </div>
     <button
       ref="menuButton"
       type="button"
@@ -251,6 +276,7 @@ function requestAction(action: 'archive' | 'delete'): void {
   display: flex;
   align-items: center;
   width: 100%;
+  min-width: 0;
   height: 48px;
   border-radius: var(--r-md);
   text-align: left;
@@ -263,6 +289,11 @@ function requestAction(action: 'archive' | 'delete'): void {
 .session-row--selected,
 .session-row--selected:hover {
   background: var(--session-selected, var(--secondary-container));
+}
+
+/* 项目展开内的子行压缩为单行，仍保留 36px 的可点击控制高度。 */
+.session-row--compact {
+  height: var(--control-height);
 }
 
 .session-row__expand {
@@ -312,22 +343,48 @@ function requestAction(action: 'archive' | 'delete'): void {
   min-width: 0;
   min-height: var(--control-height);
   height: 100%;
-  flex: 1;
+  flex: 1 1 0;
   /* 左内边距 6px：标题文字左缘与已关联项目行名称对齐（chevron 24px + 6px ==
    * 色点行 12px padding + 10px dot + 8px gap），同时收敛三角与文字间隙。 */
   padding: var(--sp-2) var(--sp-1) var(--sp-2) var(--sp-2);
   text-align: left;
 }
 
+.session-row--compact .session-row__select {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  column-gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--pane-project-title-offset);
+}
+
+.session-row__status {
+  display: none;
+}
+
+.session-row--compact .session-row__status {
+  flex: 0 0 var(--pane-row-menu-hit);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  width: var(--pane-row-menu-hit);
+  height: var(--pane-row-menu-hit);
+  min-width: 0;
+}
+
 .session-row__menu {
-  flex: none;
-  width: 34px;
-  height: 34px;
+  flex: 0 0 var(--pane-row-menu-hit);
+  width: var(--pane-row-menu-hit);
+  height: var(--pane-row-menu-hit);
   margin-right: var(--sp-1);
   border-radius: var(--r-md);
   color: var(--on-surface-variant);
   font-size: var(--icon-sm);
   line-height: var(--lh-none);
+}
+
+.session-row--compact .session-row__menu {
+  margin-left: var(--sp-1);
 }
 
 .session-row__menu:hover,
@@ -357,13 +414,21 @@ function requestAction(action: 'archive' | 'delete'): void {
   flex-direction: column;
   gap: var(--sp-0);
   min-width: 0;
-  flex: 1;
+  flex: 1 1 0;
+  overflow: hidden;
 }
 
 .session-row__title {
+  display: block;
+  max-width: 100%;
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
   color: var(--on-surface);
+}
+
+/* 项目内子会话降一档，保持 36px 单行的紧凑节奏。 */
+.session-row--compact .session-row__title {
+  font-size: var(--fs-small);
 }
 
 .session-row--selected .session-row__title {
@@ -390,6 +455,19 @@ function requestAction(action: 'archive' | 'delete'): void {
   font-variant-numeric: tabular-nums;
 }
 
+.session-row__activity {
+  flex: none;
+  font-size: var(--fs-small);
+  color: var(--on-surface-variant);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 仅把时间视觉推进 select 的既有右内边距，使其右缘落在共享动作列左缘。 */
+.session-row--compact .session-row__activity {
+  transform: translateX(var(--sp-1));
+}
+
 .session-row__badge {
   flex: none;
   display: inline-flex;
@@ -397,6 +475,12 @@ function requestAction(action: 'archive' | 'delete'): void {
   gap: var(--sp-1);
   font-size: var(--fs-caption);
   color: var(--state-warning-fg);
+}
+
+.session-row--compact .session-row__badge--retry {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 /* 拓扑「?」仅在没有忙碌信息时出现，使用弱化色。 */

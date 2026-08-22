@@ -52,7 +52,7 @@ import {
   type QuestionEntry,
   type SessionStatusEntry,
 } from '../../api/protocol'
-import { abortSession, executeCommand, forkSession, parseFileContentHref, revertSession, sendPrompt, sseReplayEnabled } from '../../api/endpoints'
+import { abortSession, executeCommand, forkSession, getFileRaw, revertSession, sendPrompt, sseReplayEnabled } from '../../api/endpoints'
 import { errorCopy } from '../../api/errorCopy'
 import {
   expandEnvelopeMatches,
@@ -73,6 +73,7 @@ import {
 } from '../../composables/useModelCatalog'
 import { useStreamPacer } from '../../composables/useStreamPacer'
 import { dirBasename } from '../../utils/path'
+import { basenameFromPath, triggerDownload } from '../../utils/fileDownload'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import { resolveContextLimit } from './contextLimit'
 import { isLiveHandoverSettled } from './handover'
@@ -84,7 +85,7 @@ import ChatComposer from './ChatComposer.vue'
 import StatusSlot from './StatusSlot.vue'
 import ProviderErrorCard from './ProviderErrorCard.vue'
 import { IconSmartToy } from './icons'
-import { useRightPane, type TokenStreamDiagnostics } from '../../composables/useRightPane'
+import { type TokenStreamDiagnostics } from '../../composables/useRightPane'
 import { getClosedTurn } from '../../composables/useTurnEdges'
 import type { CompositeStatus } from '../../composables/useRecentSessions'
 import type { ContextUsage } from '../panes/UsageRing.vue'
@@ -341,24 +342,38 @@ const diagnostics = computed<TokenStreamDiagnostics>(() => ({
 }))
 
 /* ---------------------------------------------------------------------------
- * markdown file 链接点击 → 右栏 FilesTab 联动（§4.1：P3 起由弹面板改为
- * useRightPane.openFile；事件委托经 BODY_CLICK_KEY 注入到各消息行/流式文本，
- * 非 file 链接不受影响）。VITE_ENABLE_FILE_LINKS 语义不变：只控制 renderer
- * 是否产链接（此为纵深防御），右栏本身不读它。
+ * markdown 文件入口点击 → 应用内下载（终审 BLOCK①：同源 raw 链接不可导航）。
+ * renderer 已把 gate 通过的文件链接中和为 href="#" + data-file-path（不可导航
+ * 形态——右键/中键/复制地址只得到 '#'）；此处事件委托捕获点击，以当前会话
+ * 资源目录（F2：directory 必填非空）为上下文经 getFileRaw 拉裸字节 →
+ * triggerDownload（objectURL → click → revoke）。链接内 directory 参数不参与
+ * 取数（会话资源按当前目录绑定）。VITE_ENABLE_FILE_LINKS 语义不变：只控制
+ * renderer 是否产文件入口（此为纵深防御），此处再判一次。失败走既有 toast
+ * 展示路径（errorCopy 文案），不引入新 UI。事件委托经 BODY_CLICK_KEY 注入到
+ * 各消息行/流式文本，非文件链接不受影响。
  * ------------------------------------------------------------------------- */
-const { openFile } = useRightPane()
 
 /** v-html 容器统一点击委托。 */
 function onMessageBodyClick(event: MouseEvent): void {
-  if (!fileLinksEnabled()) return // 开关关闭：renderer 不产链接，此为纵深防御
-  const anchor = (event.target as Element | null)?.closest?.('a')
+  if (!fileLinksEnabled()) return // 开关关闭：renderer 不产文件入口，此为纵深防御
+  const anchor = (event.target as Element | null)?.closest?.('a[data-file-path]')
   if (!anchor) return
-  const href = anchor.getAttribute('href')
-  if (href === null) return
-  const parsed = parseFileContentHref(href)
-  if (parsed === null) return
-  event.preventDefault() // 不发生浏览器原始导航（打开 JSON API）
-  openFile(parsed)
+  const path = anchor.getAttribute('data-file-path')
+  if (path === null || path === '') return
+  event.preventDefault() // href="#" 接管：不让 hash 进地址栏
+  void downloadFileLink(path)
+}
+
+/** 文件入口下载：Content-Type 保真 blob（响应头决定 blob.type），文件名取
+ *  path 末段；错误经 toast 展示（errorCopy 统一文案）。 */
+async function downloadFileLink(path: string): Promise<void> {
+  try {
+    const response = await getFileRaw(directoryRef.value, path)
+    const blob = await response.blob()
+    triggerDownload(blob, basenameFromPath(path))
+  } catch (error) {
+    emit('toast', `文件下载失败：${errorCopy(error)}`, 'error')
+  }
 }
 provide(BODY_CLICK_KEY, onMessageBodyClick)
 

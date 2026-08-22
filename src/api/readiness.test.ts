@@ -9,7 +9,7 @@ import {
   optInFeature,
 } from './readiness'
 
-/** C-030 U 十项全集的数组形式（与服务端恒发 required 同形）。 */
+/** C-030 U 十一项全集的数组形式（与服务端恒发 required 同形）。 */
 const U = [...READINESS_FEATURE_IDS]
 
 /** 最小合法 ModeInfo 形状（capabilities 可覆盖注入）。 */
@@ -58,10 +58,10 @@ describe('classifyReadiness：合法形状', () => {
 
 describe('classifyReadiness：C-033 七矛盾逐条', () => {
   it('① ready 与 f(required)⊆f(satisfied) 不一致（ready=true 而子集不成立）', () => {
-    // satisfied 缺末位 session.post-actions.v4（含 messages.expand.v4）——
+    // satisfied 缺末位 sessions.details.v4（仍含 messages.expand.v4）——
     // ready=true 但 required ⊄ satisfied → ①（判定序在 ⑤ 前）。
     const result = classifyReadiness({
-      readiness: { ready: true, required: U, satisfied: U.slice(0, 9) },
+      readiness: { ready: true, required: U, satisfied: U.slice(0, -1) },
     })
     expect(result.contradiction).toBe(1)
   })
@@ -84,13 +84,20 @@ describe('classifyReadiness：C-033 七矛盾逐条', () => {
     expect(result.contradiction).toBe(2)
   })
 
+  it('② required 缺 1 项（4.10.x 旧十项清单）或多 1 项（重复）→ 长度不匹配', () => {
+    // 4.11.0 扩容回归锚点：旧 sidecar 十项 required 长度 10 ≠ 11 → ②；
+    // 重复项全为已知 ID（every 通过）→ 仅长度分支命中 → ②。
+    expect(classifyReadiness({ readiness: { required: U.slice(0, -1), satisfied: U } }).contradiction).toBe(2)
+    expect(classifyReadiness({ readiness: { required: [...U, 'selector.v4'], satisfied: U } }).contradiction).toBe(2)
+  })
+
   it('③ required 含未知 ID ∉ U', () => {
-    const result = classifyReadiness({ readiness: { required: [...U.slice(0, 9), 'bogus.v9'], satisfied: U } })
+    const result = classifyReadiness({ readiness: { required: [...U.slice(0, -1), 'bogus.v9'], satisfied: U } })
     expect(result.contradiction).toBe(3)
   })
 
   it('③ satisfied 含未知 ID ∉ U', () => {
-    const result = classifyReadiness({ readiness: { required: U, satisfied: [...U.slice(0, 9), 'bogus.v9'] } })
+    const result = classifyReadiness({ readiness: { required: U, satisfied: [...U.slice(0, -1), 'bogus.v9'] } })
     expect(result.contradiction).toBe(3)
   })
 
@@ -104,7 +111,7 @@ describe('classifyReadiness：C-033 七矛盾逐条', () => {
 
   it('④ required 非字符串数组（含数字元素）', () => {
     expect(
-      classifyReadiness({ readiness: { required: [...U.slice(0, 9), 42], satisfied: U } }).contradiction,
+      classifyReadiness({ readiness: { required: [...U.slice(0, -1), 42], satisfied: U } }).contradiction,
     ).toBe(4)
   })
 
@@ -175,7 +182,7 @@ describe('optInFeature（C-032 公式）', () => {
 
   it('矛盾存在 → 恒 false + console.warn 上报（fail-close，不回退静态键）', () => {
     const result = optInFeature(
-      mode({ readiness: { ready: true, required: U, satisfied: U.slice(0, 9) }, expand: { categories: ['part_text'], fragmentMaxBytes: 1 } }),
+      mode({ readiness: { ready: true, required: U, satisfied: U.slice(0, -1) }, expand: { categories: ['part_text'], fragmentMaxBytes: 1 } }),
       'messages.expand.v4',
     )
     expect(result.enabled).toBe(false)

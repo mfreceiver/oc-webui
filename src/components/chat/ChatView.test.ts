@@ -12,8 +12,6 @@ import chatViewSource from './ChatView.vue?raw'
 import ChatMessageList from './ChatMessageList.vue'
 import ChatComposer from './ChatComposer.vue'
 import type { MessageRow, MessageTokenUsage } from './ChatMessageList.vue'
-import RightPane from '../panes/RightPane.vue'
-import { useRightPane } from '../../composables/useRightPane'
 import { abortSession, executeCommand, forkSession, getAgents, getChildren, getCommands, getExpand, getMessageFull, getMessages, getProviders, revertSession, sendPrompt } from '../../api/endpoints'
 import { clearCacheForTests } from '../../markdown/renderCache'
 import type { AgentEntry, MessageSkeleton, Page, PromptAck, ProviderEntry, ProviderErrorShape, SessionSkeleton } from '../../api/protocol'
@@ -21,8 +19,8 @@ import type { CompositeStatus } from '../../composables/useRecentSessions'
 
 
 // 终审 F2：mock 工厂改为 importOriginal 展开——parseFileContentHref（点击拦截
-// 反解）与 getFileContent（FileViewer 真实拉取）必须走真实实现，页面级用例方能
-// 断言「点击 → 规范 /slimapi/file/content?directory=&path= 请求」全链路；其余
+// 反解）与 getFileRaw（FilePreview 真实拉取，/file/raw 裸字节通道）必须走真实实现，页面级用例方能
+// 断言「点击 → 规范 /slimapi/file/raw?path=&v=4&directory= 请求」全链路；其余
 // API 端点维持 vi.fn 覆盖（useMessages/catalogs 等不受网络影响）。
 vi.mock('../../api/endpoints', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/endpoints')>()),
@@ -2369,33 +2367,31 @@ describe('ChatView 上下文圆环兜底：providers limit 缺失时的回退链
 })
 
 /* =========================================================================
- * B5b-3 终审 F2（redesign §4.1 改写）：file 链接点击 → 右栏 FilePreview 生产消费通路。
- * 链路：真实 markdown file 链接（renderer 开关开启产出 <a>）→ ChatView
- * 点击委托拦截（preventDefault，不发生浏览器原始 JSON 导航）→ useRightPane
- * .openFile({directory,path})（tab 切 files + 请求投递；旧模态 FileViewer 已于
- * P4 删除）→ 右栏 FilesTab 同款 props 挂 FilePreview（真实 getFileContent →
- * detectApiMode → modeGet v4）→ fetch 规范
- * /slimapi/file/content?path=&v=4&directory= 请求。五分类逐例覆盖。
+ * B5b-3 终审 F2（redesign §4.1 改写）→ 终审 BLOCK①（评审修复）：file 链接
+ * 点击 → 应用内下载。链路：真实 markdown file 链接（renderer 开关开启 +
+ * BLOCK① 中和产出 <a href="#" data-file-path>，无真实 /file/raw URL——同源
+ * raw 链接不可作为导航目标，右键/中键/复制地址只得到 '#'）→ ChatView
+ * BODY_CLICK_KEY 点击委托（preventDefault）→ 以当前会话资源目录经 getFileRaw
+ * （真实实现 → modeGet v4）fetch 规范 /slimapi/file/raw?path=&v=4&directory=
+ * → response.blob()（Content-Type 保真）→ triggerDownload（objectURL →
+ * a[download] click → revoke）。失败走 toast（errorCopy 文案）。
  * ======================================================================= */
 
-describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePreview', () => {
+describe('ChatView B5b-3 F2（BLOCK①）：file 链接点击 → 应用内下载', () => {
   // stubEnv 无文件级复位（仅 unstubAllGlobals）——本 describe 内自复位；
-  // useRightPane 为模块级单例——右栏联动状态同样复位，防跨用例泄漏。
   // F-041：renderCache 为模块级 LRU——本 describe 的 env 依赖（file 链接开关）
   // 会改变同一 (id,text) 的渲染结果，须随用例清缓存防陈旧命中。
   afterEach(() => {
     vi.unstubAllEnvs()
     clearCacheForTests()
-    const pane = useRightPane()
-    pane.fileRequest.value = null
-    pane.tab.value = 'context'
   })
 
   const PNG_B64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
   const ORIGIN = 'http://localhost:3000' // happy-dom 默认 origin（fileEndpointProbe 同源判定）
+  // renderer 白名单唯一识别 /slimapi/file/raw + v=4 query 形态（P5 收官）
   const FILE_LINK_MD =
-    '[打开文件](/slimapi/file/content?directory=%2Fwork&path=docs%2Fa.txt)'
+    '[打开文件](/slimapi/file/raw?path=docs%2Fa.txt&v=4&directory=%2Fwork)'
   const VERSIONS_V3 = { current: 3, available: [3] }
 
   interface RecordedRequest {
@@ -2421,7 +2417,7 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
         const path = url.split('?')[0]
         if (path === '/slimapi/versions') return jsonResponse(VERSIONS_V3)
         if (path === '/slimapi/file') return jsonResponse([])
-        if (path === '/slimapi/file/content') return content()
+        if (path === '/slimapi/file/raw') return content() // P5：裸字节通道（唯一 file 路由）
         return jsonResponse({}, { status: 404 })
       }),
     )
@@ -2437,10 +2433,10 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
   }
 
   /** 挂载含 file 链接的 assistant 全文内联消息（真实 renderer 渲染 markdown）。 */
-  async function mountWithFileLink(md: string = FILE_LINK_MD) {
+  async function mountWithFileLink(md: string = FILE_LINK_MD, directory = '/work') {
     // 需求①：消息级展开已移除——短 md 文本（≤200 字）内联直渲 message-md。
     vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('f1', md, 'assistant')]))
-    const wrapper = mountView()
+    const wrapper = mountView({ directory })
     await flushPromises()
     return wrapper
   }
@@ -2464,154 +2460,173 @@ describe('ChatView B5b-3 F2（§4.1）：file 链接点击 → 右栏 FilePrevie
     return defaultPrevented
   }
 
-  /** 真 RightPane → 条件挂载 FilesTab → onMounted 消费既存 fileRequest → FilePreview。 */
-  async function mountRightPaneFromRequest(): Promise<ReturnType<typeof mount>> {
-    const pane = useRightPane()
-    const req = pane.fileRequest.value
-    if (!req) throw new Error('openFile 未投递请求')
-    const preview = mount(RightPane, {
-      props: {
-        sessionId: 'sess-1',
-        directory: req.directory,
-        wireVersion: 3,
-        session: { id: 'sess-1', directory: req.directory },
-        messages: [],
-        contextMessages: [],
-        providers: [],
-        contextUsage: null,
+  interface DownloadCapture {
+    objectUrls: Array<{ url: string; blob: Blob }>
+    revoked: string[]
+    clicks: Array<{ href: string; download: string }>
+    createObjectURL: ReturnType<typeof vi.spyOn>
+    revokeObjectURL: ReturnType<typeof vi.spyOn>
+    anchorClick: ReturnType<typeof vi.spyOn>
+    restore(): void
+  }
+
+  /** 下载触发观测：objectURL 创建/回收 + 下载 anchor click（href/download 捕获）。 */
+  function installDownloadSpies(): DownloadCapture {
+    let seq = 0
+    const capture: DownloadCapture = {
+      objectUrls: [],
+      revoked: [],
+      clicks: [],
+      createObjectURL: null as unknown as DownloadCapture['createObjectURL'],
+      revokeObjectURL: null as unknown as DownloadCapture['revokeObjectURL'],
+      anchorClick: null as unknown as DownloadCapture['anchorClick'],
+      restore() {
+        capture.createObjectURL.mockRestore()
+        capture.revokeObjectURL.mockRestore()
+        capture.anchorClick.mockRestore()
       },
-    })
-    await flushPromises()
-    return preview
+    }
+    capture.createObjectURL = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockImplementation((obj: Blob | MediaSource) => {
+        seq += 1
+        const url = `blob:dl-${seq}`
+        capture.objectUrls.push({ url, blob: obj as Blob })
+        return url
+      })
+    capture.revokeObjectURL = vi
+      .spyOn(URL, 'revokeObjectURL')
+      .mockImplementation((url: string) => {
+        capture.revoked.push(url)
+      })
+    capture.anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        capture.clicks.push({ href: this.href, download: this.download })
+      })
+    return capture
   }
 
   it('开关默认关闭：file 链接不渲染为可点击 <a>（现状维持，renderer gate）', async () => {
     const wrapper = await mountWithFileLink()
     expect(wrapper.find('[data-testid="message-md"] a').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="file-panel"]').exists()).toBe(false)
-    expect(useRightPane().fileRequest.value).toBeNull() // 未投递右栏
     wrapper.unmount()
   })
 
-  it('外链点击不拦截（无右栏投递，默认导航不被 preventDefault）', async () => {
+  it('外链点击不拦截（无 preventDefault，无 file 请求、无下载触发）', async () => {
     vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    const dl = installDownloadSpies()
+    installFileFetch(() => new Response('x'))
     const wrapper = await mountWithFileLink('[外部](https://example.com/x)')
     const prevented = await clickFileAnchor(wrapper)
+    await flushPromises()
     expect(prevented).toBe(false)
-    expect(wrapper.find('[data-testid="file-panel"]').exists()).toBe(false)
-    expect(useRightPane().fileRequest.value).toBeNull() // 非 file 链接不投递
+    expect(calls.filter((c) => pathOf(c.url) === '/slimapi/file/raw')).toHaveLength(0)
+    expect(dl.objectUrls).toHaveLength(0)
+    dl.restore()
     wrapper.unmount()
   })
 
-  it('text 分类：点击 → 右栏联动（files tab + 请求投递）+ FileViewer 规范请求 + 无原始导航 + 文本预览', async () => {
+  it('text 文件下载全链路：preventDefault + 规范 raw 请求（当前 directory 上下文）+ Content-Type 保真 blob + a[download] + revoke', async () => {
     vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
+    const dl = installDownloadSpies()
+    installFileFetch(() =>
+      new Response('文件内容 ABC', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } }),
+    )
     const wrapper = await mountWithFileLink()
-    installFileFetch(() => jsonResponse({ type: 'text', content: '文件内容 ABC' }))
 
     const prevented = await clickFileAnchor(wrapper)
     await flushPromises()
 
-    expect(prevented).toBe(true) // preventDefault：不发生浏览器原始 JSON 导航
-    expect(window.location.href).toBe(`${ORIGIN}/`) // 页面未跳转
-    // §4.1 链路：不再挂模态 FileViewer —— openFile 投递右栏（tab=files + 请求）。
-    const pane = useRightPane()
-    expect(pane.tab.value).toBe('files')
-    expect(pane.fileRequest.value).toEqual({ directory: '/work', path: 'docs/a.txt' })
-    expect(wrapper.find('[data-testid="file-panel"]').exists()).toBe(false) // 旧模态已删（P4）
+    expect(prevented).toBe(true) // preventDefault：href="#" 不进地址栏
+    expect(window.location.href).toBe(`${ORIGIN}/`) // 页面未跳转（无 hash）
 
-    const preview = await mountRightPaneFromRequest()
-    expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('text')
-    expect(preview.get('[data-testid="file-text"]').text()).toBe('文件内容 ABC')
-
-    // 规范请求：modeGet v4 → /slimapi/file/content?path=…&v=4&directory=…
-    const contentCall = calls.find((c) => pathOf(c.url) === '/slimapi/file/content')
+    // 规范请求：modeGet v4 → /slimapi/file/raw?path=…&v=4&directory=…（P5 裸字节直读）
+    const contentCall = calls.find((c) => pathOf(c.url) === '/slimapi/file/raw')
     expect(contentCall).toBeDefined()
     expect(queryOf(contentCall!.url).get('directory')).toBe('/work')
     expect(queryOf(contentCall!.url).get('path')).toBe('docs/a.txt')
     expect(queryOf(contentCall!.url).get('v')).toBe('4')
-    preview.unmount()
+
+    // 下载触发：blob.type 保真（响应 Content-Type）+ 文件名取 path 末段 + objectURL 回收
+    expect(dl.objectUrls).toHaveLength(1)
+    expect(dl.objectUrls[0]!.blob.type).toContain('text/plain')
+    expect(dl.clicks).toEqual([{ href: 'blob:dl-1', download: 'a.txt' }])
+    expect(dl.revoked).toEqual(['blob:dl-1'])
+    dl.restore()
     wrapper.unmount()
   })
 
-  it('图片分类：真 base64 png wire 形态 → data URL 预览', async () => {
+  it('binary 下载：png 字节与 svg 文本均直接落盘（无任何 DOM 内联面——结构性不存在执行面）', async () => {
     vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
-    const wrapper = await mountWithFileLink()
-    installFileFetch(() =>
-      jsonResponse({ type: 'binary', content: PNG_B64, encoding: 'base64', mimeType: 'image/png' }),
+    const dl = installDownloadSpies()
+    const pngBytes = Uint8Array.from(atob(PNG_B64), (ch) => ch.charCodeAt(0))
+    let served = false
+    installFileFetch(() => {
+      served = true
+      return served
+        ? new Response(pngBytes, { headers: { 'Content-Type': 'image/png' } })
+        : new Response(new Uint8Array())
+    })
+    const wrapper = await mountWithFileLink(
+      '[打开图](/slimapi/file/raw?path=pics%2Flogo.png&v=4&directory=%2Fwork)',
     )
 
     await clickFileAnchor(wrapper)
     await flushPromises()
 
-    const preview = await mountRightPaneFromRequest()
-    expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('image')
-    const img = preview.get('[data-testid="file-image"]')
-    expect(img.attributes('src')).toBe(`data:image/png;base64,${PNG_B64}`) // 仅 data URL 白名单
-    preview.unmount()
+    const contentCall = calls.find((c) => pathOf(c.url) === '/slimapi/file/raw')
+    expect(queryOf(contentCall!.url).get('path')).toBe('pics/logo.png')
+    expect(dl.objectUrls[0]!.blob.type).toBe('image/png')
+    expect(dl.clicks).toEqual([{ href: 'blob:dl-1', download: 'logo.png' }])
+    // 输出 DOM 不含任何图片/内联元素（下载 anchor 离屏创建，不挂消息树）
+    expect(wrapper.find('[data-testid="message-md"] img').exists()).toBe(false)
+    expect(wrapper.html()).not.toContain('blob:')
+    dl.restore()
     wrapper.unmount()
   })
 
-  it('普通 binary（白名单外 svg）：不预览，提供下载按钮', async () => {
+  it('directory 取当前会话资源目录（BLOCK① 决策：链接内 directory 参数不参与取数）', async () => {
     vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
-    const wrapper = await mountWithFileLink()
-    installFileFetch(() =>
-      jsonResponse({
-        type: 'binary',
-        content: btoa('<svg xmlns="http://www.w3.org/2000/svg"/>'),
-        encoding: 'base64',
-        mimeType: 'image/svg+xml',
-      }),
-    )
+    const dl = installDownloadSpies()
+    installFileFetch(() => new Response('x', { headers: { 'Content-Type': 'text/plain' } }))
+    // 链接内 directory=%2Fwork，会话资源目录为 /other → 取 /other
+    const wrapper = await mountWithFileLink(FILE_LINK_MD, '/other')
 
     await clickFileAnchor(wrapper)
     await flushPromises()
 
-    const preview = await mountRightPaneFromRequest()
-    expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('download')
-    expect(preview.find('[data-testid="file-image"]').exists()).toBe(false)
-    expect(preview.find('[data-testid="file-download"]').exists()).toBe(true)
-    preview.unmount()
+    const contentCall = calls.find((c) => pathOf(c.url) === '/slimapi/file/raw')
+    expect(contentCall).toBeDefined()
+    expect(queryOf(contentCall!.url).get('directory')).toBe('/other')
+    expect(queryOf(contentCall!.url).get('path')).toBe('docs/a.txt')
+    dl.restore()
     wrapper.unmount()
   })
 
-  it('未知 metadata（缺失 mimeType）：fail-safe 降级提示，无预览无下载', async () => {
+  it('413 response_too_large：toast 错误文案（errorCopy），不触发下载', async () => {
     vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
-    const wrapper = await mountWithFileLink()
-    installFileFetch(() =>
-      jsonResponse({ type: 'binary', content: btoa('raw-bytes'), encoding: 'base64' }),
-    )
-
-    await clickFileAnchor(wrapper)
-    await flushPromises()
-
-    const preview = await mountRightPaneFromRequest()
-    expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('unsupported')
-    expect(preview.get('[data-testid="file-unsupported"]').text()).toContain('mimeType')
-    expect(preview.find('[data-testid="file-download"]').exists()).toBe(false)
-    expect(preview.find('[data-testid="file-image"]').exists()).toBe(false)
-    preview.unmount()
-    wrapper.unmount()
-  })
-
-  it('413 response_too_large：错误提示 + 指引（非下载）', async () => {
-    vi.stubEnv('VITE_ENABLE_FILE_LINKS', 'true')
-    const wrapper = await mountWithFileLink()
+    const dl = installDownloadSpies()
     installFileFetch(() =>
       jsonResponse(
         { code: 'response_too_large', message: 'response exceeds max_response_bytes' },
         { status: 413 },
       ),
     )
+    const wrapper = await mountWithFileLink()
 
     await clickFileAnchor(wrapper)
     await flushPromises()
 
-    const preview = await mountRightPaneFromRequest()
-    expect(preview.get('[data-testid="file-viewer"]').attributes('data-state')).toBe('failed')
-    const errText = preview.get('[data-testid="file-error"]').text()
-    expect(errText).toContain('大小')
-    expect(preview.find('[data-testid="file-download"]').exists()).toBe(false) // 413 非下载
-    preview.unmount()
+    const toasts = wrapper.emitted('toast') ?? []
+    expect(toasts.length).toBeGreaterThanOrEqual(1)
+    const [message, variant] = toasts[toasts.length - 1] as [string, string | undefined]
+    expect(message).toContain('文件下载失败')
+    expect(message).toContain('大小') // errorCopy(response_too_large) 既有文案
+    expect(variant).toBe('error')
+    expect(dl.objectUrls).toHaveLength(0)
+    expect(dl.clicks).toHaveLength(0)
+    dl.restore()
     wrapper.unmount()
   })
 })

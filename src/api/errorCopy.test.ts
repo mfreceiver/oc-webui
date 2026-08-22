@@ -88,6 +88,13 @@ describe('errorCopy', () => {
     })
   })
 
+  // P5（批次④ file/raw）：raw_decode_failed 契约码文案（upstream_unavailable 已有固定文案，不动）。
+  it('502 raw_decode_failed → 上游文件解码失败', () => {
+    expect(
+      errorCopy(new ApiError({ code: 'raw_decode_failed', message: 'raw', httpStatus: 502 })),
+    ).toBe('上游文件解码失败')
+  })
+
   // T9（ux-batch-d #5）：actions invoke 契约族 4 档错误码（429/503/504/409）→ 固定文案。
   describe('T9（ux-batch-d #5）：actions invoke 错误码文案', () => {
     it.each([

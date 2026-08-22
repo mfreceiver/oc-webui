@@ -15,9 +15,8 @@ import SessionRow from './SessionRow.vue'
  * dirBasename 名（同名目录 disambiguateByParent 消歧）+ 完整路径 + 计数行
  * （activeRootSessionCount 活跃 / rootSessionCount 会话；不在 getDirectories
  * 结果里省略计数行，降级显示「—」）；点击 = 展开/收起该目录下已加载的根会话；
- * [×] 取消关联需确认。头部动作区两个直开按钮（无中间菜单层）：
- * ＋（Material add）→ FolderPickerDialog 浏览目录；查找（Material
- * manage_search）→ LinkProjectDialog 从有会话的目录关联。
+ * [×] 取消关联需确认。头部动作区保留查找（Material manage_search）→
+ * LinkProjectDialog 从有会话的目录关联；浏览目录入口位于近期会话区。
  *
  * B2（rev-cgpt）：展开数据源 = useRecentSessions.projectGroups（normalize 键完整
  * 分组，不随全局 RECENT top-N 截断）——某项目分不到全局名额不再假空态；展开区
@@ -54,7 +53,6 @@ const emit = defineEmits<{
   /** unlink（已确认）：上层 toggleFavorite。 */
   unlink: [directory: string]
   openLinkDialog: []
-  openFolderPicker: []
   toggleCollapse: []
   /** B4：在此项目新建会话。 */
   createInProject: [directory: string]
@@ -204,20 +202,8 @@ function onUnlink(directory: string): void {
     aria-label="已关联项目"
   >
     <header class="linked__header">
-      <h2 class="pane-title">
-        已关联项目 <span class="pane-count" data-testid="projects-section-count">{{ favorites.length }}</span>
-      </h2>
+      <h2 class="pane-title">已关联项目</h2>
       <div class="linked__actions">
-        <button
-          type="button"
-          class="linked__add"
-          data-testid="link-project-add"
-          title="浏览目录关联"
-          aria-label="浏览目录关联"
-          @click="emit('openFolderPicker')"
-        >
-          <IconAdd :size="18" />
-        </button>
         <button
           type="button"
           class="linked__add"
@@ -245,7 +231,7 @@ function onUnlink(directory: string): void {
 
     <div v-if="!collapsed" class="linked__scroll">
       <p v-if="favorites.length === 0" class="linked__empty">
-        还没有已关联项目，点右上角「＋」浏览目录或「查找」从有会话的目录关联
+        还没有已关联项目，点近期会话区右上角「＋」浏览目录或用「查找」从有会话的目录关联
       </p>
       <template v-for="dir in favorites" :key="dir">
         <div
@@ -289,42 +275,45 @@ function onUnlink(directory: string): void {
             class="project-row__time"
             data-testid="project-latest-activity"
           >{{ formatCompactRelative(latestActivityMs(dir), nowTick.now) }}</span>
-          <!-- B4：取消关联按钮移到名称/计数右侧（同一文本行组之后）。 -->
-          <button
-            type="button"
-            class="project-row__unlink"
-            data-testid="linked-project-unlink"
-            title="取消关联"
-            aria-label="取消关联"
-            @click.stop="onUnlink(dir)"
-            @keydown.stop
-          >
-            <!-- Wave 3 F4：Material `close`。SF1：keydown.stop——按钮键盘激活不串到父行。 -->
-            <IconClose :size="14" />
-          </button>
-          <!-- B4：条目最右「新会话」按钮。 -->
-          <button
-            type="button"
-            class="project-row__new-session"
-            data-testid="linked-project-new-session"
-            title="在此项目新建会话"
-            aria-label="在此项目新建会话"
-            @click.stop="emit('createInProject', dir)"
-            @keydown.stop
-          >
-            <IconAdd :size="14" />
-          </button>
+          <!-- 固定两列操作区：取消关联/新会话分别对齐子会话的状态/菜单。 -->
+          <div class="project-row__actions">
+            <!-- B4：取消关联按钮移到名称/计数右侧（同一文本行组之后）。 -->
+            <button
+              type="button"
+              class="project-row__unlink"
+              data-testid="linked-project-unlink"
+              title="取消关联"
+              aria-label="取消关联"
+              @click.stop="onUnlink(dir)"
+              @keydown.stop
+            >
+              <!-- Wave 3 F4：Material `close`。SF1：keydown.stop——按钮键盘激活不串到父行。 -->
+              <IconClose :size="14" />
+            </button>
+            <!-- B4：条目最右「新会话」按钮。 -->
+            <button
+              type="button"
+              class="project-row__new-session"
+              data-testid="linked-project-new-session"
+              title="在此项目新建会话"
+              aria-label="在此项目新建会话"
+              @click.stop="emit('createInProject', dir)"
+              @keydown.stop
+            >
+              <IconAdd :size="14" />
+            </button>
+          </div>
         </div>
         <div v-if="expanded.has(normalizeDirKey(dir))" class="project-sessions">
-          <!-- 子会话行 = 近期会话同款（SessionRow 复用）：同款标题/相对时间
-               （useNowTick 自动刷新）/右侧菜单按钮及菜单项，事件链与
-               RecentSessionsSection 同形上抛。目录模式：无 chevron（非 expandable）、
-               无项目名与 hash 点（hideDirectoryMeta）。 -->
+          <!-- 子会话行 = 近期会话同款（SessionRow 复用）：右侧菜单/忙碌状态
+               （useNowTick 自动刷新）及菜单项，事件链与 RecentSessionsSection 同形上抛。
+               紧凑目录模式：无 chevron / chat 图标 / 项目名与 hash 点，标题/相对时间单行。 -->
           <SessionRow
             v-for="session in sessionsFor(dir)"
             :key="session.id"
             :session="session"
             :hide-directory-meta="true"
+            :compact="true"
             :composite="compositeOf(session)"
             :busy="busySessionIds?.has(session.id)"
             data-testid="linked-project-session"
@@ -384,11 +373,6 @@ function onUnlink(directory: string): void {
   letter-spacing: var(--ls-label);
 }
 
-.pane-count {
-  color: var(--on-surface-variant);
-  font-weight: var(--fw-regular);
-}
-
 .linked__actions {
   display: flex;
   align-items: center;
@@ -427,6 +411,7 @@ function onUnlink(directory: string): void {
 
 .linked__scroll {
   overflow: visible;
+  min-width: 0;
   padding: 0 var(--sp-2) var(--sp-2);
 }
 
@@ -444,7 +429,7 @@ function onUnlink(directory: string): void {
   align-items: center;
   gap: var(--sp-2);
   min-height: 48px;
-  padding: var(--sp-2) var(--sp-3) var(--sp-2) 0;
+  padding: var(--sp-2) 0;
   border-radius: var(--r-md);
   cursor: pointer;
 }
@@ -458,8 +443,8 @@ function onUnlink(directory: string): void {
 /* 行内 hash 色点（项目名左侧），取代原行首色点位置。 */
 .project-row__name-dot {
   flex: none;
-  width: 10px;
-  height: 10px;
+  width: calc(var(--sp-2) + var(--sp-0));
+  height: calc(var(--sp-2) + var(--sp-0));
   border-radius: 50%;
   display: inline-block;
 }
@@ -485,7 +470,7 @@ function onUnlink(directory: string): void {
   color: var(--on-surface);
 }
 
-/* 标题行计数徽标：`· N ses`（语义同近期会话行的 pane-count 弱化计数）。 */
+/* 项目行计数徽标：`· N ses`。 */
 .project-row__count {
   flex: none;
   font-size: var(--fs-caption);
@@ -500,19 +485,20 @@ function onUnlink(directory: string): void {
 
 .project-sessions {
   display: grid;
+  min-width: 0;
   gap: var(--sp-0);
-  margin: calc(var(--sp-0) * -1) 0 var(--sp-1) var(--sp-5);
-  padding: 0 var(--sp-2) var(--sp-1);
-  border-left: 1px solid var(--outline-variant);
+  margin: calc(var(--sp-0) * -1) 0 var(--sp-1);
+  padding: 0;
 }
 
-/* 子会话行样式基座 = SessionRow（同款行高/内边距/菜单），此处不留行级覆盖。 */
+/* 子会话行样式基座 = SessionRow 紧凑模式：右侧状态/菜单列与项目行动作区同轴。 */
 
 .project-sessions__empty,
 .project-sessions__partial {
   color: var(--on-surface-variant);
   font-size: var(--fs-caption);
   margin: var(--sp-1) 0;
+  padding-left: var(--pane-project-title-offset);
 }
 
 /* 最近活跃时间（有会话才渲染）：对齐 SessionRow 副标题时间档。 */
@@ -523,10 +509,24 @@ function onUnlink(directory: string): void {
   font-variant-numeric: tabular-nums;
 }
 
+/* 两个 34px 操作按钮 + 4px 间距置入与 SessionRow 共享的 76px 动作列。
+ * -8px 抵消项目行 flex gap：项目时间右缘落在该列左缘；紧凑子会话时间同轴。 */
+.project-row__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+  box-sizing: border-box;
+  width: var(--pane-row-action-lane);
+  margin-left: calc(var(--sp-2) * -1);
+  padding-right: var(--sp-1);
+}
+
 .project-row__unlink {
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: var(--pane-row-menu-hit);
+  height: var(--pane-row-menu-hit);
   border-radius: 50%;
   font-size: var(--fs-small);
   line-height: var(--lh-none);
@@ -550,8 +550,8 @@ function onUnlink(directory: string): void {
 /* B4：新会话按钮——类似 unlink 样式但始终可见、hover 变色不走 error。 */
 .project-row__new-session {
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: var(--pane-row-menu-hit);
+  height: var(--pane-row-menu-hit);
   border-radius: 50%;
   font-size: var(--fs-small);
   line-height: var(--lh-none);

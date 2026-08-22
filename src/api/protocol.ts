@@ -38,21 +38,12 @@ export function sessionPath(sid: string): string {
 export function sessionChildrenPath(sid: string): string {
   return `/slimapi/sessions/${encodeURIComponent(sid)}/children`
 }
+/** P6 thin diff 路由（slimapi 4.11.0）：复数 sessions 前缀（同 children）。 */
+export function sessionDiffPath(sid: string): string {
+  return `/slimapi/sessions/${encodeURIComponent(sid)}/diff`
+}
 export function messageFullPath(sid: string, mid: string): string {
   return `${messagesPath(sid)}/full/${encodeURIComponent(mid)}`
-}
-
-/** B5b-3（PHASE-5 L7）：GET /slimapi/file/content 响应体（legacy FileContent 原样
- *  透传，v3-contract §10.a file 组 + INTERFACE_MAP.md:40：
- *  {type:"text"|"binary", content, diff?, patch?, encoding?, mimeType?}）。
- *  binary 时 content 为 base64（encoding 镜像标注），mimeType 可能缺失/非法——
- *  FileViewer 按显式白名单分类消费，绝不默认预览 SVG/HTML。 */
-export interface LegacyContent {
-  type: 'text' | 'binary'
-  content: string
-  encoding?: string
-  mimeType?: string
-  [key: string]: unknown
 }
 
 /** slimapi 3.1.0 expand fragment categories (wire remains v3). */
@@ -419,6 +410,22 @@ export interface MessageSkeleton {
 }
 
 /**
+ * slimapi 4.11.0：getMessages 页（since 差分协议）。全量响应条件携带差分续接键，
+ * **形状即语义**（消费端 useMessages 状态机按纯形状判定）：
+ * - `removed` 键在（哪怕空数组）= 增量形状（since 请求的差分响应）；
+ *   该形状下 `nextCursor` 缺席合法（增量无翻页语义，解析层归一为 null）；
+ * - `nextSince` 全量响应恒有（下次差分续接 token）；**差分响应缺席 =
+ *   竞争降级信号**——token 已不被服务端认可（如全量快照被并发请求越过），
+ *   消费方应弃 token 走全量自愈；
+ * - 差分响应返回全量形状（无 removed 键但有 nextSince）= 服务端 reset 的
+ *   正常路径（token 跨界，服务端要求全量重建）。
+ */
+export interface MessagesPage extends Page<MessageSkeleton> {
+  removed?: string[]
+  nextSince?: string
+}
+
+/**
  * slimapi 4.9.0：skeleton files 条目形状（{path, additions?, deletions?, status?}）。
  * patch part 顶层 `files` 与 tool `state.metadata.files` 投影同形，均 cap 10；
  * 超限时附 `filesTotal`（源计数，含畸形条目，≥ 条目数）。wire 版本不变（4,4），
@@ -560,6 +567,9 @@ export interface DigestPayload {
   archived?: number
   /** 本会话是否已被删除。 */
   deleted?: boolean
+  /** slimapi 4.11.0 加性字段：消息列表修订号——进程级单调递增，不跨重启
+   *  比较；session-only digest 无此键（缺失 → 消费端走旧语义路径）。 */
+  messagesRevision?: number
 }
 
 /* ---------------------------------------------------------------------------

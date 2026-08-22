@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/client'
-import { getFileContent, listDir } from '../../api/endpoints'
+import { getFileRaw, listDir } from '../../api/endpoints'
 import { errorCopy } from '../../api/errorCopy'
-import type { LegacyContent, LegacyEntry } from '../../api/protocol'
+import type { LegacyEntry } from '../../api/protocol'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import { useRightPane } from '../../composables/useRightPane'
 import FilePreview from '../chat/FilePreview.vue'
@@ -161,31 +161,22 @@ function closeBrowse(): void {
   }
 }
 
+/** P5（批次④）：经 /file/raw 裸字节直读下载——response.blob() 的 Blob type 由
+ *  响应 Content-Type 保真派生（服务端按文件真实 MIME 下发），atob/ArrayBuffer
+ *  手工 base64 解码已拆除；ApiError 统一进 downloadError 展示路径。 */
 async function downloadFile(entry: LegacyEntry): Promise<void> {
   menuOpenFor.value = null
   downloadError.value = null
   try {
-    const body = await getFileContent(props.directory, entry.path)
-    triggerDownload(body, entry.name)
+    const response = await getFileRaw(props.directory, entry.path)
+    const blob = await response.blob()
+    triggerDownload(blob, entry.name)
   } catch (error) {
     downloadError.value = errorCopy(error)
   }
 }
 
-function triggerDownload(body: LegacyContent, filename: string): void {
-  let blob: Blob
-  if (body.type === 'text') {
-    blob = new Blob([body.content], { type: 'text/plain;charset=utf-8' })
-  } else {
-    const binary = atob(body.content)
-    const buffer = new ArrayBuffer(binary.length)
-    const bytes = new Uint8Array(buffer)
-    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
-    const mime = typeof body.mimeType === 'string' && body.mimeType !== ''
-      ? body.mimeType
-      : 'application/octet-stream'
-    blob = new Blob([bytes], { type: mime })
-  }
+function triggerDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
