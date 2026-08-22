@@ -21,7 +21,7 @@
 //
 // 断点（B2 合并）：desktop ≥768 / one <768；one 档双侧抽屉（遮罩
 // var(--scrim)，200ms ease-out）。
-import { computed, defineComponent, h, onMounted, onScopeDispose, reactive, ref, watch, nextTick } from 'vue'
+import { computed, defineComponent, h, onMounted, onScopeDispose, onUnmounted, reactive, ref, watch, nextTick } from 'vue'
 import { ApiError } from '../api/client'
 import { errorCopy } from '../api/errorCopy'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
@@ -767,6 +767,19 @@ const ReadyShell = defineComponent({
     // reconnect 对账不与 question barrier 互相吞掉）。
     const RECONNECT_RECONCILE_MIN_INTERVAL_MS = 30_000
     let lastReconnectReconcileAt = 0
+    // Q4 rev-1：meta→resync 跨网络 chunk 竞态的 grace 窗口。sidecar replay 的
+    // resync 帧与 meta 同批同步产出（缺口检测在连接建立时一次完成），
+    // meta/resync 网络分隔仅出现在相邻 chunk——reader.read() 每个 chunk 独立
+    // 送 parser，meta 先到时决策微任务可能在 resync 到达前运行
+    //（hadResyncFrame=false）→ 同 epoch 分支误发 Q4 barrier，随后 resync 全量
+    // 恢复将其作废/转存，形成「提前 barrier + full recovery + 补发 barrier」
+    // 三连。协议无 replay-complete 信号，750ms 可取消 timer 是最优工程折中：
+    // 窗口内 resync 到达即取消候选（恢复链接管，Q4 零调用）；到期无 resync
+    // 才真正对账。极端容忍声明：resync 极端晚于 750ms 到达时，已发的 Q4
+    // barrier 会被 resyncRecovery 的 bumpSeq 作废/转存——退化为一次可恢复的
+    // 多余请求，非错误状态。
+    const RECONNECT_RESYNC_GRACE_MS = 750
+    let reconnectReconcileTimer: ReturnType<typeof setTimeout> | null = null
 
     /** 排队一次 epoch 恢复决策（微任务；重复排队合并为一）。 */
     function queueEpochDecision(): void {
@@ -798,11 +811,13 @@ const ReadyShell = defineComponent({
     function decideEpochRecovery(hadResyncFrame: boolean): void {
       const epoch = sse.value.epoch
       if (epoch === null) {
+        cancelReconnectReconcile() // Q4 rev-1：全量恢复接管，挂起候选作废
         runFullSseRecovery()
         return
       }
       if (lastSeenEpoch === undefined) {
         lastSeenEpoch = epoch
+        cancelReconnectReconcile() // 防御闭合（基线至多一次，正常无候选）
         // Q4：初次连接（建基线）即视为已对账——同批/紧随的 connected 帧会再
         // 排一次决策并落入同 epoch 分支，30s 时间戳窗吞掉其对账（初次由
         // loadInitial/重放覆盖，无静默丢失窗口）。
@@ -811,12 +826,14 @@ const ReadyShell = defineComponent({
       }
       if (epoch !== lastSeenEpoch) {
         lastSeenEpoch = epoch
+        cancelReconnectReconcile() // Q4 rev-1：epoch 恢复链接管，候选作废
         epochBump()
         clearSyncTokens() // epoch 变 = 服务端代次变，旧 since token 必 reset（省一次注定 400 的往返）
         runFullSseRecovery()
         return
       }
       if (hadResyncFrame) {
+        cancelReconnectReconcile() // Q4 rev-1：窗口内 resync 到达——恢复链接管，Q4 零调用
         runFullSseRecovery()
         return
       }
@@ -824,7 +841,9 @@ const ReadyShell = defineComponent({
       // 可见会话。尽力而为：replay 层已重放窗口内帧，对账兜「重放窗外的静默
       // 丢失」；无 hint → 单次读取不重试（Q1 语义）。时间戳节流 ≥30s，与 Q1
       // (sid,qid) Map 分维——reconnect 对账不与 question barrier 互相吞掉。
-      maybeReconnectReconcile()
+      // Q4 rev-1：不立即对账——先入 grace 候选窗（750ms 可取消），防 meta 与
+      // resync 跨网络 chunk 分隔时的提前 barrier 竞态（见声明处注释）。
+      scheduleReconnectReconcile()
     }
 
     /** Q4：同 epoch 重连 → 对账当前可见会话（30s 节流；初次/epoch 变化路径不达此）。 */
@@ -833,6 +852,24 @@ const ReadyShell = defineComponent({
       if (now - lastReconnectReconcileAt < RECONNECT_RECONCILE_MIN_INTERVAL_MS) return
       lastReconnectReconcileAt = now
       if (selected.value !== null) msgView.value?.onReconnectSync()
+    }
+
+    /** Q4 rev-1：同 epoch 重连候选入 grace 窗——defer 到期才对账；重复 meta（新
+     * 连接尝试/重连风暴）重置窗口。30s 节流在到期时刻判定（maybeReconnectReconcile）。 */
+    function scheduleReconnectReconcile(): void {
+      if (reconnectReconcileTimer !== null) clearTimeout(reconnectReconcileTimer)
+      reconnectReconcileTimer = setTimeout(() => {
+        reconnectReconcileTimer = null
+        maybeReconnectReconcile()
+      }, RECONNECT_RESYNC_GRACE_MS)
+    }
+
+    /** Q4 rev-1：取消挂起的重连对账候选——resync/epoch 变化/meta 缺陷接管、SSE
+     * 断开、会话切换、组件卸载（candidate 生命周期绑定当前连接尝试）。 */
+    function cancelReconnectReconcile(): void {
+      if (reconnectReconcileTimer === null) return
+      clearTimeout(reconnectReconcileTimer)
+      reconnectReconcileTimer = null
     }
 
     /** 无 sid 直推错误仅属于当时选中的会话，不能跨会话驻留。 */
@@ -847,7 +884,10 @@ const ReadyShell = defineComponent({
     watch(
       () => selected.value === null ? null : sessionKey(selected.value.directory, selected.value.id),
       (current, previous) => {
-        if (current !== previous) clearGlobalProviderError()
+        if (current !== previous) {
+          clearGlobalProviderError()
+          cancelReconnectReconcile() // Q4 rev-1：候选绑定挂起时的可见会话，切换作废
+        }
       },
     )
 
@@ -980,6 +1020,18 @@ const ReadyShell = defineComponent({
     }
     // SSE 连接恒 ?v=4（v4-only，零版本头）。
     const sse = useControlSse(undefined, handleSseFrame)
+
+    // Q4 rev-1：SSE 断开 → 取消挂起的重连对账候选（candidate 生命周期绑定
+    // 当前连接尝试；重连后的新 meta 决策重新入窗）。
+    watch(
+      () => sse.value.connected,
+      (connected) => {
+        if (!connected) cancelReconnectReconcile()
+      },
+    )
+
+    // Q4 rev-1：组件卸载 → 清 grace timer（防泄漏/卸载后触发）。
+    onUnmounted(() => cancelReconnectReconcile())
 
     /**
      * 控制面断开可见性：lastError 非空（至少失败过一次）且当前未连接 →
