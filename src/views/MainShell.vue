@@ -763,6 +763,10 @@ const ReadyShell = defineComponent({
     let lastSeenEpoch: string | undefined = undefined // undefined = 未见过 meta（未建基线）
     let epochDecisionQueued = false
     let epochBatchHadResync = false
+    // Q4：reconnect 对账的独立时间戳节流（去重 key 与 Q1 (sid,qid) Map 分维——
+    // reconnect 对账不与 question barrier 互相吞掉）。
+    const RECONNECT_RECONCILE_MIN_INTERVAL_MS = 30_000
+    let lastReconnectReconcileAt = 0
 
     /** 排队一次 epoch 恢复决策（微任务；重复排队合并为一）。 */
     function queueEpochDecision(): void {
@@ -799,6 +803,10 @@ const ReadyShell = defineComponent({
       }
       if (lastSeenEpoch === undefined) {
         lastSeenEpoch = epoch
+        // Q4：初次连接（建基线）即视为已对账——同批/紧随的 connected 帧会再
+        // 排一次决策并落入同 epoch 分支，30s 时间戳窗吞掉其对账（初次由
+        // loadInitial/重放覆盖，无静默丢失窗口）。
+        lastReconnectReconcileAt = Date.now()
         return
       }
       if (epoch !== lastSeenEpoch) {
@@ -808,7 +816,23 @@ const ReadyShell = defineComponent({
         runFullSseRecovery()
         return
       }
-      if (hadResyncFrame) runFullSseRecovery()
+      if (hadResyncFrame) {
+        runFullSseRecovery()
+        return
+      }
+      // Q4（question-sync）：同 epoch 重连（原空操作分支）→ 节流对账一次当前
+      // 可见会话。尽力而为：replay 层已重放窗口内帧，对账兜「重放窗外的静默
+      // 丢失」；无 hint → 单次读取不重试（Q1 语义）。时间戳节流 ≥30s，与 Q1
+      // (sid,qid) Map 分维——reconnect 对账不与 question barrier 互相吞掉。
+      maybeReconnectReconcile()
+    }
+
+    /** Q4：同 epoch 重连 → 对账当前可见会话（30s 节流；初次/epoch 变化路径不达此）。 */
+    function maybeReconnectReconcile(): void {
+      const now = Date.now()
+      if (now - lastReconnectReconcileAt < RECONNECT_RECONCILE_MIN_INTERVAL_MS) return
+      lastReconnectReconcileAt = now
+      if (selected.value !== null) msgView.value?.onReconnectSync()
     }
 
     /** 无 sid 直推错误仅属于当时选中的会话，不能跨会话驻留。 */

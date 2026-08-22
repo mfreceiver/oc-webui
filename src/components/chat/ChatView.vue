@@ -731,11 +731,22 @@ function onMemoryLimit(): void {
   syncAfterBarrier('memory-limit', hint)
 }
 
+/**
+ * Q4（question-sync）：控制面同 epoch 重连后的节流对账（MainShell
+ * decideEpochRecovery 同 epoch 空操作分支触发，30s 时间戳节流在 MainShell 侧）。
+ * 无 hintMessageID——重连对账是尽力而为对账，无完整性判据（Q1 语义：单次
+ * 读取不重试）；kind='reconnect' 不进 (sid,qid) 去重 Map。
+ */
+function onReconnectSync(): void {
+  syncAfterBarrier('reconnect')
+}
+
 defineExpose({
   onDigest,
   onResync,
   onQuestionAsked,
   onQuestionSettled,
+  onReconnectSync,
   sessionMessages: rows,
   sessionMessageSkeletons: messages,
   modelProviders,
