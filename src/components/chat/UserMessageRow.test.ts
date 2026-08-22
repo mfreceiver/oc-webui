@@ -2,6 +2,8 @@
  * UserMessageRow 组件测试（F-034，2026-08 审计整改批 3）：渲染与降级分支——
  * 普通气泡（纯文本转义/footer 缺段省略）、框架注入通知整行非气泡、混合行
  * 气泡内降级、流式禁用展开。隔离挂载（inject 回退惰性默认——卡片恒折叠）。
+ *
+ * B3b 列内分级：气泡宽度约束测试。
  */
 import { mount } from '@vue/test-utils'
 // @ts-ignore - node:fs needed for source contract in src test (src tsconfig excludes node types but vitest provides it at runtime)
@@ -191,5 +193,19 @@ describe('T10（ux-batch-d #13）：撤回/分支操作区', () => {
     expect(src).toContain('.msg-u:hover .msg-u__actions')
     expect(src).toContain('.msg-u:focus-within .msg-u__actions')
     expect(src).toContain('@media (hover: none)')
+  })
+})
+
+describe('B3b 列内分级：用户气泡宽度约束', () => {
+  it('气泡 max-width 使用 min(66%, 880px)（桌面：66% 优先；880px 为行文本上限）', () => {
+    const src = readFileSync('src/components/chat/UserMessageRow.vue', 'utf8')
+    // 桌面档：max-width: min(66%, var(--chat-text-width, 880px))
+    expect(src).toMatch(/\.msg-u__bubble\s*\{[\s\S]*?max-width:\s*min\(66%,\s*var\(--chat-text-width,\s*880px\)\)/)
+  })
+
+  it('移动端 <768px 气泡 max-width 放宽至 92%（占满窄屏）', () => {
+    const src = readFileSync('src/components/chat/UserMessageRow.vue', 'utf8')
+    expect(src).toMatch(/@media\s*\(max-width:\s*767px\)/)
+    expect(src).toMatch(/\.msg-u__bubble\s*\{[\s\S]*?max-width:\s*min\(92%,\s*var\(--chat-text-width,\s*880px\)\)/)
   })
 })

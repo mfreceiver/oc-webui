@@ -182,6 +182,7 @@ function footerLabel(): string {
 
 .msg-a__md {
   min-width: 0;
+  max-width: min(100%, var(--chat-text-width, 880px));
   font-size: var(--fs-body);
   line-height: var(--lh-prose);
   color: var(--on-surface);
