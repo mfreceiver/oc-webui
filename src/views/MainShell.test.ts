@@ -191,6 +191,8 @@ let fetchMock: ReturnType<typeof vi.fn>
 let wrapper: VueWrapper | null = null
 /** 重连横幅测试用：true 时 events 请求直接 reject（模拟断网）。 */
 let sseShouldFail = false
+/** 流中途断开模拟（A3-Q4）：true 时活跃 SSE reader 的下一次 read() 返回 done。 */
+let sseShouldDrop = false
 
 function pushFrame(event: string, data: string): void {
   for (const r of readers) r.push(`event: ${event}\ndata: ${data}\n\n`)
@@ -281,6 +283,7 @@ function setViewportWidth(w: number): void {
 beforeEach(() => {
   vi.useRealTimers()
   sseShouldFail = false
+  sseShouldDrop = false
   breakpointRef.value = 'desktop' // SF3：每用例重置断点（happy-dom 默认视口 1024px ≥ 768 → desktop）
   // 空间降级基线：钉 1200（desktop 统一求解：左 DOCKED w300、右 AUTO_HIDDEN，
   // 见 B2 分档 D 带）；窄视口行为由「中栏空间压力降级」describe 与 usePaneState.test.ts 显式覆盖。
@@ -339,6 +342,10 @@ beforeEach(() => {
     })
     const read = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
       if (queue.length === 0) await new Promise<void>((r) => wake.push(r))
+      if (sseShouldDrop) {
+        sseShouldDrop = false // 一次性：断当前连接，后续重连正常建流
+        return { done: true as const, value: undefined as unknown as Uint8Array }
+      }
       return { done: false as const, value: enc.encode(queue.shift()!) }
     }
     return {
@@ -2941,5 +2948,120 @@ describe('MainShell Q4 控制面同 epoch 重连节流对账（question-sync 批
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(750) // grace 到期 → selected=null → 零请求
     expect(vi.mocked(getMessages).mock.calls.length).toBe(0)
+  })
+
+  it('A2：重连风暴——连续 meta 各间隔 <750ms 不断重置 grace，对账仍在首个候选 deadline（+750ms）附近恰执行一次，不被无限延宕', async () => {
+    const w = await mountV4()
+    await selectFirstSession(w)
+    pushFrame('slimapi.meta', metaFrame(E1)) // 建基线（窗口锚定）
+    await vi.advanceTimersByTimeAsync(0)
+    const base = vi.mocked(getMessages).mock.calls.length
+
+    await vi.advanceTimersByTimeAsync(30_000) // 出初次窗口
+    // 风暴：5 次 meta 各隔 500ms（均 <750ms → 旧实现每次重置全宽窗，
+    // 末次 meta 后还要再等 750ms = 首候选后 3250ms 才对账）。
+    for (let i = 0; i < 5; i += 1) {
+      pushFrame('slimapi.meta', metaFrame(E1))
+      await vi.advanceTimersByTimeAsync(0) // 决策微任务 flush（chunk 边界）
+      await vi.advanceTimersByTimeAsync(500)
+    }
+    // 首个候选 deadline = 首次 meta +750ms；5×500=2500ms 已过 deadline →
+    // 对账已恰执行一次（A2 上限生效；旧无限延宕实现此点为 0 次）。
+    const calls = vi.mocked(getMessages).mock.calls.slice(base)
+    expect(calls.length).toBe(1)
+    expect(calls[0][0]).toBe('sess-1')
+    expect(calls[0][1]).not.toHaveProperty('since') // Q4 barrier 全量读
+
+    // 风暴持续：新候选（上一候选已执行终结）→ 新 deadline 起算，但 30s 节流
+    // 窗内在执行点吞掉 → 零新增。
+    pushFrame('slimapi.meta', metaFrame(E1))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base + 1)
+  })
+
+  it('A3-会话切换：候选在窗时切换会话 → sessionKey watch 取消候选 → 原 grace 到期点零对账（新会话冷启动除外）', async () => {
+    // 双会话列表（切换目标）。
+    vi.mocked(getSessions).mockReset().mockResolvedValue(pageOf([
+      sessionOf('sess-1', '/p/alpha'),
+      sessionOf('sess-2', '/p/alpha'),
+    ]))
+    const w = await mountV4()
+    await selectFirstSession(w)
+    pushFrame('slimapi.meta', metaFrame(E1))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(30_000) // 出初次窗口
+    // 切到 sess-2：ChatView 重挂 → 其 loadInitial 冷启动（sess-2）。
+    await w.findAll('[data-testid="session-select"]')[1].trigger('click')
+    await flushPromises()
+    await flushPromises()
+    const base = vi.mocked(getMessages).mock.calls.length
+    expect(base).toBeGreaterThan(0) // sess-2 冷启动已计入
+
+    pushFrame('slimapi.meta', metaFrame(E1)) // 同 epoch meta → 候选入窗（selected=sess-2）
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(300) // 窗口中段
+    // 切回 sess-1：sessionKey watch → cancelReconnectReconcile()
+    await w.findAll('[data-testid="session-select"]')[0].trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    // 切回后 sess-1 冷启动（ChatView 重挂 loadInitial）计入 base 之后——用
+    // 调用形态断言：取消点之后不得再出现 Q4 barrier 形态（当前会话全量首页
+    // 读、且不带 limit:100 冷启动标记）之外的追加对账。
+    const afterCancel = vi.mocked(getMessages).mock.calls.slice(base)
+    for (const c of afterCancel) {
+      expect(c[1]).toMatchObject({ limit: 100 }) // 全部为 loadInitial 冷启动形态
+    }
+    await vi.advanceTimersByTimeAsync(1_000) // 原候选 grace 到期点已过
+    await vi.advanceTimersByTimeAsync(10_000) // 稳定无延迟触发
+    const settled = vi.mocked(getMessages).mock.calls.slice(base)
+    for (const c of settled) {
+      expect(c[1]).toMatchObject({ limit: 100 }) // 仍只有冷启动形态——零 Q4 对账
+    }
+    expect(settled.length).toBe(afterCancel.length)
+  })
+
+  it('A3-SSE 断开：候选在窗时连接断开 → connected watch 取消候选 → grace 到期点零对账', async () => {
+    const w = await mountV4()
+    await selectFirstSession(w)
+    pushFrame('slimapi.meta', metaFrame(E1))
+    await vi.advanceTimersByTimeAsync(0)
+    const base = vi.mocked(getMessages).mock.calls.length
+    await vi.advanceTimersByTimeAsync(30_000) // 出初次窗口
+
+    pushFrame('slimapi.meta', metaFrame(E1)) // 候选入窗
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base) // grace 内零请求
+
+    // 流中途断开：当前 reader read() 返回 done → 连接循环正常退出（clean
+    // close：connected=false、status=connecting）→ connected watch 取消候选
+    //（一次性 flag；重连新 reader 正常建流，无 meta 帧不重排队决策）。
+    sseShouldDrop = true
+    pushFrame('server.heartbeat', '{}') // 唤醒挂起的 read() → 消费 drop flag → done
+    await vi.advanceTimersByTimeAsync(5_000) // 断开 + 重连退避 + 原候选到期点扫过
+    expect(sseFetchCount()).toBeGreaterThanOrEqual(2) // 已断开并重连（证明 connected 曾变 false）
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base) // 零对账
+
+    await vi.advanceTimersByTimeAsync(10_000) // 稳定：无延迟触发
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base)
+  })
+
+  it('A3-组件卸载：候选在窗时卸载 MainShell → onUnmounted 取消候选 → 卸载后 grace 到期点零对账（无泄漏触发）', async () => {
+    const w = await mountV4()
+    await selectFirstSession(w)
+    pushFrame('slimapi.meta', metaFrame(E1))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(30_000) // 出初次窗口
+    const base = vi.mocked(getMessages).mock.calls.length
+
+    pushFrame('slimapi.meta', metaFrame(E1)) // 候选入窗
+    await vi.advanceTimersByTimeAsync(0)
+    w.unmount() // 组件卸载 → cancelReconnectReconcile
+
+    await vi.advanceTimersByTimeAsync(2_000) // 原 grace 到期点扫过 → 零调用
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base)
+    await vi.advanceTimersByTimeAsync(10_000) // 长时稳定无泄漏触发
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base)
   })
 })

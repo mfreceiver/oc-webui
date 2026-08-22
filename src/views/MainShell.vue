@@ -780,6 +780,15 @@ const ReadyShell = defineComponent({
     // 多余请求，非错误状态。
     const RECONNECT_RESYNC_GRACE_MS = 750
     let reconnectReconcileTimer: ReturnType<typeof setTimeout> | null = null
+    // A2（Q4 rev-1 终审）：grace 最大延期上限。重复 meta（重连风暴）不断重置
+    // 750ms timer 会让对账无限延宕——30s 节流是「最小间隔」而非「最大等待」。
+    // 首个候选建立时锚定 deadline（首个 grace 窗的到期点），后续重置只能收窄
+    // timer 不得推迟 deadline；deadline 一到，无论中间重置多少次都执行对账
+    // 判定（30s 节流照常在执行点判定）。极端容忍声明：deadline 到点时若
+    // resync 恰在其后毫秒级到达，Q4 barrier 已被发出但会被 resyncRecovery 的
+    // bumpSeq 作废/转存——与 grace 窗自身的极端容忍声明同款（可恢复的多余
+    // 请求，非错误状态）。
+    let reconnectReconcileDeadline = 0
 
     /** 排队一次 epoch 恢复决策（微任务；重复排队合并为一）。 */
     function queueEpochDecision(): void {
@@ -855,13 +864,22 @@ const ReadyShell = defineComponent({
     }
 
     /** Q4 rev-1：同 epoch 重连候选入 grace 窗——defer 到期才对账；重复 meta（新
-     * 连接尝试/重连风暴）重置窗口。30s 节流在到期时刻判定（maybeReconnectReconcile）。 */
+     * 连接尝试/重连风暴）重置窗口，但不得推迟首个候选锚定的 deadline（A2）。
+     * 30s 节流在到期时刻判定（maybeReconnectReconcile）。 */
     function scheduleReconnectReconcile(): void {
+      const now = Date.now()
+      // A2：deadline 随候选生命周期管理——无挂起候选（timer 空）即视为新候选
+      // 起点，重新锚定；有挂起候选（重置场景）保持既有 deadline 不变。
+      if (reconnectReconcileTimer === null) {
+        reconnectReconcileDeadline = now + RECONNECT_RESYNC_GRACE_MS
+      }
+      const delay = Math.max(0, reconnectReconcileDeadline - now)
       if (reconnectReconcileTimer !== null) clearTimeout(reconnectReconcileTimer)
       reconnectReconcileTimer = setTimeout(() => {
         reconnectReconcileTimer = null
+        reconnectReconcileDeadline = 0
         maybeReconnectReconcile()
-      }, RECONNECT_RESYNC_GRACE_MS)
+      }, delay)
     }
 
     /** Q4 rev-1：取消挂起的重连对账候选——resync/epoch 变化/meta 缺陷接管、SSE
@@ -870,6 +888,7 @@ const ReadyShell = defineComponent({
       if (reconnectReconcileTimer === null) return
       clearTimeout(reconnectReconcileTimer)
       reconnectReconcileTimer = null
+      reconnectReconcileDeadline = 0 // A2：候选终结，deadline 随之作废
     }
 
     /** 无 sid 直推错误仅属于当时选中的会话，不能跨会话驻留。 */
