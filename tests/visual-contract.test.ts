@@ -190,10 +190,10 @@ describe('B1 theme contracts: 三主题块形状与关键值（P0 对比度 + �
     const css = await source('../src/style.css')
     const { light, dark, systemDark } = themeBlocks(css)
     const tokens = { light: tokenMap(light), dark: tokenMap(dark), systemDark: tokenMap(systemDark) }
-    // composer 前景：light 用白（on #3b5cf6 CR 5.17），dark 两块对齐 --on-primary（CR≈7.0）
+    // composer 前景：用户要求三主题块均恒为白色。
     expect(tokens.light.get('--composer-on-accent')).toBe('#ffffff')
-    expect(tokens.dark.get('--composer-on-accent')).toBe('var(--on-primary)')
-    expect(tokens.systemDark.get('--composer-on-accent')).toBe('var(--on-primary)')
+    expect(tokens.dark.get('--composer-on-accent')).toBe('#ffffff')
+    expect(tokens.systemDark.get('--composer-on-accent')).toBe('#ffffff')
     // surface hover（light 微修 / dark 阶梯上移）
     expect(tokens.light.get('--surface-hover')).toBe('#eaeaea')
     expect(tokens.dark.get('--surface-hover')).toBe('#353535')

@@ -21,7 +21,7 @@ import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import type { ProviderEntry } from '../../api/protocol'
 import type { AgentEntry, CommandEntry } from '../../composables/useCatalogs'
 import type { SelectedModel } from '../../composables/useModelCatalog'
-import { accentForeground, directoryColor } from '../../composables/useDirectoryColor'
+import { directoryColor } from '../../composables/useDirectoryColor'
 import StopConfirmDialog from './StopConfirmDialog.vue'
 import { IconCheck, IconMemory, IconSend, IconSmartToy, IconStop } from './icons'
 
@@ -79,8 +79,7 @@ const composerStyle = computed(() => {
   const directory = props.directory?.trim()
   if (!directory) return undefined
   const accent = directoryColor(directory)
-  // 双注入：accent 底色 + 按对比度择优的前景（B1 P0）
-  return { '--composer-accent': accent, '--composer-on-accent': accentForeground(accent) }
+  return { '--composer-accent': accent }
 })
 
 /** 空白或中止在途不可发送（streaming 期在非中止状态允许排队发送）。 */
@@ -877,11 +876,12 @@ const placeholder = computed(() => {
 .composer__row {
   position: relative;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: var(--sp-2);
   background: var(--surface-c);
   border-radius: var(--r-lg);
   padding: var(--sp-2);
+  padding-right: calc(var(--sp-2) + var(--sp-3));
 }
 
 /* v4.5.2：命令建议面板——视觉复用 picker 弹层，锚定输入行上方。 */
@@ -949,7 +949,7 @@ const placeholder = computed(() => {
 }
 
 .composer__btn--send svg {
-  transform: rotate(-45deg);
+  transform: rotate(-90deg);
 }
 
 .composer__btn--send:not(:disabled):hover {

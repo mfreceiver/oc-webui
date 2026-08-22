@@ -130,7 +130,7 @@
   /* 链接与 composer 前景（B1；显式暗色与系统暗色必须保持同值） */
   --link: var(--primary);
   --link-hover: color-mix(in srgb, var(--primary) 75%, var(--on-surface));
-  --composer-on-accent: var(--on-primary); /* #0f1a4e on #8fa3f8 CR≈7.0 */
+  --composer-on-accent: #ffffff; /* 发送图标依用户要求恒为白色 */
 
   color-scheme: dark;
 }
@@ -202,7 +202,7 @@
     /* 链接与 composer 前景（B1；显式暗色与系统暗色必须保持同值） */
     --link: var(--primary);
     --link-hover: color-mix(in srgb, var(--primary) 75%, var(--on-surface));
-    --composer-on-accent: var(--on-primary); /* #0f1a4e on #8fa3f8 CR≈7.0 */
+    --composer-on-accent: #ffffff; /* 发送图标依用户要求恒为白色 */
 
     color-scheme: dark;
   }

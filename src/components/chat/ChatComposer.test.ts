@@ -15,7 +15,7 @@ import composerSource from './ChatComposer.vue?raw'
 import StopConfirmDialog from './StopConfirmDialog.vue'
 import type { AgentEntry, CommandEntry } from '../../composables/useCatalogs'
 import type { ProviderEntry } from '../../api/protocol'
-import { accentForeground, directoryColor } from '../../composables/useDirectoryColor'
+import { directoryColor } from '../../composables/useDirectoryColor'
 
 function agent(name: string, hidden = false): AgentEntry {
   return { name, hidden } as AgentEntry
@@ -368,11 +368,11 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
       /\.composer__btn--send\s*\{[\s\S]*?color:\s*var\(--composer-on-accent\)/,
     )
     expect(composerSource).toMatch(
-      /\.composer__btn--send\s+svg\s*\{[\s\S]*?transform:\s*rotate\(-45deg\)/,
+      /\.composer__btn--send\s+svg\s*\{[\s\S]*?transform:\s*rotate\(-90deg\)/,
     )
   })
 
-  it('B1 P0 发送钮对比度四场景：焦点环 fallback 链保持 + accent 前景双注入 + 无目录回退', async () => {
+  it('B1 P0 发送钮白色前景四场景：焦点环 fallback 链保持 + 仅注入 accent + 无目录回退', async () => {
     const directory = '/p/x'
     const accent = directoryColor(directory)
 
@@ -387,8 +387,8 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
     const coloredStyle = colored.get('[data-testid="message-input"]').attributes('style') ?? ''
     expect(coloredStyle).toContain(`--composer-accent: ${accent}`)
 
-    // 场景④ 有目录发送钮：双注入 --composer-accent + --composer-on-accent（accentForeground 择优）
-    expect(coloredStyle).toContain(`--composer-on-accent: ${accentForeground(accent)}`)
+    // 场景④ 有目录发送钮：仅注入 --composer-accent；前景恒由主题 token 提供白色。
+    expect(coloredStyle).not.toContain('--composer-on-accent')
     colored.unmount()
 
     // 场景③ 无目录发送钮：无 inline 注入，bg 回退 var(--primary)，块级 fg var(--composer-on-accent)
