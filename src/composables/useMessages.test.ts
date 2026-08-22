@@ -3148,21 +3148,28 @@ describe('useMessages rev-2（权威证据带来源 IDs + hint 继承生命周�
     await vi.advanceTimersByTimeAsync(0)
     expect(getMessages).toHaveBeenCalledTimes(2)
 
+    // rev-3 建议：两次 retire 之间插入无 hint barrier 探针——异 MID retire 后
+    // 继承源必须仍然存活（探针继承 lm-live 进入重试梯），证明第一次 retire 真
+    // no-op（否则探针只单读，500ms 后无新请求）。
     list.retireBarrierHint('lm-other') // 异 MID：无操作
+    list.syncAfterBarrier('question', undefined, 'q-probe') // 探针链接管：继承 lm-live
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3) // 探针首读（attempt 0 无延迟）
+    await vi.advanceTimersByTimeAsync(500)
+    expect(getMessages).toHaveBeenCalledTimes(4) // 探针爬梯 → 继承存续的证明
+
     list.retireBarrierHint('lm-live') // frozen 清除路径（removed/异 mid snapshot/切换/close）
 
-    // 在途链不被取消：自带 hintMessageID 爬完两档至耗尽
-    await vi.advanceTimersByTimeAsync(500)
-    expect(getMessages).toHaveBeenCalledTimes(3)
+    // 在途探针链不被取消：自带 hintMessageID 爬完最后一档至耗尽
     await vi.advanceTimersByTimeAsync(2_000)
-    expect(getMessages).toHaveBeenCalledTimes(4)
+    expect(getMessages).toHaveBeenCalledTimes(5)
 
     // 继承源已终结 → 无 hint question 单读不重试
     list.syncAfterBarrier('question', undefined, 'q-1')
     await vi.advanceTimersByTimeAsync(0)
-    expect(getMessages).toHaveBeenCalledTimes(5)
+    expect(getMessages).toHaveBeenCalledTimes(6)
     await vi.advanceTimersByTimeAsync(2_500)
-    expect(getMessages).toHaveBeenCalledTimes(5)
+    expect(getMessages).toHaveBeenCalledTimes(6)
   })
 
   it('BLOCK2：挂起的 pendingBarrier 被 retire → hint 剥离但补发语义保留（resync 结算后单次读，不爬梯）', async () => {
@@ -3184,5 +3191,71 @@ describe('useMessages rev-2（权威证据带来源 IDs + hint 继承生命周�
     expect(getMessages).toHaveBeenCalledTimes(3) // #2 resyncRecovery 首页 + #3 barrier 单读
     await vi.advanceTimersByTimeAsync(2_500) // 梯全过点：hint 已剥离 → 不爬梯
     expect(getMessages).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('useMessages rev-3（证据携带请求发起代次 + hint 所有权 ownerGen 隔离）', () => {
+  it('BLOCK1（单元）：冻结前发起的在途请求落地发布旧 requestSeq，post-freeze 新读发布新 requestSeq', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '一')], 't1')) // #1 init
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(list.authorityRequestSeq.value).toBeGreaterThan(0) // init 已 bump
+
+    let resolveA!: (page: MessagesPage) => void
+    vi.mocked(getMessages)
+      .mockImplementationOnce(() => new Promise<MessagesPage>((res) => { resolveA = res }))
+      .mockImplementation(async () => fullPage([textMsg('m9', '九')], 't3')) // 后续正常页
+    const refreshP = list.refresh() // A 发起（held；requestSeq = 发起水位）
+    await vi.advanceTimersByTimeAsync(0)
+    const watermark = list.authorityRequestSeq.value
+    resolveA(fullPage([textMsg('m9', '九')], 't2'))
+    await refreshP
+    // 在途旧请求落地：证据携带**发起代次**（== 发起时水位）——冻结场景下
+    // 该值 ≤ 冻结基线 → 不构成 post-freeze 证据。
+    expect(list.authorityWrite.value?.requestSeq).toBe(watermark)
+
+    await list.refresh() // 之后发起的新读：发起代次前进（> 水位 → post-freeze 证据）
+    expect(list.authorityWrite.value?.requestSeq).toBeGreaterThan(watermark)
+  })
+
+  it('BLOCK2：A 耗尽留 pending{X} → B 继承首读缺 X 不被旧 pending 结算误清 → C/D 接管仍继承 X（ownerGen 隔离）', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '一')], 't1')) // #1 init
+      .mockImplementation(async () => fullPage([textMsg('m1', '一')], 't2')) // 后续恒缺 X
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(1)
+
+    // A：验证 X 的 memory-limit barrier，三读耗尽 → barrierPending + pending{X, ownerA}
+    list.syncAfterBarrier('memory-limit', 'lm-x')
+    await vi.advanceTimersByTimeAsync(0) // #2 首读 miss → 500ms
+    await vi.advanceTimersByTimeAsync(500) // #3 miss → 2s
+    await vi.advanceTimersByTimeAsync(2_000) // #4 miss → 耗尽
+    expect(getMessages).toHaveBeenCalledTimes(4)
+
+    // B：无 hint question 继承 X（ownerGen 更新为 B）。首读 miss 落地时旧
+    // pending{X, ownerA} 结算——ownerGen 不配对 → B 的 activeHint 存续
+    //（rev-2 按 MID 相等误清 → B 休眠期间 C 到达已无法继承）。
+    list.syncAfterBarrier('question', undefined, 'q-b')
+    await vi.advanceTimersByTimeAsync(0) // #5 B 首读 miss → 休眠 500ms
+    expect(getMessages).toHaveBeenCalledTimes(5)
+
+    // C：B 休眠期间到达 → B 静默让位（chain 失配哨点）；C 仍继承 X。
+    list.syncAfterBarrier('question', undefined, 'q-c')
+    await vi.advanceTimersByTimeAsync(0) // #6 C 首读 miss → 500ms
+    expect(getMessages).toHaveBeenCalledTimes(6)
+    await vi.advanceTimersByTimeAsync(500) // #7 C 梯第二档（继承链存续的证明）
+    expect(getMessages).toHaveBeenCalledTimes(7)
+    await vi.advanceTimersByTimeAsync(2_000) // #8 耗尽 → pending{X, ownerC}
+    expect(getMessages).toHaveBeenCalledTimes(8)
+
+    // D：requirement 经 A→B→C 完整传递，第四棒仍继承 X。
+    list.syncAfterBarrier('question', undefined, 'q-d')
+    await vi.advanceTimersByTimeAsync(0) // #9 D 首读 miss
+    await vi.advanceTimersByTimeAsync(500) // #10 D 梯第二档
+    expect(getMessages).toHaveBeenCalledTimes(10)
   })
 })

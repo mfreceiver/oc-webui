@@ -240,6 +240,7 @@ const {
   recoveryError,
   hasMore,
   authorityWrite,
+  authorityRequestSeq,
   loadInitial,
   loadMore,
   refresh,
@@ -261,8 +262,17 @@ const {
 // resync 帧上抛 → useMessages.onResync；session_idle 走 onSessionIdle 交接门；
 // Q2：token_memory_limit 冻结 live 后独立上抛（不复用 onResync——避免误触发
 // resyncRecovery 冷启动），恢复走 syncAfterBarrier('memory-limit')。
+// rev-3 BLOCK1：两条冻结路径的回调均发生在 freeze 之后、恢复读 bump 之前
+//（同步链路，无 bump 穿插）——回调入口快照 authorityRequestSeq 即冻结屏障
+// 水位，供 frozenRound 基线消费（懒建基线取当前值会引入「同拍 barrier 自证」
+// 误差：memory-limit 恢复读自身 bump 后发起，若基线取 bump 后水位，其响应
+// 永不构成 post-freeze 证据）。
+let pendingFreezeWatermark: number | null = null
 const token = useTokenStream(toRef(props, 'sessionId'), {
-  onResync: () => onResync(),
+  onResync: () => {
+    pendingFreezeWatermark = authorityRequestSeq.value // rev-3 BLOCK1：continuity resync 冻结点水位
+    onResync()
+  },
   onSessionIdle: () => onSessionIdle(),
   onMemoryLimit: () => onMemoryLimit(),
 })
@@ -717,6 +727,7 @@ function onQuestionAsked(questionID: string): void {
  */
 function onMemoryLimit(): void {
   const hint = token.frozenLive.value?.messageID
+  pendingFreezeWatermark = authorityRequestSeq.value // rev-3 BLOCK1：冻结时刻水位（syncAfterBarrier bump 之前）
   syncAfterBarrier('memory-limit', hint)
 }
 
@@ -1094,13 +1105,27 @@ const liveInList = computed(() => {
  *    merge 后列表 membership 代替**——锚点合并保留断流前旧骨架行（冻结前
  *    列表已含同 MID 是 liveInList 的正常场景），membership 会把旧骨架误当
  *    新权威证据（假阳性清冻 + 告警被吞）；
+ *  - rev-3 BLOCK1：post-freeze 按**请求发起代次**判定（证据 requestSeq >
+ *    回合基线 seq）——冻结前已发起的在途请求（内容为断流前 skeleton，即便
+ *    freshIds 含同 MID）落地不构成证据；基线 seq 来自冻结时刻水位
+ *    （pendingFreezeWatermark，onMemoryLimit/onResync 回调捕获；防御回退 =
+ *    懒建时当前水位）。
  *  - 会话切换竞态天然排除：reset 清列表不发布证据，新会话读结算时冻结已被
  *    token 层会话切换清除。
  */
-let frozenRound: { snapshot: { messageID: string; text: string }; gen: number } | null = null
+let frozenRound: {
+  snapshot: { messageID: string; text: string }
+  gen: number
+  seq: number
+} | null = null
 let frozenWarnDone = false
-/** post-freeze 权威响应是否已确认冻结 MID（gen > 回合基线为 post-freeze）。 */
-function frozenConfirmedBy(write: { generation: number; freshIds: ReadonlySet<string> }): boolean {
+/** post-freeze 权威响应是否已确认冻结 MID（gen 前进 + **请求发起代次 >
+ *  回合基线** + freshIds 含冻结 MID 三重判据）。 */
+function frozenConfirmedBy(write: {
+  generation: number
+  freshIds: ReadonlySet<string>
+  requestSeq: number
+}): boolean {
   const round = frozenRound
   const frozen = token.frozenLive.value
   return (
@@ -1108,6 +1133,7 @@ function frozenConfirmedBy(write: { generation: number; freshIds: ReadonlySet<st
     round.snapshot === frozen &&
     frozen !== null &&
     write.generation > round.gen &&
+    write.requestSeq > round.seq &&
     write.freshIds.has(frozen.messageID)
   )
 }
@@ -1119,7 +1145,13 @@ watch(
       return
     }
     if (frozenRound === null || frozenRound.snapshot !== frozen) {
-      frozenRound = { snapshot: frozen, gen: authorityWrite.value?.generation ?? 0 } // 新回合：建立证据基线
+      frozenRound = {
+        snapshot: frozen,
+        gen: authorityWrite.value?.generation ?? 0, // 新回合：建立证据基线
+        // rev-3 BLOCK1：冻结时刻发起水位（handler 捕获优先；防御回退=当前值）。
+        seq: pendingFreezeWatermark ?? authorityRequestSeq.value,
+      }
+      pendingFreezeWatermark = null // 候选已消费
       frozenWarnDone = false // 重新武装缺席告警
       return
     }
@@ -1136,8 +1168,13 @@ watch(authorityWrite, (write) => {
   if (write === null) return
   const frozen = token.frozenLive.value
   if (frozen === null || frozenWarnDone) return
-  // 回合未登记（同拍瞬态）或冻结回合之前的响应不构成缺席证据。
-  if (!frozenConfirmedBy(write) && write.generation > (frozenRound?.gen ?? Number.MAX_SAFE_INTEGER)) {
+  // 回合未登记（同拍瞬态）、冻结回合之前的响应、或冻结前发起的在途请求
+  //（requestSeq ≤ 回合基线，rev-3 BLOCK1）都不构成缺席证据。
+  if (
+    !frozenConfirmedBy(write) &&
+    write.generation > (frozenRound?.gen ?? Number.MAX_SAFE_INTEGER) &&
+    write.requestSeq > (frozenRound?.seq ?? Number.MAX_SAFE_INTEGER)
+  ) {
     frozenWarnDone = true
     console.warn('[ChatView] 冻结 live 消息未被权威确认，快照常驻展示', frozen.messageID)
   }
