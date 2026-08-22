@@ -71,6 +71,7 @@ interface Setup {
   stream: ReturnType<typeof useTokenStream>
   onResync: ReturnType<typeof vi.fn>
   onSessionIdle: ReturnType<typeof vi.fn>
+  onMemoryLimit: ReturnType<typeof vi.fn>
   scope: ReturnType<typeof effectScope>
 }
 
@@ -79,8 +80,9 @@ function setup(sid: string | null = 'sess-1'): Setup {
   const sidRef = ref<string | null>(sid)
   const onResync = vi.fn()
   const onSessionIdle = vi.fn()
-  const stream = scope.run(() => useTokenStream(sidRef, { onResync, onSessionIdle }))!
-  return { sid: sidRef, stream, onResync, onSessionIdle, scope }
+  const onMemoryLimit = vi.fn()
+  const stream = scope.run(() => useTokenStream(sidRef, { onResync, onSessionIdle, onMemoryLimit }))!
+  return { sid: sidRef, stream, onResync, onSessionIdle, onMemoryLimit, scope }
 }
 
 let bundle: Setup | null = null
@@ -955,5 +957,124 @@ describe('useTokenStream F-020（resync 分档：token_memory_limit → 主动�
     expect(bundle.onResync).toHaveBeenCalledTimes(1)
     // 未主动重连（同一连接上等待既有重试节奏）
     expect(handles.length).toBe(1)
+  })
+})
+
+describe('useTokenStream Q2（question-sync：断流冻结 live 快照）', () => {
+  it('continuity resync → 清 live 前冻结快照（messageID+拼接文本），onResync 照常上抛', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式' }))
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '中…' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'reconnect_no_replay' }))
+    await vi.advanceTimersByTimeAsync(0)
+    // live 已清空，但冻结快照保留展示内容
+    expect(bundle.stream.liveMessageID.value).toBeNull()
+    expect(bundle.stream.liveText.value).toBe('')
+    expect(bundle.stream.frozenLive.value).toEqual({ messageID: 'm1', text: '流式中…' })
+    expect(bundle.onResync).toHaveBeenCalledTimes(1)
+  })
+
+  it('token_memory_limit → 冻结快照 + onMemoryLimit 独立上抛（onResync 不发）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '片段' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).toEqual({ messageID: 'm1', text: '片段' })
+    expect(bundle.onMemoryLimit).toHaveBeenCalledTimes(1)
+    expect(bundle.onResync).not.toHaveBeenCalled()
+  })
+
+  it('冻结后 snapshot 重建 live（同 mid 重放 / 异 mid 翻页）→ 快照清除', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).not.toBeNull()
+    // 异 mid snapshot（generation 翻页）→ 清冻
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm2', partID: 'q1', text: '新代' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).toBeNull()
+
+    // 再冻结一次，验证同 mid 重放路径同样清冻
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm3', partID: 'r1', text: '再流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).toEqual({ messageID: 'm3', text: '再流式' })
+    // 重连后同 mid 权威基线重放（新连接/同连接皆可触发该分支）
+    handles.at(-1)!.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm3', partID: 'r1', text: '权威重放' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).toBeNull()
+    expect(bundle.stream.liveText.value).toBe('权威重放')
+  })
+
+  it('message.removed 确认冻结消息 → 清冻', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).not.toBeNull()
+    h.push(frame('message.removed', { sessionID: 'sess-1', messageID: 'm1' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).toBeNull()
+  })
+
+  it('会话切换 → 清冻（快照不跨 session）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).not.toBeNull()
+    bundle.sid.value = 'sess-2'
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).toBeNull()
+  })
+
+  it('close（组件销毁路径）→ 清冻', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).not.toBeNull()
+    bundle.stream.close()
+    expect(bundle.stream.frozenLive.value).toBeNull()
+  })
+
+  it('clearFrozenLive 按 messageID 定点清冻：异 ID no-op 返回 false', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.clearFrozenLive('m-other')).toBe(false)
+    expect(bundle.stream.frozenLive.value).not.toBeNull()
+    expect(bundle.stream.clearFrozenLive('m1')).toBe(true)
+    expect(bundle.stream.frozenLive.value).toBeNull()
+  })
+
+  it('无 live 追踪时断流不产生空快照（token 流未建立根因不在 Q2 范围）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).toBeNull()
+    expect(bundle.onResync).toHaveBeenCalledTimes(1)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).toBeNull()
+    expect(bundle.onMemoryLimit).toHaveBeenCalledTimes(1)
   })
 })

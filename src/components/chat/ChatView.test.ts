@@ -3668,3 +3668,132 @@ describe('rev-sgpt B2 修复：发送在途切换会话 → 新会话不被永�
     w.unmount()
   })
 })
+
+describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', () => {
+  const SID = 'sess-abcdef123456'
+
+  it('continuity resync → frozen 行保底渲染；权威冷启动确认后清除（无告警）', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const stream = stubTokenStream()
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '旧权威')]))
+    const wrapper = mountView()
+    await flushPromises()
+
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结前内容' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // 连续性断裂：live 行消失 → 冻结行以 live 形态保底（弱提示「正在恢复流…」）
+    stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    const frozen = wrapper.find('[data-testid="message-frozen"]')
+    expect(frozen.exists()).toBe(true)
+    expect(frozen.text()).toContain('冻结前内容')
+    expect(wrapper.get('[data-testid="message-frozen-hint"]').text()).toContain('正在恢复流…')
+
+    // 权威恢复（onResync → 5s 后 resyncRecovery 全量替换）含冻结消息 → 清冻、行消失
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([textMsg('m1', '旧权威'), textMsg('lm1', '权威终稿')]),
+    )
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
+    // 权威确认路径不产生观测告警
+    expect(warnSpy).not.toHaveBeenCalled()
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('token_memory_limit → frozen + 即时 barrier 全量读（hint=冻结 messageID，无 since）', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    // 初始权威页不含冻结消息（frozen 行才可见）；barrier 首读也读到它 →
+    // hint 缺失进 500ms 重试梯；重试前切到含 lm1 的新页（每次新实例——ref
+    // watch 依赖数组身份变化）。
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '旧权威')]))
+    const wrapper = mountView()
+    await flushPromises()
+
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '内存受限前' })
+    await flushPromises()
+    stream.push('resync', { sessionID: SID, reason: 'token_memory_limit' })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="message-frozen"]').text()).toContain('内存受限前')
+
+    // 恢复即时性：不等 trailing——memory-limit 路径立即发起 Q1 barrier 全量首页读
+    const lastCall = vi.mocked(getMessages).mock.calls.at(-1)
+    expect(lastCall?.[0]).toBe(SID)
+    expect(lastCall?.[1]).toEqual({ limit: 50, directory: '/work' }) // 无 since、无 mode
+
+    // 重试梯首档（500ms）：fresh page 含冻结消息 → 清冻、行消失
+    vi.mocked(getMessages).mockImplementation(async () =>
+      pageOf([textMsg('m1', '旧权威'), textMsg('lm1', '终稿')]),
+    )
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('权威永不确认 → frozen 常驻 + console.warn 恰一次（观测不阻断）', async () => {
+    vi.useFakeTimers()
+    // spyOn(console.warn) 跨测试共享同一 mock（vitest 按方法去重）——清掉前面
+    // 测试（test1 的 spy 未 restore、test2 的 barrier 首读 warn）累积的历史。
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {}).mockClear()
+    const stream = stubTokenStream()
+    // 每次读返回新实例（真实服务端语义）——warn watch 依赖 messages 身份变化
+    vi.mocked(getMessages).mockReset().mockImplementation(async () => pageOf([textMsg('m1', '旧权威')]))
+    const wrapper = mountView()
+    await flushPromises()
+
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '将被丢弃' })
+    await flushPromises()
+    stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(true)
+
+    // 权威冷启动结算但列表不含冻结消息 → 告警一次，frozen 常驻
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(true)
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+    expect(warnSpy.mock.calls[0]?.[1]).toBe('lm1')
+
+    // 后续权威更新（digest → refresh）仍缺席 → 不重复告警
+    ;(wrapper.vm as unknown as { onDigest: (p: { sessionID: string; revision: number }) => void }).onDigest({
+      sessionID: SID,
+      revision: 99,
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flushPromises()
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(true)
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('冻结后 snapshot 重建 live → 冻结行消失、live 行回归', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '旧权威')]))
+    const wrapper = mountView()
+    await flushPromises()
+
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结中' })
+    await flushPromises()
+    stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(true)
+
+    // 新 generation snapshot（异 mid）→ live 重建，冻结行让位
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm2', partID: 'q0', text: '新代流式' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+})

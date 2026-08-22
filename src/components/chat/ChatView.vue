@@ -256,10 +256,13 @@ const {
 })
 
 // Token 流（M2）：挂载开流、卸载/切换关闭（composable 内 watch sid + scope dispose）。
-// resync 帧上抛 → useMessages.onResync；session_idle 走 onSessionIdle 交接门。
+// resync 帧上抛 → useMessages.onResync；session_idle 走 onSessionIdle 交接门；
+// Q2：token_memory_limit 冻结 live 后独立上抛（不复用 onResync——避免误触发
+// resyncRecovery 冷启动），恢复走 syncAfterBarrier('memory-limit')。
 const token = useTokenStream(toRef(props, 'sessionId'), {
   onResync: () => onResync(),
   onSessionIdle: () => onSessionIdle(),
+  onMemoryLimit: () => onMemoryLimit(),
 })
 const subtree = useSessionSubtree()
 const highlighterReady = ref(false)
@@ -699,6 +702,17 @@ function onQuestionAsked(questionID: string): void {
   syncAfterBarrier('question', hint === null ? undefined : hint, questionID)
 }
 
+/**
+ * Q2（question-sync）：token_memory_limit 冻结 live 后的消息层恢复。hint =
+ * 冻结快照 messageID（此刻 liveMessageID 已清空，快照是唯一来源；无快照 →
+ * undefined 单读不重试）。复用 Q1 的 barrier 读（全量首页 + bumpSeq 作废在途），
+ * kind='memory-limit' 不进 (sid,qid) 去重 Map。
+ */
+function onMemoryLimit(): void {
+  const hint = token.frozenLive.value?.messageID
+  syncAfterBarrier('memory-limit', hint)
+}
+
 defineExpose({
   onDigest,
   onResync,
@@ -1061,6 +1075,45 @@ const liveInList = computed(() => {
 })
 
 /**
+ * Q2（question-sync）：冻结消息的权威覆盖判定（liveInList 同款 ID 判据）。
+ * membership 只看已加载窗口——深页冻结不误清（规格声明可接受：frozen 常驻
+ * 至 loadMore 补载到位）。
+ */
+const frozenInList = computed(() => {
+  const frozen = token.frozenLive.value
+  if (frozen === null) return false
+  return messages.value.some((m) => m.info?.['id'] === frozen.messageID)
+})
+
+/**
+ * Q2：权威 fresh read 确认冻结消息已落地 → 按 ID 定点清冻。反向通知接线：
+ * ChatView 同时持有 messages 与 token 两实例，membership watch 即全部
+ * plumbing（零新增 props/emit，C4）——barrier 读 / refresh / loadMore /
+ * recovery 任何权威写列表的路径都经 messages 流转，统一在此收敛。
+ */
+watch(
+  () => [token.frozenLive.value?.messageID ?? null, frozenInList.value] as const,
+  ([frozenID, inList]) => {
+    if (frozenID !== null && inList) token.clearFrozenLive(frozenID)
+  },
+)
+
+/** Q2：观测告警一次/冻结回合（权威列表更新后冻结消息仍缺席——服务端可能已
+ *  弃 LivePart；frozen 常驻可接受，告警不阻断任何路径）。空列表跳过（会话
+ *  切换 reset 与冻结清除的 watch 排序竞态下不误报）。 */
+let frozenWarnDone = false
+watch(token.frozenLive, (frozen) => {
+  if (frozen !== null) frozenWarnDone = false // 新冻结回合重新武装
+})
+watch(messages, () => {
+  const frozen = token.frozenLive.value
+  if (frozen === null || frozenWarnDone || frozenInList.value) return
+  if (messages.value.length === 0) return
+  frozenWarnDone = true
+  console.warn('[ChatView] 冻结 live 消息未被权威确认，快照常驻展示', frozen.messageID)
+})
+
+/**
  * F2/F10/F11/F12/F13：唯一的 live→权威证据门。
  * idleNeedsFreshRead 只由 session_idle 置位；authorityFreshRead 只记录一次
  * session_idle 之后发起的 refreshImmediate 原始 fresh page 结果。列表 merge 后
@@ -1260,6 +1313,22 @@ const tokenStreaming = computed(() => token.active.value && !liveHandover.value)
 /** live 区块可见：token 流在流式中 且 交接（权威覆盖 + 终态）未成立。 */
 const showLive = computed(() => token.active.value && !liveHandover.value)
 
+/**
+ * Q2（question-sync）：断流冻结保底区块——live 空（resync/memory-limit 已清
+ * live 且冻结快照在）且权威列表未含冻结消息 → 复用 live 行形态渲染冻结文本。
+ * 权威落地（frozenInList → 上方 watch 清冻）或流重建（snapshot → token 清冻，
+ * live 接管）后自然消失；快照不跨 session/generation（token 层已隔离）。
+ */
+const showFrozen = computed(
+  () =>
+    !showLive.value &&
+    token.frozenLive.value !== null &&
+    !frozenInList.value,
+)
+
+/** Q2：冻结快照文本（静态，无 pacer——展示的是断流前最后拼接结果）。 */
+const frozenText = computed(() => token.frozenLive.value?.text ?? '')
+
 /** live 消息存在被截断的 part（服务端 oversized/超限弃流）。 */
 const liveTruncated = computed(() => token.liveTruncated.value)
 
@@ -1414,6 +1483,8 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         :live-text="pacer.displayText.value"
         :live-done="token.liveDone.value"
         :live-truncated="liveTruncated"
+        :show-frozen="showFrozen"
+        :frozen-text="frozenText"
         :actions-disabled="busyGate"
         :can-fork="canFork"
         @load-more="loadMore()"
