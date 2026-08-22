@@ -244,6 +244,8 @@ const {
   refresh,
   refreshImmediate,
   retryRecovery,
+  syncAfterBarrier,
+  onQuestionSettled,
   onDigest,
   onResync,
 } = useMessages(toRef(props, 'sessionId'), {
@@ -684,9 +686,24 @@ const lastRequestTokens = computed<{
   return null
 })
 
+/**
+ * Q1（question-sync）：question.asked 帧 → 消息层权威 barrier。hint 取当前
+ * live generation（token.liveMessageID——question 工具打断的正是该
+ * generation，其终稿行落库即为「权威页已含答案」的完整性判据；无 live
+ * （跨端提问等）→ undefined，单次读取不重试）。kind 由本层定为 'question'
+ * ——MainShell 只报事件不感知 kind/hint（C4 最小 plumbing：沿用 msgView 模板
+ * ref 链路，与 onDigest/onResync 同款）。
+ */
+function onQuestionAsked(questionID: string): void {
+  const hint = token.liveMessageID.value
+  syncAfterBarrier('question', hint === null ? undefined : hint, questionID)
+}
+
 defineExpose({
   onDigest,
   onResync,
+  onQuestionAsked,
+  onQuestionSettled,
   sessionMessages: rows,
   sessionMessageSkeletons: messages,
   modelProviders,

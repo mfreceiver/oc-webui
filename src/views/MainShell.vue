@@ -898,6 +898,52 @@ const ReadyShell = defineComponent({
           ) {
             cards.onEvent(qp)
           }
+          // Q1（question-sync，docs/specs/QUESTION-SYNC-PLAN.md §2）：
+          //  - question.asked → 当前会话（sessionID + directory 双判，对齐上方
+          //    digest 帧判据）即时权威同步 barrier——消息层全量首页读，保证
+          //    live generation 被 question 打断后的终稿行「此刻就能读到」；
+          //  - 终态帧 question.replied / question.rejected → 通知消息层逐键删
+          //    barrier 去重登记（与卡片移除同源事件；他会话的终态也放行——
+          //    Map 键自带 sessionID 域）。
+          const frameType = typeof qp?.type === 'string' ? qp.type : ''
+          const normalizedType = frameType.split('.').filter((seg) => seg !== 'v2').join('.')
+          const props =
+            typeof qp?.properties === 'object' && qp.properties !== null && !Array.isArray(qp.properties)
+              ? (qp.properties as Record<string, unknown>)
+              : null
+          const frameSessionID =
+            props !== null && typeof props.sessionID === 'string' && props.sessionID !== ''
+              ? props.sessionID
+              : null
+          if (normalizedType === 'question.asked') {
+            const questionID =
+              props !== null && typeof props.id === 'string' && props.id !== '' ? props.id : null
+            const current = selected.value
+            if (
+              frameSessionID !== null &&
+              questionID !== null &&
+              current !== null &&
+              frameSessionID === current.id &&
+              qp.directory === current.directory
+            ) {
+              msgView.value?.onQuestionAsked(questionID)
+            }
+          } else if (
+            normalizedType === 'question.replied' ||
+            normalizedType === 'question.rejected'
+          ) {
+            const questionID =
+              props !== null
+                ? typeof props.requestID === 'string' && props.requestID !== ''
+                  ? props.requestID
+                  : typeof props.id === 'string' && props.id !== ''
+                    ? props.id
+                    : null
+                : null
+            if (frameSessionID !== null && questionID !== null) {
+              msgView.value?.onQuestionSettled(frameSessionID, questionID)
+            }
+          }
         } catch {
           // 非法 JSON / 非对象 data → 忽略（未知事件类型由 onEvent 安全过滤）。
         }

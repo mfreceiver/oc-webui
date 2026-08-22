@@ -2708,3 +2708,62 @@ describe('T10（ux-batch-d #13）：fork-created 编排与 canFork 下发', () =
     w.unmount()
   })
 })
+
+describe('MainShell Q1 question barrier 接线（question-sync 批次 Q1）', () => {
+  it('question.asked（当前会话 + directory 双判命中）→ 消息层即时全量读（非差分）', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    expect(getMessages).toHaveBeenCalledTimes(1) // 冷启动
+    pushMessageFrame(QUESTION_FRAME) // sess-1 + /p/alpha（当前选中）
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(getMessages).mock.lastCall?.[0]).toBe('sess-1')
+    // 全量首页读：无 since（差分）也无 before（翻页）
+    expect(vi.mocked(getMessages).mock.lastCall?.[1]).toEqual({ limit: 50, directory: '/p/alpha' })
+  })
+
+  it('他会话 / 他目录 asked → 不触发消息层读取', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const base = vi.mocked(getMessages).mock.calls.length
+    pushMessageFrame(
+      JSON.stringify({
+        directory: '/p/beta',
+        type: 'question.asked',
+        properties: { id: 'q-other', sessionID: 'sess-other', questions: [{ question: 'x' }] },
+      }),
+    )
+    await flushPromises()
+    pushMessageFrame(
+      JSON.stringify({
+        directory: '/p/other',
+        type: 'question.asked',
+        properties: { id: 'q-dir', sessionID: 'sess-1', questions: [{ question: 'y' }] },
+      }),
+    )
+    await flushPromises()
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base) // 双判（sid+dir）任一不中 → 零触发
+  })
+
+  it('question.replied 终态帧 → 去重登记删除：同 qid 再 asked 重新触发 barrier', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    pushMessageFrame(QUESTION_FRAME)
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    pushMessageFrame(QUESTION_FRAME) // 重复 asked → (sid,qid) 去重
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    pushMessageFrame(
+      JSON.stringify({
+        directory: '/p/alpha',
+        type: 'question.replied',
+        properties: { sessionID: 'sess-1', requestID: 'q-1', reply: [] },
+      }),
+    )
+    await flushPromises()
+    pushMessageFrame(QUESTION_FRAME) // 终态已删键 → 重新触发
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(3)
+  })
+})
