@@ -28,7 +28,7 @@
 - **动态命令隔离执行**：一切会产生副作用的命令（`npm test`、`npm run build`、`npm audit`、任何 vitest/vite/vue-tsc 调用）**只在 §4 A1 建立的本轮唯一运行目录 `<RUN_DIR>`（形如 `/tmp/opencode/audit-<时间戳>/`）中的隔离副本 `webui-run/` 内执行**，并统一重定向 npm 缓存（`npm_config_cache=<RUN_DIR>/npm-cache`）。真实仓库内禁止执行任何 npm/vitest/vite 命令。**禁止使用 `npx`**（可能触发下载）；只允许直接调用隔离副本内 `./node_modules/.bin/` 已存在的本地二进制；二进制缺失 → 该项记【无法验证】，绝不下载。
 - **不吞失败、限时执行**：每条执行的命令必须记录「完整命令行、工作目录、退出码、耗时、是否超时、脱敏输出」到 `docs/audit/evidence/command-log.md`；禁止 `|| true`、`2>/dev/null` 之类掩盖退出状态/错误的写法。单命令超时（用 `timeout` 包装，退出码 124=超时）：npm test 1800s、npm run build 900s、npm audit 300s、单条 git 历史/--stat 扫描 600s、curl 8s。超时处置：基线项降【无法验证】并记录环境事实；`npm test` 超时且复跑一次仍超时 → 登记 P2 观察发现（测试套件在隔离环境无法收敛）。
 - **git 只读**：只允许 `status/log/diff/show/rev-parse/blame/grep/ls-files/describe` 等读操作；禁止 commit/branch/stash/checkout/reset/tag 等一切写操作。真实仓库必须保持在审计开始时的 HEAD 与工作区状态（由 A1 冻结快照 + R4 快照比对验证）。
-- **外部仓库只读参照**：`/home/mar/personal_projects/oc-slimapi/` 与 `/home/mar/personal_projects/ocdroid/opencode-src/current` 仅为参照物，禁止改动。
+- **外部仓库只读参照**：`/home/mar/personal_projects/oc-slimapi/` 与 `/home/mar/personal_projects/oc-slimapi/src-ref/opencode/current` 仅为参照物，禁止改动。
 - **线上探测只读且限量**（见 §2.3）：仅 GET、累计总量 ≤ 10 次请求、单次超时 ≤ 8s；禁止一切写方法（POST/PATCH/DELETE/PUT）、禁止发送 prompt、禁止修改任何会话状态；原始响应只落 `<RUN_DIR>/probe/`，仓库内证据必须脱敏（§2.3 规则）；探测失败按 §2.3 确定性规则处理，不重试超限。
 - **禁改依赖**：不执行 `npm install/add/update/uninstall`（隔离副本内也不行，保持证据环境与真实仓库一致）；`npm audit` 属只读注册表查询，允许（单独计时，不计入 §2.3 的 10 次本地探测额度）。
 - **不臆断**：每一条发现必须附 `文件:行号` 与可复现命令/引文；行号必须基于 A1 冻结快照（§4）重新定位（本方案给出的历史行号只是**线索**，不是事实）。
@@ -162,7 +162,7 @@ B1 的处置建议（删除/改名/保留/待裁决）、B4 的符合性状态�
 | `/home/mar/personal_projects/oc-slimapi/docs/specs/v3-contract.md`、`v2-contract.md` | v3/v2 语义参照（判定「v4 是否全面取代」的功能清单来源） |
 | `/home/mar/personal_projects/oc-slimapi/docs/specs/INTERFACE_MAP.md`、`CLIENT_CHANGES.md` | 端点映射与客户端变更要求 |
 | `/home/mar/personal_projects/oc-slimapi/docs/specs/design-*.md`（v4-dbaux/v4-qp-payload/v4-selector/v4-sse-replay/message-watermark/token-stream/expand 等） | 各特性设计意图参照 |
-| `/home/mar/personal_projects/ocdroid/opencode-src/current` | 上游 opencode 源码（判定投影/字段语义差异时参照） |
+| `/home/mar/personal_projects/oc-slimapi/src-ref/opencode/current` | 上游 opencode 源码（判定投影/字段语义差异时参照） |
 | `/home/mar/personal_projects/oc-webui/docs/*.md`（15 文件） | 项目自身决策史：HANDOFF(D1-D12)、v4-only-plan、v4-adoption-plan、v4-pending、v3-traffic-plan、redesign-plan、design-audit 等 |
 
 **契约阅读要求**：逐节精读 v4-contract.md 全文（§0-§17 + 修订一/二/三注记），并精读 v3-contract.md 的目录级结构以建立「v3 能力清单」。两份契约的阅读笔记落入 `docs/audit/evidence/contract-notes.md`（摘录规范性语句 + 编号 + **所依据的契约冻结版本标识**，供矩阵引用）。全部报告中的契约引文以 A1 冻结副本为准。

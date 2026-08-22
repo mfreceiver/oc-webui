@@ -30,7 +30,7 @@
 - 端口现状：slimapi `:4097` 监听 `0.0.0.0`（**用户已接受的稳态**，勿改）；opencode `:4096` loopback；stunnel `:14096`/`:14097` 公网 mTLS 入口**保持不变、与本方案零冲突**（serve 不监听 0.0.0.0:443）。
 - node v24.13.0 / npm 11.6.2 / pnpm 可用（`~/.nvm/versions/node/v24.13.0`）。服务器无 caddy（E2 才需要）。
 - 契约权威：`/home/mar/personal_projects/oc-slimapi/docs/specs/v2-contract.md`（plan 中 §N 引用均指它）；接口映射 `.../INTERFACE_MAP.md`。
-- opencode 上游源码（写路径 schema 对照）：`/home/mar/personal_projects/ocdroid/opencode-src/current/packages/opencode/src/server/routes/instance/httpapi/groups/{session,question,permission}.ts`。
+- opencode 上游源码（写路径 schema 对照）：`/home/mar/personal_projects/oc-slimapi/src-ref/opencode/current/packages/opencode/src/server/routes/instance/httpapi/groups/{session,question,permission}.ts`（2026-08-22 起 opencode-src 迁至 oc-slimapi `src-ref/`）。
 
 ## 3. 源码级已核实事实（不要重复调研）
 
