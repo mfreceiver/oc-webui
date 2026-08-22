@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { getGlobalHealth } from '../../api/health'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import type { SseState } from '../../sse/connect'
-import { formatRelativeTime } from '../../utils/time'
+import { formatCompactRelative } from '../../utils/time'
 
 const props = defineProps<{
   sse: SseState
@@ -13,6 +14,45 @@ const sseStateLabel = computed(() => {
   if (props.sse.connected) return '已连接'
   return props.sse.status === 'connecting' ? '连接中' : '错误'
 })
+
+const TOKEN_STATUS_LABELS: Record<string, string> = {
+  connected: '已连接',
+  connecting: '连接中',
+  idle: '空闲',
+  error: '错误',
+}
+
+const tokenStateLabel = computed(() => {
+  if (props.tokenDiagnostics === null) return '未选择会话'
+  return TOKEN_STATUS_LABELS[props.tokenDiagnostics.status] ?? props.tokenDiagnostics.status
+})
+
+/** 上游 opencode 版本（诊断性：popover 打开时拉一次，失败降级 '-'）。 */
+const opencodeVersion = ref<string | null>(null)
+
+onMounted(async () => {
+  try {
+    opencodeVersion.value = (await getGlobalHealth()).version
+  } catch {
+    opencodeVersion.value = null
+  }
+})
+
+/** 连接新鲜度后缀：connected 时拼接在状态后——<60s → "@now"；更久 → "@N sec/min/hr ago"。 */
+function freshnessSuffix(ts: number | null): string {
+  if (ts === null) return ''
+  if (Date.now() - ts < 60_000) return '@now'
+  return `@${formatCompactRelative(ts)} ago`
+}
+
+const sseFreshness = computed(() =>
+  props.sse.connected ? freshnessSuffix(props.sse.lastHeartbeatAt) : '',
+)
+const tokenFreshness = computed(() =>
+  props.tokenDiagnostics !== null && props.tokenDiagnostics.status === 'connected'
+    ? freshnessSuffix(props.tokenDiagnostics.lastEventAt)
+    : '',
+)
 </script>
 
 <template>
@@ -30,41 +70,28 @@ const sseStateLabel = computed(() => {
           }"
           aria-hidden="true"
         />
-        {{ sseStateLabel }}
+        <span data-testid="connection-sse-state">{{ sseStateLabel }}</span>
+        <span v-if="sseFreshness" class="connection-diagnostics__fresh">{{ sseFreshness }}</span>
       </strong>
-
-      <span>心跳次数</span>
-      <strong class="truncate-single" data-testid="connection-sse-heartbeats">{{ sse.heartbeatCount }}</strong>
-
-      <span>最近心跳</span>
-      <strong class="truncate-single">{{
-        sse.lastHeartbeatAt !== null ? formatRelativeTime(sse.lastHeartbeatAt) : '-'
-      }}</strong>
 
       <template v-if="sse.lastError !== null">
         <span>最近错误</span>
         <strong class="status-bad truncate-single">{{ sse.lastError }}</strong>
       </template>
 
-      <span>token 流</span>
-      <strong class="truncate-single" data-testid="connection-token-status">{{
-        tokenDiagnostics === null ? '未选择会话' : tokenDiagnostics.status
+      <span>会话 SSE</span>
+      <strong class="truncate-single" data-testid="connection-token-status">
+        <span>{{ tokenStateLabel }}</span>
+        <span v-if="tokenFreshness" class="connection-diagnostics__fresh">{{ tokenFreshness }}</span>
+      </strong>
+
+      <span>协议版本</span>
+      <strong class="mono truncate-single">slim v4</strong>
+
+      <span>opencode</span>
+      <strong class="mono truncate-single" data-testid="connection-opencode-version">{{
+        opencodeVersion ?? '-'
       }}</strong>
-
-      <template v-if="tokenDiagnostics !== null">
-        <span>token 心跳</span>
-        <strong class="truncate-single">{{ tokenDiagnostics.heartbeatCount }}</strong>
-
-        <span>最近事件</span>
-        <strong class="truncate-single">{{
-          tokenDiagnostics.lastEventAt !== null
-            ? formatRelativeTime(tokenDiagnostics.lastEventAt)
-            : '-'
-        }}</strong>
-      </template>
-
-      <span>版本协商</span>
-      <strong class="mono truncate-single">wire v4</strong>
     </div>
   </section>
 </template>
@@ -122,6 +149,13 @@ const sseStateLabel = computed(() => {
 
 .connection-diagnostics__dot--error {
   background: var(--error);
+}
+
+/* 新鲜度后缀（@now / @N sec ago）——弱化为次要信息 */
+.connection-diagnostics__fresh {
+  margin-left: var(--sp-2);
+  color: var(--on-surface-variant);
+  font-weight: var(--fw-regular);
 }
 
 .mono {

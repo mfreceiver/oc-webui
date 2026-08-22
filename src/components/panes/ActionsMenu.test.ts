@@ -181,118 +181,27 @@ describe('ActionsMenu：exec invoke（T9-C2）', () => {
   })
 })
 
-describe('ActionsMenu：query 结果弹层（T9-C3）', () => {
-  async function openWithQueryResult(result: Record<string, unknown>) {
+describe('ActionsMenu：query 委托上抛（T9-C3，结果弹窗移交 ActionResultDialog）', () => {
+  it('点击 query 项 → emit("action", action) 上抛；不 invoke、不自持结果弹层', async () => {
     const wrapper = await openMenu()
-    invokeActionMock.mockResolvedValue(result as Awaited<ReturnType<typeof invokeAction>>)
+    invokeActionMock.mockResolvedValue({ kind: 'query', markdown: '# 不应被菜单消费' })
     clickAction('status')
     await flushPromises()
-    return wrapper
-  }
-
-  it('markdown 用既有 renderer 渲染弹层', async () => {
-    await openWithQueryResult({ kind: 'query', markdown: '# 状态报告\n\n运行正常' })
-    const layer = document.body.querySelector('[data-testid="action-result"]')
-    expect(layer).not.toBeNull()
-    expect(layer?.classList.contains('dialog-shell')).toBe(true)
-    expect(layer?.querySelector('#action-result-title')?.textContent).toBe('status')
-    expect(layer?.innerHTML).toContain('<h1>状态报告</h1>')
-    expect(layer?.textContent).toContain('运行正常')
-  })
-
-  it('点击 query 即开带 spinner 和递增计时的查询中模态；完成后替换 markdown，Escape 关闭', async () => {
-    const wrapper = await openMenu()
-    vi.useFakeTimers()
-    let resolveQuery!: (value: Awaited<ReturnType<typeof invokeAction>>) => void
-    invokeActionMock.mockReturnValue(
-      new Promise<Awaited<ReturnType<typeof invokeAction>>>((resolve) => {
-        resolveQuery = resolve
-      }),
-    )
-    clickAction('status')
-    await flushPromises()
-    const layer = document.body.querySelector('[data-testid="action-result"]')
-    expect(layer?.querySelector('#action-result-title')?.textContent).toBe('status')
-    expect(layer?.textContent).toContain('查询中…')
-    const spinnerEl = layer?.querySelector('[data-testid="action-loading-spinner"]')
-    expect(spinnerEl).not.toBeNull()
-    // R6.4：私有 spinner 并入全局 .spinner，仅尺寸覆盖留存
-    expect(spinnerEl?.classList.contains('spinner')).toBe(true)
-    expect(spinnerEl?.classList.contains('actions-menu__spinner')).toBe(true)
-    expect(layer?.querySelector('[data-testid="action-invoke-elapsed"]')?.textContent).toBe('00:00')
-    await vi.advanceTimersByTimeAsync(1000)
-    expect(layer?.querySelector('[data-testid="action-invoke-elapsed"]')?.textContent).toBe('00:01')
-    resolveQuery({ kind: 'query', markdown: '# 状态报告' })
-    await flushPromises()
-    expect(layer?.innerHTML).toContain('<h1>状态报告</h1>')
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    await flushPromises()
+    expect(wrapper.emitted('action')).toHaveLength(1)
+    expect(wrapper.emitted('action')?.[0]).toEqual([
+      { name: 'status', kind: 'query', description: '查询服务器状态', requireConfirm: false },
+    ])
+    expect(invokeActionMock).not.toHaveBeenCalled()
     expect(document.body.querySelector('[data-testid="action-result"]')).toBeNull()
-    expect(wrapper.emitted('close')).toBeUndefined()
-  })
-
-  it('查询 loading 中关闭结果后，迟到响应不会重新打开弹层', async () => {
-    await openMenu()
-    let resolveQuery!: (value: Awaited<ReturnType<typeof invokeAction>>) => void
-    invokeActionMock.mockReturnValue(new Promise((resolve) => { resolveQuery = resolve }))
-
-    clickAction('status')
-    await flushPromises()
-    document.body.querySelector<HTMLButtonElement>('[data-testid="action-result-close"]')?.click()
-    await flushPromises()
-    expect(document.body.querySelector('[data-testid="action-result"]')).toBeNull()
-
-    resolveQuery({ kind: 'query', markdown: '# 已关闭的旧结果' })
-    await flushPromises()
-    expect(document.body.querySelector('[data-testid="action-result"]')).toBeNull()
-  })
-
-  it('查询 loading 中关闭结果后，菜单操作项立即恢复可用', async () => {
-    await openMenu()
-    invokeActionMock.mockReturnValue(new Promise(() => {}) as Promise<Awaited<ReturnType<typeof invokeAction>>>)
-
-    clickAction('status')
-    await flushPromises()
-    const item = document.body.querySelector<HTMLButtonElement>('[data-testid="action-item-cleanup"]')
-    expect(item?.disabled).toBe(true)
-
-    document.body.querySelector<HTMLButtonElement>('[data-testid="action-result-close"]')?.click()
-    await flushPromises()
-    expect(item?.disabled).toBe(false)
-  })
-
-  it('truncated:true → 弹层底部「结果已截断」', async () => {
-    await openWithQueryResult({ kind: 'query', markdown: '内容', truncated: true })
-    const notice = document.body.querySelector('[data-testid="action-result-truncated"]')
-    expect(notice).not.toBeNull()
-    expect(notice?.textContent).toContain('结果已截断')
-  })
-
-  it('truncated:false/undefined → 不显示截断提示', async () => {
-    await openWithQueryResult({ kind: 'query', markdown: '内容', truncated: false })
-    expect(document.body.querySelector('[data-testid="action-result-truncated"]')).toBeNull()
-    document.body.innerHTML = ''
-    await openWithQueryResult({ kind: 'query', markdown: '内容' })
-    expect(document.body.querySelector('[data-testid="action-result-truncated"]')).toBeNull()
-  })
-
-  it('空/缺失 markdown → 错误态（errorCopy 兜底文案），不渲染空弹层', async () => {
-    await openWithQueryResult({ kind: 'query', markdown: '' })
-    expect(document.body.querySelector('[data-testid="action-result"]')).toBeNull()
-    const error = document.body.querySelector('[data-testid="actions-menu-error"]')
-    expect(error).not.toBeNull()
-    expect(error?.textContent).toContain('服务响应异常')
-    document.body.innerHTML = ''
-    await openWithQueryResult({ kind: 'query' })
-    expect(document.body.querySelector('[data-testid="action-result"]')).toBeNull()
-    expect(document.body.querySelector('[data-testid="actions-menu-error"]')?.textContent).toContain('服务响应异常')
-  })
-
-  it('query 收到 exec 形状时关闭 loading 模态并进入错误态', async () => {
-    const wrapper = await openWithQueryResult({ kind: 'exec', ok: true, exitCode: 0 })
-    expect(document.body.querySelector('[data-testid="action-result"]')).toBeNull()
-    expect(document.body.querySelector('[data-testid="actions-menu-error"]')?.textContent).toContain('服务响应异常')
     expect(wrapper.emitted('toast')).toBeUndefined()
+  })
+
+  it('query 点击后菜单项保持可用（浏览类不再进入 in-flight 门）', async () => {
+    const wrapper = await openMenu()
+    clickAction('status')
+    await flushPromises()
+    expect(document.body.querySelector<HTMLButtonElement>('[data-testid="action-item-cleanup"]')?.disabled).toBe(false)
+    expect(wrapper.emitted('action')).toHaveLength(1)
   })
 })
 
@@ -322,38 +231,5 @@ describe('ActionsMenu：invoke 错误与防重（T9-C4/C5）', () => {
     restartBtn?.click()
     await flushPromises()
     expect(invokeActionMock).toHaveBeenCalledTimes(1)
-  })
-
-  it('关闭菜单后迟到的 query 结果不重开结果弹窗', async () => {
-    const wrapper = await openMenu()
-    let resolveQuery!: (value: Awaited<ReturnType<typeof invokeAction>>) => void
-    invokeActionMock.mockReturnValue(new Promise((resolve) => { resolveQuery = resolve }))
-
-    clickAction('status')
-    await flushPromises()
-    expect(document.body.querySelector('[data-testid="action-result"]')).not.toBeNull()
-
-    await wrapper.setProps({ open: false })
-    resolveQuery({ kind: 'query', markdown: '# 过期结果' })
-    await flushPromises()
-    expect(document.body.querySelector('[data-testid="action-result"]')).toBeNull()
-  })
-
-  it('重新打开后，旧 query 的迟到结果不污染新菜单状态', async () => {
-    const wrapper = await openMenu()
-    let resolveQuery!: (value: Awaited<ReturnType<typeof invokeAction>>) => void
-    invokeActionMock.mockReturnValueOnce(new Promise((resolve) => { resolveQuery = resolve }))
-
-    clickAction('status')
-    await flushPromises()
-    await wrapper.setProps({ open: false })
-    await wrapper.setProps({ open: true })
-    await flushPromises()
-    resolveQuery({ kind: 'query', markdown: '# 旧结果' })
-    await flushPromises()
-
-    expect(document.body.querySelector('[data-testid="action-result"]')).toBeNull()
-    expect(document.body.textContent).not.toContain('旧结果')
-    expect(document.body.querySelectorAll('[data-testid^="action-item-"]')).toHaveLength(3)
   })
 })

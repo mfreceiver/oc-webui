@@ -95,6 +95,22 @@ export async function getHealth(baseUrl = ''): Promise<HealthResponse> {
   )
 }
 
+/** GET /slimapi/global/health — 上游 opencode 实例健康与版本（sidecar verbatim 透传）。 */
+export interface GlobalHealthResponse {
+  healthy: boolean
+  /** opencode 语义版本（如 "1.18.18"）。 */
+  version: string
+}
+
+export const GLOBAL_HEALTH_PATH = '/slimapi/global/health'
+
+/** GET /slimapi/global/health（v4 wire；诊断性端点——失败由调用方降级，不影响主链路）。 */
+export async function getGlobalHealth(baseUrl = ''): Promise<GlobalHealthResponse> {
+  return wireGet<GlobalHealthResponse>(
+    `${baseUrl}${GLOBAL_HEALTH_PATH}?${new URLSearchParams([wireVersionParam(WIRE_VERSION)]).toString()}`,
+  )
+}
+
 /** wire GET：?v=4 + 仅 X-Client-* 头（零版本头）。 */
 async function wireGet<T>(url: string): Promise<T> {
   const response = await wireFetch(url)

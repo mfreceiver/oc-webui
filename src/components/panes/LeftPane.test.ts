@@ -1,10 +1,21 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Component } from 'vue'
 import { APP_VERSION } from '../../version'
 import { flushPromises, mount } from '@vue/test-utils'
+import { getActions, invokeAction } from '../../api/endpoints'
 import { sessionKey, type CompositeStatus } from '../../composables/useRecentSessions'
 import { useTheme } from '../../composables/useTheme'
 import LeftPane from './LeftPane.vue'
+
+// 浏览类操作集成链需要真实 ActionsMenu/ActionResultDialog——仅替换 actions 两端点，
+// 其余导出保持实际实现（LeftPane 子树其他组件不受影响）。
+vi.mock('../../api/endpoints', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/endpoints')>()
+  return { ...actual, getActions: vi.fn(), invokeAction: vi.fn() }
+})
+
+const getActionsMock = vi.mocked(getActions)
+const invokeActionMock = vi.mocked(invokeAction)
 
 const STORAGE_KEY = 'oc-webui:leftpane-collapsed'
 
@@ -47,6 +58,7 @@ function mountPane(
 }
 
 beforeEach(() => {
+  vi.clearAllMocks()
   localStorage.clear()
   document.documentElement.removeAttribute('data-theme')
 })
@@ -403,5 +415,50 @@ describe('T8（ux-batch-d #6/#8）：composite 下发与强制中止转发', () 
     sessionRow.vm.$emit('forceAbort', payload)
     expect(wrapper.emitted('forceAbort')).toHaveLength(1)
     expect(wrapper.emitted('forceAbort')![0]).toEqual([payload])
+  })
+})
+
+describe('浏览类操作：query 点击 → 浮窗关闭 + 结果弹窗独立打开', () => {
+  async function openResultDialog() {
+    // 本文件其他用例不卸载 wrapper，Teleport 残留（如 line-76 用例的浮窗）会干扰
+    // body 级查询——开测前先清 body 直属残留。
+    document.body.innerHTML = ''
+    getActionsMock.mockResolvedValue({
+      enabled: true,
+      actions: [{ name: 'status', kind: 'query', description: '查询服务器状态', requireConfirm: false }],
+    })
+    invokeActionMock.mockResolvedValue({ kind: 'query', markdown: '# 状态报告\n\n运行正常' })
+    const wrapper = mountPane()
+    await wrapper.get('[data-testid="connection-trigger"]').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('[data-testid="action-item-status"]')?.click()
+    await flushPromises()
+    return wrapper
+  }
+
+  it('全链路：popover 关闭、ActionResultDialog 打开并渲染 markdown', async () => {
+    const wrapper = await openResultDialog()
+    expect(invokeActionMock).toHaveBeenCalledWith('status', false)
+    expect(document.body.querySelector('[data-testid="connection-popover"]')).toBeNull()
+    const dialog = document.body.querySelector('[data-testid="action-result"]')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.querySelector('#action-result-title')?.textContent).toBe('status')
+    expect(dialog?.innerHTML).toContain('<h1>状态报告</h1>')
+    wrapper.unmount()
+    document.body.innerHTML = ''
+  })
+
+  it('结果弹窗体内点击不关闭；X 关闭走 request-close，浮窗保持关闭', async () => {
+    const wrapper = await openResultDialog()
+    const body = document.body.querySelector('[data-testid="action-result-body"]')
+    body?.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    body?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(document.body.querySelector('[data-testid="action-result"]')).not.toBeNull()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="action-result-close"]')?.click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="action-result"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="connection-popover"]')).toBeNull()
+    wrapper.unmount()
+    document.body.innerHTML = ''
   })
 })

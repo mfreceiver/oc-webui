@@ -60,4 +60,48 @@ describe('ConnectionPopover', () => {
     document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
     expect(wrapper.emitted('close')).toHaveLength(2)
   })
+
+  it('DialogShell 弹窗（.dialog-shell）内的 pointerdown 不关闭浮窗（豁免）', async () => {
+    const wrapper = mount(ConnectionPopover, {
+      attachTo: document.body,
+      props: props(),
+      global: { stubs: { Teleport: true } },
+    })
+    await flushPromises()
+    const shell = document.createElement('div')
+    shell.className = 'dialog-shell'
+    const inner = document.createElement('button')
+    shell.appendChild(inner)
+    document.body.appendChild(shell)
+    // 弹窗内（Teleport 到 body、不在 panel DOM 内）的点击不视为「窗外点击」
+    inner.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    expect(wrapper.emitted('close')).toBeUndefined()
+    // 弹窗外普通区域点击仍关闭
+    document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    shell.remove()
+  })
+
+  it('ActionsMenu 浏览类选择转发为 action 事件', async () => {
+    const wrapper = mount(ConnectionPopover, {
+      attachTo: document.body,
+      props: props(),
+      global: {
+        stubs: {
+          Teleport: true,
+          ActionsMenu: {
+            emits: ['action'],
+            template:
+              '<button data-testid="fire-action" @click="$emit(\'action\', { name: \'status\', kind: \'query\', description: \'查询服务器状态\', requireConfirm: false })">fire</button>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="fire-action"]').trigger('click')
+    expect(wrapper.emitted('action')).toHaveLength(1)
+    expect(wrapper.emitted('action')?.[0]).toEqual([
+      { name: 'status', kind: 'query', description: '查询服务器状态', requireConfirm: false },
+    ])
+  })
 })

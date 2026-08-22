@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { DirectoryEntry, SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
+import type { ActionInfo, DirectoryEntry, SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import type { SseState } from '../../sse/connect'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
+import ActionResultDialog from './ActionResultDialog.vue'
 import ConnectionPopover from './ConnectionPopover.vue'
 import { IconDns, IconThemeAuto, IconThemeDark, IconThemeLight } from '../chat/icons'
 import FolderPickerDialog from './FolderPickerDialog.vue'
@@ -87,6 +88,22 @@ const emit = defineEmits<{
 const linkDialogOpen = ref(false)
 const connectionOpen = ref(false)
 const connectionAnchor = ref<HTMLButtonElement | null>(null)
+/**
+ * 浏览类操作结果弹窗（独立于 ConnectionPopover 的生命周期）：点击 query 项后
+ * 浮窗关闭、本弹窗打开，弹窗内点击/复制文本不再连带关闭任何东西。
+ */
+const resultDialog = ref<{ open: boolean; action: ActionInfo | null }>({ open: false, action: null })
+
+/** ConnectionPopover @action：关闭连接浮窗并打开结果弹窗（浮窗卸载不带走弹窗）。 */
+function onQueryAction(action: ActionInfo): void {
+  connectionOpen.value = false
+  resultDialog.value = { open: true, action }
+}
+
+function closeResultDialog(): void {
+  resultDialog.value = { open: false, action: null }
+}
+
 const COLLAPSED_STORAGE_KEY = 'oc-webui:leftpane-collapsed'
 interface CollapsedSections {
   recent: boolean
@@ -269,6 +286,12 @@ watch(() => props.drawerOpen, (open) => {
       :token-diagnostics="tokenDiagnostics"
       @close="connectionOpen = false"
       @toast="(message, variant) => emit('toast', message, variant)"
+      @action="onQueryAction"
+    />
+    <ActionResultDialog
+      :open="resultDialog.open"
+      :action="resultDialog.action"
+      @request-close="closeResultDialog"
     />
   </aside>
 </template>

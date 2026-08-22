@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import type { ActionInfo } from '../../api/protocol'
 import type { SseState } from '../../sse/connect'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import ConnectionDiagnostics from './ConnectionDiagnostics.vue'
@@ -14,6 +15,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
+  /** 浏览类操作选择——ActionsMenu 上抛（上层关闭浮窗并打开 ActionResultDialog）。 */
+  action: [action: ActionInfo]
 }>()
 
 const panel = ref<HTMLElement | null>(null)
@@ -34,6 +37,9 @@ function onPointer(event: PointerEvent): void {
   const target = event.target
   if (!(target instanceof Node)) return
   if (panel.value?.contains(target) || props.anchor?.contains(target)) return
+  // DialogShell 弹窗（ActionsMenu 确认模态等）Teleport 到 body、不在 panel DOM 内——
+  // 弹窗内的点击（执行/取消按钮、结果文本）不是「窗外点击」，不关闭浮窗。
+  if (target instanceof Element && target.closest('.dialog-shell') !== null) return
   close()
 }
 
@@ -95,7 +101,11 @@ onBeforeUnmount(uninstall)
         :sse="sse"
         :token-diagnostics="tokenDiagnostics"
       />
-      <ActionsMenu :open="open" @toast="(message, variant) => emit('toast', message, variant)" />
+      <ActionsMenu
+        :open="open"
+        @toast="(message, variant) => emit('toast', message, variant)"
+        @action="(action) => emit('action', action)"
+      />
     </section>
   </Teleport>
 </template>

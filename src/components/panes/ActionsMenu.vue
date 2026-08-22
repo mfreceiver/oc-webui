@@ -4,16 +4,16 @@ import type { ActionCatalog, ActionInfo } from '../../api/protocol'
 import { getActions, invokeAction } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { errorCopy } from '../../api/errorCopy'
-import { renderMarkdown } from '../../markdown/renderer'
 import { useElapsedTimer } from '../../composables/useElapsedTimer'
 import DialogShell from '../DialogShell.vue'
 import { IconDescription, IconTerminal } from '../chat/icons'
 
 /**
- * T9（ux-batch-d #5）：logo 服务器操作菜单——打开即拉 ActionCatalog（无缓存），
- * exec/query 经 invokeAction 执行；所有 exec 走独立确认模态；query 结果用既有 markdown
- * renderer 渲染弹层；invoke 错误经 errorCopy（action 契约族文案）toast 上抛。
- * 作为连接浮层的下半部分内嵌；确认和结果仍各自使用 DialogShell Teleport。
+ * T9（ux-batch-d #5）：logo 服务器操作菜单——打开即拉 ActionCatalog（无缓存）。
+ * exec 经 invokeAction 执行且一律走独立确认模态，invoke 错误经 errorCopy
+ * （action 契约族文案）toast 上抛；query（浏览类）不再自持结果弹层——
+ * 点击即 emit('action') 上抛，由 LeftPane 关闭连接浮窗并挂载独立生命周期的
+ * ActionResultDialog（弹窗内点击/复制文本不再连带关闭浮窗）。
  */
 const props = defineProps<{
   open: boolean
@@ -21,6 +21,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
+  /** 浏览类（kind=query）操作选择——上层负责关闭浮窗并打开 ActionResultDialog。 */
+  action: [action: ActionInfo]
 }>()
 
 type MenuState = 'idle' | 'loading' | 'error' | 'ready'
@@ -28,18 +30,13 @@ type MenuState = 'idle' | 'loading' | 'error' | 'ready'
 const state = ref<MenuState>('idle')
 const catalog = ref<ActionCatalog | null>(null)
 const errorMessage = ref('')
-/** catalog 拉取失败可重试；query 结果 malformed 不可重试（文案态）。 */
+/** catalog 拉取失败可重试；invoke malformed 不可重试（文案态）。 */
 const errorRetryable = ref(true)
 const invokePending = ref(false)
 /** 打开周期和操作选择共同定义异步回写的有效代次。 */
 const requestEpoch = ref(0)
 const confirmPending = ref<ActionInfo | null>(null)
-const resultLayer = ref<{ actionName: string; html: string | null; truncated: boolean } | null>(null)
-const modalRequestPending = computed(
-  () =>
-    invokePending.value &&
-    (confirmPending.value !== null || (resultLayer.value !== null && resultLayer.value.html === null)),
-)
+const modalRequestPending = computed(() => invokePending.value && confirmPending.value !== null)
 const { elapsedLabel } = useElapsedTimer(modalRequestPending)
 
 /** 每次打开重拉（无缓存）；关闭即重置全部状态。 */
@@ -65,7 +62,6 @@ function reset(): void {
   errorRetryable.value = true
   invokePending.value = false
   confirmPending.value = null
-  resultLayer.value = null
 }
 
 watch(
@@ -85,8 +81,7 @@ function choose(action: ActionInfo): void {
   if (invokePending.value) return
   requestEpoch.value++
   if (action.kind === 'query') {
-    resultLayer.value = { actionName: action.name, html: null, truncated: false }
-    void runInvoke(action, false)
+    emit('action', action)
     return
   }
   confirmPending.value = action
@@ -97,19 +92,8 @@ function cancelConfirm(): void {
   confirmPending.value = null
 }
 
-function closeResult(): void {
-  requestEpoch.value++
-  resultLayer.value = null
-  invokePending.value = false
-}
-
 function onKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape') return
-  if (resultLayer.value !== null) {
-    event.preventDefault()
-    closeResult()
-    return
-  }
   if (confirmPending.value !== null) {
     event.preventDefault()
     cancelConfirm()
@@ -120,7 +104,6 @@ window.addEventListener('keydown', onKeydown)
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 function showUnexpectedResultError(action: ActionInfo): void {
-  if (action.kind === 'query') resultLayer.value = null
   errorMessage.value = errorCopy(
     new ApiError({
       code: 'malformed_response',
@@ -138,46 +121,27 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
   try {
     const result = await invokeAction(action.name, confirmed)
     if (epoch !== requestEpoch.value) return
-    if (result.kind !== action.kind) {
+    // exec 契约期望 exec 形状（ok/exitCode）；query 形状混入 → malformed 错误态。
+    if (result.kind !== 'exec') {
       showUnexpectedResultError(action)
       return
     }
-    if (result.kind === 'exec') {
-      if (result.ok) {
-        const segments: string[] = []
-        if (result.exitCode !== undefined) segments.push(`exit ${result.exitCode}`)
-        if (result.durationMs !== undefined) segments.push(`${result.durationMs}ms`)
-        emit('toast', segments.length > 0 ? `操作完成：${segments.join(' · ')}` : '操作完成', 'success')
-      } else {
-        const suffix = result.exitCode !== undefined ? `：exit ${result.exitCode}` : ''
-        emit('toast', `操作失败${suffix}`, 'error')
-      }
-      return
-    }
-    // query：空/缺失 markdown → 错误态（errorCopy malformed 兜底文案），不渲染空弹层。
-    const markdown = result.markdown
-    if (typeof markdown !== 'string' || markdown.trim() === '') {
-      resultLayer.value = null
-      errorMessage.value = errorCopy(
-        new ApiError({ code: 'malformed_response', message: 'invoke action query 响应无 markdown', httpStatus: 200 }),
-      )
-      errorRetryable.value = false
-      state.value = 'error'
-      return
-    }
-    resultLayer.value = {
-      actionName: action.name,
-      html: renderMarkdown(markdown),
-      truncated: result.truncated === true,
+    if (result.ok) {
+      const segments: string[] = []
+      if (result.exitCode !== undefined) segments.push(`exit ${result.exitCode}`)
+      if (result.durationMs !== undefined) segments.push(`${result.durationMs}ms`)
+      emit('toast', segments.length > 0 ? `操作完成：${segments.join(' · ')}` : '操作完成', 'success')
+    } else {
+      const suffix = result.exitCode !== undefined ? `：exit ${result.exitCode}` : ''
+      emit('toast', `操作失败${suffix}`, 'error')
     }
   } catch (error) {
     if (epoch !== requestEpoch.value) return
-    if (action.kind === 'query') resultLayer.value = null
     emit('toast', errorCopy(error), 'error')
   } finally {
     if (epoch !== requestEpoch.value) return
     invokePending.value = false
-    if (action.kind === 'exec') confirmPending.value = null
+    confirmPending.value = null
   }
 }
 </script>
@@ -249,32 +213,6 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
             <span v-if="invokePending" class="actions-menu__elapsed" data-testid="action-invoke-elapsed">{{ elapsedLabel }}</span>
           </button>
         </div>
-      </template>
-    </DialogShell>
-
-    <DialogShell
-      :open="resultLayer !== null"
-      labelled-by="action-result-title"
-      testid="action-result"
-      :max-width="560"
-      panel-class="actions-menu__dialog actions-menu__result"
-      @request-close="closeResult"
-    >
-      <template v-if="resultLayer">
-        <header class="actions-menu__result-header">
-          <h2 id="action-result-title" class="actions-menu__dialog-title">{{ resultLayer.actionName }}</h2>
-          <button type="button" data-testid="action-result-close" aria-label="关闭结果" @click="closeResult">×</button>
-        </header>
-        <p v-if="resultLayer.html === null" class="actions-menu__result-loading" data-testid="action-result-loading">
-          <span class="spinner actions-menu__spinner" data-testid="action-loading-spinner" aria-hidden="true"></span>
-          查询中…
-          <span class="actions-menu__elapsed" data-testid="action-invoke-elapsed">{{ elapsedLabel }}</span>
-        </p>
-        <!-- renderer 输出已在聊天消息渲染链路复用（含样式白名单防护），信任其净化。 -->
-        <div v-else class="actions-menu__result-body" v-html="resultLayer.html"></div>
-        <p v-if="resultLayer.truncated" class="actions-menu__result-truncated" data-testid="action-result-truncated">
-          结果已截断
-        </p>
       </template>
     </DialogShell>
 </template>
@@ -417,46 +355,6 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
   color: var(--on-primary) !important;
 }
 
-.actions-menu__result {
-  width: min(100%, 560px);
-}
-
-.actions-menu__result-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  margin-bottom: var(--sp-3);
-}
-
-.actions-menu__result-header button {
-  padding: var(--sp-0) var(--sp-2);
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--on-surface-variant);
-  cursor: pointer;
-}
-
-.actions-menu__result-body {
-  min-height: 0;
-  overflow: auto;
-  font-size: var(--fs-code);
-  line-height: var(--lh-prose);
-}
-
-.actions-menu__result-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--sp-2);
-  margin: 0;
-  padding: var(--sp-4) 0;
-  color: var(--on-surface-variant);
-  font-size: var(--fs-code);
-  text-align: center;
-}
-
 /* R6.4：spinner 视觉（边框配色/旋转/降级）统一走全局 .spinner（style.css），此处仅留尺寸覆盖。 */
 .actions-menu__spinner {
   width: 14px;
@@ -465,12 +363,5 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 
 .actions-menu__elapsed {
   font-variant-numeric: tabular-nums;
-}
-
-.actions-menu__result-truncated {
-  margin: var(--sp-2) 0 0;
-  color: var(--on-surface-variant);
-  font-size: var(--fs-small);
-  text-align: center;
 }
 </style>
