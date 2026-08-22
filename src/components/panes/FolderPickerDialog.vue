@@ -165,7 +165,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.folder-picker__body { display: flex; flex-direction: column; gap: var(--sp-3); }
+/* min-height:0 允许在面板 max-height 内收缩（否则 min-height:auto 按内容撑开，
+   列表永不触发滚动——面板外内容溢出但不可达）。 */
+.folder-picker__body { display: flex; flex-direction: column; gap: var(--sp-3); min-height: 0; }
 .folder-picker__body header, .folder-picker__body footer, .folder-picker__location, .folder-picker__manual { display: flex; align-items: center; gap: var(--sp-2); }
 .folder-picker__body header { justify-content: space-between; }
 .folder-picker__body h2 { display: flex; align-items: center; gap: var(--sp-2); margin: 0; font-size: var(--fs-title); }
@@ -174,7 +176,9 @@ onBeforeUnmount(() => {
 .folder-picker__manual input:focus { border-color: var(--primary); }
 .folder-picker__manual input:disabled { opacity: var(--opacity-disabled); }
 .folder-picker__location code { color: var(--on-surface-variant); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-.folder-picker__list { min-height: 140px; overflow: auto; display: grid; align-content: start; gap: var(--sp-1); }
+/* flex:1 让列表在 body 收缩后的剩余空间内成为滚动区（flex:1 1 auto +
+   min-height 基线共同约束滚动触发高度）。 */
+.folder-picker__list { flex: 1; min-height: 140px; overflow: auto; display: grid; align-content: start; gap: var(--sp-1); }
 .folder-picker__list button { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-md); text-align: left; }
 .folder-picker__list button:hover { background: var(--surface-c); }
 .folder-picker__entry-name { flex: 1; }

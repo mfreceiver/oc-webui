@@ -56,7 +56,7 @@ const props = defineProps<{
   /** Lane J2：子活动时间戳查询函数，传给 RecentSessionsSection 用于每根行副标题计算。 */
   childActivityOf?: ((directory: string, rootSid: string) => number | null) | null
   busySessionIds?: ReadonlySet<string>
-  /** MainShell 控制 FolderPickerDialog 开闭，浏览事件由近期会话区上抛。 */
+  /** MainShell 控制 FolderPickerDialog 开闭，浏览事件由关联项目弹窗上抛。 */
   folderPickerOpen?: boolean
   /** T8（ux-batch-d #6）：composite busy 状态表（MainShell useRecentSessions 下发）。 */
   compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus>
@@ -122,6 +122,12 @@ const sectionLayout = computed<SectionLayout>(() => {
 
 function toggleSection(section: keyof CollapsedSections): void {
   collapsed.value = { ...collapsed.value, [section]: !collapsed.value[section] }
+}
+
+/** 先关闭关联项目弹窗，再请求 MainShell 打开 FolderPickerDialog，避免 modal 叠加。 */
+function openFolderPickerFromLinkDialog(): void {
+  linkDialogOpen.value = false
+  emit('browseDirectory')
 }
 
 watch(collapsed, (value) => {
@@ -214,7 +220,6 @@ watch(() => props.drawerOpen, (open) => {
         :topology-incomplete="topologyIncomplete === true"
         @select="emit('select', $event)"
         @load-more="emit('loadMore')"
-        @browse-directory="emit('browseDirectory')"
         @archive="emit('archive', $event)"
         @delete="emit('delete', $event)"
         @toast="emit('toast', $event)"
@@ -248,6 +253,7 @@ watch(() => props.drawerOpen, (open) => {
     <LinkProjectDialog
       :open="linkDialogOpen"
       @close="linkDialogOpen = false"
+      @browse-directory="openFolderPickerFromLinkDialog"
       @linked="emit('linked', $event)"
     />
     <FolderPickerDialog

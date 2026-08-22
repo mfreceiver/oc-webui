@@ -28,12 +28,14 @@ describe('LinkedProjectsSection：Link 双入口（Wave 3 F1 拆分为直开按�
     expect(linkedSource).not.toContain('overflow-y: auto')
   })
 
-  it('标题只保留「查找」关联入口；浏览目录入口已移至近期会话区', async () => {
+  it('标题只保留「查找」关联入口；浏览目录入口位于关联弹窗标题栏', async () => {
     const wrapper = mount(LinkedProjectsSection, {
       props: { collapsed: false, favorites: [], directories: [] },
     })
     expect(wrapper.find('[data-testid="link-project-add"]').exists()).toBe(false)
-    expect(wrapper.find('.linked__empty').text()).toContain('近期会话区右上角「＋」浏览目录')
+    expect(wrapper.find('.linked__empty').text()).toBe(
+      '还没有已关联项目，点「查找」从有会话的目录关联，或在弹窗右上角「＋」浏览目录选取',
+    )
     expect(wrapper.emitted('openFolderPicker')).toBeUndefined()
     expect(wrapper.findAll('[role="menuitem"]')).toHaveLength(0)
   })

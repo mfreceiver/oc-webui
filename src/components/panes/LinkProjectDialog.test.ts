@@ -40,6 +40,22 @@ describe('LinkProjectDialog', () => {
     expect(getDirectories).not.toHaveBeenCalled()
   })
 
+  it('标题栏右端先提供浏览目录选取，再提供关闭；浏览只发出切换事件', async () => {
+    const wrapper = mountDialog()
+    await wrapper.setProps({ open: true })
+
+    expect(wrapper.get('.dialog__title').text()).toBe('关联项目')
+    expect(wrapper.get('[data-testid="link-project-browse"]').attributes('aria-label')).toBe('浏览目录选取')
+    expect(wrapper.get('[data-testid="link-project-close"]').attributes('aria-label')).toBe('关闭')
+
+    await wrapper.get('[data-testid="link-project-browse"]').trigger('click')
+    expect(wrapper.emitted('browseDirectory')).toHaveLength(1)
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    await wrapper.get('[data-testid="link-project-close"]').trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
   it('切 open=true 拉取目录：加载中 spinner 文案，成功后渲染 basename/完整路径/会话数', async () => {
     let resolveDirs!: (v: DirectoryEntry[]) => void
     vi.mocked(getDirectories).mockReturnValue(
@@ -65,6 +81,24 @@ describe('LinkProjectDialog', () => {
     expect(rows[0].find('.dialog__dot').exists()).toBe(true)
     expect(rows[1].text()).toContain('beta')
     expect(rows[1].text()).not.toContain('会话') // rootSessionCount 缺省不渲染计数
+  })
+
+  it('计数口径与关联后展示对齐：优先活跃数；全归档目录标注「N 会话已归档」', async () => {
+    vi.mocked(getDirectories).mockResolvedValue([
+      { directory: '/work/mixed', rootSessionCount: 5, activeRootSessionCount: 2 },
+      { directory: '/home/mar/personal_projects/apapi', rootSessionCount: 3, activeRootSessionCount: 0, archivedOnly: true },
+      { directory: '/work/active-only', rootSessionCount: 4, activeRootSessionCount: 4 },
+      { directory: '/work/zero', rootSessionCount: 0, activeRootSessionCount: 0 },
+    ])
+    const wrapper = mountDialog()
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    const rows = wrapper.findAll('.dialog__row')
+    expect(rows[0].text()).toContain('2 会话')
+    expect(rows[0].text()).not.toContain('已归档')
+    expect(rows[1].text()).toContain('3 会话已归档')
+    expect(rows[2].text()).toContain('4 会话')
+    expect(rows[3].text()).toContain('0 会话')
   })
 
   it('候选过滤已收藏目录（normalize 键比较，同键不同形态同样视为已收藏）', async () => {

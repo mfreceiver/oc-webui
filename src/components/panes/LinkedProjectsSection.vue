@@ -16,7 +16,7 @@ import SessionRow from './SessionRow.vue'
  * （activeRootSessionCount 活跃 / rootSessionCount 会话；不在 getDirectories
  * 结果里省略计数行，降级显示「—」）；点击 = 展开/收起该目录下已加载的根会话；
  * [×] 取消关联需确认。头部动作区保留查找（Material manage_search）→
- * LinkProjectDialog 从有会话的目录关联；浏览目录入口位于近期会话区。
+ * LinkProjectDialog 从有会话的目录关联，并在弹窗标题栏提供浏览目录入口。
  *
  * B2（rev-cgpt）：展开数据源 = useRecentSessions.projectGroups（normalize 键完整
  * 分组，不随全局 RECENT top-N 截断）——某项目分不到全局名额不再假空态；展开区
@@ -231,7 +231,7 @@ function onUnlink(directory: string): void {
 
     <div v-if="!collapsed" class="linked__scroll">
       <p v-if="favorites.length === 0" class="linked__empty">
-        还没有已关联项目，点近期会话区右上角「＋」浏览目录或用「查找」从有会话的目录关联
+        还没有已关联项目，点「查找」从有会话的目录关联，或在弹窗右上角「＋」浏览目录选取
       </p>
       <template v-for="dir in favorites" :key="dir">
         <div

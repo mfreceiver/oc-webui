@@ -8,7 +8,7 @@ import { useNowTick } from '../../composables/useNowTick'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import SessionRow from './SessionRow.vue'
 import SyncedSpinner from './SyncedSpinner.vue'
-import { IconAdd, IconChevronRight, IconExpandMore, IconHelpOutline, IconSearchOff } from '../chat/icons'
+import { IconChevronRight, IconExpandMore, IconHelpOutline, IconSearchOff } from '../chat/icons'
 
 /**
  * 近期会话分区（redesign §2.2）：sticky 标题行 + 刷新指示、独立滚动列表、
@@ -53,7 +53,6 @@ const emit = defineEmits<{
   select: [payload: { id: string; directory: string }]
   loadMore: []
   toggleCollapse: []
-  browseDirectory: []
   archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
   toast: [message: string]
@@ -187,16 +186,6 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
       <h2 class="pane-title">近期会话</h2>
       <div class="recent__actions">
         <SyncedSpinner v-if="loading" aria-label="刷新中" />
-        <button
-          type="button"
-          class="recent__browse"
-          data-testid="link-project-add"
-          aria-label="浏览目录关联"
-          title="浏览目录关联"
-          @click="emit('browseDirectory')"
-        >
-          <IconAdd :size="18" />
-        </button>
         <button
           type="button"
           class="collapse-toggle"
@@ -373,19 +362,6 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
   color: var(--on-surface-variant);
   border-radius: var(--r-pill);
 }
-
-.recent__browse {
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--r-pill);
-  color: var(--on-surface-variant);
-  font-size: var(--fs-title);
-}
-
-.recent__browse:hover { background: var(--surface-c); color: var(--on-surface); }
 
 .collapse-toggle:hover,
 .collapse-toggle[aria-expanded='true'] {

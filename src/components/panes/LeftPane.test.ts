@@ -106,12 +106,16 @@ describe('LeftPane：分区折叠持久化', () => {
     })
   })
 
-  it('近期会话浏览目录事件转发给 MainShell；FolderPickerDialog 开闭由上层控制', async () => {
+  it('关联项目弹窗浏览目录事件转发给 MainShell，并先关闭关联弹窗', async () => {
     const wrapper = mountPane()
-    const recent = wrapper.getComponent({ name: 'RecentSessionsSection' })
+    const linked = wrapper.getComponent({ name: 'LinkedProjectsSection' })
+    await (linked.vm as unknown as { $emit: (event: string) => void }).$emit('openLinkDialog')
+    const linkDialog = wrapper.getComponent({ name: 'LinkProjectDialog' })
+    expect(linkDialog.props('open')).toBe(true)
 
-    await (recent.vm as unknown as { $emit: (event: string) => void }).$emit('browseDirectory')
+    await (linkDialog.vm as unknown as { $emit: (event: string) => void }).$emit('browseDirectory')
     expect(wrapper.emitted('browseDirectory')).toHaveLength(1)
+    expect(linkDialog.props('open')).toBe(false)
     expect(wrapper.findComponent({ name: 'FolderPickerDialog' }).props('open')).toBe(false)
   })
 

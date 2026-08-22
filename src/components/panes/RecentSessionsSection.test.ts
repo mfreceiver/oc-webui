@@ -43,15 +43,14 @@ beforeEach(() => {
 })
 
 describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () => {
-  it('标题不显示计数；右上角「＋」只发出浏览目录关联事件，不再新建会话', async () => {
+  it('标题不显示计数，右侧只保留加载状态与折叠控制', () => {
     const wrapper = mountSection([sess('root-1', '/p/a')])
 
     expect(wrapper.get('h2').text()).toBe('近期会话')
     expect(wrapper.find('[data-testid="recent-section-count"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="create-session"]').exists()).toBe(false)
-    await wrapper.get('[data-testid="link-project-add"]').trigger('click')
-    expect(wrapper.emitted('browseDirectory')).toHaveLength(1)
-    expect(wrapper.emitted('createSession')).toBeUndefined()
+    expect(wrapper.find('[data-testid="link-project-add"]').exists()).toBe(false)
+    expect(wrapper.emitted('browseDirectory')).toBeUndefined()
   })
 
   it('折叠箭头在展开或 hover 时消费当前根会话的 hash 色；子会话沿用所属根目录', () => {

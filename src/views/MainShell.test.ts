@@ -1705,14 +1705,20 @@ describe('MainShell typed toast variants (Batch C Task 2)', () => {
     expect(toast.text()).toContain('新建会话失败')
   })
 
-  it('Recent 浏览目录事件经 LeftPane 由 MainShell 控制 FolderPickerDialog 开闭', async () => {
+  it('关联项目弹窗浏览目录事件经 LeftPane 由 MainShell 切换至 FolderPickerDialog', async () => {
     vi.useFakeTimers()
     const w = await mountShellFake()
     const left = w.findComponent(LeftPane)
     expect(left.props('folderPickerOpen')).toBe(false)
 
-    await (left.vm as unknown as { $emit: (event: string) => void }).$emit('browseDirectory')
+    const linked = left.getComponent({ name: 'LinkedProjectsSection' })
+    await (linked.vm as unknown as { $emit: (event: string) => void }).$emit('openLinkDialog')
+    const linkDialog = left.getComponent({ name: 'LinkProjectDialog' })
+    expect(linkDialog.props('open')).toBe(true)
+
+    await (linkDialog.vm as unknown as { $emit: (event: string) => void }).$emit('browseDirectory')
     await flushPromises()
+    expect(linkDialog.props('open')).toBe(false)
     expect(left.props('folderPickerOpen')).toBe(true)
 
     await (left.vm as unknown as { $emit: (event: string) => void }).$emit('closeFolderPicker')

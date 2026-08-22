@@ -5,10 +5,12 @@ import type { DirectoryEntry } from '../../api/protocol'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import { useProjectFavorites, normalizeDirKey } from '../../composables/useProjectFavorites'
 import { dirBasename } from '../../utils/path'
+import { IconAdd, IconClose } from '../chat/icons'
 
 /**
  * 关联项目对话框（redesign §2.4）：打开时 getDirectories() 过滤已关联项目，
- * 行 = 色点 + basename + 完整路径 + rootSessionCount；点击 = 幂等收藏并关闭；
+ * 行 = 色点 + basename + 完整路径 + 活跃会话计数（activeRootSessionCount，
+ * 全归档目录标注「N 会话已归档」）；点击 = 幂等收藏并关闭；
  * 空态「没有更多可关联的项目」。
  */
 const props = defineProps<{
@@ -17,6 +19,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
+  /** 切换至 FolderPickerDialog，避免同时存在两个 modal。 */
+  browseDirectory: []
   /** 关联成功后通知上层（directory 已 toggle 进 favorites）。 */
   linked: [directory: string]
 }>()
@@ -58,13 +62,51 @@ function onPick(directory: string): void {
   emit('linked', directory)
   emit('close')
 }
+
+/**
+ * 计数语义与关联后的展示对齐（LinkedProjectsSection/projectGroups 均只计
+ * 未归档根会话）：优先用 activeRootSessionCount；全归档目录如实标注
+ * 「N 会话已归档」，避免「弹窗 3 会话、关联后 0」的口径落差。
+ */
+function countLabel(d: DirectoryEntry): string | null {
+  if (d.rootSessionCount == null) return null
+  if (d.activeRootSessionCount != null) {
+    if (d.activeRootSessionCount > 0) return `${d.activeRootSessionCount} 会话`
+    if (d.rootSessionCount > 0) return `${d.rootSessionCount} 会话已归档`
+    return '0 会话'
+  }
+  return `${d.rootSessionCount} 会话`
+}
 </script>
 
 <template>
   <Teleport to="body">
     <div v-if="open" class="dialog-overlay" @click.self="emit('close')">
       <div class="dialog" role="dialog" aria-modal="true" aria-label="关联项目">
-        <h3 class="dialog__title">关联项目</h3>
+        <header class="dialog__header">
+          <h3 class="dialog__title">关联项目</h3>
+          <div class="dialog__actions">
+            <button
+              type="button"
+              class="dialog__header-action"
+              data-testid="link-project-browse"
+              title="浏览目录选取"
+              aria-label="浏览目录选取"
+              @click="emit('browseDirectory')"
+            >
+              <IconAdd :size="18" />
+            </button>
+            <button
+              type="button"
+              class="dialog__header-action"
+              data-testid="link-project-close"
+              aria-label="关闭"
+              @click="emit('close')"
+            >
+              <IconClose :size="16" />
+            </button>
+          </div>
+        </header>
 
         <p v-if="loading" class="dialog__state"><span class="spinner" /> 加载目录…</p>
         <template v-else-if="error">
@@ -89,8 +131,8 @@ function onPick(directory: string): void {
             <span class="dialog__text">
               <span class="dialog__name">
                 {{ dirBasename(d.directory) }}
-                <span v-if="d.rootSessionCount != null" class="dialog__count">
-                  {{ d.rootSessionCount }} 会话
+                <span v-if="countLabel(d) != null" class="dialog__count">
+                  {{ countLabel(d) }}
                 </span>
               </span>
               <span class="dialog__path truncate-single">{{ d.directory }}</span>
@@ -128,9 +170,37 @@ function onPick(directory: string): void {
   gap: var(--sp-3);
 }
 
+.dialog__header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
 .dialog__title {
+  min-width: 0;
+  flex: 1;
   font-size: var(--fs-title);
   font-weight: var(--fw-semibold);
+  color: var(--on-surface);
+}
+
+.dialog__actions {
+  display: flex;
+  flex: none;
+  gap: var(--sp-1);
+}
+
+.dialog__header-action {
+  width: var(--control-height);
+  height: var(--control-height);
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-md);
+  color: var(--on-surface-variant);
+}
+
+.dialog__header-action:hover {
+  background: var(--surface-c);
   color: var(--on-surface);
 }
 
