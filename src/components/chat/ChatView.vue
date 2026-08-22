@@ -1110,11 +1110,27 @@ const liveInList = computed(() => {
  *    freshIds 含同 MID）落地不构成证据；基线 seq 来自冻结时刻水位
  *    （pendingFreezeWatermark，onMemoryLimit/onResync 回调捕获；防御回退 =
  *    懒建时当前水位）。
+ *  - rev-4 BLOCK：回合边界改**显式 freezeEpoch**——连续 resync/memory-limit
+ *    下第二次事件 freezeLive() no-op（live 已清空）、frozen 对象身份不变，
+ *    身份推断漏翻代：前次恢复在途读（requestSeq 仅超前旧基线）会被误判
+ *    post-freeze 证据提前清冻。token 层每次实际冻结事件（新快照或快照存续）
+ *    +1 翻代；回合以 (snapshot 身份, epoch) 双键登记，epoch 变化即整体重建
+ *    （基线 gen/seq 取事件回调捕获的 pendingFreezeWatermark，已含此前一切
+ *    bump——含前次恢复读的发起代次，故其 requestSeq ≤ 新基线判负）。
+ *  - 同拍时序（rev-4 裁定，不引入第二套「恢复发起 epoch」）：requestSeq 本
+ *    身就是恢复发起观测点（bump 与 fetch 相邻同步语句，执行时捕获）——
+ *    事件前发起的在途读 bump 必然先于事件回调，水位已含；事件自身触发的
+ *    恢复（memory-limit barrier bump）在水位捕获之后，requestSeq 超前 →
+ *    恰为合法 post-freeze 证据；事件前**调度**、事件后才**执行**的恢复
+ *    （digest 定时器合并语义）执行时才 bump，其 fetch 发生于断流之后，
+ *    按发起代次判正（查询时序模型一致）。epoch watch 于事件同步段排队，
+ *    微任务 FIFO 先于其后任何网络结算回调 flush → 基线先于判定就位。
  *  - 会话切换竞态天然排除：reset 清列表不发布证据，新会话读结算时冻结已被
  *    token 层会话切换清除。
  */
 let frozenRound: {
   snapshot: { messageID: string; text: string }
+  epoch: number
   gen: number
   seq: number
 } | null = null
@@ -1138,15 +1154,18 @@ function frozenConfirmedBy(write: {
   )
 }
 watch(
-  () => [token.frozenLive.value, authorityWrite.value] as const,
-  ([frozen]) => {
+  () => [token.frozenLive.value, token.freezeEpoch.value, authorityWrite.value] as const,
+  ([frozen, epoch]) => {
     if (frozen === null) {
       frozenRound = null
       return
     }
-    if (frozenRound === null || frozenRound.snapshot !== frozen) {
+    // rev-4 BLOCK：回合边界 = 快照身份 **或 freezeEpoch** 变化——连续断流下
+    // 快照身份不变（freezeLive no-op），仅 epoch 翻代；整体重建基线。
+    if (frozenRound === null || frozenRound.snapshot !== frozen || frozenRound.epoch !== epoch) {
       frozenRound = {
         snapshot: frozen,
+        epoch, // rev-4：显式回合代次（token 层冻结事件推进）
         gen: authorityWrite.value?.generation ?? 0, // 新回合：建立证据基线
         // rev-3 BLOCK1：冻结时刻发起水位（handler 捕获优先；防御回退=当前值）。
         seq: pendingFreezeWatermark ?? authorityRequestSeq.value,

@@ -150,6 +150,16 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
   const frozenLive = ref<{ messageID: string; text: string } | null>(null)
 
   /**
+   * Q2 rev-4：显式冻结回合 epoch（单调递增）——连续 resync/memory-limit 下
+   * freezeLive() 可能 no-op（live 已被前次事件清空），frozen 快照对象身份
+   * 不变，消费侧无法凭身份推断回合边界（前次恢复在途读会被误判 post-freeze
+   * 证据）。每次实际冻结事件（建立了新快照，或事件时已有冻结快照存续）都
+   * +1 翻代；无 live 且无冻结的事件不推进（无可保护内容）。会话切换/close
+   * 归零（回合生命周期随 frozen）。
+   */
+  const freezeEpoch = ref(0)
+
+  /**
    * F5（rev-2）：open() 表达「意图常开」——sid 未到位也记住意图，watch 只跟随
    * sessionId（null→关闭、null→sid 且意图在 → 自动开流）。
    */
@@ -330,6 +340,10 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
             // useMessages.syncAfterBarrier('memory-limit')，hint = 冻结消息
             // ID——此时 liveMessageID 已清空，快照是唯一来源）。
             freezeLive()
+            // Q2 rev-4：冻结事件翻代（含连续事件下 freezeLive no-op——已有
+            // 冻结快照存续即构成新回合；必须先于 onMemoryLimit 回调推进，
+            // 消费侧回合重建以本代次为边界）。
+            if (frozenLive.value !== null) freezeEpoch.value += 1
             clearLive()
             lastEventId = ''
             conn.parser?.clearLastEventId()
@@ -354,6 +368,10 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
           // 直引 run() 局部变量在创建时序上必为 undefined——oracle 陷阱 3）。
           // Q2：清 live 前冻结展示快照；权威恢复由 onResync 既有链路覆盖。
           freezeLive()
+          // Q2 rev-4：冻结事件翻代（连续 continuity break 下 freezeLive
+          // no-op——已有冻结快照存续即构成新回合；前次恢复在途读不得再算
+          // post-freeze 证据。先于 onResync 回调推进）。
+          if (frozenLive.value !== null) freezeEpoch.value += 1
           clearLive()
           lastEventId = ''
           conn.parser?.clearLastEventId()
@@ -494,6 +512,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     replayDedup.reset() // B5b-2：序号世界随会话终结
     clearLive()
     frozenLive.value = null // Q2：冻结快照不跨生命周期
+    freezeEpoch.value = 0 // Q2 rev-4：回合代次随快照终结归零
     frames.value = []
     heartbeatCount.value = 0
     lastEventAt.value = null
@@ -507,6 +526,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     stopConnection()
     clearLive()
     frozenLive.value = null // Q2：冻结快照不跨会话
+    freezeEpoch.value = 0 // Q2 rev-4：回合代次随快照终结归零
     lastEventId = ''
     replayDedup.reset() // B5b-2：跨会话序号世界不迁移
     if (sessionId.value !== null && intent) startConnection()
@@ -540,6 +560,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     liveDone,
     liveTruncated,
     frozenLive, // Q2：断流冻结快照（渲染保底）
+    freezeEpoch, // Q2 rev-4：冻结回合代次（连续断流翻代，消费侧回合边界）
     heartbeatCount,
     lastEventAt,
     lastError,

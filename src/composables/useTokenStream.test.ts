@@ -1078,3 +1078,67 @@ describe('useTokenStream Q2（question-sync：断流冻结 live 快照）', () =
     expect(bundle.onMemoryLimit).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('useTokenStream rev-4（显式冻结回合 epoch）', () => {
+  it('连续 resync（第二次 freezeLive no-op、快照身份不变）→ freezeEpoch 逐事件翻代', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    expect(bundle.stream.freezeEpoch.value).toBe(0)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.freezeEpoch.value).toBe(1) // F1 建立快照 → 翻代
+    const snapshot = bundle.stream.frozenLive.value
+    expect(snapshot).toEqual({ messageID: 'm1', text: '流式' })
+
+    // F2：live 已被 F1 清空 → freezeLive no-op，快照对象身份不变（rev-4 BLOCK
+    // 根源——身份推断漏翻代），但回合代次必须翻。
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'reconnect_no_replay' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.freezeEpoch.value).toBe(2)
+    expect(bundle.stream.frozenLive.value).toBe(snapshot) // 同一对象
+    expect(bundle.onResync).toHaveBeenCalledTimes(2)
+  })
+
+  it('无 live 且无冻结快照的断流事件不推进 freezeEpoch（无可保护内容）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.freezeEpoch.value).toBe(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.freezeEpoch.value).toBe(0)
+  })
+
+  it('连续 token_memory_limit（第二次 no-op freeze，重连后新连接触发）→ freezeEpoch 同样翻代', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '片段' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.freezeEpoch.value).toBe(1)
+    // memory-limit 分支主动断开重连 → 新连接上再遇 memory-limit（live 空 →
+    // no-op freeze，快照存续）→ 翻代。
+    handles.at(-1)!.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.freezeEpoch.value).toBe(2)
+    expect(bundle.onMemoryLimit).toHaveBeenCalledTimes(2)
+  })
+
+  it('会话切换 → 冻结清除 + freezeEpoch 归零（回合生命周期随快照）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.freezeEpoch.value).toBe(1)
+    bundle.sid.value = 'sess-2'
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.frozenLive.value).toBeNull()
+    expect(bundle.stream.freezeEpoch.value).toBe(0)
+  })
+})
