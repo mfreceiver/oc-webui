@@ -1534,7 +1534,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
 }
 
 .chat-view__directory-watermark-text {
-  max-width: min(100%, var(--chat-measure));
+  max-width: min(100%, var(--chat-measure, 1080px));
 }
 
 .chat-view__topbar-band {
@@ -1549,7 +1549,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
 .chat-view__content {
   position: relative;
   z-index: var(--z-raised);
-  width: min(100%, var(--chat-measure));
+  width: min(100%, var(--chat-measure, 1080px));
   align-self: center;
 }
 

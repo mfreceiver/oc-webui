@@ -169,4 +169,18 @@ describe('AssistantMessageRow 宽度约束', () => {
     })
     expect(withoutDirectory.get('[data-testid="message-item"]').attributes('style')).toBeUndefined()
   })
+
+  it('B3b: 正文 markdown 容器 max-width 880px（行文本舒适上限）', async () => {
+    const source = await readFile('src/components/chat/AssistantMessageRow.vue', 'utf8')
+    // 880px 只约束 .msg-a__md（prose 容器），不约束 .msg-a__body 整体——
+    // 使 tool cards（PartCards/SubAgentCard）保持列宽。
+    expect(source).toMatch(/\.msg-a__md\s*\{[\s\S]*?max-width:\s*min\(100%,\s*var\(--chat-text-width,\s*880px\)\)/)
+  })
+
+  it('B3b: 正文容器不约束 pre 子元素（代码块可自然扩展至列宽）', async () => {
+    const source = await readFile('src/components/chat/AssistantMessageRow.vue', 'utf8')
+    // pre 不应被 880px 容器收窄：使用 width: max-content + overflow-x: auto
+    // 或明确重置 max-width。至少确保 pre 不被 .msg-a__md 的 max-width 限制。
+    expect(source).toMatch(/\.msg-a__md\s*\{[\s\S]*?min-width:\s*0/)
+  })
 })

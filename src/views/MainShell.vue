@@ -19,9 +19,9 @@
 // resync 由 handleSseFrame 直接投递给选中会话的 MessageView（等价 HomeView 的
 // @digest/@resync 上抛再下投）。
 //
-// 断点（§1.3）：three ≥1280 / two ≥768 / one <768；two 档右栏 fixed 抽屉，
-// one 档双侧抽屉（遮罩 var(--scrim)，200ms ease-out）。
-import { computed, defineComponent, h, onMounted, reactive, ref, watch } from 'vue'
+// 断点（B2 合并）：desktop ≥768 / one <768；one 档双侧抽屉（遮罩
+// var(--scrim)，200ms ease-out）。
+import { computed, defineComponent, h, onMounted, onScopeDispose, reactive, ref, watch, nextTick } from 'vue'
 import { ApiError } from '../api/client'
 import { errorCopy } from '../api/errorCopy'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
@@ -49,7 +49,25 @@ import type {
   SessionSkeleton,
 } from '../api/protocol'
 import { useBreakpoint } from '../composables/useBreakpoint'
-import { useRailSpace } from '../composables/useRailSpace'
+import { clampPaneWidth, loadPaneWant, savePaneWant, usePaneSpace } from '../composables/usePaneState'
+import {
+  C_CAP,
+  C_COMFORT,
+  C_FLOOR,
+  CHAT_MEASURE,
+  DRAG_STEP,
+  DRAWER_LEFT,
+  DRAWER_LEFT_VW,
+  DRAWER_RIGHT,
+  DRAWER_RIGHT_VW,
+  L_DRAG_MAX,
+  L_MAX,
+  L_MIN,
+  R_DRAG_MAX,
+  R_MAX,
+  R_MIN,
+  SHELL_MAX_WIDTH,
+} from '../composables/shellConstants'
 import { toggleDrawer } from '../composables/useDrawerState'
 import { usePendingCards } from '../composables/usePendingCards'
 import { useProjectFavorites } from '../composables/useProjectFavorites'
@@ -112,56 +130,259 @@ const ReadyShell = defineComponent({
     const subtree = useSessionSubtree()
 
     /**
-     * 断点（§1.3）与抽屉态：宽屏偏好与当前开关分层。two 档右栏、one 档双侧
-     * 都是临时抽屉；three 档 rightOpen 则表示常驻右栏的可见性。进入 one 只收起
-     * 临时抽屉，回到宽屏按用户上次的折叠偏好恢复。
+     * 断点（B2 合并 desktop≥768 / one<768）与抽屉态：one 档双侧临时抽屉。
+     * 进入 one 只收起临时抽屉，回到宽屏按用户偏好恢复。
      */
     const layout = useBreakpoint()
     const leftOpen = ref(false)
     const rightOpen = ref(false)
-    const leftCollapsedByUser = ref(false)
-    const rightHiddenByUser = ref(false)
 
     /**
-     * 中栏空间自适应（useRailSpace）：压力（中栏 < 720px）下先自动折叠右轨、
-     * 仍不足再折叠左轨，轨道空间让渡给中栏。auto 折叠不写用户偏好——被折叠的
-     * 侧栏点击开关时以临时浮窗（leftFloated/rightFloated）向内展开。
+     * B1 侧栏状态机 + B2 流体轨（usePaneSpace）：每栏独立 DOCKED / HIDDEN /
+     * AUTO_HIDDEN / FLOATING（one 档为 DRAWER 抽屉，由 leftOpen/rightOpen +
+     * toggleDrawer 管理）。哲学（用户签字）：折叠/隐藏即释放轨道——中栏在剩余
+     * 工作区内扩张居中。want = 用户偏好（DOCKED 的意图源），localStorage 持久化
+     * （与未来拖拽宽度分开）；压力卸载（AUTO_HIDDEN）不动 want，解除后自动回归
+     * DOCKED（迟滞，K 口径）；DOCKED 轨宽由求解器吃余量分配（R 先长、L 后长）。
      */
-    const wantLeftRail = computed(() => layout.value !== 'one' && !leftCollapsedByUser.value)
-    const wantRightRail = computed(() => layout.value === 'three' && !rightHiddenByUser.value)
-    const space = useRailSpace(layout, wantLeftRail, wantRightRail)
-    const leftRailVisible = computed(() => wantLeftRail.value && !space.value.leftAuto)
-    const rightRailVisible = computed(() => wantRightRail.value && !space.value.rightAuto)
-    const leftFloated = ref(false)
-    const rightFloated = ref(false)
-    // 压力解除（auto 标志清除）→ 对应浮窗自动关闭。
-    watch(space, (next) => {
-      if (!next.leftAuto) leftFloated.value = false
-      if (!next.rightAuto) rightFloated.value = false
-    })
+    const initialWant = loadPaneWant()
+    const wantLeft = ref(initialWant.left)
+    const wantRight = ref(initialWant.right)
+    // want 持久化：sync flush 保证写入即时可见（刷新/重挂载恢复确定性）。
+    watch(
+      [wantLeft, wantRight],
+      ([l, r]) => {
+        savePaneWant({ left: l, right: r })
+      },
+      { flush: 'sync' },
+    )
+    const panes = usePaneSpace(layout, wantLeft, wantRight)
+    const leftFloating = computed(() => panes.space.value.left.state === 'FLOATING')
+    const rightFloating = computed(() => panes.space.value.right.state === 'FLOATING')
 
+    /**
+     * B3a 表现层动画编排：状态事件帧立即翻转（solver 输出直读，轨道变量即时
+     * 释放/恢复），动画只作用于表现层。undock（DOCKED→HIDDEN/AUTO_HIDDEN）与
+     * 浮窗关闭时栏以 is-leaving 退场（opacity/translateX 过渡），is-collapsed
+     * （display:none）/aria-hidden/inert 与浮窗类卸载延后到 transitionend 提交
+     * （监听挂 shell 根，按轨道变量/栏 opacity 事件路由）；transitionend 不达
+     * （无 transition 环境/@property 降级/同值变化）时双 rAF 兜底提交，禁
+     * setTimeout 补刀。dock 方向起始帧即去隐藏（无 deferral）。
+     */
+    const railExit = ref<{ left: 'rail' | 'float' | null; right: 'rail' | 'float' | null }>({
+      left: null,
+      right: null,
+    })
+    const paneEls: { left: HTMLElement | null; right: HTMLElement | null } = { left: null, right: null }
+    const paneKindOf = (tier: string, state: string): 'rail' | 'float' | 'off' =>
+      tier === 'desktop' ? (state === 'DOCKED' ? 'rail' : state === 'FLOATING' ? 'float' : 'off') : 'off'
+    const prevPaneKinds: { left: 'rail' | 'float' | 'off'; right: 'rail' | 'float' | 'off' } = {
+      left: 'off',
+      right: 'off',
+    }
+    const commitRailExit = (side: 'left' | 'right') => {
+      if (railExit.value[side] !== null) railExit.value = { ...railExit.value, [side]: null }
+    }
+    const armRailExit = (side: 'left' | 'right', kind: 'rail' | 'float') => {
+      railExit.value = { ...railExit.value, [side]: kind }
+      // 兜底：双 rAF 后若栏上无在途 transition（测试环境/@property 降级）直接
+      // 提交；真实浏览器由 transitionend 提交，不会被兜底提前截断。
+      if (typeof requestAnimationFrame !== 'function') return
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const el = paneEls[side]
+          const cs = el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null
+          const live =
+            !!cs && (cs.transitionDuration ?? '').split(',').some((d) => Number.parseFloat(d) > 0)
+          if (!live) commitRailExit(side)
+        })
+      })
+    }
+    watch(
+      () => [layout.value, panes.space.value.left.state, panes.space.value.right.state] as const,
+      () => {
+        for (const side of ['left', 'right'] as const) {
+          const kind = paneKindOf(layout.value, panes.space.value[side].state)
+          const prev = prevPaneKinds[side]
+          prevPaneKinds[side] = kind
+          if (kind === 'off' && (prev === 'rail' || prev === 'float')) {
+            // 可见 → 隐藏：arm 退场（one 档抽屉语义无轨道动画，直接提交）。
+            if (layout.value === 'desktop') armRailExit(side, prev)
+            else commitRailExit(side)
+          } else if (kind !== 'off' && railExit.value[side] !== null) {
+            // 退场未完即回显（dock/浮窗）：取消提交，起始帧即全量可见。
+            commitRailExit(side)
+          }
+        }
+      },
+      // immediate：mount 时播种 prevPaneKinds（首帧 DOCKED → 'rail'），否则首次
+      // undock 因 prev='off' 不 arm。
+      { immediate: true },
+    )
+    const onShellTransitionEnd = (e: TransitionEvent) => {
+      if (e.propertyName === '--shell-left-w') return commitRailExit('left')
+      if (e.propertyName === '--shell-right-w') return commitRailExit('right')
+      // 退场栏自身的 opacity/transform 事件：按面板侧提交（scrim 的不路由）。
+      if (e.propertyName !== 'opacity' && e.propertyName !== 'transform') return
+      const target = e.target
+      if (!(target instanceof Element) || !target.classList.contains('is-leaving')) return
+      if (target.classList.contains('shell__left')) commitRailExit('left')
+      else if (target.classList.contains('shell__right')) commitRailExit('right')
+    }
+
+    // 断档迁移：one 档收起抽屉（浮窗由 usePaneSpace 的 tier watch 关闭，want 保留）。
+    // desktop 档抽屉态不适用（侧栏恒轨道/浮窗语义）。
     watch(
       layout,
       (next) => {
         if (next === 'one') {
           leftOpen.value = false
           rightOpen.value = false
-          leftFloated.value = false
-          rightFloated.value = false
-          return
         }
-        leftOpen.value = !leftCollapsedByUser.value
-        rightOpen.value = next === 'three' && !rightHiddenByUser.value
       },
       { immediate: true },
     )
-    const showOverlay = computed(() =>
-      layout.value === 'one'
-        ? leftOpen.value || rightOpen.value
-        : layout.value === 'two'
-          ? rightOpen.value
-          : false,
-    )
+    const showOverlay = computed(() => layout.value === 'one' && (leftOpen.value || rightOpen.value))
+
+    // B4 拖拽调宽：拖拽中 is-dragging 抑制轨道 transition（跟手）；pointerup 提交持久化。
+    // move 期间直接写 userWidths ref 即时求解，不落盘；双击手柄 / Escape 均复位（null 回流体）。
+    const dragging = ref<'left' | 'right' | null>(null)
+    const dragStart = { x: 0, w: 0 }
+    const space = panes.space
+    const paneWidths = panes.userWidths
+    const setPaneWidth = panes.setPaneWidth
+
+    function beginPaneDrag(side: 'left' | 'right', ev: PointerEvent): void {
+      dragging.value = side
+      dragStart.x = ev.clientX
+      dragStart.w =
+        side === 'left'
+          ? paneWidths.left.value ?? space.value.left.width
+          : paneWidths.right.value ?? space.value.right.width
+      if (ev.currentTarget instanceof HTMLElement) ev.currentTarget.setPointerCapture(ev.pointerId)
+    }
+    /** 🔴3（B6）拖拽动态上限（restore 口径）：拖到的宽度在当前视口下必满足
+     *  dock 判定——左 max(L_MIN, V−C_FLOOR)、右 max(R_MIN, V−L_eff−(pin?C_COMFORT:C_CAP))，
+     *  再夹 [MIN, DRAG_MAX] 硬帽。效果：拖拽全程栏不转 AUTO_HIDDEN（手柄不卸载，
+     *  锁死路径消失），且保存值刷新后必可 restore dock（连续性）。 */
+    function paneDragMax(side: 'left' | 'right'): number {
+      const vw = typeof window !== 'undefined' ? window.innerWidth : SHELL_MAX_WIDTH
+      const hard = side === 'left' ? L_DRAG_MAX : R_DRAG_MAX
+      const min = side === 'left' ? L_MIN : R_MIN
+      const lEff = paneWidths.left.value !== null ? clampPaneWidth('left', paneWidths.left.value) : L_MIN
+      const dyn =
+        side === 'left'
+          ? vw - C_FLOOR
+          : vw - lEff - (panes.pinnedRight.value ? C_COMFORT : C_CAP)
+      return Math.min(hard, Math.max(min, Math.round(dyn)))
+    }
+    function movePaneDrag(side: 'left' | 'right', ev: PointerEvent): void {
+      if (dragging.value !== side) return
+      const dx = ev.clientX - dragStart.x
+      // 左栏向右拖增宽；右栏向左拖（dx<0）增宽。动态上限见 paneDragMax（🔴3）。
+      const next = side === 'left' ? dragStart.w + dx : dragStart.w - dx
+      paneWidths[side].value = Math.min(paneDragMax(side), Math.max(side === 'left' ? L_MIN : R_MIN, Math.round(next)))
+    }
+    function endPaneDrag(): void {
+      if (dragging.value === null) return // 幂等：多路兜底（handle up/cancel、lostpointercapture、window 级）竞态安全
+      const side = dragging.value
+      dragging.value = null
+      setPaneWidth(side, paneWidths[side].value)
+    }
+    /** 键盘步进（DRAG_STEP=16）与跳边；End=动态上限（restore 口径）、Home=最小。 */
+    function stepPaneWidth(side: 'left' | 'right', ev: KeyboardEvent): void {
+      const grow = side === 'left' ? 'ArrowRight' : 'ArrowLeft'
+      const shrink = side === 'left' ? 'ArrowLeft' : 'ArrowRight'
+      const min = side === 'left' ? L_MIN : R_MIN
+      const max = paneDragMax(side)
+      const now = paneWidths[side].value ?? space.value[side].width
+      let next: number
+      if (ev.key === grow) next = now + DRAG_STEP
+      else if (ev.key === shrink) next = now - DRAG_STEP
+      else if (ev.key === 'End') next = max
+      else if (ev.key === 'Home') next = min
+      else return
+      if (next < min || next > max) return
+      setPaneWidth(side, next)
+    }
+
+    // 🔴3 兜底硬保险：拖拽中窗口失焦/指针捕获转移等边缘，window 级
+    // pointerup/pointercancel 亦路由 endPaneDrag（幂等 no-op 安全）。
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pointerup', endPaneDrag)
+      window.addEventListener('pointercancel', endPaneDrag)
+      onScopeDispose(() => {
+        window.removeEventListener('pointerup', endPaneDrag)
+        window.removeEventListener('pointercancel', endPaneDrag)
+      })
+    }
+
+    function makeRailHandle(side: 'left' | 'right') {
+      const docked = space.value[side].state === 'DOCKED'
+      if (layout.value !== 'desktop' || !docked) return null
+      const min = side === 'left' ? L_MIN : R_MIN
+      return h('div', {
+        class: 'shell__resize',
+        role: 'separator',
+        'aria-label': side === 'left' ? '调整左栏宽度' : '调整右栏宽度',
+        // 🟠3（B6）separator ARIA：值域随动态上限（restore 口径）实时更新，
+        // valuenow=eff 宽（未定制=流体分配值），controls 指向对应 pane id。
+        'aria-orientation': 'vertical',
+        'aria-valuemin': String(min),
+        'aria-valuemax': String(paneDragMax(side)),
+        'aria-valuenow': String(paneWidths[side].value ?? space.value[side].width),
+        'aria-controls': `shell-pane-${side}`,
+        'data-testid': `shell-resize-${side}`,
+        tabindex: 0,
+        onPointerdown: (ev: PointerEvent) => beginPaneDrag(side, ev),
+        onPointermove: (ev: PointerEvent) => movePaneDrag(side, ev),
+        onPointerup: endPaneDrag,
+        onPointercancel: endPaneDrag,
+        onLostpointercapture: endPaneDrag,
+        onDblclick: () => setPaneWidth(side, null),
+        onKeydown: (ev: KeyboardEvent) => stepPaneWidth(side, ev),
+      })
+    }
+
+    /** 🟠2（B6）覆盖层（浮窗/抽屉）关闭时的焦点转移：activeElement 仍在关闭
+     *  面板子树内（即将转 inert/aria-hidden）→ 聚焦对应顶栏开关，防焦点滞留。 */
+    function refocusToggle(side: 'left' | 'right'): void {
+      if (typeof document === 'undefined') return
+      const pane = paneEls[side]
+      const active = document.activeElement
+      if (pane === null || !(active instanceof HTMLElement) || !pane.contains(active)) return
+      const sel =
+        side === 'left'
+          ? '[data-testid="chat-topbar-left"], button[aria-label="切换左栏"]'
+          : '[data-testid="chat-topbar-usage"], [data-testid="chat-topbar-usage-empty"], button[aria-label="打开右栏"]'
+      document.querySelector<HTMLElement>(sel)?.focus()
+    }
+    /** 🟠2 one 档抽屉统一关闭链：焦点转移 + 双抽屉收起（overlay 点击 / Esc /
+     *  选会话共用）。 */
+    function closeDrawers(): void {
+      refocusToggle('left')
+      refocusToggle('right')
+      leftOpen.value = false
+      rightOpen.value = false
+    }
+
+    // 🟠2（B6）Esc 关闭链：one 档任一抽屉开 → 关（usePaneSpace 的 Esc 只作用于
+    // desktop 浮窗，one 档由此处补齐，互不重复触发）；desktop 浮窗关时同步焦点
+    // 转移（关闭本身由 usePaneSpace Esc 监听执行，幂等）。
+    if (typeof window !== 'undefined') {
+      const onShellKeydown = (ev: KeyboardEvent): void => {
+        if (ev.key !== 'Escape') return
+        if (layout.value === 'one') {
+          if (leftOpen.value || rightOpen.value) closeDrawers()
+        } else if (panes.floatOpen.value) {
+          refocusToggle('left')
+          refocusToggle('right')
+          panes.closeFloats()
+        }
+      }
+      window.addEventListener('keydown', onShellKeydown)
+      onScopeDispose(() => window.removeEventListener('keydown', onShellKeydown))
+    }
 
     /** 选中会话 + 聊天视图实例（digest/resync 投递目标）。 */
     const selected = ref<SelectedSession | null>(null)
@@ -699,12 +920,18 @@ const ReadyShell = defineComponent({
       }
       selected.value = { id: s.id, directory: s.directory }
       if (!preserveProject) selectedProjectDirectory.value = null
-      // 仅临时抽屉会在选择后收起，不能改写宽屏常驻栏的可见偏好。
+      // 仅临时覆盖层会在选择后收起，不能改写宽屏常驻栏的可见偏好。
       if (layout.value === 'one') {
-        leftOpen.value = false
-        rightOpen.value = false
-      } else if (layout.value === 'two') {
-        rightOpen.value = false
+        closeDrawers() // 🟠2 抽屉关闭链（含焦点转移）
+      } else if (panes.floatOpen.value) {
+        // 🟠2（B6）：desktop 左浮窗内选会话 → 收浮窗（对齐 one 档抽屉链）。
+        // 焦点转移延到 nextTick：选择后中栏从空态 topbar 切到 ChatView，
+        // 聚焦目标（chat-topbar-left）在重渲染后才存在。
+        panes.closeFloats()
+        void nextTick(() => {
+          refocusToggle('left')
+          refocusToggle('right')
+        })
       }
     }
 
@@ -714,7 +941,7 @@ const ReadyShell = defineComponent({
     }
 
     function toggleLeft(): void {
-      // one 档保留既有抽屉互斥行为。
+      // one 档保留既有抽屉互斥行为（MOBILE 状态机不适用）。
       if (layout.value === 'one') {
         const next = toggleDrawer(layout.value, 'left', {
           leftOpen: leftOpen.value,
@@ -724,33 +951,25 @@ const ReadyShell = defineComponent({
         rightOpen.value = next.rightOpen
         return
       }
-      // 空间压力自动折叠（leftAuto）：开关 = 浮窗开关，不改用户偏好。
-      if (space.value.leftAuto) {
-        leftFloated.value = !leftFloated.value
-        return
-      }
-      // three/two 档把左栏作为可收起的 grid 列（既有用户偏好翻转）。
-      leftCollapsedByUser.value = !leftCollapsedByUser.value
-      leftOpen.value = !leftCollapsedByUser.value
+      // DESKTOP 状态机（usePaneState）：DOCKED→HIDDEN（轨道释放）；
+      // HIDDEN→dockable?DOCKED:FLOATING（一次直达，修双击 bug）；
+      // AUTO_HIDDEN→FLOATING（不动 want）；FLOATING→回 origin。
+      panes.toggleLeft()
     }
 
     function toggleRight(): void {
-      if (layout.value === 'three') {
-        // 空间压力自动折叠（rightAuto）：开关 = 浮窗开关，不改用户偏好。
-        if (space.value.rightAuto) {
-          rightFloated.value = !rightFloated.value
-          return
-        }
-        rightHiddenByUser.value = !rightHiddenByUser.value
-        rightOpen.value = !rightHiddenByUser.value
+      // one 档右栏为抽屉（MOBILE 状态机不适用）。
+      if (layout.value === 'one') {
+        const next = toggleDrawer(layout.value, 'right', {
+          leftOpen: leftOpen.value,
+          rightOpen: rightOpen.value,
+        })
+        leftOpen.value = next.leftOpen
+        rightOpen.value = next.rightOpen
         return
       }
-      const next = toggleDrawer(layout.value, 'right', {
-        leftOpen: leftOpen.value,
-        rightOpen: rightOpen.value,
-      })
-      leftOpen.value = next.leftOpen
-      rightOpen.value = next.rightOpen
+      // DESKTOP 统一求解（B2 合并）：右栏恒轨道/浮窗语义。
+      panes.toggleRight()
     }
 
     async function requestSessionAction(payload: {
@@ -921,65 +1140,106 @@ const ReadyShell = defineComponent({
       }
     }
 
+    /** 轨道/抽屉/外壳宽度 CSS 变量——由 shellConstants.ts 单一来源驱动。
+     *  B2 流体轨：--shell-left-w/--shell-right-w 由求解器逐帧分配（0 = 释放轨道），
+     *  desktop 统一模板 `var(--shell-left-w,0px) minmax(0,1fr) var(--shell-right-w,0px)`；
+     *  浮窗为临时 overlay，宽度取两侧上限（L_MAX/R_MAX，不占轨）。 */
+    const shellStyle = computed(() => {
+      const s = panes.space.value
+      return {
+        '--shell-left-w': `${layout.value === 'one' ? 0 : s.left.width}px`,
+        '--shell-right-w': `${layout.value === 'one' ? 0 : s.right.width}px`,
+        '--shell-left-float-w': `${L_MAX}px`,
+        '--shell-right-float-w': `${R_MAX}px`,
+        '--shell-max-width': `${SHELL_MAX_WIDTH}px`,
+        '--drawer-left-width': `min(${DRAWER_LEFT}px, ${DRAWER_LEFT_VW * 100}vw)`,
+        '--drawer-right-width': `min(${DRAWER_RIGHT}px, ${DRAWER_RIGHT_VW * 100}vw)`,
+        // 🟡1（B6）聊天列唯一最大宽度单源收敛（B0 模式）：TS 常量 CHAT_MEASURE
+        // 经 shell inline 注入；style.css 不再定义 token，消费侧（ChatView）
+        // var(--chat-measure, 1080px) 兜底（fallback 与常量同步，测试锁不漂移）。
+        '--chat-measure': `${CHAT_MEASURE}px`,
+      } as Record<string, string>
+    })
+
     return () => {
-      // 浮窗态（空间压力 auto 折叠后用户临时展开）：优先于 is-collapsed/aria-hidden。
-      const leftFloating = space.value.leftAuto && leftFloated.value
-      const rightFloating = space.value.rightAuto && rightFloated.value
-      const leftRailHidden = layout.value !== 'one' && !leftRailVisible.value
-      const rightRailHidden = layout.value === 'three' && !rightRailVisible.value
-      const floatScrimVisible = leftFloating || rightFloating
-      return h('div', {
-        class: [
-          'shell',
-          `shell--${layout.value}`,
-          leftRailHidden ? `shell--${layout.value}-no-left` : null,
-          // 可见性类保留给状态与过渡；网格轨道始终对称，聊天列不位移。
-          rightRailHidden ? 'shell--three-no-right' : null,
-          // 空间压力让渡：折叠侧栏的轨道交给中栏（release-* 联用 tier 类改列模板）。
-          space.value.releaseRight ? 'shell--release-right' : null,
-          space.value.releaseLeft ? 'shell--release-left' : null,
-        ],
-        'data-testid': 'shell',
-      }, [
+      // B1/B2 状态机读值：FLOATING 优先于 is-collapsed/aria-hidden（浮窗可见但
+      // 不占轨）；HIDDEN/AUTO_HIDDEN/FLOATING 一律释放轨道（--shell-*-w 0px，
+      // desktop 统一模板吃变量，中栏在剩余工作区内扩张居中）。
+      const leftFloatingNow = leftFloating.value
+      const rightFloatingNow = rightFloating.value
+      const leftRailHidden = layout.value !== 'one' && panes.space.value.left.state !== 'DOCKED'
+      const rightRailHidden = layout.value !== 'one' && panes.space.value.right.state !== 'DOCKED'
+      const floatScrimVisible = leftFloatingNow || rightFloatingNow
+      // B3a 退场编排：exit 在途时保留可见形态（浮窗类/不 display:none），scrim
+      // 同步淡出（is-leaving），transitionend/rAF 提交后才卸载。
+      const leftExit = railExit.value.left
+      const rightExit = railExit.value.right
+      const leftExiting = leftExit !== null
+      const rightExiting = rightExit !== null
+      const scrimLeaving = !floatScrimVisible && (leftExit === 'float' || rightExit === 'float')
+      // desktop 右栏占轨（DOCKED），隐藏/卸载/浮窗态释放轨道；one 档为固定抽屉
+      // （不占轨）。is-collapsed/aria-hidden 仅 desktop 轨道语义（抽屉开合由
+      // is-open 表达）。
+      const rightRailCollapsed =
+        layout.value === 'desktop' && rightRailHidden && !rightFloatingNow && !rightExiting
+      return h(
+        'div',
+        {
+          style: shellStyle.value,
+          class: ['shell', `shell--${layout.value}`, dragging.value !== null ? 'is-dragging' : null],
+          'data-testid': 'shell',
+          onTransitionend: onShellTransitionEnd,
+        },
+        [
         showOverlay.value
           ? h('div', {
               class: 'shell__overlay',
-              onClick: () => {
-                leftOpen.value = false
-                rightOpen.value = false
-              },
+              onClick: closeDrawers, // 🟠2 统一关闭链（含焦点转移）
             })
           : null,
-        // 浮窗遮罩：点击关闭双浮窗（z 低于浮窗面、高于轨道内容）。
-        floatScrimVisible
+        // 浮窗遮罩：点击关闭双浮窗，各回 origin 态（z 低于浮窗面、高于轨道内容）。
+        // B3a：浮窗关闭时 scrim 先淡出（is-leaving），提交后才卸载。
+        floatScrimVisible || scrimLeaving
           ? h('div', {
-              class: 'shell__float-scrim',
+              class: ['shell__float-scrim', scrimLeaving ? 'is-leaving' : null],
               'data-testid': 'shell-float-scrim',
               onClick: () => {
-                leftFloated.value = false
-                rightFloated.value = false
+                panes.closeFloats()
               },
             })
           : null,
-        // 左栏：three/two 档为 grid 列（空间压力下浮窗）；one 档为 fixed 左抽屉。
+        // 左栏：desktop 档为 grid 列（空间压力下浮窗）；one 档为 fixed 左抽屉。
         h(
           'div',
           {
+            id: 'shell-pane-left', // 🟠3 手柄 aria-controls 锚点
+            ref: (el: unknown) => {
+              paneEls.left = (el as HTMLElement | null) ?? null
+            },
             class: [
               'shell__left',
               layout.value === 'one' ? 'shell__left--drawer' : null,
-              leftRailHidden && !leftFloating ? 'is-collapsed' : null,
+              leftRailHidden && !leftFloatingNow && !leftExiting ? 'is-collapsed' : null,
               layout.value === 'one' && leftOpen.value ? 'is-open' : null,
-              leftFloating ? 'shell__left--float' : null,
+              leftFloatingNow || leftExit === 'float' ? 'shell__left--float' : null,
+              leftExiting ? 'is-leaving' : null,
             ],
-            'aria-hidden': leftRailHidden && !leftFloating ? 'true' : undefined,
-            inert: leftRailHidden && !leftFloating ? '' : undefined,
+            // 🔴4（B6）one 档抽屉关闭即 inert+aria-hidden（inert 不阻断 transform
+            // 退场动画）；desktop 档维持轨道语义（提交时机见 B3a railExit）。
+            'aria-hidden':
+              (layout.value === 'one' ? !leftOpen.value : leftRailHidden && !leftFloatingNow && !leftExiting)
+                ? 'true'
+                : undefined,
+            inert:
+              (layout.value === 'one' ? !leftOpen.value : leftRailHidden && !leftFloatingNow && !leftExiting)
+                ? ''
+                : undefined,
           },
           [
             h(LeftPane, {
               sse: sse.value,
               tokenDiagnostics: msgView.value?.diagnostics ?? null,
-              drawerOpen: layout.value !== 'one' || leftOpen.value || leftFloated.value,
+              drawerOpen: layout.value !== 'one' || leftOpen.value || leftFloatingNow,
               sessions: recent.sessions.value,
               // B2：项目展开数据源 = 完整已加载分组（不随全局 top-N 截断）；sessions（top-N）
               // 仍仅供 RecentSessionsSection 近期列表消费。
@@ -1031,6 +1291,8 @@ const ReadyShell = defineComponent({
                 void requestForceAbort(payload)
               },
              }),
+             // B4：左栏右缘拖拽手柄（desktop DOCKED 时渲染）。
+             makeRailHandle('left'),
           ],
         ),
         // 中栏（§3）：SSE 重连横幅（§3.9，恢复 300ms 淡出见样式）+ ChatView / 空态。
@@ -1188,20 +1450,29 @@ const ReadyShell = defineComponent({
                 ]),
               ],
         ]),
-        // three 档右栏保留在对称轨道内，收起时向右缘淡出；two/one 档仍为固定抽屉；
-        // 空间压力（rightAuto）下轨道让渡给中栏，点击开关以浮窗临时展开。
+        // desktop 右栏占轨（DOCKED），隐藏/卸载/浮窗态释放轨道；one 档为固定
+        // 抽屉（不占轨）。is-collapsed/aria-hidden 仅 desktop 轨道语义（抽屉开合
+        // 由 is-open 表达）。B2：pin 控件透传（浮窗态「固定」/dock 态「取消固定」，
+        // AUTO_HIDDEN/HIDDEN 无按钮）。
         h(
           'div',
           {
+            id: 'shell-pane-right', // 🟠3 手柄 aria-controls 锚点
+            ref: (el: unknown) => {
+              paneEls.right = (el as HTMLElement | null) ?? null
+            },
             class: [
               'shell__right',
-              layout.value !== 'three' ? 'shell__right--drawer' : null,
-              rightRailHidden && !rightFloating ? 'is-collapsed' : null,
-              layout.value !== 'three' && rightOpen.value ? 'is-open' : null,
-              rightFloating ? 'shell__right--float' : null,
+              layout.value === 'one' ? 'shell__right--drawer' : null,
+              rightRailCollapsed ? 'is-collapsed' : null,
+              layout.value === 'one' && rightOpen.value ? 'is-open' : null,
+              rightFloatingNow || rightExit === 'float' ? 'shell__right--float' : null,
+              rightExiting ? 'is-leaving' : null,
             ],
-            'aria-hidden': rightRailHidden && !rightFloating ? 'true' : undefined,
-            inert: rightRailHidden && !rightFloating ? '' : undefined,
+            // 🔴4（B6）one 档抽屉关闭即 inert+aria-hidden；desktop 档维持轨道语义。
+            'aria-hidden':
+              (layout.value === 'one' ? !rightOpen.value : rightRailCollapsed) ? 'true' : undefined,
+            inert: (layout.value === 'one' ? !rightOpen.value : rightRailCollapsed) ? '' : undefined,
           },
           [
             h(RightPane, {
@@ -1215,8 +1486,19 @@ const ReadyShell = defineComponent({
               contextUsage: msgView.value?.contextUsage ?? null,
               lastRequestTokens: msgView.value?.lastRequestTokens ?? null,
               todos: todos.value,
+              pin: rightFloatingNow
+                ? 'float'
+                : layout.value === 'desktop' && panes.space.value.right.state === 'DOCKED'
+                  ? 'dock'
+                  : null,
+              pinned: panes.pinnedRight.value,
+              onTogglePin: () => {
+                panes.togglePin()
+              },
               onToast: showToast,
             }),
+            // B4：右栏左缘拖拽手柄（desktop DOCKED 时渲染）。
+            makeRailHandle('right'),
           ],
         ),
         toast.value !== null
@@ -1543,25 +1825,70 @@ onMounted(() => {
 
 /* ---- 三栏外壳（§1.3） ---- */
 :deep(.shell) {
-  /* 对称轨道锁定中栏中心；three 档左右栏等宽固定 400px，紧贴中栏。 */
-  --shell-three-rail: 400px;
-  --shell-two-rail: clamp(280px, 30vw, 320px);
+  /* 轨道宽/抽屉宽/外壳最大宽度由 shellConstants.ts 单一来源驱动，
+     通过 inline style 注入（见 ReadyShell SHELL_STYLE）。此处不硬编码。 */
   display: grid;
   height: 100dvh;
   background: var(--bg);
-  /* 需求③：整体最大宽度 1800px，超出部分左右留空（body 背景同为 var(--bg)）。 */
-  width: min(100%, 1800px);
+  /* 整体最大宽度由 --shell-max-width 驱动（shellConstants.SHELL_MAX_WIDTH）。 */
+  width: min(100%, var(--shell-max-width));
   margin-inline: auto;
   /* 浮窗侧栏与浮窗遮罩（shell__left--float 等）以 shell 为定位锚。 */
   position: relative;
 }
 
-:deep(.shell--three) {
-  grid-template-columns: var(--shell-three-rail) minmax(0, 1fr) var(--shell-three-rail);
+/* B2 统一 DESKTOP 模板：变量驱动流体轨。--shell-left-w/--shell-right-w 由
+   求解器逐帧 inline 注入（0px = 该轨释放，中栏在剩余工作区内扩张居中）。
+   B3a：@property 注册（style.css）后轨道变量可过渡——dock/undock 时轨宽
+   200ms ease-out 动画；不支持 @property 的引擎此声明失效 = 瞬时切换（可
+   接受降级，无 JS 检测；提交时机由栏内容 transitionend/rAF 兜底保证）。 */
+:deep(.shell--desktop) {
+  grid-template-columns: var(--shell-left-w, 0px) minmax(0, 1fr) var(--shell-right-w, 0px);
+  transition:
+    --shell-left-w var(--dur-base) var(--ease-out),
+    --shell-right-w var(--dur-base) var(--ease-out);
 }
 
-:deep(.shell--two) {
-  grid-template-columns: var(--shell-two-rail) minmax(0, 1fr) var(--shell-two-rail);
+/* B4 拖拽中抑制轨道过渡（跟手），pointerup 后恢复（回落到目标值动画收尾）。 */
+:deep(.shell--desktop.is-dragging) {
+  transition: none;
+}
+
+/* B4 拖拽手柄：贴边 6px 热区（左栏右缘 / 右栏左缘），hover/focus 可视 2px 线。
+   手柄为栏内最后一个子元素，绝对定位不占内容流。 */
+:deep(.shell__resize) {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 1;
+  outline: none;
+  touch-action: none;
+}
+
+:deep(.shell__left .shell__resize) {
+  right: -3px; /* 跨栏缘居中，热区一半落在中栏侧便于命中 */
+}
+
+:deep(.shell__right .shell__resize) {
+  left: -3px;
+}
+
+:deep(.shell__resize::after) {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: transparent;
+  transition: background var(--dur-quick) var(--ease-out);
+}
+
+:deep(.shell__resize:hover::after),
+:deep(.shell__resize:focus-visible::after),
+:deep(.shell__resize:active::after) {
+  background: var(--outline);
 }
 
 :deep(.shell--one) {
@@ -1569,7 +1896,8 @@ onMounted(() => {
 }
 
 :deep(.shell__left) {
-  justify-self: start;
+  position: relative; /* B4：拖拽手柄绝对定位基准 */
+  justify-self: stretch;
   min-height: 0;
   box-sizing: border-box;
   border-inline-end: 1px solid var(--outline-variant);
@@ -1577,7 +1905,8 @@ onMounted(() => {
 }
 
 :deep(.shell__right) {
-  justify-self: end;
+  position: relative; /* B4：拖拽手柄绝对定位基准 */
+  justify-self: stretch;
   min-height: 0;
   box-sizing: border-box;
   border-inline-start: 1px solid var(--outline-variant);
@@ -1585,89 +1914,87 @@ onMounted(() => {
 }
 
 /* Pane 显式固定列位：即使左/右栏 display:none 移出网格流，
-   自动放置也不会把中栏挤进侧栏轨道——中栏永远占第 2 轨、水平居中。 */
-:deep(.shell--three .shell__left) {
+   自动放置也不会把中栏挤进侧栏轨道——中栏永远占第 2 轨、水平居中。
+   栏宽随轨道拉伸（stretch），流体轨宽由 grid 模板变量决定。 */
+:deep(.shell--desktop .shell__left) {
   grid-column: 1;
-  width: var(--shell-three-rail);
 }
 
-:deep(.shell--three .shell__right) {
+:deep(.shell--desktop .shell__right) {
   grid-column: 3;
-  width: var(--shell-three-rail);
 }
 
-:deep(.shell--two .shell__left) {
-  grid-column: 1;
-  width: var(--shell-two-rail);
-}
-
-:deep(.shell--three .shell__center) {
+:deep(.shell--desktop .shell__center) {
   grid-column: 2;
 }
 
-:deep(.shell--two .shell__center) {
-  grid-column: 2;
-}
-
-/* 宽屏栏收起直接隐藏（不滑出视口，避免产生页面级滚动条）；轨道保留、中栏不动。 */
-:deep(.shell--three .shell__left.is-collapsed),
-:deep(.shell--two .shell__left.is-collapsed) {
+/* 宽屏栏收起直接隐藏（不滑出视口，避免产生页面级滚动条）；轨道同时释放
+   （--shell-*-w 0px，模板变量口径）。B3a：display:none/inert 由 JS 在
+   transitionend 提交（见 railExit），退场期间栏以 is-leaving 淡出。 */
+:deep(.shell--desktop .shell__left.is-collapsed),
+:deep(.shell--desktop .shell__right.is-collapsed) {
   display: none;
 }
 
-:deep(.shell--three .shell__right.is-collapsed) {
-  display: none;
+/* B3a 栏内容编排：dock 进场 = display:none ↔ 轨道恢复时 keyframes 触发
+   （轨道先展开 200ms，内容延迟 60ms 淡入 160ms）；undock 出场 = is-leaving
+   即时淡出（无延迟）。进场选择器排除退场/浮窗形态，避免互相截断。 */
+:deep(.shell--desktop .shell__left:not(.is-collapsed):not(.is-leaving):not(.shell__left--float)),
+:deep(.shell--desktop .shell__right:not(.is-collapsed):not(.is-leaving):not(.shell__right--float)) {
+  animation: shell-rail-in var(--dur-quick) var(--ease-out) var(--delay-rail-in);
 }
 
-/* ---- 中栏空间自适应（useRailSpace）：压力下折叠侧栏的轨道让渡给中栏 ---- */
-
-/* 右轨释放：去掉第三轨（two 档第三轨本是空置的对称预留，恒可让渡）。 */
-:deep(.shell--three.shell--release-right) {
-  grid-template-columns: var(--shell-three-rail) minmax(0, 1fr);
+@keyframes shell-rail-in {
+  from {
+    opacity: 0;
+  }
 }
 
-:deep(.shell--two.shell--release-right) {
-  grid-template-columns: var(--shell-two-rail) minmax(0, 1fr);
+:deep(.shell--desktop .shell__left.is-leaving),
+:deep(.shell--desktop .shell__right.is-leaving) {
+  transition: opacity var(--dur-quick) var(--ease-out);
+  opacity: 0;
 }
 
-/* 左轨也释放（蕴含 release-right 已生效）：单列网格。 */
-:deep(.shell--three.shell--release-left),
-:deep(.shell--two.shell--release-left) {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-/* 左轨释放后中栏改占第 1 轨（tier×release 复合选择器特异性高于上方默认列位）。 */
-:deep(.shell--three.shell--release-left .shell__center),
-:deep(.shell--two.shell--release-left .shell__center) {
-  grid-column: 1;
-}
-
-/* 浮窗遮罩：浮窗面（--z-modal）之下、轨道内容之上。 */
+/* 浮窗遮罩：浮窗面（--z-modal）之下、轨道内容之上。B3a：160ms 淡入/淡出
+   （关闭时 is-leaving，提交后卸载）。 */
 :deep(.shell__float-scrim) {
   position: absolute;
   inset: 0;
   z-index: var(--z-popover);
   background: var(--scrim);
+  animation: shell-scrim-in var(--dur-quick) var(--ease-out);
+  transition: opacity var(--dur-quick) var(--ease-out);
 }
 
-/* 空间不足被 auto 折叠的侧栏：点击开关 → 向内临时浮窗（浮窗态不加 is-collapsed）。 */
+@keyframes shell-scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+
+:deep(.shell__float-scrim.is-leaving) {
+  opacity: 0;
+}
+
+/* 空间不足被 auto 折叠的侧栏：点击开关 → 向内临时浮窗（浮窗态不加 is-collapsed）。
+   浮窗是 overlay（不占轨），宽度取两侧上限常量（--shell-*-float-w）。
+   B3a：进场 translateX(±16px)→0 + opacity 200ms ease-out；关闭反向退场
+   （is-leaving 保持浮窗形态到 transitionend 提交）。 */
 :deep(.shell__left--float) {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
   z-index: var(--z-modal);
+  width: var(--shell-left-float-w);
   max-width: 92%;
   background: var(--surface-c-low);
   box-shadow: var(--elev-2);
-}
-
-:deep(.shell--three .shell__left--float) {
-  width: var(--shell-three-rail);
-}
-
-:deep(.shell--two .shell__left--float) {
-  width: var(--shell-two-rail);
+  animation: shell-float-in-left var(--dur-base) var(--ease-out);
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
 }
 
 :deep(.shell__right--float) {
@@ -1676,10 +2003,38 @@ onMounted(() => {
   top: 0;
   bottom: 0;
   z-index: var(--z-modal);
-  width: var(--shell-three-rail);
+  width: var(--shell-right-float-w);
   max-width: 92%;
   background: var(--surface-c-low);
   box-shadow: var(--elev-2);
+  animation: shell-float-in-right var(--dur-base) var(--ease-out);
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
+}
+
+@keyframes shell-float-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+}
+
+@keyframes shell-float-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+:deep(.shell__left--float.is-leaving) {
+  opacity: 0;
+  transform: translateX(-16px);
+}
+
+:deep(.shell__right--float.is-leaving) {
+  opacity: 0;
+  transform: translateX(16px);
 }
 
 :deep(.shell__center) {
@@ -1691,7 +2046,7 @@ onMounted(() => {
   overflow-x: hidden;
 }
 
-/* 抽屉（two 档右栏 / one 档双侧）：200ms ease-out，遮罩 var(--scrim)。 */
+/* 抽屉（one 档双侧）：200ms ease-out，遮罩 var(--scrim)。 */
 :deep(.shell__left--drawer),
 :deep(.shell__right--drawer) {
   position: fixed;
@@ -1705,13 +2060,15 @@ onMounted(() => {
 
 :deep(.shell__left--drawer) {
   left: 0;
-  width: min(320px, 85vw);
+  /* 宽度由 --drawer-left-width 驱动（shellConstants DRAWER_LEFT/DRAWER_LEFT_VW）。 */
+  width: var(--drawer-left-width);
   transform: translateX(-100%);
 }
 
 :deep(.shell__right--drawer) {
   right: 0;
-  width: min(400px, 90vw);
+  /* 宽度由 --drawer-right-width 驱动（shellConstants DRAWER_RIGHT/DRAWER_RIGHT_VW）。 */
+  width: var(--drawer-right-width);
   transform: translateX(100%);
 }
 
@@ -1727,7 +2084,7 @@ onMounted(() => {
   background: var(--scrim);
 }
 
-/* two/one 档顶栏：抽屉按钮移顶栏两侧。 */
+/* one 档顶栏：抽屉按钮移顶栏两侧（空态 topbar 兜底入口）。 */
 :deep(.shell__topbar) {
   flex: none;
   display: flex;

@@ -1,37 +1,28 @@
 import { onScopeDispose, ref, type Ref } from 'vue'
 
-/** 三栏断点（redesign §1.3）：>= 1280 三栏 / >= 768 两栏（右栏抽屉）/ < 768 单栏双抽屉。 */
-export const THREE_COL_MIN = 1280
-export const TWO_COL_MIN = 768
+/**
+ * 桌面断点（B2 几何批）：>= 768 统一 DESKTOP 求解（流体轨，usePaneSpace）；
+ * < 768 单栏双抽屉。原 three(≥1280)/two(≥768) 分档已合并为 'desktop'。
+ */
+export const DESKTOP_MIN = 768
 
-export type Breakpoint = 'three' | 'two' | 'one'
+export type Breakpoint = 'desktop' | 'one'
 
 /**
- * matchMedia 监听视口宽度，返回当前布局断档（Ref<'three'|'two'|'one'>）。
+ * matchMedia 监听视口宽度，返回当前布局断档（Ref<'desktop'|'one'>）。
  * 初始值同步取 matches（避免首帧闪烁）；监听器随 effect scope 一并注销。
  */
 export function useBreakpoint(): Ref<Breakpoint> {
-  const threeMq = window.matchMedia(`(min-width: ${THREE_COL_MIN}px)`)
-  const twoMq = window.matchMedia(`(min-width: ${TWO_COL_MIN}px)`)
+  const mq = window.matchMedia(`(min-width: ${DESKTOP_MIN}px)`)
 
-  function current(): Breakpoint {
-    if (threeMq.matches) return 'three'
-    if (twoMq.matches) return 'two'
-    return 'one'
-  }
-
-  const breakpoint = ref<Breakpoint>(current())
+  const breakpoint = ref<Breakpoint>(mq.matches ? 'desktop' : 'one')
 
   function update(): void {
-    breakpoint.value = current()
+    breakpoint.value = mq.matches ? 'desktop' : 'one'
   }
 
-  threeMq.addEventListener('change', update)
-  twoMq.addEventListener('change', update)
-  onScopeDispose(() => {
-    threeMq.removeEventListener('change', update)
-    twoMq.removeEventListener('change', update)
-  })
+  mq.addEventListener('change', update)
+  onScopeDispose(() => mq.removeEventListener('change', update))
 
   return breakpoint
 }

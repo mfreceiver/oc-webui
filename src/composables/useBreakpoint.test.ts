@@ -1,10 +1,10 @@
-// useBreakpoint 单测（redesign §1.3）：matchMedia 断档 three/two/one。
+// useBreakpoint 单测（B2 几何批：tier 合并）：断档 one/desktop，768 单边界。
 // happy-dom 的 matchMedia matches 不可随宽度手动变化，这里用可控的假
 // MediaQueryList spyOn(window, 'matchMedia')，手动翻转 matches 并派发
 // change 事件，验证初始断档、响应式更新与 effect scope 注销。
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, type EffectScope, type Ref } from 'vue'
-import { THREE_COL_MIN, TWO_COL_MIN, useBreakpoint, type Breakpoint } from './useBreakpoint'
+import { DESKTOP_MIN, useBreakpoint, type Breakpoint } from './useBreakpoint'
 
 /** 可控假 MediaQueryList：matches 可翻转，change 监听器可查询/派发。 */
 class FakeMQL {
@@ -30,20 +30,14 @@ class FakeMQL {
   }
 }
 
-let threeMq: FakeMQL
-let twoMq: FakeMQL
+let desktopMq: FakeMQL
 let scope: EffectScope | undefined
 
 /** 按初始断档预置 matches，stub matchMedia 并在 effect scope 内建立 composable。 */
-function setup(threeMatches: boolean, twoMatches: boolean): Ref<Breakpoint> {
-  threeMq = new FakeMQL(`(min-width: ${THREE_COL_MIN}px)`)
-  threeMq.matches = threeMatches
-  twoMq = new FakeMQL(`(min-width: ${TWO_COL_MIN}px)`)
-  twoMq.matches = twoMatches
-  vi.spyOn(window, 'matchMedia').mockImplementation(
-    (query: string) =>
-      (query.includes(`${THREE_COL_MIN}`) ? threeMq : twoMq) as unknown as MediaQueryList,
-  )
+function setup(desktopMatches: boolean): Ref<Breakpoint> {
+  desktopMq = new FakeMQL(`(min-width: ${DESKTOP_MIN}px)`)
+  desktopMq.matches = desktopMatches
+  vi.spyOn(window, 'matchMedia').mockImplementation(() => desktopMq as unknown as MediaQueryList)
   scope = effectScope()
   return scope.run(() => useBreakpoint())!
 }
@@ -54,49 +48,31 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('useBreakpoint', () => {
-  it('初始 >=1280 → three（同步取 matches，无首帧闪烁）', () => {
-    const bp = setup(true, true)
-    expect(bp.value).toBe('three')
-  })
-
-  it('初始 [768,1280) → two', () => {
-    const bp = setup(false, true)
-    expect(bp.value).toBe('two')
+describe('useBreakpoint（B2：one/desktop 合并）', () => {
+  it('初始 >=768 → desktop（同步取 matches，无首帧闪烁）', () => {
+    const bp = setup(true)
+    expect(bp.value).toBe('desktop')
   })
 
   it('初始 <768 → one', () => {
-    const bp = setup(false, false)
+    const bp = setup(false)
     expect(bp.value).toBe('one')
   })
 
-  it('change 事件驱动更新：one → two → three → one 逐档穿越', () => {
-    const bp = setup(false, false)
-    twoMq.flip() // 穿越两栏下限
-    expect(bp.value).toBe('two')
-    threeMq.flip() // 穿越三栏下限
-    expect(bp.value).toBe('three')
-    threeMq.flip()
-    twoMq.flip() // 缩回单栏
+  it('change 事件驱动更新：one → desktop → one 穿越', () => {
+    const bp = setup(false)
+    desktopMq.flip() // 穿越桌面下限
+    expect(bp.value).toBe('desktop')
+    desktopMq.flip() // 缩回单栏
     expect(bp.value).toBe('one')
   })
 
-  it('单次跨档（three 直接掉到 one）也能正确回落', () => {
-    const bp = setup(true, true)
-    threeMq.flip()
-    twoMq.flip()
-    expect(bp.value).toBe('one')
-  })
-
-  it('effect scope 注销：stop 后移除全部监听，翻转 matches 不再更新', () => {
-    const bp = setup(false, false)
-    expect(threeMq.listenerCount).toBe(1)
-    expect(twoMq.listenerCount).toBe(1)
+  it('effect scope 注销：stop 后移除监听，翻转 matches 不再更新', () => {
+    const bp = setup(false)
+    expect(desktopMq.listenerCount).toBe(1)
     scope!.stop()
-    expect(threeMq.listenerCount).toBe(0)
-    expect(twoMq.listenerCount).toBe(0)
-    twoMq.flip()
-    threeMq.flip()
+    expect(desktopMq.listenerCount).toBe(0)
+    desktopMq.flip()
     expect(bp.value).toBe('one') // 保持注销前的值
   })
 })

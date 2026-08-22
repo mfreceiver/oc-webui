@@ -239,7 +239,7 @@ function onFork(): void {
 }
 
 .msg-u__bubble {
-  max-width: 66%;
+  max-width: min(66%, var(--chat-text-width, 880px));
   padding: var(--sp-2) var(--sp-3);
   background: var(--primary-container);
   background: color-mix(in srgb, var(--message-directory-color) 20%, var(--surface));
@@ -249,6 +249,13 @@ function onFork(): void {
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
+}
+
+/* B3b：移动端气泡放宽至 92%（窄屏可读性）。 */
+@media (max-width: 767px) {
+  .msg-u__bubble {
+    max-width: min(92%, var(--chat-text-width, 880px));
+  }
 }
 
 .msg-u__text {
