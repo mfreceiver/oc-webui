@@ -3,8 +3,10 @@ import { ref, type ComputedRef } from 'vue'
 import {
   DIRECTORY_PALETTE,
   accentForeground,
+  contrastRatio,
   directoryColor,
   djb2,
+  paletteForegroundColor,
   useDirectoryColor,
 } from './useDirectoryColor'
 
@@ -127,5 +129,23 @@ describe('accentForeground（B1：彩色 accent 上的前景对比度择优）',
   it('静态主色补充：#ffffff on #3b5cf6 ≥4.5；#0f1a4e on #8fa3f8 ≥4.5', () => {
     expect(contrast('#ffffff', '#3b5cf6')).toBeGreaterThanOrEqual(4.5)
     expect(contrast('#0f1a4e', '#8fa3f8')).toBeGreaterThanOrEqual(4.5)
+  })
+})
+
+describe('paletteForegroundColor（审计③：浅色前景变体，oracle 裁决 8 分档）', () => {
+  it('文字档（默认 4.6）：16 色全部对 #fafafa CR ≥ 4.6', () => {
+    for (const c of DIRECTORY_PALETTE) {
+      const fg = paletteForegroundColor(c)
+      expect(contrastRatio(fg, '#fafafa')).toBeGreaterThanOrEqual(4.6)
+    }
+  })
+  it('图标档（3.05）：16 色全部对 #fafafa CR ≥ 3', () => {
+    for (const c of DIRECTORY_PALETTE) {
+      const fg = paletteForegroundColor(c, 3.05)
+      expect(contrastRatio(fg, '#fafafa')).toBeGreaterThanOrEqual(3)
+    }
+  })
+  it('保持 16 个可区分输出（未坍缩为同一深色）', () => {
+    expect(new Set(DIRECTORY_PALETTE.map(paletteForegroundColor)).size).toBe(16)
   })
 })

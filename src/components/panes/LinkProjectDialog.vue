@@ -93,7 +93,7 @@ function onPick(directory: string): void {
                   {{ d.rootSessionCount }} 会话
                 </span>
               </span>
-              <span class="dialog__path">{{ d.directory }}</span>
+              <span class="dialog__path truncate-single">{{ d.directory }}</span>
             </span>
           </button>
         </div>
@@ -207,8 +207,5 @@ function onPick(directory: string): void {
 .dialog__path {
   font-size: var(--fs-caption);
   color: var(--on-surface-variant);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 </style>

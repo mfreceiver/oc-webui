@@ -135,7 +135,7 @@ onBeforeUnmount(() => {
             <!-- Wave 3 F4：Material `arrow_back`。 -->
             <IconArrowBack :size="14" />上级
           </button>
-          <code>{{ current }}</code>
+          <code class="truncate-single">{{ current }}</code>
         </div>
 
         <p v-if="loading">正在读取…</p>
@@ -150,7 +150,7 @@ onBeforeUnmount(() => {
           >
             <!-- Wave 3 F4：目录行 Material `folder` + 尾随 `chevron_right`。 -->
             <IconFolder :size="16" />
-            <span class="folder-picker__entry-name">{{ entry.name }}</span>
+            <span class="folder-picker__entry-name truncate-single">{{ entry.name }}</span>
             <IconChevronRight :size="16" />
           </button>
           <p v-if="visibleDirectories.length === 0">没有子目录</p>
@@ -172,24 +172,24 @@ onBeforeUnmount(() => {
 .folder-picker__manual input { min-width: 0; flex: 1; border: 1px solid var(--outline-variant); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); background: transparent; color: var(--on-surface); font-size: var(--fs-body); }
 .folder-picker__manual input::placeholder { color: var(--on-surface-variant); }
 .folder-picker__manual input:focus { border-color: var(--primary); }
-.folder-picker__manual input:disabled { opacity: 0.45; }
-.folder-picker__location code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--on-surface-variant); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.folder-picker__manual input:disabled { opacity: var(--opacity-disabled); }
+.folder-picker__location code { color: var(--on-surface-variant); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .folder-picker__list { min-height: 140px; overflow: auto; display: grid; align-content: start; gap: var(--sp-1); }
 .folder-picker__list button { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-md); text-align: left; }
 .folder-picker__list button:hover { background: var(--surface-c); }
-.folder-picker__entry-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-picker__entry-name { flex: 1; }
 .folder-picker__body footer { justify-content: flex-end; }
 
 /* Button hierarchy: "连接此目录" primary, others secondary/text */
-.folder-picker__body footer button:last-child { background: var(--primary); color: var(--on-primary); border: none; border-radius: var(--r-md); height: 36px; padding: 0 var(--sp-4); font-size: var(--fs-body); font-weight: var(--fw-medium); cursor: pointer; }
-.folder-picker__body footer button:last-child:disabled { opacity: 0.45; cursor: not-allowed; }
-.folder-picker__body footer button:first-child { background: transparent; color: var(--on-surface); border: none; border-radius: var(--r-md); height: 36px; padding: 0 var(--sp-3); font-size: var(--fs-body); cursor: pointer; }
+.folder-picker__body footer button:last-child { background: var(--primary); color: var(--on-primary); border: none; border-radius: var(--r-md); height: var(--control-height); padding: 0 var(--sp-4); font-size: var(--fs-body); font-weight: var(--fw-medium); cursor: pointer; }
+.folder-picker__body footer button:last-child:disabled { opacity: var(--opacity-disabled); cursor: not-allowed; }
+.folder-picker__body footer button:first-child { background: transparent; color: var(--on-surface); border: none; border-radius: var(--r-md); height: var(--control-height); padding: 0 var(--sp-3); font-size: var(--fs-body); cursor: pointer; }
 .folder-picker__body footer button:first-child:hover { background: var(--surface-c); }
-.folder-picker__manual button { background: transparent; color: var(--on-surface-variant); border: 1px solid var(--outline-variant); border-radius: var(--r-md); height: 36px; padding: 0 var(--sp-3); font-size: var(--fs-body); cursor: pointer; }
+.folder-picker__manual button { background: transparent; color: var(--on-surface-variant); border: 1px solid var(--outline-variant); border-radius: var(--r-md); height: var(--control-height); padding: 0 var(--sp-3); font-size: var(--fs-body); cursor: pointer; }
 .folder-picker__manual button:hover { background: var(--surface-c); }
-.folder-picker__location button { background: transparent; color: var(--on-surface-variant); border: 1px solid var(--outline-variant); border-radius: var(--r-md); height: 36px; padding: 0 var(--sp-3); font-size: var(--fs-body); cursor: pointer; }
+.folder-picker__location button { background: transparent; color: var(--on-surface-variant); border: 1px solid var(--outline-variant); border-radius: var(--r-md); height: var(--control-height); padding: 0 var(--sp-3); font-size: var(--fs-body); cursor: pointer; }
 .folder-picker__location button:hover { background: var(--surface-c); }
-.folder-picker__location button:disabled { opacity: 0.45; cursor: not-allowed; }
+.folder-picker__location button:disabled { opacity: var(--opacity-disabled); cursor: not-allowed; }
 </style>
 
 <style>

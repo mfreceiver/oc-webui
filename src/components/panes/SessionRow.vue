@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import type { CompositeStatus } from '../../composables/useRecentSessions'
-import { directoryColor } from '../../composables/useDirectoryColor'
+import { directoryColor, paletteForegroundColor } from '../../composables/useDirectoryColor'
 import { dirBasename } from '../../utils/path'
 import { formatCompactRelative, toTs } from '../../utils/time'
 import SessionActionMenu from './SessionActionMenu.vue'
@@ -79,13 +79,19 @@ const subtitle = computed(() => {
 
 const color = computed(() => directoryColor(props.session.directory))
 
+const glyphStyle = computed(() => ({
+  '--session-glyph': color.value,
+  /* oracle 裁决 8：图标档 3.05，色相保留优先于陪绑文字档压暗 */
+  '--session-glyph-light': paletteForegroundColor(color.value, 3.05),
+}))
+
 /** 项目 hash 色注入（始终生效）：选中高亮底 + busy 环/操作 spinner 顶色。
  *  目录缺省时不注入——选中回退 secondary-container，spinner 回退 primary。 */
 const hashStyle = computed(() =>
   props.session.directory.trim() === ''
     ? undefined
     : {
-        '--session-selected': `${directoryColor(props.session.directory)}2E`,
+        '--session-selected': `color-mix(in srgb, ${color.value} 18%, transparent)`,
         '--spin-tint': directoryColor(props.session.directory),
       },
 )
@@ -168,18 +174,18 @@ function requestAction(action: 'archive' | 'delete'): void {
     >
       <!-- Wave 3 F4：前缀 Material `chat`，沿用目录色 tint（原 10px 色点升级）。
            expandable 行此前缀让位给 chevron，避免双图标。 -->
-      <IconChat v-if="!expandable" class="session-row__glyph" :size="18" :style="{ color }" />
+      <IconChat v-if="!expandable" class="session-row__glyph" :size="18" :style="glyphStyle" />
       <span class="session-row__text">
-        <span class="session-row__title">{{ title }}</span>
+        <span class="session-row__title truncate-single">{{ title }}</span>
         <!-- 左栏改造 ②：项目名（目录名）左侧的主题色圆点（同 key 恒同色）。 -->
-        <span class="session-row__subtitle">
+        <span class="session-row__subtitle truncate-single">
           <span
             class="session-row__project-dot"
             :style="{ backgroundColor: projectDotColor }"
             aria-hidden="true"
             data-testid="session-project-dot"
           />
-          <span class="session-row__subtitle-text">{{ subtitle }}</span>
+          <span class="session-row__subtitle-text truncate-single">{{ subtitle }}</span>
         </span>
       </span>
       <span v-if="badge === 'pending'" class="session-row__badge" data-testid="badge-pending" title="有待处理项" aria-label="有待处理项">
@@ -252,7 +258,7 @@ function requestAction(action: 'archive' | 'delete'): void {
   flex: none;
   align-self: stretch;
   width: 24px;
-  min-height: 36px;
+  min-height: var(--control-height);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -293,7 +299,7 @@ function requestAction(action: 'archive' | 'delete'): void {
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
-  min-height: 36px;
+  min-height: var(--control-height);
   height: 100%;
   flex: 1;
   /* 左内边距 6px：标题文字左缘与已关联项目行名称对齐（chevron 24px + 6px ==
@@ -319,10 +325,20 @@ function requestAction(action: 'archive' | 'delete'): void {
   outline: none;
 }
 
-.session-row__menu:disabled { opacity: 0.45; }
+.session-row__menu:disabled { opacity: var(--opacity-disabled); }
 
 .session-row__glyph {
   flex: none;
+  color: var(--session-glyph);
+}
+/* 审计③：浅色下 11/16 色图标 <3:1 */
+:global(:root[data-theme='light']) .session-row__glyph {
+  color: var(--session-glyph-light, var(--session-glyph));
+}
+@media (prefers-color-scheme: light) {
+  :global(:root:not([data-theme='dark'])) .session-row__glyph {
+    color: var(--session-glyph-light, var(--session-glyph));
+  }
 }
 
 .session-row__text {
@@ -337,9 +353,6 @@ function requestAction(action: 'archive' | 'delete'): void {
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
   color: var(--on-surface);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .session-row--selected .session-row__title {
@@ -350,12 +363,8 @@ function requestAction(action: 'archive' | 'delete'): void {
   display: flex;
   align-items: center;
   gap: var(--sp-1);
-  min-width: 0;
   font-size: var(--fs-small);
   color: var(--on-surface-variant);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* 左栏改造 ②：8px 圆形项目主题点（flex:none 保证省略号只作用于文本）。 */
@@ -367,9 +376,6 @@ function requestAction(action: 'archive' | 'delete'): void {
 }
 
 .session-row__subtitle-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
 

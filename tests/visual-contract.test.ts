@@ -175,13 +175,16 @@ describe('B1 theme contracts: 三主题块形状与关键值（P0 对比度 + �
     )
   }
 
-  it('三主题块各恰 49 个颜色令牌，且名称集合全等', async () => {
+  it('三主题块各恰 45 个颜色令牌，且名称集合全等', async () => {
     const css = await source('../src/style.css')
     const { light, dark, systemDark } = themeBlocks(css)
     const names = { light: tokenNames(light), dark: tokenNames(dark), systemDark: tokenNames(systemDark) }
-    expect(names.light.size).toBe(49)
-    expect(names.dark.size).toBe(49)
-    expect(names.systemDark.size).toBe(49)
+    // R1.4：四个零消费死令牌（slim-fg / untracked-fg / inverse 二件套，审计⑧）
+    // 移除后 49 → 45（tests/ 引用按方案 R1.4-C1 同步）。
+    // R3.3：三块新增 --composer-accent-default（oracle 裁决 2）后 45 → 46。
+    expect(names.light.size).toBe(46)
+    expect(names.dark.size).toBe(46)
+    expect(names.systemDark.size).toBe(46)
     expect(names.dark).toEqual(names.light)
     expect(names.systemDark).toEqual(names.light)
   })
@@ -198,11 +201,10 @@ describe('B1 theme contracts: 三主题块形状与关键值（P0 对比度 + �
     expect(tokens.light.get('--surface-hover')).toBe('#eaeaea')
     expect(tokens.dark.get('--surface-hover')).toBe('#353535')
     expect(tokens.systemDark.get('--surface-hover')).toBe('#353535')
-    // dark diff 降饱和（untracked #90a4ae 保持不动）
+    // dark diff 降饱和（R1.4：untracked 死令牌已删除）
     expect(tokens.dark.get('--diff-modified-fg')).toBe('#d29a4a')
     expect(tokens.dark.get('--diff-added-fg')).toBe('#6faf73')
     expect(tokens.dark.get('--diff-deleted-fg')).toBe('#d1655f')
-    expect(tokens.dark.get('--diff-untracked-fg')).toBe('#90a4ae')
     // 链接令牌在三块存在；旧别名在三块及全文件均无定义
     for (const [theme, map] of Object.entries(tokens) as [string, Map<string, string>][]) {
       expect(map.has('--link'), theme).toBe(true)

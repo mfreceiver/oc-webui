@@ -15,7 +15,7 @@ import composerSource from './ChatComposer.vue?raw'
 import StopConfirmDialog from './StopConfirmDialog.vue'
 import type { AgentEntry, CommandEntry } from '../../composables/useCatalogs'
 import type { ProviderEntry } from '../../api/protocol'
-import { directoryColor } from '../../composables/useDirectoryColor'
+import { accentForeground, darken, directoryColor } from '../../composables/useDirectoryColor'
 
 function agent(name: string, hidden = false): AgentEntry {
   return { name, hidden } as AgentEntry
@@ -359,10 +359,13 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
       /\.composer__row:focus-within\s*\{[\s\S]*?box-shadow:\s*0 0 0 2px var\(--composer-accent, var\(--focus-ring-color\)\)/,
     )
     expect(composerSource).toMatch(
-      /\.composer__btn--send\s*\{[\s\S]*?background:\s*var\(--composer-accent, var\(--primary\)\)/,
+      /\.composer__btn--send\s*\{[\s\S]*?background:\s*var\(--composer-accent, var\(--composer-accent-default\)\)/,
     )
     expect(composerSource).toMatch(
-      /\.composer__btn--send:not\(:disabled\):hover\s*\{[\s\S]*?var\(--composer-accent, var\(--primary\)\)/,
+      /\.composer__btn--send:not\(:disabled\):hover\s*\{[\s\S]*?var\(--composer-accent, var\(--composer-accent-default\)\)/,
+    )
+    expect(composerSource).toMatch(
+      /\.composer__btn--send:not\(:disabled\):hover\s*\{[\s\S]*?color:\s*var\(--composer-on-accent-hover/,
     )
     expect(composerSource).toMatch(
       /\.composer__btn--send\s*\{[\s\S]*?color:\s*var\(--composer-on-accent\)/,
@@ -381,23 +384,29 @@ describe('ChatComposer：处理中状态条与 chip 文案（UI 修复）', () =
       /\.composer__row:focus-within\s*\{[\s\S]*?box-shadow:\s*0 0 0 2px var\(--composer-accent, var\(--focus-ring-color\)\)/,
     )
 
-    // 场景② 有目录焦点环：inline --composer-accent 注入（现有行为回归）
+    // 场景② 有目录焦点环：inline --composer-accent 注入（现有行为回归）；
+    // 审计⑤：同时注入 hover/active 的 WCAG 择优前景 --composer-on-accent-hover
     const colored = mountComposer({ directory, modelValue: '发送内容' })
     await flushPromises()
     const coloredStyle = colored.get('[data-testid="message-input"]').attributes('style') ?? ''
-    expect(coloredStyle).toContain(`--composer-accent: ${accent}`)
+    expect(coloredStyle).toContain('--composer-accent:')
+    expect(coloredStyle).toContain('--composer-on-accent-hover:')
 
-    // 场景④ 有目录发送钮：仅注入 --composer-accent；前景恒由主题 token 提供白色。
-    expect(coloredStyle).not.toContain('--composer-on-accent')
+    // 场景④ 有目录发送钮：禁止**裸** on-accent 注入（hover 变体允许）；
+    // hover 前景值 = accentForeground(darken(accent, 0.85))。
+    expect(coloredStyle).not.toMatch(/(?:^|;)\s*--composer-on-accent\s*:/)
+    expect(coloredStyle).toContain(`--composer-on-accent-hover: ${accentForeground(darken(accent, 0.85))}`)
     colored.unmount()
 
-    // 场景③ 无目录发送钮：无 inline 注入，bg 回退 var(--primary)，块级 fg var(--composer-on-accent)
+    // 场景③ 无目录发送钮：无 inline 注入，bg 回退 var(--composer-accent-default)
+    // （oracle 裁决 2：深色默认发送钮呈深蓝；浅色 token 值即 var(--primary) 不变），
+    // 块级 fg var(--composer-on-accent)（恒白本体不动）
     const plain = mountComposer({ modelValue: '发送内容' })
     await flushPromises()
     expect(plain.get('[data-testid="message-input"]').attributes('style')).toBeUndefined()
     plain.unmount()
     expect(composerSource).toMatch(
-      /\.composer__btn--send\s*\{[\s\S]*?background:\s*var\(--composer-accent, var\(--primary\)\);\s*\n\s*color:\s*var\(--composer-on-accent\)/,
+      /\.composer__btn--send\s*\{[\s\S]*?background:\s*var\(--composer-accent, var\(--composer-accent-default\)\);\s*\n\s*color:\s*var\(--composer-on-accent\)/,
     )
   })
 

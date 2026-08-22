@@ -312,7 +312,7 @@ onMounted(() => {
   min-width: 0;
   overflow-x: auto;
   white-space: nowrap;
-  color: var(--outline);
+  color: var(--on-surface-variant);
   scrollbar-width: thin;
 }
 

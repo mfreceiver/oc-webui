@@ -5,7 +5,7 @@ import type { ContextUsage } from './UsageRing.vue'
 import type { MessageTokenUsage } from '../chat/ChatMessageList.vue'
 import type { TodoSnapshot } from '../../chat/todoState'
 import { getSessionSkeleton } from '../../api/endpoints'
-import { directoryColor } from '../../composables/useDirectoryColor'
+import { directoryColor, paletteForegroundColor } from '../../composables/useDirectoryColor'
 import { copyText } from '../../utils/clipboard'
 import { formatTokens } from '../../utils/formatTokens'
 import { IconContentCopy } from '../chat/icons'
@@ -41,7 +41,7 @@ const emit = defineEmits<{
 }>()
 
 const contextUsage = computed(() => props.contextUsage ?? null)
-const numberFormatter = new Intl.NumberFormat('en-US')
+const numberFormatter = new Intl.NumberFormat('zh-CN')
 const formatNumber = (value: number) => numberFormatter.format(value)
 
 /** 项目 hash 色注入（待办 busy 环 ✓ 高亮同源；目录缺省回退默认色）。 */
@@ -49,7 +49,8 @@ const hashStyle = computed(() => {
   const dir = props.session?.directory?.trim()
   if (!dir) return undefined
   const hash = directoryColor(dir)
-  return { '--spin-tint': hash, '--todo-accent': hash }
+  const todoAccentLight = paletteForegroundColor(hash)
+  return { '--spin-tint': hash, '--todo-accent': hash, '--todo-accent-light': todoAccentLight }
 })
 
 /* ------------------------------------------------------------------------- *
@@ -334,7 +335,7 @@ const todoCompletedText = computed(() => {
             <span v-else-if="item.status === 'in_progress'" class="spinner" />
             <span v-else class="context-todo-circle" />
           </span>
-          <span class="context-todo-text">{{ item.content }}</span>
+          <span class="context-todo-text truncate-single">{{ item.content }}</span>
         </li>
       </ul>
     </section>
@@ -500,18 +501,24 @@ const todoCompletedText = computed(() => {
   font-size: var(--fs-body);
   font-weight: var(--fw-bold);
 }
+/* 审计③：浅色下色板原色作 14px 文字 CR 1.77-3.68 全败 → 用混黑变体 */
+:global(:root[data-theme='light']) .context-todo-check {
+  color: var(--todo-accent-light, var(--todo-accent, var(--state-success-fg)));
+}
+@media (prefers-color-scheme: light) {
+  :global(:root:not([data-theme='dark'])) .context-todo-check {
+    color: var(--todo-accent-light, var(--todo-accent, var(--state-success-fg)));
+  }
+}
 
 .context-todo-circle {
-  width: 10px;
-  height: 10px;
+  width: var(--icon-todo-check);
+  height: var(--icon-todo-check);
   border-radius: 50%;
   border: 2px solid var(--outline);
 }
 
 .context-todo-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   color: var(--on-surface);
 }
 </style>

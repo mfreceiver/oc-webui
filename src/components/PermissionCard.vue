@@ -50,16 +50,16 @@ function onRejectClick(): void {
 <template>
   <article class="pcard" data-testid="permission-card">
     <header class="pcard-head">
-      <span class="pcard-badge">权限</span>
+      <span class="pcard-badge qa-badge">权限</span>
       <span class="pcard-type">{{ card.permission }}</span>
-      <span class="pcard-dir">{{ card.directory }}</span>
+      <span class="pcard-dir qa-dir">{{ card.directory }}</span>
     </header>
 
     <ul v-if="card.patterns.length > 0" class="pcard-patterns" data-testid="p-patterns">
       <li v-for="p in card.patterns" :key="p">{{ p }}</li>
     </ul>
 
-    <dl v-if="metaEntries.length > 0" class="pcard-meta" data-testid="p-metadata">
+    <dl v-if="metaEntries.length > 0" class="pcard-meta qa-meta" data-testid="p-metadata">
       <template v-for="entry in metaEntries" :key="entry[0]">
         <dt>{{ entry[0] }}</dt>
         <dd>{{ entry[1] }}</dd>
@@ -70,12 +70,12 @@ function onRejectClick(): void {
       已总是允许：{{ card.always.join('、') }}
     </p>
 
-    <p v-if="props.error" class="pcard-error" data-testid="card-action-error">{{ props.error }}</p>
+    <p v-if="props.error" class="pcard-error qa-error" data-testid="card-action-error">{{ props.error }}</p>
 
-    <footer class="pcard-actions">
+    <footer class="pcard-actions qa-actions">
       <button
         type="button"
-        class="btn-primary"
+        class="qa-btn-primary"
         :disabled="props.disabled"
         data-testid="p-once"
         @click="emitReply('once')"
@@ -84,7 +84,7 @@ function onRejectClick(): void {
       </button>
       <button
         type="button"
-        class="btn-primary"
+        class="qa-btn-primary"
         :disabled="props.disabled"
         data-testid="p-always"
         @click="emitReply('always')"
@@ -93,7 +93,7 @@ function onRejectClick(): void {
       </button>
       <button
         type="button"
-        class="btn-danger"
+        class="qa-btn-danger"
         :disabled="props.disabled"
         data-testid="p-reject"
         @click="onRejectClick"
@@ -112,7 +112,7 @@ function onRejectClick(): void {
       />
       <button
         type="button"
-        class="btn-danger"
+        class="qa-btn-danger"
         :disabled="props.disabled"
         data-testid="p-reject-confirm"
         @click="onRejectClick"
@@ -128,97 +128,54 @@ function onRejectClick(): void {
   border: 1px solid var(--outline-variant);
   border-left: 3px solid var(--primary);
   border-radius: var(--r-md);
-  padding: 0.75rem;
-  margin: 0.5rem 0;
+  padding: var(--sp-3);
+  margin: var(--sp-2) 0;
   background: inherit;
 }
 .pcard-head {
   display: flex;
-  gap: 0.5rem;
+  gap: var(--sp-2);
   align-items: center;
   flex-wrap: wrap;
-}
-.pcard-badge {
-  font-size: var(--fs-caption);
-  padding: 0.1rem 0.5rem;
-  border-radius: var(--r-pill);
-  background: var(--primary-container);
-  color: var(--on-primary-container);
 }
 .pcard-type {
   font-weight: var(--fw-semibold);
 }
-.pcard-dir {
-  font-size: var(--fs-caption);
-  opacity: 0.7;
-}
 .pcard-patterns {
-  margin: 0.5rem 0;
-  padding-left: 1.2rem;
+  margin: var(--sp-2) 0;
+  padding-left: calc(var(--sp-4) + var(--sp-1));
   font-family: var(--font-mono);
   font-size: var(--fs-small);
 }
 .pcard-meta {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 0.15rem 0.75rem;
-  margin: 0.5rem 0;
-  font-size: var(--fs-small);
+  gap: var(--sp-0) var(--sp-3);
+  margin: var(--sp-2) 0;
 }
 .pcard-meta dt {
-  opacity: 0.7;
+  color: var(--on-surface-variant);
 }
 .pcard-always {
   font-size: var(--fs-small);
-  opacity: 0.8;
-}
-.pcard-actions {
-  display: flex;
-  gap: 0.5rem;
-  margin-top: 0.5rem;
-}
-.pcard-error {
-  margin: 0.5rem 0 0;
-  font-size: var(--fs-small);
-  color: var(--state-warning-fg);
-  white-space: pre-wrap;
-}
-.btn-primary {
-  background: var(--primary);
-  color: var(--on-primary);
-  border: none;
-  border-radius: var(--r-md);
-  height: 36px;
-  padding: 0 1rem;
-  cursor: pointer;
-}
-.btn-danger {
-  background: var(--error);
-  color: var(--on-error);
-  border: none;
-  border-radius: var(--r-md);
-  height: 36px;
-  padding: 0 1rem;
-  cursor: pointer;
-}
-.btn-primary:disabled,
-.btn-danger:disabled,
-.pcard-reject textarea:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+  color: var(--on-surface-variant);
 }
 .pcard-reject {
-  margin-top: 0.5rem;
+  margin-top: var(--sp-2);
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: var(--sp-2);
 }
 .pcard-reject textarea {
   resize: vertical;
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-md);
-  padding: 0.4rem;
+  padding: var(--sp-2);
   background: inherit;
   color: inherit;
+}
+.pcard-reject textarea:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
 }
 </style>

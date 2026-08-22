@@ -150,7 +150,8 @@ describe('ToolCardShell T4-C1：#preview/#detail 结构', () => {
  * ======================================================================= */
 describe('ToolCardShell T4-C2：CSS 源码契约', () => {
   it('.tool-card__title 恒定 nowrap，全文件无 white-space:normal 两态切换', () => {
-    expect(toolCardShellSource).toMatch(/\.tool-card__title\s*\{[^}]*white-space:\s*nowrap/)
+    // R6.2：截断三件套由全局 .truncate-single 提供（scoped 不再内联）。
+    expect(toolCardShellSource).toMatch(/class="tool-card__title truncate-single"/)
     expect(toolCardShellSource).not.toContain('white-space:normal')
   })
 

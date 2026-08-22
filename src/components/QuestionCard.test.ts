@@ -12,6 +12,8 @@ import QuestionCard from './QuestionCard.vue'
 import questionCardSource from './QuestionCard.vue?raw'
 import type { QuestionEntry } from '../api/protocol'
 import { directoryColor } from '../composables/useDirectoryColor'
+// @ts-ignore - node:fs needed for source contract in src test (src tsconfig excludes node types but vitest provides it at runtime)
+import { readFileSync } from 'node:fs'
 
 const card: QuestionEntry = {
   id: 'q_1',
@@ -84,7 +86,7 @@ describe('QuestionCard', () => {
 
   it('折叠过渡不超过 200ms，减少动态效果用户禁用动画', () => {
     expect(questionCardSource).toMatch(
-      /\.qcard__body\s*\{[\s\S]*?transition:\s*max-height 180ms ease, opacity 180ms ease/,
+      /\.qcard__body\s*\{[\s\S]*?transition:\s*max-height var\(--dur-mid\) ease, opacity var\(--dur-mid\) ease/,
     )
     expect(questionCardSource).toMatch(
       /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.qcard__body\s*\{[\s\S]*?transition:\s*none/,
@@ -665,5 +667,23 @@ describe('QuestionCard 缺陷2 补强', () => {
     expect((findByValue('Vue').element as HTMLInputElement).checked).toBe(true) // Vue 仍选中
     expect((findByValue('Go').element as HTMLInputElement).checked).toBe(false) // 新增 Go 未选中
     expect(wrapper.find('[data-testid="q-submit"]').attributes('disabled')).toBeUndefined() // 仍可提交
+  })
+})
+
+describe('问询族令牌化（审计⑥，R4.1 raw-source 锁）', () => {
+  it('模板并挂共享 qa 类；scoped 无 rem 字面量与 36px 高度硬编码', () => {
+    expect(questionCardSource).toContain('qa-badge')
+    expect(questionCardSource).toContain('qa-actions')
+    expect(questionCardSource).toContain('qa-btn-primary')
+    expect(questionCardSource).not.toMatch(/\d+\.\d+rem/)
+    expect(questionCardSource).not.toMatch(/height:\s*36px/)
+  })
+
+  it('--control-height 令牌入 style.css；共享层按钮消费该令牌', () => {
+    const styleCss = readFileSync('src/style.css', 'utf8')
+    const actionCardsCss = readFileSync('src/styles/action-cards.css', 'utf8')
+    expect(styleCss).toContain('--control-height: 36px')
+    expect(actionCardsCss).toContain('.qa-btn-primary')
+    expect(actionCardsCss).toContain('var(--control-height)')
   })
 })

@@ -58,19 +58,16 @@
   --state-success-fg: #157a3b;
   --state-info-fg: #2c47c8;
   --state-warning-fg: #8a5a00;
-  --state-slim-fg: #1565c0;
   /* diff（浅色主题值，深色区覆盖） */
   --diff-modified-fg: #9a5a00;
   --diff-added-fg: #2e7d32;
   --diff-deleted-fg: #b3261e;
-  --diff-untracked-fg: #546e7a;
   /* inverse */
-  --inverse-surface: #242424;
-  --inverse-primary: #9db5f5;
   /* 链接与 composer 前景（B1：--composer-on-accent 由全局迁入主题块；新增 --link/--link-hover 地基） */
   --link: var(--primary);
   --link-hover: color-mix(in srgb, var(--primary) 75%, var(--on-surface));
   --composer-on-accent: #ffffff; /* #ffffff on #3b5cf6 CR 5.17 */
+  --composer-accent-default: var(--primary);
 
   color-scheme: light;
 }
@@ -114,23 +111,20 @@
   --state-success-fg: #6bd586;
   --state-info-fg: #9db5ff;
   --state-warning-fg: #ffb74d;
-  --state-slim-fg: #64b5f6;
   /* diff（深色值保持高饱和） */
   --diff-modified-fg: #d29a4a;
   --diff-added-fg: #6faf73;
   --diff-deleted-fg: #d1655f;
-  --diff-untracked-fg: #90a4ae;
   /* usage（资源消耗语义，本批定义不消费） */
   --usage-low-fg: var(--primary);
   --usage-medium-fg: var(--state-info-fg);
   --usage-high-fg: var(--state-warning-fg);
   --usage-critical-fg: var(--error);
-  --inverse-surface: #5c5c5c;
-  --inverse-primary: #1b5fd3;
   /* 链接与 composer 前景（B1；显式暗色与系统暗色必须保持同值） */
   --link: var(--primary);
   --link-hover: color-mix(in srgb, var(--primary) 75%, var(--on-surface));
   --composer-on-accent: #ffffff; /* 发送图标依用户要求恒为白色 */
+  --composer-accent-default: color-mix(in srgb, var(--primary) 60%, black);
 
   color-scheme: dark;
 }
@@ -186,23 +180,20 @@
     --state-success-fg: #6bd586;
     --state-info-fg: #9db5ff;
     --state-warning-fg: #ffb74d;
-    --state-slim-fg: #64b5f6;
     /* diff（深色值保持高饱和） */
     --diff-modified-fg: #d29a4a;
     --diff-added-fg: #6faf73;
     --diff-deleted-fg: #d1655f;
-    --diff-untracked-fg: #90a4ae;
     /* usage（资源消耗语义，本批定义不消费） */
     --usage-low-fg: var(--primary);
     --usage-medium-fg: var(--state-info-fg);
     --usage-high-fg: var(--state-warning-fg);
     --usage-critical-fg: var(--error);
-    --inverse-surface: #5c5c5c;
-    --inverse-primary: #1b5fd3;
     /* 链接与 composer 前景（B1；显式暗色与系统暗色必须保持同值） */
     --link: var(--primary);
     --link-hover: color-mix(in srgb, var(--primary) 75%, var(--on-surface));
     --composer-on-accent: #ffffff; /* 发送图标依用户要求恒为白色 */
+    --composer-accent-default: color-mix(in srgb, var(--primary) 60%, black);
 
     color-scheme: dark;
   }
@@ -247,7 +238,10 @@
   --icon-xs: 14px;
   --icon-sm: 18px;
   --icon-md: 24px;
-  /* 阴影（仅 FAB/对话框/抽屉） */
+  /* todo 勾选框（ContextTab 清单）：小于 icon-xs 的特例档（R6.5 收敛为令牌） */
+  --icon-todo-check: 10px;
+  /* 阴影分工（oracle 裁决 9）：--elev-*=组件浮起（FAB/对话框/抽屉实体）；
+   * --shadow-*=临时浮层（menu/popover/modal，随开随散）。 */
   --elev-1: 0 1px 3px rgba(0, 0, 0, 0.12);
   --elev-2: 0 4px 16px rgba(0, 0, 0, 0.16);
   /* 字族（正文系统栈；代码 ui-monospace 栈 13px） */
@@ -281,16 +275,22 @@
   --shadow-menu: 0 6px 20px rgb(0 0 0 / 18%);
   --dur-fast: 120ms; /* 菜单/hover */
   --dur-base: 200ms; /* 对话框/抽屉 */
+  --dur-quick: 160ms; /* 单控件细粒度过渡（UsageRing 等） */
+  --dur-mid: 180ms; /* 紧凑交互过渡（折叠卡、行内渐变） */
+  --dur-slow: 300ms; /* 淡出/长过渡 */
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
   --opacity-disabled: 0.45;
-  --opacity-muted: 0.65;
   --z-base: 0;
   --z-raised: 1;
-  --z-sticky: 10;
   --z-pane: 20;
   --z-drawer: 30;
   --z-composer: 40;
   --z-composer-pop: 41;
+  /* 控件统一高度：问询卡动作钮与 composer 圆钮同源（审计⑥）。
+   * oracle 裁决 5：本轮单令牌不成族；第二个真实高度出现（≥3 消费点）时再重构为 sm/md 系列。 */
+  --control-height: 36px;
+  /* 子会话/嵌套清单缩进（RecentSessions 子行等，R6.5 收敛为令牌） */
+  --pane-child-indent: 30px;
 }
 
 /* 焦点环 fallback：不支持 color-mix 的旧引擎使用实色描边 */
@@ -345,7 +345,6 @@ select:focus-visible,
 }
 
 html {
-  -webkit-font-smoothing: antialiased;
   text-size-adjust: 100%;
 }
 
@@ -389,7 +388,7 @@ textarea {
 code,
 pre {
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--fs-code);
 }
 
 pre {
@@ -422,6 +421,43 @@ code {
   border-top-color: var(--spin-tint, var(--primary));
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
+}
+
+/* 错误横幅（审计⑨）：ProviderErrorCard / StatusSlot / ChatMessageList / startup。 */
+.banner-error {
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-small);
+  color: var(--on-error-container);
+  background: var(--error-container);
+  border-radius: var(--r-md);
+}
+
+/* 横幅内紧凑动作按钮（oracle 裁决 11：补最小交互三态；banner-error 保持纯静态容器）。 */
+.btn-mini {
+  margin-left: var(--sp-2);
+  padding: var(--sp-0) var(--sp-2);
+  font-size: var(--fs-caption);
+  color: var(--on-surface);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+/* 透明黑混合：btn-mini 常坐 error-container 粉底，灰档 hover 在粉底上显脏；任何底色上中性。 */
+.btn-mini:hover {
+  background: color-mix(in srgb, var(--on-surface) 6%, var(--surface));
+}
+.btn-mini:active {
+  background: color-mix(in srgb, var(--on-surface) 12%, var(--surface));
+}
+/* focus-visible 由全局焦点规则兜底；:active 不缩放（scale 仅 composer 圆钮专属语言）。 */
+
+/* 单行截断：min-width:0 允许 flex/grid 子项实际收缩。 */
+.truncate-single {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ====================== B3：全局滚动条兜底（.chat-list 全系排除） ======================

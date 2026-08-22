@@ -36,14 +36,14 @@ describe('Batch C Task 4: Motion Consistency and Session-Row Density (source con
   it('T4-C3: SessionRow root 48px and interactive targets min-height 36px preserve indent/ellipsis/hover/focus', async () => {
     const s = await source('../src/components/panes/SessionRow.vue')
     expect(s).toContain('height: 48px')
-    // expand and select must have min-height 36px
-    expect(s).toMatch(/\.session-row__expand[\s\S]*?min-height:\s*36px/)
-    expect(s).toMatch(/\.session-row__select[\s\S]*?min-height:\s*36px/)
-    // generic guard for at least one min-height 36px
-    expect(s).toMatch(/min-height:\s*36px/)
+    // expand and select must have min-height var(--control-height) (R6.5 令牌化)
+    expect(s).toMatch(/\.session-row__expand[\s\S]*?min-height:\s*var\(--control-height\)/)
+    expect(s).toMatch(/\.session-row__select[\s\S]*?min-height:\s*var\(--control-height\)/)
+    // generic guard for at least one min-height var(--control-height)
+    expect(s).toMatch(/min-height:\s*var\(--control-height\)/)
     // ellipsis preserved on title/subtitle
-    expect(s).toContain('text-overflow: ellipsis')
-    expect(s).toContain('overflow: hidden')
+    // R6.2：ellipsis 三件套由全局 .truncate-single 提供（scoped 不再内联）。
+    expect(s).toMatch(/class="session-row__(?:title|subtitle(?:-text)?) truncate-single"/)
     // hover/focus behaviors preserved
     expect(s).toMatch(/\.session-row:hover/)
     expect(s).toMatch(/\.session-row__expand:hover/)
@@ -60,16 +60,15 @@ describe('Batch C Task 4: Motion Consistency and Session-Row Density (source con
     expect(s).toMatch(/:focus-visible/)
   })
 
-  it('RecentSessionsSection: child row interactive target min-height 36px preserves 30px indent, ellipsis, hover/focus', async () => {
+  it('RecentSessionsSection: child row interactive target min-height var(--control-height) preserves indent token, ellipsis, hover/focus', async () => {
     const s = await source('../src/components/panes/RecentSessionsSection.vue')
-    // child row button must have min-height 36px
-    expect(s).toMatch(/\.recent__child-row[\s\S]*?min-height:\s*36px/)
-    // 30px nesting indent preserved (margin-left 30px on .recent__children)
-    expect(s).toMatch(/\.recent__children[\s\S]*?margin:\s*0\s+0\s+var\(--sp-1\)\s+30px/)
-    expect(s).toContain('30px')
+    // child row button must have min-height var(--control-height) (R6.5 令牌化)
+    expect(s).toMatch(/\.recent__child-row[\s\S]*?min-height:\s*var\(--control-height\)/)
+    // nesting indent token preserved (R6.5: margin-left var(--pane-child-indent) on .recent__children)
+    expect(s).toMatch(/\.recent__children[\s\S]*?margin:\s*0\s+0\s+var\(--sp-1\)\s+var\(--pane-child-indent\)/)
+    expect(s).toContain('var(--pane-child-indent)')
     // ellipsis on child title
-    expect(s).toMatch(/\.recent__child-title[\s\S]*?text-overflow:\s*ellipsis/)
-    expect(s).toMatch(/\.recent__child-title[\s\S]*?overflow:\s*hidden/)
+    expect(s).toMatch(/class="recent__child-title truncate-single"/)
     // hover/focus for child row
     expect(s).toMatch(/\.recent__child-row:hover/)
   })

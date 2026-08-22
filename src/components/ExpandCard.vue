@@ -211,7 +211,7 @@ const cardStatus = computed<'success' | 'error' | 'running' | 'pending'>(() => {
   padding: 0;
   cursor: pointer;
 }
-.expand-card button:disabled { cursor: default; opacity: 0.6; }
+.expand-card button:disabled { cursor: default; opacity: var(--opacity-disabled); }
 .expand-card__text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .expand-card__pre {
   margin: 0;

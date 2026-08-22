@@ -66,7 +66,7 @@ function formatReset(value: number | string): string {
 </script>
 
 <template>
-  <div class="provider-error" :data-testid="testid" role="alert">
+  <div class="provider-error banner-error" :data-testid="testid" role="alert">
     <span>{{ copy }}</span>
     <span v-if="retryRemaining !== null" class="provider-error__retry-after">
       {{ retryRemaining > 0 ? `${retryRemaining} 秒后可重试` : '可重试' }}
@@ -74,14 +74,14 @@ function formatReset(value: number | string): string {
     <button
       v-if="hasDetails"
       type="button"
-      class="provider-error__details-toggle"
+      class="provider-error__details-toggle btn-mini"
       data-testid="provider-error-details-toggle"
       :aria-expanded="detailsOpen"
       @click="detailsOpen = !detailsOpen"
     >查看详情</button>
-    <button v-if="resend" type="button" class="provider-error__resend" data-testid="status-resend" @click="emit('resend')">重发</button>
+    <button v-if="resend" type="button" class="provider-error__resend btn-mini" data-testid="status-resend" @click="emit('resend')">重发</button>
     <dl v-if="detailsOpen && structured" class="provider-error__details" data-testid="provider-error-details">
-      <template v-if="structured.provider"><dt>Provider</dt><dd>{{ structured.provider }}</dd></template>
+      <template v-if="structured.provider"><dt>提供商</dt><dd>{{ structured.provider }}</dd></template>
       <template v-if="structured.model"><dt>模型</dt><dd>{{ structured.model }}</dd></template>
       <template v-if="structured.quotaResetAt !== undefined"><dt>限额重置</dt><dd>{{ formatReset(structured.quotaResetAt) }}</dd></template>
     </dl>
@@ -89,9 +89,8 @@ function formatReset(value: number | string): string {
 </template>
 
 <style scoped>
-.provider-error { padding: var(--sp-2) var(--sp-3); font-size: var(--fs-small); color: var(--on-error-container); background: var(--error-container); border-radius: var(--r-md); }
+/* 容器视觉与按钮三态由全局 .banner-error / .btn-mini 提供（R6.1）。 */
 .provider-error__retry-after { margin-left: var(--sp-2); }
-.provider-error button { margin-left: var(--sp-2); padding: var(--sp-0) var(--sp-2); font-size: var(--fs-caption); color: var(--on-surface); border: 1px solid var(--outline-variant); border-radius: var(--r-sm); background: var(--surface); }
 .provider-error__details { display: grid; grid-template-columns: auto 1fr; gap: var(--sp-0) var(--sp-2); margin: var(--sp-2) 0 0; }
 .provider-error__details dt { color: var(--on-error-container); opacity: .75; }
 .provider-error__details dd { margin: 0; overflow-wrap: anywhere; }

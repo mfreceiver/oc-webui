@@ -103,6 +103,9 @@ describe('StatusSlot 优先级互斥（§3.6）', () => {
     const err = w.find('[data-testid="status-last-error"]')
     expect(err.exists()).toBe(true)
     expect(err.text()).toContain('发送失败：网络断开')
+    // R6.1：字符串 LastError 横幅共享 banner-error / btn-mini
+    expect(err.classes()).toContain('banner-error')
+    expect(w.get('[data-testid="status-resend"]').classes()).toContain('btn-mini')
     expect(w.find('[data-testid="status-retry"]').exists()).toBe(false)
     await w.find('[data-testid="status-resend"]').trigger('click')
     expect(w.emitted('resend')).toHaveLength(1)
@@ -187,6 +190,8 @@ describe('StatusSlot 优先级互斥（§3.6）', () => {
     expect(notice.text()).toContain('已在其他端处理')
     // 卡片仍在（互斥链不受 staleNotice 影响）
     expect(w.find('[data-testid="perm-stub"]').exists()).toBe(true)
+    // R6.1：stale 下划线按钮不挂 btn-mini（语义不同，保持原样）
+    expect(w.get('[data-testid="stale-dismiss"]').classes()).not.toContain('btn-mini')
     await w.find('[data-testid="stale-dismiss"]').trigger('click')
     expect(w.emitted('dismissStaleNotice')).toHaveLength(1)
   })

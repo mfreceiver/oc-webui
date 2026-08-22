@@ -63,7 +63,7 @@ function relativeLuminance(hex: string): number {
 }
 
 /** WCAG 对比度 CR=(L1+0.05)/(L2+0.05)。 */
-function contrastRatio(a: string, b: string): number {
+export function contrastRatio(a: string, b: string): number {
   const la = relativeLuminance(a)
   const lb = relativeLuminance(b)
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
@@ -83,4 +83,27 @@ export function accentForeground(bg: string): AccentForeground {
 /** 组合式封装：接受 ref/getter/裸值，返回颜色 ComputedRef。 */
 export function useDirectoryColor(directory: MaybeRefOrGetter<string>): ComputedRef<string> {
   return computed(() => directoryColor(toValue(directory)))
+}
+
+/** 通道级混黑：keep 为保留比例（0.6 = 40% 黑）。 */
+export function darken(hex: string, keep: number): string {
+  const [r, g, b] = channels(hex)
+  const part = (ch: number) =>
+    Math.round(ch * keep)
+      .toString(16)
+      .padStart(2, '0')
+  return `#${part(r)}${part(g)}${part(b)}`
+}
+
+/**
+ * 浅色主题作前景的目录色变体（审计③，oracle 裁决 8）：迭代混黑直至对浅色表面
+ * CR 达到 targetCr。文字档默认 4.6；图标档传 3.05（图形件 3:1 + 余量，色相保留
+ * 最大化）。keep 下限 0.3 兜底（极端亮色也强制压暗）。深色主题直接用原色。
+ */
+export function paletteForegroundColor(hex: string, targetCr = 4.6): string {
+  for (let keep = 0.9; keep >= 0.3; keep -= 0.05) {
+    const candidate = darken(hex, keep)
+    if (contrastRatio(candidate, '#fafafa') >= targetCr) return candidate
+  }
+  return darken(hex, 0.3)
 }

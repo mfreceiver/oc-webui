@@ -73,7 +73,7 @@ function onClick(): void {
         <component v-if="typeof icon !== 'string'" :is="icon" :size="14" />
         <template v-else>{{ icon }}</template>
       </span>
-      <span class="tool-card__title" data-testid="tool-card-title">{{ title }}</span>
+      <span class="tool-card__title truncate-single" data-testid="tool-card-title">{{ title }}</span>
       <span v-if="$slots.meta" class="tool-card__meta" data-testid="tool-card-meta">
         <slot name="meta" />
       </span>
@@ -99,7 +99,7 @@ function onClick(): void {
       data-testid="tool-card-preview"
     >
       <slot v-if="$slots.preview" name="preview" />
-      <span v-else class="tool-card__subtitle" data-testid="tool-card-subtitle">{{ subtitle }}</span>
+      <span v-else class="tool-card__subtitle truncate-single" data-testid="tool-card-subtitle">{{ subtitle }}</span>
     </div>
     <!-- T4：展开态详情区——#detail 插槽优先，fallback 渲染默认插槽。 -->
     <div
@@ -151,7 +151,7 @@ function onClick(): void {
 }
 .tool-card--interactive:disabled {
   cursor: default;
-  opacity: 0.6;
+  opacity: var(--opacity-disabled);
 }
 /* head 恒定单行 24px（紧凑版）——标题恒单行截断，展开只换 body 不再重排 head。 */
 .tool-card__head {
@@ -174,13 +174,10 @@ function onClick(): void {
 }
 .tool-card__title {
   flex: 1;
-  min-width: 0;
   font-size: var(--fs-code);
   font-weight: var(--fw-semibold);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
+
 .tool-card__meta {
   flex: none;
   font-size: var(--fs-caption);
@@ -202,7 +199,7 @@ function onClick(): void {
   background: var(--error-container);
 }
 .tool-card__status--success { color: var(--state-success-fg); }
-.tool-card__status--pending { color: var(--outline); }
+.tool-card__status--pending { color: var(--on-surface-variant); }
 .tool-card__status :deep(svg) { flex: none; }
 .tool-card__status-x { font-size: var(--fs-caption); }
 .tool-card__status-dot {
@@ -216,7 +213,7 @@ function onClick(): void {
   flex: none;
   margin-left: auto;
   color: var(--on-surface-variant);
-  transition: transform 200ms ease-out;
+  transition: transform var(--dur-base) ease-out;
 }
 .tool-card--expanded .tool-card__chevron { transform: rotate(90deg); }
 /* T4：折叠 preview / 展开 detail 双区（取代原 .tool-card__body）。 */
@@ -230,11 +227,7 @@ function onClick(): void {
   min-width: 0;
 }
 .tool-card__subtitle {
-  min-width: 0;
   font-size: var(--fs-code);
   color: var(--on-surface-variant);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 </style>

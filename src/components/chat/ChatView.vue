@@ -1328,7 +1328,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
       aria-hidden="true"
       :style="{ color: directoryWatermark.color, '--wm-size': directoryWatermark.size }"
     >
-      <span class="chat-view__directory-watermark-text">{{ directoryWatermark.name }}</span>
+      <span class="chat-view__directory-watermark-text truncate-single">{{ directoryWatermark.name }}</span>
     </div>
     <div class="chat-view__topbar-band">
       <div class="chat-view__measure">
@@ -1437,7 +1437,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
         data-testid="pending-revert-card"
         role="status"
       >
-        <span class="chat-view__pending-revert-text"
+        <span class="chat-view__pending-revert-text truncate-single"
           >待撤回：{{ pendingRevert.preview }} · 发送下一条时生效</span
         >
         <button
@@ -1514,9 +1514,6 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
 
 .chat-view__directory-watermark-text {
   max-width: min(100%, var(--chat-measure));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .chat-view__topbar-band {
@@ -1604,12 +1601,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
   border-radius: var(--r-md);
 }
 
-.chat-view__pending-revert-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+/* 单行截断由全局 .truncate-single 提供（R6.2）。 */
 
 /* 需求④：subagent 会话只读提示条（复用 hint 视觉：muted 小字 + 图标）。 */
 .chat-view__readonly {

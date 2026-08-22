@@ -4,12 +4,13 @@ import type { DirectoryEntry, SessionSkeleton, SessionStatusEntry } from '../../
 import type { SseState } from '../../sse/connect'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import ConnectionPopover from './ConnectionPopover.vue'
-import { IconDns } from '../chat/icons'
+import { IconDns, IconThemeAuto, IconThemeDark, IconThemeLight } from '../chat/icons'
 import FolderPickerDialog from './FolderPickerDialog.vue'
 import LinkProjectDialog from './LinkProjectDialog.vue'
 import LinkedProjectsSection from './LinkedProjectsSection.vue'
 import RecentSessionsSection from './RecentSessionsSection.vue'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
+import { useTheme, type ThemePreference } from '../../composables/useTheme'
 import type { CompositeStatus, SessionKey } from '../../composables/useRecentSessions'
 import { APP_DISPLAY_NAME } from '../../version'
 
@@ -17,6 +18,21 @@ import { APP_DISPLAY_NAME } from '../../version'
  * 左栏（redesign §2.1）：48px 头部（字标 oc-webui + SSE 状态点）+
  * 单一中轨滚动：两 section 按折叠状态共享剩余空间。
  */
+const { preference, toggle } = useTheme()
+const THEME_LABELS: Record<ThemePreference, string> = {
+  auto: '主题：跟随系统（点击切换浅色）',
+  light: '主题：浅色（点击切换深色）',
+  dark: '主题：深色（点击恢复跟随系统）',
+}
+const themeLabel = computed(() => THEME_LABELS[preference.value])
+/* oracle 裁决 1：图标随偏好轮换（auto=contrast / light=sun / dark=moon） */
+const THEME_ICONS: Record<ThemePreference, typeof IconThemeAuto> = {
+  auto: IconThemeAuto,
+  light: IconThemeLight,
+  dark: IconThemeDark,
+}
+const themeIcon = computed(() => THEME_ICONS[preference.value])
+
 const props = defineProps<{
   sse: SseState
   tokenDiagnostics: TokenStreamDiagnostics | null
@@ -160,6 +176,16 @@ watch(() => props.drawerOpen, (open) => {
         <IconDns :size="24" />
       </button>
       <span class="left-pane__wordmark">{{ APP_DISPLAY_NAME }}</span>
+      <button
+        type="button"
+        class="left-pane__theme-toggle"
+        :title="themeLabel"
+        :aria-label="themeLabel"
+        data-testid="theme-toggle"
+        @click="toggle"
+      >
+        <component :is="themeIcon" :size="18" />
+      </button>
     </header>
 
     <div
@@ -296,5 +322,27 @@ watch(() => props.drawerOpen, (open) => {
 
 .left-pane__sse-dot--error {
   color: var(--error);
+}
+
+.left-pane__theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  margin-left: auto;
+  color: var(--on-surface-variant);
+  border: none;
+  background: transparent;
+  border-radius: var(--r-pill);
+}
+
+.left-pane__theme-toggle:hover {
+  color: var(--on-surface);
+  background: var(--surface-c-high);
+}
+
+.left-pane__theme-toggle:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
 </style>

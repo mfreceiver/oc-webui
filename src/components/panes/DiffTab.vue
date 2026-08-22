@@ -242,7 +242,7 @@ const STATUS_LABEL: Record<DiffFileEntry['status'], string> = {
             @click="toggleFile(f.key)"
           >
             <span class="diff-tab__dot" :class="`diff-tab__dot--${f.status}`" aria-hidden="true" />
-            <span class="diff-tab__file-name">{{ f.path }}</span>
+            <span class="diff-tab__file-name truncate-single">{{ f.path }}</span>
             <span class="diff-tab__file-status">{{ STATUS_LABEL[f.status] }}</span>
             <span
               class="diff-tab__chevron"
@@ -368,11 +368,7 @@ const STATUS_LABEL: Record<DiffFileEntry['status'], string> = {
 
 .diff-tab__file-name {
   flex: 1;
-  min-width: 0;
   font-family: var(--font-mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .diff-tab__file-status {
   flex-shrink: 0;
@@ -382,7 +378,7 @@ const STATUS_LABEL: Record<DiffFileEntry['status'], string> = {
 .diff-tab__chevron {
   flex-shrink: 0;
   color: var(--on-surface-variant);
-  transition: transform 200ms ease-out;
+  transition: transform var(--dur-base) ease-out;
 }
 .diff-tab__chevron--open {
   transform: rotate(90deg);

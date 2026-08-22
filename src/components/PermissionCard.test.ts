@@ -5,7 +5,10 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import PermissionCard from './PermissionCard.vue'
+import permissionCardSource from './PermissionCard.vue?raw'
 import type { PermissionEntry } from '../api/protocol'
+// @ts-ignore - node:fs needed for source contract in src test (src tsconfig excludes node types but vitest provides it at runtime)
+import { readFileSync } from 'node:fs'
 
 const card: PermissionEntry = {
   id: 'perm_1',
@@ -107,5 +110,23 @@ describe('PermissionCard', () => {
     expect(wrapper.find('[data-testid="p-patterns"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="p-metadata"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('已总是允许')
+  })
+})
+
+describe('问询族令牌化（审计⑥，R4.1 raw-source 锁）', () => {
+  it('模板并挂共享 qa 类；scoped 无 rem 字面量与 36px 高度硬编码', () => {
+    expect(permissionCardSource).toContain('qa-badge')
+    expect(permissionCardSource).toContain('qa-actions')
+    expect(permissionCardSource).toContain('qa-btn-primary')
+    expect(permissionCardSource).not.toMatch(/\d+\.\d+rem/)
+    expect(permissionCardSource).not.toMatch(/height:\s*36px/)
+  })
+
+  it('--control-height 令牌入 style.css；共享层按钮消费该令牌', () => {
+    const styleCss = readFileSync('src/style.css', 'utf8')
+    const actionCardsCss = readFileSync('src/styles/action-cards.css', 'utf8')
+    expect(styleCss).toContain('--control-height: 36px')
+    expect(actionCardsCss).toContain('.qa-btn-primary')
+    expect(actionCardsCss).toContain('var(--control-height)')
   })
 })

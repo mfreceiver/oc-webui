@@ -31,7 +31,7 @@ const props = defineProps<{
   estimated?: boolean
 }>()
 
-const detailFormatter = new Intl.NumberFormat('en-US')
+const detailFormatter = new Intl.NumberFormat('zh-CN')
 const radius = 42
 const circumference = 2 * Math.PI * radius
 
@@ -194,7 +194,7 @@ function formatDetail(label: string, value: number): string {
 .usage-ring__progress {
   stroke: var(--usage-color);
   stroke-linecap: round;
-  transition: stroke-dashoffset 160ms ease;
+  transition: stroke-dashoffset var(--dur-quick) ease;
 }
 
 .usage-ring__details {

@@ -3,6 +3,7 @@ import type { Component } from 'vue'
 import { APP_VERSION } from '../../version'
 import { flushPromises, mount } from '@vue/test-utils'
 import { sessionKey, type CompositeStatus } from '../../composables/useRecentSessions'
+import { useTheme } from '../../composables/useTheme'
 import LeftPane from './LeftPane.vue'
 
 const STORAGE_KEY = 'oc-webui:leftpane-collapsed'
@@ -47,6 +48,7 @@ function mountPane(
 
 beforeEach(() => {
   localStorage.clear()
+  document.documentElement.removeAttribute('data-theme')
 })
 
 describe('LeftPane：分区折叠持久化', () => {
@@ -110,12 +112,34 @@ describe('LeftPane：分区折叠持久化', () => {
     expect(wrapper.get('[data-testid="connection-trigger"]').classes()).toContain('left-pane__sse-dot--neutral')
   })
 
-  it('头部仅保留左侧 DNS 连接入口和 wordmark，不再渲染 logo/actions 双入口', () => {
+  it('头部含 DNS 连接入口、wordmark 与主题切换按钮，不渲染旧 logo/actions 双入口', () => {
     const wrapper = mountPane()
     const header = wrapper.get('.left-pane__header')
     expect(header.get('[data-testid="connection-trigger"]').find('svg').exists()).toBe(true)
+    expect(header.get('[data-testid="theme-toggle"]').find('svg').exists()).toBe(true)
     expect(header.find('[data-testid="actions-trigger"]').exists()).toBe(false)
     expect(header.find('img.left-pane__logo').exists()).toBe(false)
+  })
+
+  it('主题切换：点击循环 auto→light→dark→auto，data-theme 与 localStorage 同步', async () => {
+    useTheme().set('auto')
+    localStorage.clear()
+    document.documentElement.removeAttribute('data-theme')
+    const w = mountPane()
+    const btn = w.get('[data-testid="theme-toggle"]')
+    expect(btn.attributes('aria-label')).toContain('跟随系统')
+    await btn.trigger('click')
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(localStorage.getItem('oc-webui:theme')).toBe('light')
+    await btn.trigger('click')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(localStorage.getItem('oc-webui:theme')).toBe('dark')
+    await btn.trigger('click')
+    expect(localStorage.getItem('oc-webui:theme')).toBe('auto')
+    expect(document.documentElement.dataset.theme).toBe(
+      window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+    )
+    expect(btn.attributes('aria-label')).toContain('跟随系统')
   })
 
   it('重新挂载恢复合法状态；畸形 JSON fail-closed 回退为展开', async () => {

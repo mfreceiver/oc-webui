@@ -403,6 +403,9 @@ describe('ChatMessageList 渲染态与事件转发', () => {
     const recovering = mountList({ recovering: true })
     await flushPromises()
     expect(recovering.get('[data-testid="message-recovering"]').text()).toContain('重连恢复中')
+    // R6.1：recovering 是 warning 语义，不误挂 banner-error；按钮挂 btn-mini
+    expect(recovering.get('[data-testid="message-recovering"]').classes()).not.toContain('banner-error')
+    expect(recovering.get('[data-testid="message-force-retry"]').classes()).toContain('btn-mini')
     await recovering.get('[data-testid="message-force-retry"]').trigger('click')
     expect(recovering.emitted('retryRecovery')).toHaveLength(1)
     recovering.unmount()
@@ -414,6 +417,11 @@ describe('ChatMessageList 渲染态与事件转发', () => {
     await flushPromises()
     expect(banners.get('[data-testid="message-recovery-error"]').text()).toContain('恢复失败')
     expect(banners.get('[data-testid="message-banner-error"]').text()).toContain('刷新失败')
+    // R6.1：两个错误横幅均挂 banner-error，retry 按钮均挂 btn-mini
+    expect(banners.get('[data-testid="message-recovery-error"]').classes()).toContain('banner-error')
+    expect(banners.get('[data-testid="message-banner-error"]').classes()).toContain('banner-error')
+    expect(banners.get('[data-testid="message-recovery-retry"]').classes()).toContain('btn-mini')
+    expect(banners.get('[data-testid="message-banner-retry"]').classes()).toContain('btn-mini')
     await banners.get('[data-testid="message-recovery-retry"]').trigger('click')
     await banners.get('[data-testid="message-banner-retry"]').trigger('click')
     expect(banners.emitted('retryRecovery')).toHaveLength(1)

@@ -1,0 +1,50 @@
+/* 问询族卡片共享层（审计⑥）：PermissionCard / QuestionCard 成对复制的同构样式收敛。
+ * 卡片特异性（border-left 主色条 / --question-accent / 折叠等）留在各 SFC scoped。 */
+.qa-badge {
+  font-size: var(--fs-caption);
+  padding: var(--sp-0) var(--sp-2);
+  border-radius: var(--r-pill);
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+}
+.qa-dir {
+  font-size: var(--fs-caption);
+  color: var(--on-surface-variant);
+}
+.qa-meta {
+  font-size: var(--fs-small);
+}
+.qa-actions {
+  display: flex;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+.qa-error {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-small);
+  color: var(--state-warning-fg);
+  white-space: pre-wrap;
+}
+.qa-btn-primary {
+  background: var(--primary);
+  color: var(--on-primary);
+  border: none;
+  border-radius: var(--r-md);
+  height: var(--control-height);
+  padding: 0 var(--sp-4);
+  cursor: pointer;
+}
+.qa-btn-danger {
+  background: var(--error);
+  color: var(--on-error);
+  border: none;
+  border-radius: var(--r-md);
+  height: var(--control-height);
+  padding: 0 var(--sp-4);
+  cursor: pointer;
+}
+.qa-btn-primary:disabled,
+.qa-btn-danger:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}

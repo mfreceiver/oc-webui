@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import type { CompositeStatus } from '../../composables/useRecentSessions'
-import { directoryColor } from '../../composables/useDirectoryColor'
+import { directoryColor, paletteForegroundColor } from '../../composables/useDirectoryColor'
 import SessionRow from './SessionRow.vue'
 import SessionActionMenu from './SessionActionMenu.vue'
 import sessionRowSource from './SessionRow.vue?raw'
@@ -157,7 +157,7 @@ describe('SessionRow 行内容与事件', () => {
       props: { session: makeSession({ time: { updated: Date.now() - 90_000 } }) },
     })
     const subtitle = wrapper.find('.session-row__subtitle').text()
-    expect(subtitle).toContain('1m')
+    expect(subtitle).toContain('1分')
     expect(subtitle).not.toContain('-')
   })
 
@@ -167,11 +167,11 @@ describe('SessionRow 行内容与事件', () => {
         session: makeSession({ time: { updated: new Date(Date.now() - 90_000).toISOString() } }),
       },
     })
-    expect(iso.find('.session-row__subtitle').text()).toContain('1m')
+    expect(iso.find('.session-row__subtitle').text()).toContain('1分')
     const digitString = mount(SessionRow, {
       props: { session: makeSession({ time: { updated: String(Date.now() - 90_000) } }) },
     })
-    expect(digitString.find('.session-row__subtitle').text()).toContain('1m')
+    expect(digitString.find('.session-row__subtitle').text()).toContain('1分')
     const missing = mount(SessionRow, { props: { session: makeSession({ time: {} }) } })
     expect(missing.find('.session-row__subtitle').text()).toContain('-')
   })
@@ -410,5 +410,26 @@ describe('rev-sgpt B1 修复：composite.selfBusy 驱动主 busy 徽标（状态
     expect(wrapper.find('[data-testid="badge-busy"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="badge-sub"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="badge-unknown"]').exists()).toBe(false)
+  })
+})
+
+describe('审计③/⑫：glyph 双变量注入 + 选中底 color-mix 化', () => {
+  it('glyph 注入 --session-glyph/--session-glyph-light（图标档 3.05），不再注入裸 color', () => {
+    const wrapper = mount(SessionRow, { props: { session: makeSession() } })
+    const glyphStyle = wrapper.get('.session-row__glyph').attributes('style') ?? ''
+    expect(glyphStyle).toContain(`--session-glyph: ${directoryColor(makeSession().directory)}`)
+    expect(glyphStyle).toContain(
+      `--session-glyph-light: ${paletteForegroundColor(directoryColor(makeSession().directory), 3.05)}`,
+    )
+    expect(glyphStyle).not.toMatch(/(?:^|;)\s*color\s*:/)
+  })
+
+  it('选中底色经 color-mix 18% 透明混合，源码不再拼接 hex alpha（${...}2E）', () => {
+    const wrapper = mount(SessionRow, { props: { session: makeSession() } })
+    const rowStyle = wrapper.get('.session-row').attributes('style') ?? ''
+    expect(rowStyle).toContain(
+      `--session-selected: color-mix(in srgb, ${directoryColor(makeSession().directory)} 18%, transparent)`,
+    )
+    expect(sessionRowSource).not.toMatch(/\$\{directoryColor\([^)]*\)\}2E/)
   })
 })

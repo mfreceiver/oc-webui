@@ -41,7 +41,7 @@ const emit = defineEmits<{
       </button>
     </div>
     <div class="chat-topbar__center">
-      <span class="chat-topbar__title" data-testid="chat-topbar-title" :title="fullTitle ?? title">{{ title }}</span>
+      <span class="chat-topbar__title truncate-single" data-testid="chat-topbar-title" :title="fullTitle ?? title">{{ title }}</span>
     </div>
     <div class="chat-topbar__right">
       <button
@@ -99,9 +99,6 @@ const emit = defineEmits<{
 
 .chat-topbar__title {
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: var(--fs-title);
   font-weight: var(--fw-semibold);
   color: var(--on-surface);

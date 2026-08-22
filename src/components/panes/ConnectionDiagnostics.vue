@@ -20,7 +20,7 @@ const sseStateLabel = computed(() => {
     <h3>连接状态</h3>
     <div class="connection-diagnostics__grid">
       <span>控制面 SSE</span>
-      <strong>
+      <strong class="truncate-single">
         <span
           class="connection-diagnostics__dot"
           :class="{
@@ -34,29 +34,29 @@ const sseStateLabel = computed(() => {
       </strong>
 
       <span>心跳次数</span>
-      <strong data-testid="connection-sse-heartbeats">{{ sse.heartbeatCount }}</strong>
+      <strong class="truncate-single" data-testid="connection-sse-heartbeats">{{ sse.heartbeatCount }}</strong>
 
       <span>最近心跳</span>
-      <strong>{{
+      <strong class="truncate-single">{{
         sse.lastHeartbeatAt !== null ? formatRelativeTime(sse.lastHeartbeatAt) : '-'
       }}</strong>
 
       <template v-if="sse.lastError !== null">
         <span>最近错误</span>
-        <strong class="status-bad">{{ sse.lastError }}</strong>
+        <strong class="status-bad truncate-single">{{ sse.lastError }}</strong>
       </template>
 
       <span>token 流</span>
-      <strong data-testid="connection-token-status">{{
+      <strong class="truncate-single" data-testid="connection-token-status">{{
         tokenDiagnostics === null ? '未选择会话' : tokenDiagnostics.status
       }}</strong>
 
       <template v-if="tokenDiagnostics !== null">
         <span>token 心跳</span>
-        <strong>{{ tokenDiagnostics.heartbeatCount }}</strong>
+        <strong class="truncate-single">{{ tokenDiagnostics.heartbeatCount }}</strong>
 
         <span>最近事件</span>
-        <strong>{{
+        <strong class="truncate-single">{{
           tokenDiagnostics.lastEventAt !== null
             ? formatRelativeTime(tokenDiagnostics.lastEventAt)
             : '-'
@@ -64,7 +64,7 @@ const sseStateLabel = computed(() => {
       </template>
 
       <span>版本协商</span>
-      <strong class="mono">wire v4</strong>
+      <strong class="mono truncate-single">wire v4</strong>
     </div>
   </section>
 </template>
@@ -95,12 +95,7 @@ const sseStateLabel = computed(() => {
   color: var(--on-surface-variant);
 }
 
-.connection-diagnostics__grid strong {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+/* grid strong 截断由全局 .truncate-single 提供（R6.2）。 */
 
 .connection-diagnostics__dot {
   display: inline-block;

@@ -155,9 +155,9 @@ const showTopologyUnknown = computed(() =>
       testid="status-last-error"
       @resend="emit('resend')"
     />
-    <p v-else-if="showLastError" class="status-slot__error" data-testid="status-last-error" role="alert">
+    <p v-else-if="showLastError" class="status-slot__error banner-error" data-testid="status-last-error" role="alert">
       发送失败：{{ lastError }}
-      <button type="button" class="status-slot__retry" data-testid="status-resend" @click="emit('resend')">
+      <button type="button" class="status-slot__retry btn-mini" data-testid="status-resend" @click="emit('resend')">
         重发
       </button>
     </p>
@@ -211,23 +211,7 @@ const showTopologyUnknown = computed(() =>
   text-decoration: underline;
 }
 
-.status-slot__error {
-  padding: var(--sp-2) var(--sp-3);
-  font-size: var(--fs-small);
-  color: var(--on-error-container);
-  background: var(--error-container);
-  border-radius: var(--r-md);
-}
-
-.status-slot__retry {
-  margin-left: var(--sp-2);
-  padding: var(--sp-0) var(--sp-2);
-  font-size: var(--fs-caption);
-  color: var(--on-surface);
-  border: 1px solid var(--outline-variant);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-}
+/* 容器视觉与按钮三态由全局 .banner-error / .btn-mini 提供（R6.1）；stale 下划线按钮语义不同，保持原样。 */
 
 .status-slot__retrying,
 .status-slot__connecting {

@@ -12,7 +12,16 @@
 //   - 协议相对 //host 按外链处理（加 target/rel）
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+// @ts-ignore - node:fs needed for source contract in src test (src tsconfig excludes node types but vitest provides it at runtime)
+import { readFileSync } from 'node:fs'
 import { ensureHighlighter, isHighlighterReady, renderMarkdown } from './renderer'
+
+// 方案原文为 `import markdownCss from '../styles/markdown.css?raw'`，但 vitest 4 默认
+// css:false 会把 .css 模块（含 ?raw 查询）stub 为空串（CSSEnablerPlugin 的
+// vitest:css-empty-post enforce:"post" 覆写），断言恒失败。改用 node:fs 读取同一路径
+// （与 UserMessageRow/AssistantMessageRow.test.ts 的源码契约测试同法），
+// 三分支断言逐字保留（R1.1 执行偏差，已记录于批次报告）。
+const markdownCss = readFileSync('src/styles/markdown.css', 'utf8')
 
 // ---------------------------------------------------------------------------
 // 测试工具：DOM 级结构断言（独立重实现规范化逻辑，不 import 生产代码内部函数）
@@ -919,5 +928,20 @@ describe('Task 3: code-block toolbar', () => {
     const html = renderMarkdown('<script>alert(1)</script>\n\n```ts\ncode\n```')
     expect(html).toContain('&lt;script&gt;')
     expect(html).not.toMatch(/<script/i)
+  })
+})
+
+describe('Shiki 双主题解析 CSS（审计①）', () => {
+  it('markdown.css 消费 --shiki-light/--shiki-dark，三分支与令牌主题架构同构', () => {
+    // 浅色默认分支
+    expect(markdownCss).toMatch(/pre span\s*\{[^}]*color:\s*var\(--shiki-light\)/)
+    // 显式深色分支
+    expect(markdownCss).toMatch(
+      /:root\[data-theme='dark'\][^{]*pre span\s*\{[^}]*color:\s*var\(--shiki-dark\)/,
+    )
+    // 系统深色分支（未被显式浅色覆盖时）
+    expect(markdownCss).toMatch(
+      /@media \(prefers-color-scheme: dark\)\s*\{[\s\S]*?:root:not\(\[data-theme='light'\]\) \.markdown-content pre span\s*\{[^}]*color:\s*var\(--shiki-dark\)/,
+    )
   })
 })

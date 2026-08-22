@@ -80,10 +80,10 @@ describe('FrameworkNoticeCard', () => {
     expect(root.classes()).toContain('notice')
   })
 
-  it('T3-C6: chevron 由 ToolCardShell 提供（200ms ease-out）', async () => {
+  it('T3-C6: chevron 由 ToolCardShell 提供（var(--dur-base) ease-out，R6.3 令牌化）', async () => {
     // @ts-expect-error - node:fs needed for source contract in src test (src tsconfig excludes node types but vitest provides it at runtime)
     const fs = await import('fs')
     const src = fs.readFileSync('src/components/chat/ToolCardShell.vue', 'utf-8')
-    expect(src).toContain('transition: transform 200ms ease-out')
+    expect(src).toContain('transition: transform var(--dur-base) ease-out')
   })
 })

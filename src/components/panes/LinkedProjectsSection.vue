@@ -227,10 +227,10 @@ function onUnlink(directory: string): void {
           />
           <span class="project-row__text">
             <span class="project-row__name-line">
-              <span class="project-row__name">{{ names.get(dir) ?? dirBasename(dir) }}</span>
+              <span class="project-row__name truncate-single">{{ names.get(dir) ?? dirBasename(dir) }}</span>
               <span v-if="countBadge(dir) !== null" class="project-row__count">· {{ countBadge(dir) }}</span>
             </span>
-            <span class="project-row__dir">{{ dir }}</span>
+            <span class="project-row__dir truncate-single">{{ dir }}</span>
           </span>
           <!-- B4：取消关联按钮移到名称/计数右侧（同一文本行组之后）。 -->
           <button
@@ -267,8 +267,8 @@ function onUnlink(directory: string): void {
             data-testid="linked-project-session"
             @click="emit('selectSession', { id: session.id, directory: session.directory })"
           >
-            <span class="project-session__title">{{ session.title?.trim() || session.id.slice(0, 8) }}</span>
-            <span class="project-session__id">{{ session.id }}</span>
+            <span class="project-session__title truncate-single">{{ session.title?.trim() || session.id.slice(0, 8) }}</span>
+            <span class="project-session__id truncate-single">{{ session.id }}</span>
           </button>
           <!-- B2：M>0 不得显示「暂无」类假空态；N=0 且 M>0 → 「有 M 个会话未加载」。 -->
           <p v-if="sessionsFor(dir).length === 0" class="project-sessions__empty" data-testid="linked-project-empty">
@@ -412,9 +412,6 @@ function onUnlink(directory: string): void {
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
   color: var(--on-surface);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* 标题行计数徽标：`· N ses`（语义同近期会话行的 pane-count 弱化计数）。 */
@@ -428,9 +425,6 @@ function onUnlink(directory: string): void {
 .project-row__dir {
   font-size: var(--fs-caption);
   color: var(--on-surface-variant);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .project-sessions {
@@ -454,12 +448,7 @@ function onUnlink(directory: string): void {
   background: var(--surface-c);
 }
 
-.project-session__title,
-.project-session__id {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+/* project-session__title/__id 截断由全局 .truncate-single 提供（R6.2）。 */
 
 .project-session__title {
   color: var(--on-surface);

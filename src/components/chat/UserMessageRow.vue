@@ -308,7 +308,7 @@ function onFork(): void {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 120ms ease, visibility 0s linear 120ms;
+  transition: opacity var(--dur-fast) ease, visibility 0s linear var(--dur-fast);
 }
 
 .msg-u:hover .msg-u__actions,

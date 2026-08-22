@@ -188,7 +188,7 @@ function onForceAbort(): void {
 
 .session-action-menu button:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
 }
 
 .session-action-menu__danger {

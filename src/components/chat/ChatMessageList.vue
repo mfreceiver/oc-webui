@@ -387,22 +387,22 @@ watch(
     <p v-if="recovering" class="chat-list__recovering" data-testid="message-recovering">
       <!-- Wave 3 F4：Material `sync` / `cloud_off` 横幅前缀。 -->
       <IconSync :size="14" />重连恢复中…（正在同步最新会话数据）
-      <button type="button" data-testid="message-force-retry" @click="emit('retryRecovery')">
+      <button type="button" class="btn-mini" data-testid="message-force-retry" @click="emit('retryRecovery')">
         强制重试
       </button>
     </p>
     <p v-if="loadingMore" class="chat-list__loading-more" data-testid="message-loading-more">
       加载更早消息…
     </p>
-    <p v-if="bannerRecoveryError" class="chat-list__banner" data-testid="message-recovery-error">
+    <p v-if="bannerRecoveryError" class="chat-list__banner banner-error" data-testid="message-recovery-error">
       <IconCloudOff :size="14" />{{ bannerRecoveryError }}
-      <button type="button" data-testid="message-recovery-retry" @click="emit('retryRecovery')">
+      <button type="button" class="btn-mini" data-testid="message-recovery-retry" @click="emit('retryRecovery')">
         重试（重新同步）
       </button>
     </p>
-    <p v-if="bannerError" class="chat-list__banner" data-testid="message-banner-error">
+    <p v-if="bannerError" class="chat-list__banner banner-error" data-testid="message-banner-error">
       {{ bannerError }}
-      <button type="button" data-testid="message-banner-retry" @click="emit('retryRefresh')">重试</button>
+      <button type="button" class="btn-mini" data-testid="message-banner-retry" @click="emit('retryRefresh')">重试</button>
     </p>
     <template v-if="rows.length > 0">
       <component
@@ -499,7 +499,7 @@ watch(
   background-color: transparent;
   border-radius: var(--r-pill);
   opacity: 0;
-  transition: background-color 180ms ease-out, opacity 180ms ease-out;
+  transition: background-color var(--dur-mid) ease-out, opacity var(--dur-mid) ease-out;
 }
 .chat-list.is-scrolling::-webkit-scrollbar-thumb {
   background-color: color-mix(in srgb, var(--on-surface-variant) 48%, transparent);
@@ -511,29 +511,12 @@ watch(
   color: var(--state-warning-fg);
 }
 
-.chat-list__recovering button,
-.chat-list__banner button {
-  margin-left: var(--sp-2);
-  padding: var(--sp-0) var(--sp-2);
-  font-size: var(--fs-caption);
-  color: var(--on-surface);
-  border: 1px solid var(--outline-variant);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-}
+/* 按钮三态与错误横幅容器由全局 .btn-mini / .banner-error 提供（R6.1）。 */
 
 .chat-list__loading-more {
   font-size: var(--fs-caption);
   color: var(--on-surface-variant);
   text-align: center;
-}
-
-.chat-list__banner {
-  padding: var(--sp-2) var(--sp-3);
-  font-size: var(--fs-small);
-  color: var(--on-error-container);
-  background: var(--error-container);
-  border-radius: var(--r-md);
 }
 
 /* B4 空态精修：单元素空态按标题级处理（fs-large + fw-medium；
@@ -596,7 +579,7 @@ watch(
   box-shadow: var(--elev-1);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 300ms ease-out;
+  transition: opacity var(--dur-slow) ease-out;
 }
 
 .chat-list__fab.is-live {

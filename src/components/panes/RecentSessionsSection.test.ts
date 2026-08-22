@@ -171,7 +171,7 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
 
     // 根行副标题：数字时间戳 → 相对时间（修复前 Date.parse(数字) → NaN → 占位符）
     const subtitle = wrapper.get('.session-row__subtitle').text()
-    expect(subtitle).toContain('1h')
+    expect(subtitle).toContain('1时')
     expect(subtitle).not.toContain('-')
 
     await wrapper.get('[data-testid="session-expand"]').trigger('click')
@@ -182,8 +182,8 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
     expect(rows[0]!.text()).toContain('c-new')
     expect(rows[1]!.text()).toContain('c-old')
     // 子行 meta 相对时间同样正确（childMeta）
-    expect(rows[0]!.text()).toContain('59s')
-    expect(rows[1]!.text()).toContain('2h')
+    expect(rows[0]!.text()).toContain('59秒')
+    expect(rows[1]!.text()).toContain('2时')
   })
 
   it('③ 兜底：updated 相同 created 不同 → 按 created 倒序 tie-break', async () => {

@@ -444,6 +444,8 @@ describe('MainShell 启动状态机（fail-closed，迁移自 HomeView rev-sgpt 
     const banner = w.get('[data-testid="startup-warn-banner"]')
     expect(banner.text()).toContain('/slimapi/agent')
     expect(banner.text()).toContain('网络不通')
+    // R6.5：三胞胎合并——warn 横幅并挂共享基类
+    expect(banner.classes()).toContain('shell__thin-banner')
     // 可关闭
     await banner.get('.shell__warn-dismiss').trigger('click')
     await flushPromises()
@@ -478,6 +480,8 @@ describe('MainShell 启动状态机（fail-closed，迁移自 HomeView rev-sgpt 
 
     expect(probeEndpoints).not.toHaveBeenCalled()
     expect(sseFetchCount()).toBe(0)
+    // R6.1：startup 错误横幅消费共享 banner-error
+    expect(w.get('.startup__error').classes()).toContain('banner-error')
     expect(w.text()).toContain('无法连接 sidecar')
     expect(w.text()).toContain('网络不可达，请检查 tailnet 连接')
     expect(w.text()).not.toContain('网络请求失败 /slimapi/health')
@@ -770,7 +774,10 @@ describe('MainShell q/p 卡片（迁移自 HomeView Wave3）', () => {
       discoveryComplete: true,
     })
     const w = await mountShell()
-    expect(w.get('[data-testid="cards-sync-banner"]').text()).toContain('1 个目录的待处理卡片同步失败')
+    const banner = w.get('[data-testid="cards-sync-banner"]')
+    expect(banner.text()).toContain('1 个目录的待处理卡片同步失败')
+    // R6.5：三胞胎合并——cards-sync 横幅并挂共享基类
+    expect(banner.classes()).toContain('shell__thin-banner')
   })
 })
 
@@ -836,6 +843,8 @@ describe('MainShell M3（serverMerge 透传 / 重连横幅）', () => {
     // 首次连接失败 → 退避中：lastError 非空且未连接 → 横幅
     await vi.advanceTimersByTimeAsync(100)
     expect(w.find('[data-testid="reconnect-banner"]').exists()).toBe(true)
+    // R6.5：三胞胎合并——reconnect 横幅并挂共享基类
+    expect(w.get('[data-testid="reconnect-banner"]').classes()).toContain('shell__thin-banner')
     expect(w.text()).toContain('连接已断开，正在重连')
 
     sseShouldFail = false

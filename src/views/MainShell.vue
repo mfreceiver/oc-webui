@@ -1055,21 +1055,21 @@ const ReadyShell = defineComponent({
           sseDisconnected.value
             ? h(
                 'div',
-                { class: 'shell__reconnect', 'data-testid': 'reconnect-banner', role: 'status' },
+                { class: 'shell__thin-banner shell__reconnect', 'data-testid': 'reconnect-banner', role: 'status' },
                 '连接已断开，正在重连…',
               )
             : null,
           cardsSyncIssue.value !== null
             ? h(
                 'div',
-                { class: 'shell__cards-sync', 'data-testid': 'cards-sync-banner', role: 'status' },
+                { class: 'shell__thin-banner shell__cards-sync', 'data-testid': 'cards-sync-banner', role: 'status' },
                 cardsSyncIssue.value,
               )
             : null,
           !warnBannerDismissed.value && probeWarnings.value.length > 0
             ? h(
                 'div',
-                { class: 'shell__warn', 'data-testid': 'startup-warn-banner', role: 'status' },
+                { class: 'shell__thin-banner shell__warn', 'data-testid': 'startup-warn-banner', role: 'status' },
                 [
                   h(
                     'span',
@@ -1340,7 +1340,7 @@ onMounted(() => {
         </button>
       </div>
 
-      <p v-if="healthError" class="startup__error" role="alert">
+      <p v-if="healthError" class="startup__error banner-error" role="alert">
         无法连接 sidecar：{{ healthError }}。请确认网络与 serve mount 配置后重试。
       </p>
 
@@ -1435,16 +1435,10 @@ onMounted(() => {
 }
 
 .startup__recheck:disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
 }
 
-.startup__error {
-  padding: var(--sp-2) var(--sp-3);
-  font-size: var(--fs-small);
-  color: var(--on-error-container);
-  background: var(--error-container);
-  border-radius: var(--r-md);
-}
+/* 容器视觉由全局 .banner-error 提供（R6.1）。 */
 
 .startup__subtitle {
   margin: var(--sp-4) 0 var(--sp-1);
@@ -1689,7 +1683,7 @@ onMounted(() => {
   z-index: var(--z-drawer);
   background: var(--surface-c-low);
   box-shadow: var(--elev-2);
-  transition: transform 200ms ease-out;
+  transition: transform var(--dur-base) ease-out;
 }
 
 :deep(.shell__left--drawer) {
@@ -1749,8 +1743,9 @@ onMounted(() => {
   background: var(--surface-c);
 }
 
-/* 控制面 SSE 断开细横幅。 */
-:deep(.shell__reconnect) {
+/* 中栏细横幅共享基类（R6.5 三胞胎合并）：reconnect / cards-sync / warn 三处复用。
+ * 虚线 = 断连/同步恢复态；warn 另覆写为实线。 */
+:deep(.shell__thin-banner) {
   flex: none;
   padding: var(--sp-1) var(--sp-3);
   font-size: var(--fs-caption);
@@ -1759,26 +1754,12 @@ onMounted(() => {
   background: var(--surface-c-low);
 }
 
-/* cards 同步状态横幅（P2 遗留项）：挂中栏 reconnect 之下，与 reconnect 同族。 */
-:deep(.shell__cards-sync) {
-  flex: none;
-  padding: var(--sp-1) var(--sp-3);
-  font-size: var(--fs-caption);
-  color: var(--state-warning-fg);
-  border-bottom: 1px dashed var(--state-warning-fg);
-  background: var(--surface-c-low);
-}
-
+/* 启动告警横幅：基类上叠 flex 布局 + 实线下边框。 */
 :deep(.shell__warn) {
-  flex: none;
   display: flex;
   align-items: flex-start;
   gap: var(--sp-2);
-  padding: var(--sp-1) var(--sp-3);
-  font-size: var(--fs-caption);
-  color: var(--state-warning-fg);
-  border-bottom: 1px solid var(--state-warning-fg);
-  background: var(--surface-c-low);
+  border-bottom-style: solid;
 }
 
 :deep(.shell__warn-text) {

@@ -214,7 +214,11 @@ describe('ActionsMenu：query 结果弹层（T9-C3）', () => {
     const layer = document.body.querySelector('[data-testid="action-result"]')
     expect(layer?.querySelector('#action-result-title')?.textContent).toBe('status')
     expect(layer?.textContent).toContain('查询中…')
-    expect(layer?.querySelector('[data-testid="action-loading-spinner"]')).not.toBeNull()
+    const spinnerEl = layer?.querySelector('[data-testid="action-loading-spinner"]')
+    expect(spinnerEl).not.toBeNull()
+    // R6.4：私有 spinner 并入全局 .spinner，仅尺寸覆盖留存
+    expect(spinnerEl?.classList.contains('spinner')).toBe(true)
+    expect(spinnerEl?.classList.contains('actions-menu__spinner')).toBe(true)
     expect(layer?.querySelector('[data-testid="action-invoke-elapsed"]')?.textContent).toBe('00:00')
     await vi.advanceTimersByTimeAsync(1000)
     expect(layer?.querySelector('[data-testid="action-invoke-elapsed"]')?.textContent).toBe('00:01')

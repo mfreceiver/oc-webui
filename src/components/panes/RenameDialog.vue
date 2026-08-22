@@ -114,7 +114,7 @@ function cancel(): void {
 }
 
 .rename-dialog__input:disabled {
-  opacity: 0.6;
+  opacity: var(--opacity-disabled);
 }
 
 .rename-dialog__actions {
@@ -135,6 +135,6 @@ function cancel(): void {
 
 .rename-dialog__actions button:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
 }
 </style>

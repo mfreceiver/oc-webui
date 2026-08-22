@@ -301,7 +301,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
               >
                 重试中
               </span>
-              <span class="recent__child-title">{{ childTitle(c) }}</span>
+              <span class="recent__child-title truncate-single">{{ childTitle(c) }}</span>
               <span class="recent__child-meta">
                 <!-- busy：agent 名保留，spinner 顶替时间位；非 busy：agent · 相对时间。 -->
                 <template v-if="childBadge(c) === 'busy'">
@@ -394,7 +394,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
 }
 
 .recent__create:hover:not(:disabled) { background: var(--surface-c); color: var(--on-surface); }
-.recent__create:disabled { opacity: 0.5; }
+.recent__create:disabled { opacity: var(--opacity-disabled); }
 
 .collapse-toggle:hover,
 .collapse-toggle[aria-expanded='true'] {
@@ -458,7 +458,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
   display: flex;
   flex-direction: column;
   gap: var(--sp-0);
-  margin: 0 0 var(--sp-1) 30px;
+  margin: 0 0 var(--sp-1) var(--pane-child-indent);
   padding-right: var(--sp-2);
 }
 
@@ -478,7 +478,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
-  min-height: 36px;
+  min-height: var(--control-height);
   padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-xs);
   text-align: left;
@@ -496,12 +496,8 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
 
 .recent__child-title {
   flex: 1;
-  min-width: 0;
   font-size: var(--fs-small);
   color: var(--on-surface);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .recent__child-meta {

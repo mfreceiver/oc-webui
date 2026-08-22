@@ -184,9 +184,9 @@ function toggleCollapsed(): void {
 <template>
   <article class="qcard" data-testid="question-card" :style="questionStyle">
     <header class="qcard-head">
-      <span class="qcard-badge">提问</span>
-      <span class="qcard-title">{{ questionTitle }}</span>
-      <span class="qcard-dir">{{ card.directory }}</span>
+      <span class="qcard-badge qa-badge">提问</span>
+      <span class="qcard-title truncate-single">{{ questionTitle }}</span>
+      <span class="qcard-dir qa-dir truncate-single">{{ card.directory }}</span>
       <button
         type="button"
         class="qcard-collapse-toggle"
@@ -201,7 +201,7 @@ function toggleCollapsed(): void {
       </button>
     </header>
 
-    <div v-if="collapsed" class="qcard-collapsed-bar" data-testid="question-collapsed-bar">
+    <div v-if="collapsed" class="qcard-collapsed-bar truncate-single" data-testid="question-collapsed-bar">
       <span>{{ questionPreview }}</span>
     </div>
 
@@ -258,12 +258,12 @@ function toggleCollapsed(): void {
       </div>
     </fieldset>
 
-    <p v-if="props.error" class="qcard-error" data-testid="card-action-error">{{ props.error }}</p>
+    <p v-if="props.error" class="qcard-error qa-error" data-testid="card-action-error">{{ props.error }}</p>
 
-    <footer class="qcard-actions">
+    <footer class="qcard-actions qa-actions">
       <button
         type="button"
-        class="btn-primary"
+        class="qa-btn-primary"
         :disabled="!canSubmit || props.disabled"
         data-testid="q-submit"
         @click="onSubmit"
@@ -272,7 +272,7 @@ function toggleCollapsed(): void {
       </button>
       <button
         type="button"
-        class="btn-danger"
+        class="qa-btn-danger"
         :disabled="props.disabled"
         data-testid="q-reject"
         @click="onReject"
@@ -289,38 +289,22 @@ function toggleCollapsed(): void {
 .qcard {
   border: 1px solid var(--question-accent, var(--outline));
   border-radius: var(--r-md);
-  padding: 0.75rem;
-  margin: 0.5rem 0;
+  padding: var(--sp-3);
+  margin: var(--sp-2) 0;
   background: inherit;
 }
 .qcard-head {
   display: flex;
-  gap: 0.5rem;
+  gap: var(--sp-2);
   align-items: center;
-  margin-bottom: 0.5rem;
+  margin-bottom: var(--sp-2);
 }
 .qcard-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: var(--fs-small);
   font-weight: var(--fw-semibold);
 }
-.qcard-badge {
-  font-size: var(--fs-caption);
-  padding: 0.1rem 0.5rem;
-  border-radius: var(--r-pill);
-  background: var(--primary-container);
-  color: var(--on-primary-container);
-}
 .qcard-dir {
-  min-width: 0;
   flex: 1;
-  font-size: var(--fs-caption);
-  opacity: 0.7;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .qcard-collapse-toggle {
   display: inline-flex;
@@ -343,17 +327,14 @@ function toggleCollapsed(): void {
   transform: rotate(180deg);
 }
 .qcard-collapsed-bar {
-  overflow: hidden;
   color: var(--on-surface-variant);
   font-size: var(--fs-small);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .qcard__body {
   max-height: 1200px;
   overflow: hidden;
   opacity: 1;
-  transition: max-height 180ms ease, opacity 180ms ease;
+  transition: max-height var(--dur-mid) ease, opacity var(--dur-mid) ease;
 }
 .question-collapse-enter-active,
 .question-collapse-leave-active {
@@ -367,21 +348,21 @@ function toggleCollapsed(): void {
 .qcard-field {
   border: none;
   padding: 0;
-  margin: 0.5rem 0;
+  margin: var(--sp-2) 0;
 }
 .qcard-header {
   font-weight: var(--fw-semibold);
   padding: 0;
 }
 .qcard-question {
-  margin: 0.25rem 0 0.5rem;
+  margin: var(--sp-1) 0 var(--sp-2);
   white-space: pre-wrap;
 }
 .qcard-opt {
   display: flex;
-  gap: 0.4rem;
+  gap: var(--sp-2);
   align-items: baseline;
-  padding: 0.2rem 0.4rem;
+  padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-xs);
   cursor: pointer;
 }
@@ -395,52 +376,18 @@ function toggleCollapsed(): void {
 }
 .qcard-opt-desc {
   font-size: var(--fs-small);
-  opacity: 0.7;
+  color: var(--on-surface-variant);
 }
 .qcard-custom-inline {
   flex: 1;
   min-width: 100px;
-  padding: 0.15rem 0.4rem;
+  padding: var(--sp-0) var(--sp-2);
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-sm);
   font-size: var(--fs-code);
 }
-.qcard-actions {
-  display: flex;
-  gap: 0.5rem;
-  margin-top: 0.5rem;
-}
-.qcard-error {
-  margin: 0.5rem 0 0;
-  font-size: var(--fs-small);
-  color: var(--state-warning-fg);
-  white-space: pre-wrap;
-}
-.btn-primary {
-  background: var(--primary);
-  color: var(--on-primary);
-  border: none;
-  border-radius: var(--r-md);
-  height: 36px;
-  padding: 0 1rem;
-  cursor: pointer;
-}
-.btn-primary:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.btn-danger {
-  background: var(--error);
-  color: var(--on-error);
-  border: none;
-  border-radius: var(--r-md);
-  height: 36px;
-  padding: 0 1rem;
-  cursor: pointer;
-}
-.btn-danger:disabled,
 .qcard-custom-inline:disabled {
-  opacity: 0.45;
+  opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
 @media (prefers-reduced-motion: reduce) {

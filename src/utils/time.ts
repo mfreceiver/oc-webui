@@ -57,7 +57,8 @@ export function formatRelativeTime(
 }
 
 /**
- * 紧凑相对时间（左栏会话行等窄空间）：Ns / Nm / Nh / Nd，
+ * 紧凑相对时间（左栏会话行等窄空间）：N秒 / N分 / N时 / N天
+ * （中文紧凑单位，消除同屏中英混排，审计⑦），
  * >7 天回退 YYYY-M-D 绝对日期（与 formatRelativeTime 同策略）。
  */
 export function formatCompactRelative(
@@ -68,11 +69,11 @@ export function formatCompactRelative(
   if (t === null) return '-'
   const n = toTs(now) ?? Date.now()
   const diff = n - t
-  if (diff < 60_000) return `${Math.max(1, Math.floor(Math.max(diff, 0) / 1000))}s`
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`
+  if (diff < 60_000) return `${Math.max(1, Math.floor(Math.max(diff, 0) / 1000))}秒`
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}分`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}时`
   const days = calendarDaysBetween(n, t)
-  if (days <= 7) return `${days}d`
+  if (days <= 7) return `${days}天`
   const d = new Date(t)
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
 }

@@ -21,7 +21,7 @@ import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import type { ProviderEntry } from '../../api/protocol'
 import type { AgentEntry, CommandEntry } from '../../composables/useCatalogs'
 import type { SelectedModel } from '../../composables/useModelCatalog'
-import { directoryColor } from '../../composables/useDirectoryColor'
+import { accentForeground, darken, directoryColor } from '../../composables/useDirectoryColor'
 import StopConfirmDialog from './StopConfirmDialog.vue'
 import { IconCheck, IconMemory, IconSend, IconSmartToy, IconStop } from './icons'
 
@@ -79,7 +79,12 @@ const composerStyle = computed(() => {
   const directory = props.directory?.trim()
   if (!directory) return undefined
   const accent = directoryColor(directory)
-  return { '--composer-accent': accent }
+  return {
+    '--composer-accent': accent,
+    // 审计⑤：hover/active 背景=mix(accent 85%, black)（与 CSS color-mix 同式），
+    // 前景按 WCAG 择优（accentForeground 现成零消费者）；本体仍恒白。
+    '--composer-on-accent-hover': accentForeground(darken(accent, 0.85)),
+  }
 })
 
 /** 空白或中止在途不可发送（streaming 期在非中止状态允许排队发送）。 */
@@ -348,7 +353,7 @@ function chooseCommand(command: CommandEntry): void {
 /* ---- textarea 高度（用户 m00492：最高 3 行，超出内滚） ---- */
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 
-/** 单行基准 36px；3 行上限 84px（18px 上下 padding + 3 × 20.3px 行高）。 */
+/** 单行基准 var(--control-height)（36px）；3 行上限 84px（18px 上下 padding + 3 × 20.3px 行高）。 */
 const BASE_HEIGHT = 36
 const MAX_HEIGHT = 84
 
@@ -623,7 +628,7 @@ const placeholder = computed(() => {
           @click="chooseCommand(command)"
         >
           <span class="composer__commands-name">/{{ command.name }}</span>
-          <span v-if="command.description" class="composer__commands-desc">
+          <span v-if="command.description" class="composer__commands-desc truncate-single">
             {{ command.description }}
           </span>
         </button>
@@ -895,9 +900,6 @@ const placeholder = computed(() => {
 }
 
 .composer__commands-desc {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--on-surface-variant);
   font-size: var(--fs-caption);
 }
@@ -917,7 +919,7 @@ const placeholder = computed(() => {
 
 .composer__textarea {
   flex: 1;
-  min-height: 36px;
+  min-height: var(--control-height);
   padding: var(--sp-3);
   font-size: var(--fs-body);
   color: var(--on-surface);
@@ -934,8 +936,8 @@ const placeholder = computed(() => {
 
 /* Send / Stop 圆形按钮 */
 .composer__btn {
-  width: 36px;
-  height: 36px;
+  width: var(--control-height);
+  height: var(--control-height);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -944,7 +946,7 @@ const placeholder = computed(() => {
 }
 
 .composer__btn--send {
-  background: var(--composer-accent, var(--primary));
+  background: var(--composer-accent, var(--composer-accent-default));
   color: var(--composer-on-accent);
 }
 
@@ -953,12 +955,14 @@ const placeholder = computed(() => {
 }
 
 .composer__btn--send:not(:disabled):hover {
-  background: color-mix(in srgb, var(--composer-accent, var(--primary)) 85%, black);
+  background: color-mix(in srgb, var(--composer-accent, var(--composer-accent-default)) 85%, black);
+  color: var(--composer-on-accent-hover, var(--composer-on-accent));
 }
 
 /* :active 背景=hover 背景（不再额外压暗），仅以缩放反馈按压（B1）。 */
 .composer__btn--send:not(:disabled):active {
-  background: color-mix(in srgb, var(--composer-accent, var(--primary)) 85%, black);
+  background: color-mix(in srgb, var(--composer-accent, var(--composer-accent-default)) 85%, black);
+  color: var(--composer-on-accent-hover, var(--composer-on-accent));
   transform: scale(0.92);
 }
 

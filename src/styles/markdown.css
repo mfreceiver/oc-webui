@@ -39,10 +39,10 @@
   margin: var(--sp-1) 0;
 }
 
-/* ---- Inline code（12px 等宽, 浅底, 4px 圆角） ---- */
+/* ---- Inline code（--fs-code 等宽, 浅底, 4px 圆角） ---- */
 .markdown-content code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-code);
   background: var(--surface-variant);
   padding: var(--sp-0) var(--sp-1);
   border-radius: var(--r-xs);
@@ -133,4 +133,28 @@
 .markdown-content .md-code-block pre {
   margin: 0;
   border-radius: 0;
+}
+
+/* ---- Shiki 双主题解析（审计①）--------------------------------------------
+ * renderer.ts defaultColor:false → token 颜色只输出 --shiki-light/--shiki-dark
+ * 变量。此处补齐消费端：浅色=默认；显式深色=[data-theme='dark']；
+ * 系统深色=media（未被显式浅色覆盖）。未定义变量 → 声明无效 → 继承，安全。
+ * pre 背景保持本文件既有 token（surface 系），不消费 --shiki-*-bg（设计决策：
+ * 代码块背景随应用表面而非 GitHub 主题原色）。 */
+.markdown-content pre span {
+  color: var(--shiki-light);
+  font-style: var(--shiki-light-font-style);
+  font-weight: var(--shiki-light-font-weight);
+}
+:root[data-theme='dark'] .markdown-content pre span {
+  color: var(--shiki-dark);
+  font-style: var(--shiki-dark-font-style);
+  font-weight: var(--shiki-dark-font-weight);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .markdown-content pre span {
+    color: var(--shiki-dark);
+    font-style: var(--shiki-dark-font-style);
+    font-weight: var(--shiki-dark-font-weight);
+  }
 }

@@ -214,7 +214,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
             <IconTerminal v-else :size="16" />
             <span class="actions-menu__item-text">
               <span class="actions-menu__item-name">{{ action.name }}</span>
-              <span class="actions-menu__item-desc">{{ action.description }}</span>
+              <span class="actions-menu__item-desc truncate-single">{{ action.description }}</span>
             </span>
           </button>
         </li>
@@ -244,7 +244,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
             :disabled="invokePending"
             @click="runInvoke(confirmPending, true)"
           >
-            <span v-if="invokePending" class="actions-menu__spinner" data-testid="action-loading-spinner" aria-hidden="true"></span>
+            <span v-if="invokePending" class="spinner actions-menu__spinner" data-testid="action-loading-spinner" aria-hidden="true"></span>
             {{ invokePending ? '执行中…' : '执行' }}
             <span v-if="invokePending" class="actions-menu__elapsed" data-testid="action-invoke-elapsed">{{ elapsedLabel }}</span>
           </button>
@@ -266,7 +266,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
           <button type="button" data-testid="action-result-close" aria-label="关闭结果" @click="closeResult">×</button>
         </header>
         <p v-if="resultLayer.html === null" class="actions-menu__result-loading" data-testid="action-result-loading">
-          <span class="actions-menu__spinner" data-testid="action-loading-spinner" aria-hidden="true"></span>
+          <span class="spinner actions-menu__spinner" data-testid="action-loading-spinner" aria-hidden="true"></span>
           查询中…
           <span class="actions-menu__elapsed" data-testid="action-invoke-elapsed">{{ elapsedLabel }}</span>
         </p>
@@ -350,7 +350,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 }
 
 .actions-menu__list li button:disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
   cursor: default;
 }
 
@@ -367,11 +367,8 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
 }
 
 .actions-menu__item-desc {
-  overflow: hidden;
   color: var(--on-surface-variant);
   font-size: var(--fs-small);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .actions-menu__dialog {
@@ -460,27 +457,14 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
   text-align: center;
 }
 
+/* R6.4：spinner 视觉（边框配色/旋转/降级）统一走全局 .spinner（style.css），此处仅留尺寸覆盖。 */
 .actions-menu__spinner {
   width: 14px;
   height: 14px;
-  border: 2px solid var(--outline-variant);
-  border-top-color: var(--primary);
-  border-radius: 50%;
-  animation: actions-menu-spin 0.8s linear infinite;
 }
 
 .actions-menu__elapsed {
   font-variant-numeric: tabular-nums;
-}
-
-@keyframes actions-menu-spin {
-  to { transform: rotate(360deg); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .actions-menu__spinner {
-    animation: none;
-  }
 }
 
 .actions-menu__result-truncated {

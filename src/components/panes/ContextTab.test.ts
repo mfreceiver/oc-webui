@@ -4,6 +4,7 @@ import ContextTab from './ContextTab.vue'
 import type { SessionSkeleton } from '../../api/protocol'
 import type { MessageTokenUsage } from '../chat/ChatMessageList.vue'
 import { getProviders, getSessionSkeleton } from '../../api/endpoints'
+import { directoryColor, paletteForegroundColor } from '../../composables/useDirectoryColor'
 
 vi.mock('../../api/endpoints', () => ({
   getSessionSkeleton: vi.fn(),
@@ -517,6 +518,16 @@ describe('ContextTab Todo 卡（需求①）', () => {
     expect(item.find('.context-todo-check').exists()).toBe(true)
     expect(item.classes()).toContain('context-todo-item--done')
     expect(item.find('.context-todo-text').text()).toBe('已完成')
+  })
+
+  it('审计③：根节点同时注入原色与浅色前景变体（--todo-accent / --todo-accent-light）', () => {
+    const w = mountWithTodos({
+      items: [{ content: '已完成', status: 'completed' }],
+      completed: 1,
+    })
+    const style = w.get('.context-tab').attributes('style') ?? ''
+    expect(style).toContain(`--todo-accent: ${directoryColor('/work')}`)
+    expect(style).toContain(`--todo-accent-light: ${paletteForegroundColor(directoryColor('/work'))}`)
   })
 
   it('in_progress 状态显示 spinner', () => {
