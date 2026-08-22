@@ -974,6 +974,20 @@ describe('MainShell 版本协商（迁移自 HomeView 双模 e2e；v4-only 唯�
   })
 })
 
+/**
+ * B3a 动画时序助手：模拟 shell 根上轨道变量的 transitionend，提交该侧的
+ * 退出动画（is-collapsed/aria-hidden/inert/浮窗类卸载延后到此提交）。
+ * 事件帧逻辑态即时翻转，此助手只推进表现层的提交时机。
+ */
+async function settleShellTransition(w: VueWrapper, side: 'left' | 'right'): Promise<void> {
+  const shell = w.get('[data-testid="shell"]').element
+  const ev = new Event('transitionend', { bubbles: true }) as TransitionEvent
+  Object.defineProperty(ev, 'propertyName', { value: `--shell-${side}-w` })
+  shell.dispatchEvent(ev)
+  await nextTick()
+  await flushPromises()
+}
+
 describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右抽屉 / 断档迁移）', () => {
   /** 抽屉开合断言：one 档左抽屉、two/one 档右抽屉的 is-open class。 */
   function drawerStates(w: VueWrapper): { left: boolean; right: boolean } {
@@ -1040,6 +1054,8 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) // B1 Esc 收浮窗
     await nextTick()
     await flushPromises()
+    // B3a：浮窗退出动画的提交（is-collapsed 回归）延后到 transitionend
+    await settleShellTransition(w, 'right')
     expect(w.get('.shell__right').classes()).not.toContain('shell__right--float')
     expect(w.get('.shell__right').classes()).toContain('is-collapsed')
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
@@ -1116,6 +1132,8 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     await flushPromises()
     expect(w.find('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 0px')
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
+    // B3a：轨道释放即时（style），display:none 提交延后到 transitionend
+    await settleShellTransition(w, 'right')
     expect(w.find('.shell__right').classes()).toContain('is-collapsed')
 
     await openRightViaTopBar(w) // 再点 → 恢复（1800 空间充足直接 DOCKED）
@@ -1175,6 +1193,8 @@ describe('MainShell 中栏空间压力降级（usePaneState B2 集成）', () =>
 
     await w.get('[data-testid="shell-float-scrim"]').trigger('click')
     await flushPromises()
+    // B3a：浮窗反向退出动画到 transitionend 后才 display:none/卸载 scrim
+    await settleShellTransition(w, 'right')
     expect(w.get('.shell__right').classes()).not.toContain('shell__right--float')
     expect(w.get('.shell__right').classes()).toContain('is-collapsed')
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
@@ -1243,6 +1263,8 @@ describe('MainShell 中栏空间压力降级（usePaneState B2 集成）', () =>
     await openRightViaTopBar(w)
     const shell = w.get('[data-testid="shell"]')
     expect(shell.attributes('style')).toContain('--shell-right-w: 0px')
+    // B3a：逻辑帧释放即断言；display:none 提交延后到 transitionend
+    await settleShellTransition(w, 'right')
     expect(w.get('.shell__right').classes()).toContain('is-collapsed')
     // 轨道释放的 CSS 契约：desktop 统一模板吃 --shell-right-w（0px 即该轨宽 0，
     // 中栏扩张；ChatView measure 列 min(100%,--chat-measure) 在剩余工作区内自然居中）。
@@ -1258,6 +1280,7 @@ describe('MainShell 中栏空间压力降级（usePaneState B2 集成）', () =>
     const w = await mountShell()
     await selectFirstSession(w)
     await openRightViaTopBar(w) // DOCKED → HIDDEN
+    await settleShellTransition(w, 'right') // B3a：退场提交后才是稳态 HIDDEN
     expect(w.get('.shell__right').classes()).toContain('is-collapsed')
 
     setViewportWidth(1300) // 进入压力区（HIDDEN 保持）
@@ -1319,6 +1342,215 @@ describe('MainShell 中栏空间压力降级（usePaneState B2 集成）', () =>
       left: true,
       right: true,
     })
+  })
+})
+
+describe('B3a 侧栏动画编排（逻辑帧即时翻转 + transitionend 提交时序）', () => {
+  /** 冻结 rAF：阻断退场动画的双 rAF 兜底提交，保证「未提交」断言确定性。 */
+  function freezeRaf(): ReturnType<typeof vi.spyOn> {
+    return vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => -1)
+  }
+
+  async function openRightViaTopBar(w: VueWrapper): Promise<void> {
+    const btn = w.find(
+      '[data-testid="chat-topbar-usage"], [data-testid="chat-topbar-usage-empty"], button[aria-label="打开右栏"]',
+    )
+    if (!btn.exists()) throw new Error('未找到右栏切换按钮')
+    await btn.trigger('click')
+    await flushPromises()
+  }
+
+  it('undock：事件帧即释放轨道（--shell-right-w 0px）且 is-leaving 在场；is-collapsed/aria/inert 延后到 transitionend 提交', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const rafSpy = freezeRaf()
+    await openRightViaTopBar(w) // DOCKED → HIDDEN（逻辑帧）
+    // 逻辑帧：求解器输出立即生效（轨道变量 0px，中栏即时扩张）
+    const shell = w.get('[data-testid="shell"]')
+    expect(shell.attributes('style')).toContain('--shell-right-w: 0px')
+    // 表现层：退场动画进行中——未 display:none、未 inert、未 aria-hidden
+    const right = w.get('.shell__right')
+    expect(right.classes()).toContain('is-leaving')
+    expect(right.classes()).not.toContain('is-collapsed')
+    expect(right.attributes('aria-hidden')).toBeUndefined()
+    expect(right.attributes('inert')).toBeUndefined()
+    // transitionend 提交：is-collapsed + aria-hidden + inert 一次性落位
+    await settleShellTransition(w, 'right')
+    const settled = w.get('.shell__right')
+    expect(settled.classes()).toContain('is-collapsed')
+    expect(settled.classes()).not.toContain('is-leaving')
+    expect(settled.attributes('aria-hidden')).toBe('true')
+    expect(settled.attributes('inert')).toBeDefined()
+    rafSpy.mockRestore()
+  })
+
+  it('undock：transitionend 不达（无 transition 环境/同值变化）时双 rAF 兜底提交', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    // rAF 同步执行 + computed 无 transition-duration → 兜底路径立即提交
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(0)
+        return 0
+      })
+    const csSpy = vi.spyOn(window, 'getComputedStyle').mockReturnValue({
+      transitionDuration: '0s',
+    } as CSSStyleDeclaration)
+    await openRightViaTopBar(w)
+    await nextTick()
+    expect(w.get('.shell__right').classes()).toContain('is-collapsed')
+    expect(w.get('.shell__right').classes()).not.toContain('is-leaving')
+    rafSpy.mockRestore()
+    csSpy.mockRestore()
+  })
+
+  it('dock：起始帧即去 is-collapsed/aria/inert（无 deferral），并取消在途退场提交', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const rafSpy = freezeRaf()
+    await openRightViaTopBar(w) // DOCKED → HIDDEN（退场在途，未提交）
+    await openRightViaTopBar(w) // HIDDEN → DOCKED（1800 空间充足）
+    const right = w.get('.shell__right')
+    expect(right.classes()).not.toContain('is-collapsed')
+    expect(right.classes()).not.toContain('is-leaving')
+    expect(right.attributes('aria-hidden')).toBeUndefined()
+    expect(right.attributes('inert')).toBeUndefined()
+    rafSpy.mockRestore()
+  })
+
+  it('浮窗关闭：浮窗类保持到 transitionend（反向退出动画）；scrim 淡出后才卸载', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1300) // 右 AUTO_HIDDEN
+    const w = await mountShell()
+    await selectFirstSession(w)
+    await openRightViaTopBar(w) // → 浮窗
+    const rafSpy = freezeRaf()
+    await w.get('[data-testid="shell-float-scrim"]').trigger('click') // scrim → 回 AUTO_HIDDEN
+    await flushPromises()
+    // 退出动画以浮窗形态进行（translateX 反向 + 淡出），尚未 display:none
+    const right = w.get('.shell__right')
+    expect(right.classes()).toContain('shell__right--float')
+    expect(right.classes()).toContain('is-leaving')
+    expect(right.classes()).not.toContain('is-collapsed')
+    // scrim 同步淡出（is-leaving），淡出后才卸载
+    const scrim = w.get('[data-testid="shell-float-scrim"]')
+    expect(scrim.classes()).toContain('is-leaving')
+    await settleShellTransition(w, 'right')
+    const settled = w.get('.shell__right')
+    expect(settled.classes()).not.toContain('shell__right--float')
+    expect(settled.classes()).toContain('is-collapsed')
+    expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
+    rafSpy.mockRestore()
+  })
+
+  it('transitionend 按侧路由：右轨事件不提前提交左轨退场', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const rafSpy = freezeRaf()
+    // 折左栏（DOCKED → HIDDEN，退场在途）
+    const btn = w.find('[data-testid="chat-topbar-left"]')
+    await btn.trigger('click')
+    await flushPromises()
+    expect(w.get('.shell__left').classes()).toContain('is-leaving')
+    // 右轨 transitionend 不应提交左轨
+    await settleShellTransition(w, 'right')
+    expect(w.get('.shell__left').classes()).toContain('is-leaving')
+    expect(w.get('.shell__left').classes()).not.toContain('is-collapsed')
+    // 左轨事件提交左轨
+    await settleShellTransition(w, 'left')
+    expect(w.get('.shell__left').classes()).toContain('is-collapsed')
+    expect(w.get('.shell__left').classes()).not.toContain('is-leaving')
+    rafSpy.mockRestore()
+  })
+})
+
+describe('B3a 动画 CSS 契约（@property 轨道变量 + 过渡编排）', () => {
+  it('@property 注册 --shell-left-w/--shell-right-w（<length>、initial 0px、不继承）', async () => {
+    const css = await readFile('src/style.css', 'utf8')
+    for (const name of ['--shell-left-w', '--shell-right-w']) {
+      const re = new RegExp(
+        `@property\\s+${name.replace(/-/g, '\\-')}\\s*\\{[^}]*syntax:\\s*'<length>'[^}]*inherits:\\s*false[^}]*initial-value:\\s*0px[^}]*\\}`,
+      )
+      expect(css, `@property ${name} 注册缺失或描述符不完整`).toMatch(re)
+    }
+  })
+
+  it('新 token --delay-rail-in: 60ms；reduced-motion 全局覆写已含 transition-duration 0.01ms', async () => {
+    const css = await readFile('src/style.css', 'utf8')
+    expect(css).toMatch(/--delay-rail-in:\s*60ms/)
+    expect(css).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)[\s\S]*?transition-duration:\s*0\.01ms !important/,
+    )
+  })
+
+  it('轨道变量过渡 200ms ease-out，声明在 .shell--desktop（变量持有者/transition 目标）', async () => {
+    const source = await readFile('src/views/MainShell.vue', 'utf8')
+    expect(source).toMatch(
+      /\.shell--desktop\)\s*\{[^}]*transition:[^}]*--shell-left-w\s+var\(--dur-base\)\s+var\(--ease-out\)[^}]*--shell-right-w\s+var\(--dur-base\)\s+var\(--ease-out\)/,
+    )
+  })
+
+  it('栏内容编排：dock 进场 160ms/延迟 60ms（动画从 display:none↔轨道恢复触发）；undock 出场 is-leaving 淡出无延迟', async () => {
+    const source = await readFile('src/views/MainShell.vue', 'utf8')
+    // 进场：轨道先展开（--shell-*-w 200ms），内容 60ms 后淡入 160ms
+    expect(source).toMatch(
+      /animation:\s*shell-rail-in\s+var\(--dur-quick\)\s+var\(--ease-out\)\s+var\(--delay-rail-in\)/,
+    )
+    expect(source).toMatch(/@keyframes shell-rail-in\s*\{[^}]*from\s*\{[^}]*opacity:\s*0/)
+    // 进场选择器排除 is-collapsed/is-leaving/float：仅轨道栏（DOCKED ↔ 隐藏）触发
+    expect(source).toMatch(
+      /\.shell__left:not\(\.is-collapsed\):not\(\.is-leaving\):not\(\.shell__left--float\)/,
+    )
+    // 出场：is-leaving 即时淡出（无 --delay-rail-in）
+    const leaving = source.match(
+      /:deep\(\.shell--desktop \.shell__left\.is-leaving\),\s*\n:deep\(\.shell--desktop \.shell__right\.is-leaving\)\s*\{([^}]*)\}/,
+    )
+    expect(leaving).toBeTruthy()
+    expect(leaving![1]).toContain('transition: opacity var(--dur-quick) var(--ease-out)')
+    expect(leaving![1]).toContain('opacity: 0')
+    expect(leaving![1]).not.toContain('--delay-rail-in')
+  })
+
+  it('浮窗：进场 translateX(±16px)+opacity 200ms ease-out，反向出场；scrim 160ms 淡入淡出', async () => {
+    const source = await readFile('src/views/MainShell.vue', 'utf8')
+    expect(source).toMatch(/animation:\s*shell-float-in-left\s+var\(--dur-base\)\s+var\(--ease-out\)/)
+    expect(source).toMatch(/@keyframes shell-float-in-left\s*\{[^}]*translateX\(-16px\)/)
+    expect(source).toMatch(/@keyframes shell-float-in-right\s*\{[^}]*translateX\(16px\)/)
+    expect(source).toMatch(
+      /:deep\(\.shell__left--float\.is-leaving\)\s*\{[^}]*opacity:\s*0;[^}]*transform:\s*translateX\(-16px\)/,
+    )
+    expect(source).toMatch(
+      /:deep\(\.shell__right--float\.is-leaving\)\s*\{[^}]*opacity:\s*0;[^}]*transform:\s*translateX\(16px\)/,
+    )
+    expect(source).toMatch(/animation:\s*shell-scrim-in\s+var\(--dur-quick\)/)
+    expect(source).toMatch(/:deep\(\.shell__float-scrim\.is-leaving\)\s*\{[^}]*opacity:\s*0/)
+  })
+
+  it('抽屉 200ms transform 保留；提交链路用 rAF 兜底（禁 setTimeout 长定时器）', async () => {
+    const source = await readFile('src/views/MainShell.vue', 'utf8')
+    expect(source).toMatch(
+      /\.shell__right--drawer\)\s*\{[^}]*transition:\s*transform\s+var\(--dur-base\)\s+ease-out/,
+    )
+    expect(source).toMatch(/requestAnimationFrame/)
+    const arm = source.match(/const armRailExit[\s\S]*?\n    \}/)
+    expect(arm).toBeTruthy()
+    expect(arm![0]).not.toContain('setTimeout')
+  })
+
+  it('onTransitionend 挂 shell 根：轨道变量事件按侧路由提交', async () => {
+    const source = await readFile('src/views/MainShell.vue', 'utf8')
+    expect(source).toMatch(/onTransitionend:\s*onShellTransitionEnd/)
+    expect(source).toMatch(/'--shell-left-w'[\s\S]{0,120}commitRailExit\('left'\)/)
+    expect(source).toMatch(/'--shell-right-w'[\s\S]{0,120}commitRailExit\('right'\)/)
   })
 })
 

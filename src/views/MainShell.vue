@@ -151,6 +151,76 @@ const ReadyShell = defineComponent({
     const leftFloating = computed(() => panes.space.value.left.state === 'FLOATING')
     const rightFloating = computed(() => panes.space.value.right.state === 'FLOATING')
 
+    /**
+     * B3a 表现层动画编排：状态事件帧立即翻转（solver 输出直读，轨道变量即时
+     * 释放/恢复），动画只作用于表现层。undock（DOCKED→HIDDEN/AUTO_HIDDEN）与
+     * 浮窗关闭时栏以 is-leaving 退场（opacity/translateX 过渡），is-collapsed
+     * （display:none）/aria-hidden/inert 与浮窗类卸载延后到 transitionend 提交
+     * （监听挂 shell 根，按轨道变量/栏 opacity 事件路由）；transitionend 不达
+     * （无 transition 环境/@property 降级/同值变化）时双 rAF 兜底提交，禁
+     * setTimeout 补刀。dock 方向起始帧即去隐藏（无 deferral）。
+     */
+    const railExit = ref<{ left: 'rail' | 'float' | null; right: 'rail' | 'float' | null }>({
+      left: null,
+      right: null,
+    })
+    const paneEls: { left: HTMLElement | null; right: HTMLElement | null } = { left: null, right: null }
+    const paneKindOf = (tier: string, state: string): 'rail' | 'float' | 'off' =>
+      tier === 'desktop' ? (state === 'DOCKED' ? 'rail' : state === 'FLOATING' ? 'float' : 'off') : 'off'
+    const prevPaneKinds: { left: 'rail' | 'float' | 'off'; right: 'rail' | 'float' | 'off' } = {
+      left: 'off',
+      right: 'off',
+    }
+    const commitRailExit = (side: 'left' | 'right') => {
+      if (railExit.value[side] !== null) railExit.value = { ...railExit.value, [side]: null }
+    }
+    const armRailExit = (side: 'left' | 'right', kind: 'rail' | 'float') => {
+      railExit.value = { ...railExit.value, [side]: kind }
+      // 兜底：双 rAF 后若栏上无在途 transition（测试环境/@property 降级）直接
+      // 提交；真实浏览器由 transitionend 提交，不会被兜底提前截断。
+      if (typeof requestAnimationFrame !== 'function') return
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const el = paneEls[side]
+          const cs = el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null
+          const live =
+            !!cs && (cs.transitionDuration ?? '').split(',').some((d) => Number.parseFloat(d) > 0)
+          if (!live) commitRailExit(side)
+        })
+      })
+    }
+    watch(
+      () => [layout.value, panes.space.value.left.state, panes.space.value.right.state] as const,
+      () => {
+        for (const side of ['left', 'right'] as const) {
+          const kind = paneKindOf(layout.value, panes.space.value[side].state)
+          const prev = prevPaneKinds[side]
+          prevPaneKinds[side] = kind
+          if (kind === 'off' && (prev === 'rail' || prev === 'float')) {
+            // 可见 → 隐藏：arm 退场（one 档抽屉语义无轨道动画，直接提交）。
+            if (layout.value === 'desktop') armRailExit(side, prev)
+            else commitRailExit(side)
+          } else if (kind !== 'off' && railExit.value[side] !== null) {
+            // 退场未完即回显（dock/浮窗）：取消提交，起始帧即全量可见。
+            commitRailExit(side)
+          }
+        }
+      },
+      // immediate：mount 时播种 prevPaneKinds（首帧 DOCKED → 'rail'），否则首次
+      // undock 因 prev='off' 不 arm。
+      { immediate: true },
+    )
+    const onShellTransitionEnd = (e: TransitionEvent) => {
+      if (e.propertyName === '--shell-left-w') return commitRailExit('left')
+      if (e.propertyName === '--shell-right-w') return commitRailExit('right')
+      // 退场栏自身的 opacity/transform 事件：按面板侧提交（scrim 的不路由）。
+      if (e.propertyName !== 'opacity' && e.propertyName !== 'transform') return
+      const target = e.target
+      if (!(target instanceof Element) || !target.classList.contains('is-leaving')) return
+      if (target.classList.contains('shell__left')) commitRailExit('left')
+      else if (target.classList.contains('shell__right')) commitRailExit('right')
+    }
+
     // 断档迁移：one 档收起抽屉（浮窗由 usePaneSpace 的 tier watch 关闭，want 保留）。
     // desktop 档抽屉态不适用（侧栏恒轨道/浮窗语义）。
     watch(
@@ -939,15 +1009,27 @@ const ReadyShell = defineComponent({
       const leftRailHidden = layout.value !== 'one' && panes.space.value.left.state !== 'DOCKED'
       const rightRailHidden = layout.value !== 'one' && panes.space.value.right.state !== 'DOCKED'
       const floatScrimVisible = leftFloatingNow || rightFloatingNow
+      // B3a 退场编排：exit 在途时保留可见形态（浮窗类/不 display:none），scrim
+      // 同步淡出（is-leaving），transitionend/rAF 提交后才卸载。
+      const leftExit = railExit.value.left
+      const rightExit = railExit.value.right
+      const leftExiting = leftExit !== null
+      const rightExiting = rightExit !== null
+      const scrimLeaving = !floatScrimVisible && (leftExit === 'float' || rightExit === 'float')
       // desktop 右栏占轨（DOCKED），隐藏/卸载/浮窗态释放轨道；one 档为固定抽屉
       // （不占轨）。is-collapsed/aria-hidden 仅 desktop 轨道语义（抽屉开合由
       // is-open 表达）。
-      const rightRailCollapsed = layout.value === 'desktop' && rightRailHidden && !rightFloatingNow
-      return h('div', {
-        style: shellStyle.value,
-        class: ['shell', `shell--${layout.value}`],
-        'data-testid': 'shell',
-      }, [
+      const rightRailCollapsed =
+        layout.value === 'desktop' && rightRailHidden && !rightFloatingNow && !rightExiting
+      return h(
+        'div',
+        {
+          style: shellStyle.value,
+          class: ['shell', `shell--${layout.value}`],
+          'data-testid': 'shell',
+          onTransitionend: onShellTransitionEnd,
+        },
+        [
         showOverlay.value
           ? h('div', {
               class: 'shell__overlay',
@@ -958,9 +1040,10 @@ const ReadyShell = defineComponent({
             })
           : null,
         // 浮窗遮罩：点击关闭双浮窗，各回 origin 态（z 低于浮窗面、高于轨道内容）。
-        floatScrimVisible
+        // B3a：浮窗关闭时 scrim 先淡出（is-leaving），提交后才卸载。
+        floatScrimVisible || scrimLeaving
           ? h('div', {
-              class: 'shell__float-scrim',
+              class: ['shell__float-scrim', scrimLeaving ? 'is-leaving' : null],
               'data-testid': 'shell-float-scrim',
               onClick: () => {
                 panes.closeFloats()
@@ -971,15 +1054,19 @@ const ReadyShell = defineComponent({
         h(
           'div',
           {
+            ref: (el: unknown) => {
+              paneEls.left = (el as HTMLElement | null) ?? null
+            },
             class: [
               'shell__left',
               layout.value === 'one' ? 'shell__left--drawer' : null,
-              leftRailHidden && !leftFloatingNow ? 'is-collapsed' : null,
+              leftRailHidden && !leftFloatingNow && !leftExiting ? 'is-collapsed' : null,
               layout.value === 'one' && leftOpen.value ? 'is-open' : null,
-              leftFloatingNow ? 'shell__left--float' : null,
+              leftFloatingNow || leftExit === 'float' ? 'shell__left--float' : null,
+              leftExiting ? 'is-leaving' : null,
             ],
-            'aria-hidden': leftRailHidden && !leftFloatingNow ? 'true' : undefined,
-            inert: leftRailHidden && !leftFloatingNow ? '' : undefined,
+            'aria-hidden': leftRailHidden && !leftFloatingNow && !leftExiting ? 'true' : undefined,
+            inert: leftRailHidden && !leftFloatingNow && !leftExiting ? '' : undefined,
           },
           [
             h(LeftPane, {
@@ -1201,12 +1288,16 @@ const ReadyShell = defineComponent({
         h(
           'div',
           {
+            ref: (el: unknown) => {
+              paneEls.right = (el as HTMLElement | null) ?? null
+            },
             class: [
               'shell__right',
               layout.value === 'one' ? 'shell__right--drawer' : null,
               rightRailCollapsed ? 'is-collapsed' : null,
               layout.value === 'one' && rightOpen.value ? 'is-open' : null,
-              rightFloatingNow ? 'shell__right--float' : null,
+              rightFloatingNow || rightExit === 'float' ? 'shell__right--float' : null,
+              rightExiting ? 'is-leaving' : null,
             ],
             'aria-hidden': rightRailCollapsed ? 'true' : undefined,
             inert: rightRailCollapsed ? '' : undefined,
@@ -1573,9 +1664,15 @@ onMounted(() => {
 }
 
 /* B2 统一 DESKTOP 模板：变量驱动流体轨。--shell-left-w/--shell-right-w 由
-   求解器逐帧 inline 注入（0px = 该轨释放，中栏在剩余工作区内扩张居中）。 */
+   求解器逐帧 inline 注入（0px = 该轨释放，中栏在剩余工作区内扩张居中）。
+   B3a：@property 注册（style.css）后轨道变量可过渡——dock/undock 时轨宽
+   200ms ease-out 动画；不支持 @property 的引擎此声明失效 = 瞬时切换（可
+   接受降级，无 JS 检测；提交时机由栏内容 transitionend/rAF 兜底保证）。 */
 :deep(.shell--desktop) {
   grid-template-columns: var(--shell-left-w, 0px) minmax(0, 1fr) var(--shell-right-w, 0px);
+  transition:
+    --shell-left-w var(--dur-base) var(--ease-out),
+    --shell-right-w var(--dur-base) var(--ease-out);
 }
 
 :deep(.shell--one) {
@@ -1614,22 +1711,58 @@ onMounted(() => {
 }
 
 /* 宽屏栏收起直接隐藏（不滑出视口，避免产生页面级滚动条）；轨道同时释放
-   （--shell-*-w 0px，模板变量口径）。 */
+   （--shell-*-w 0px，模板变量口径）。B3a：display:none/inert 由 JS 在
+   transitionend 提交（见 railExit），退场期间栏以 is-leaving 淡出。 */
 :deep(.shell--desktop .shell__left.is-collapsed),
 :deep(.shell--desktop .shell__right.is-collapsed) {
   display: none;
 }
 
-/* 浮窗遮罩：浮窗面（--z-modal）之下、轨道内容之上。 */
+/* B3a 栏内容编排：dock 进场 = display:none ↔ 轨道恢复时 keyframes 触发
+   （轨道先展开 200ms，内容延迟 60ms 淡入 160ms）；undock 出场 = is-leaving
+   即时淡出（无延迟）。进场选择器排除退场/浮窗形态，避免互相截断。 */
+:deep(.shell--desktop .shell__left:not(.is-collapsed):not(.is-leaving):not(.shell__left--float)),
+:deep(.shell--desktop .shell__right:not(.is-collapsed):not(.is-leaving):not(.shell__right--float)) {
+  animation: shell-rail-in var(--dur-quick) var(--ease-out) var(--delay-rail-in);
+}
+
+@keyframes shell-rail-in {
+  from {
+    opacity: 0;
+  }
+}
+
+:deep(.shell--desktop .shell__left.is-leaving),
+:deep(.shell--desktop .shell__right.is-leaving) {
+  transition: opacity var(--dur-quick) var(--ease-out);
+  opacity: 0;
+}
+
+/* 浮窗遮罩：浮窗面（--z-modal）之下、轨道内容之上。B3a：160ms 淡入/淡出
+   （关闭时 is-leaving，提交后卸载）。 */
 :deep(.shell__float-scrim) {
   position: absolute;
   inset: 0;
   z-index: var(--z-popover);
   background: var(--scrim);
+  animation: shell-scrim-in var(--dur-quick) var(--ease-out);
+  transition: opacity var(--dur-quick) var(--ease-out);
+}
+
+@keyframes shell-scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+
+:deep(.shell__float-scrim.is-leaving) {
+  opacity: 0;
 }
 
 /* 空间不足被 auto 折叠的侧栏：点击开关 → 向内临时浮窗（浮窗态不加 is-collapsed）。
-   浮窗是 overlay（不占轨），宽度取两侧上限常量（--shell-*-float-w）。 */
+   浮窗是 overlay（不占轨），宽度取两侧上限常量（--shell-*-float-w）。
+   B3a：进场 translateX(±16px)→0 + opacity 200ms ease-out；关闭反向退场
+   （is-leaving 保持浮窗形态到 transitionend 提交）。 */
 :deep(.shell__left--float) {
   position: absolute;
   left: 0;
@@ -1640,6 +1773,10 @@ onMounted(() => {
   max-width: 92%;
   background: var(--surface-c-low);
   box-shadow: var(--elev-2);
+  animation: shell-float-in-left var(--dur-base) var(--ease-out);
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
 }
 
 :deep(.shell__right--float) {
@@ -1652,6 +1789,34 @@ onMounted(() => {
   max-width: 92%;
   background: var(--surface-c-low);
   box-shadow: var(--elev-2);
+  animation: shell-float-in-right var(--dur-base) var(--ease-out);
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
+}
+
+@keyframes shell-float-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+}
+
+@keyframes shell-float-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+:deep(.shell__left--float.is-leaving) {
+  opacity: 0;
+  transform: translateX(-16px);
+}
+
+:deep(.shell__right--float.is-leaving) {
+  opacity: 0;
+  transform: translateX(16px);
 }
 
 :deep(.shell__center) {
