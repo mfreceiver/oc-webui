@@ -93,15 +93,15 @@ vi.mock('../api/endpoints', async (importOriginal) => ({
 
 /**
  * SF3：断点 mock——happy-dom 的 matchMedia 不随视口变化派发 change 事件，真实
- * useBreakpoint 无法在测试内驱动断档切换；以可控 ref 替代（默认 'two' 与
- * happy-dom 默认视口 1024px 下的真实断档一致，既有用例行为不变）。
+ * useBreakpoint 无法在测试内驱动断档切换；以可控 ref 替代（默认 'desktop' 与
+ * happy-dom 默认视口 1024px ≥ 768 下的真实断档一致）。
  */
 vi.mock('../composables/useBreakpoint', () => ({
   useBreakpoint: () => breakpointRef,
 }))
 
 /** SF3 可控断点（仅测试内改值驱动 MainShell.vue 断点迁移 watch）。 */
-const breakpointRef = ref<'three' | 'two' | 'one'>('two')
+const breakpointRef = ref<'desktop' | 'one'>('desktop')
 
 const health: HealthResponse = {
   slimapi_contract: 4,
@@ -280,9 +280,9 @@ function setViewportWidth(w: number): void {
 beforeEach(() => {
   vi.useRealTimers()
   sseShouldFail = false
-  breakpointRef.value = 'two' // SF3：每用例重置断点（happy-dom 默认视口 1024px 对应档位）
-  // 空间降级基线：钉 1200（two 档 rail 320 → 中栏 880 ≥ 720，左栏常驻语义不受影响）；
-  // 窄视口行为由「中栏空间三级降级」describe 与 useRailSpace.test.ts 显式覆盖。
+  breakpointRef.value = 'desktop' // SF3：每用例重置断点（happy-dom 默认视口 1024px ≥ 768 → desktop）
+  // 空间降级基线：钉 1200（desktop 统一求解：左 DOCKED w300、右 AUTO_HIDDEN，
+  // 见 B2 分档 D 带）；窄视口行为由「中栏空间压力降级」describe 与 usePaneState.test.ts 显式覆盖。
   setViewportWidth(1200)
   localStorage.clear()
   __resetFavoritesFromStorage()
@@ -1024,49 +1024,47 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     expect(drawerStates(w)).toEqual({ left: true, right: false })
   })
 
-  it('two 档：右抽屉可开合，左栏常驻（无抽屉类，不参与互斥）', async () => {
-    breakpointRef.value = 'two'
-    setViewportWidth(1200) // 钉宽：1200-320=880 ≥ 720 → 左轨不受空间降级影响
+  it('desktop@1200：右栏非抽屉（B2 统一求解），压力下 AUTO_HIDDEN；点击 → 浮窗；Esc → 关', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1200) // K_after=1200-300-320=580 < 1080 → 右 AUTO_HIDDEN
     const w = await mountShell()
     await selectFirstSession(w)
-    // 左栏常驻：无 shell__left--drawer 抽屉类。
-    expect(w.find('.shell__left--drawer').exists()).toBe(false)
-    await openRightViaTopBar(w)
-    expect(drawerStates(w)).toEqual({ left: false, right: true })
-    await openRightViaTopBar(w) // 再点收起
-    expect(drawerStates(w)).toEqual({ left: false, right: false })
+    // desktop 右栏恒轨道/浮窗语义，无抽屉类。
+    expect(w.find('.shell__right--drawer').exists()).toBe(false)
+    expect(w.get('.shell__right').classes()).toContain('is-collapsed')
+
+    await openRightViaTopBar(w) // 点击 → 浮窗（want 不动）
+    expect(w.get('.shell__right').classes()).toContain('shell__right--float')
+    expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) // B1 Esc 收浮窗
+    await nextTick()
+    await flushPromises()
+    expect(w.get('.shell__right').classes()).not.toContain('shell__right--float')
+    expect(w.get('.shell__right').classes()).toContain('is-collapsed')
+    expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
   })
 
-  it('断档迁移 three→two→one：抽屉态收起，但宽屏侧栏偏好保持', async () => {
-    breakpointRef.value = 'three'
-    setViewportWidth(1600) // 钉宽：1600-800=800 ≥ 720 → 全档无空间降级，纯断点迁移语义
+  it('断档迁移 desktop→one→desktop：抽屉态收起，宽屏侧栏偏好保持', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800) // H 带：双 DOCKED（L=320、R=400），无空间降级
     const w = await mountShell()
     await selectFirstSession(w)
-    // three 档：双栏常驻（无抽屉类），右栏默认可见。
+    // desktop：双栏轨道常驻（无抽屉类），右栏默认可见。
     expect(w.find('.shell__left--drawer').exists()).toBe(false)
     expect(w.find('.shell__right--drawer').exists()).toBe(false)
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
+    const shell = w.get('[data-testid="shell"]')
+    expect(shell.attributes('style')).toContain('--shell-left-w: 320px')
+    expect(shell.attributes('style')).toContain('--shell-right-w: 400px')
 
-    breakpointRef.value = 'two' // three→two：右栏转抽屉并收起
-    await nextTick()
-    await flushPromises()
-    expect(drawerStates(w)).toEqual({ left: false, right: false })
-    await openRightViaTopBar(w)
-    expect(drawerStates(w)).toEqual({ left: false, right: true })
-
-    // three 档手动折叠左栏；进入 two 后仍保持折叠。
-    breakpointRef.value = 'three'
-    await nextTick()
-    await flushPromises()
+    // 手动折叠左栏（DOCKED→HIDDEN，轨道释放 = --shell-left-w 0）
     await openLeftViaTopBar(w)
-    expect(w.get('[data-testid="shell"]').classes()).toContain('shell--three-no-left')
-
-    breakpointRef.value = 'two'
     await nextTick()
     await flushPromises()
-    expect(w.get('[data-testid="shell"]').classes()).toContain('shell--two-no-left')
+    expect(shell.attributes('style')).toContain('--shell-left-w: 0px')
 
-    breakpointRef.value = 'one' // two→one：仅临时抽屉态重置（双收）
+    breakpointRef.value = 'one' // desktop→one：临时抽屉态重置（双收）
     await nextTick()
     await flushPromises()
     expect(drawerStates(w)).toEqual({ left: false, right: false })
@@ -1077,67 +1075,69 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     await openRightViaTopBar(w)
     expect(drawerStates(w)).toEqual({ left: false, right: true })
 
-    // one 档的抽屉操作不污染偏好；回到 two 仍恢复之前的左栏折叠。
-    breakpointRef.value = 'two'
+    // one 档的抽屉操作不污染偏好；回到 desktop 仍恢复之前的左栏隐藏。
+    breakpointRef.value = 'desktop'
     await nextTick()
     await flushPromises()
-    expect(w.get('[data-testid="shell"]').classes()).toContain('shell--two-no-left')
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-left-w: 0px')
+    expect(w.get('.shell__left').classes()).toContain('is-collapsed')
   })
 
-  it('three 档右栏手动隐藏后跨断点返回，仍保持隐藏', async () => {
-    breakpointRef.value = 'three'
-    setViewportWidth(1600) // 钉宽：手动折叠语义（空间充足，轨道保留）
+  it('desktop 右栏手动隐藏后跨断点返回，仍保持隐藏', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800) // H 带：手动隐藏语义（空间充足）
     const w = await mountShell()
     await selectFirstSession(w)
     await openRightViaTopBar(w)
-    expect(w.get('[data-testid="shell"]').classes()).toContain('shell--three-no-right')
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 0px')
 
     breakpointRef.value = 'one'
     await nextTick()
     await flushPromises()
-    await openRightViaTopBar(w) // one 档临时打开，不改三栏偏好
+    await openRightViaTopBar(w) // one 档临时打开，不改偏好
 
-    breakpointRef.value = 'three'
+    breakpointRef.value = 'desktop'
     await nextTick()
     await flushPromises()
-    expect(w.get('[data-testid="shell"]').classes()).toContain('shell--three-no-right')
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 0px')
+    expect(w.get('.shell__right').classes()).toContain('is-collapsed')
   })
 
-  it('three 档点击圆环 → shell--three-no-right + 右栏从右缘视觉收起；再点恢复', async () => {
-    breakpointRef.value = 'three'
-    setViewportWidth(1600) // 钉宽：1600-800=800 ≥ 720 → 无 auto 折叠，纯手动开合语义
+  it('desktop 点击圆环 → 右栏隐藏（--shell-right-w 0 + is-collapsed）；再点恢复', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800) // H 带：无 auto 折叠，纯手动开合语义
     const w = await mountShell()
     await selectFirstSession(w)
-    expect(w.find('[data-testid="shell"]').classes()).not.toContain('shell--three-no-right')
+    expect(w.find('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 400px')
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
 
     await openRightViaTopBar(w) // 圆环 → 收起右栏
     await nextTick()
     await flushPromises()
-    expect(w.find('[data-testid="shell"]').classes()).toContain('shell--three-no-right')
+    expect(w.find('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 0px')
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
     expect(w.find('.shell__right').classes()).toContain('is-collapsed')
 
-    await openRightViaTopBar(w) // 再点 → 恢复
+    await openRightViaTopBar(w) // 再点 → 恢复（1800 空间充足直接 DOCKED）
     await nextTick()
     await flushPromises()
-    expect(w.find('[data-testid="shell"]').classes()).not.toContain('shell--three-no-right')
+    expect(w.find('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 400px')
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
     expect(w.find('.shell__right').classes()).not.toContain('is-collapsed')
   })
 
-  it('three 档选择会话：右栏保持可见（不因选择收起）', async () => {
-    breakpointRef.value = 'three'
-    setViewportWidth(1600) // 钉宽：右轨常驻（无空间压力）
+  it('desktop 选择会话：右栏保持可见（不因选择收起）', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800) // 右轨常驻（无空间压力）
     const w = await mountShell()
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
     await selectFirstSession(w)
-    expect(w.find('[data-testid="shell"]').classes()).not.toContain('shell--three-no-right')
+    expect(w.find('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 400px')
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true)
   })
 })
 
-describe('MainShell 中栏空间压力降级（usePaneState 集成）', () => {
+describe('MainShell 中栏空间压力降级（usePaneState B2 集成）', () => {
   async function openRightViaTopBar(w: VueWrapper): Promise<void> {
     // 顶栏右侧按钮：contextUsage 为空时 testid 为 -empty 变体；无会话时为空态
     // topbar 的 aria-label 兜底按钮。
@@ -1156,16 +1156,14 @@ describe('MainShell 中栏空间压力降级（usePaneState 集成）', () => {
     await flushPromises()
   }
 
-  it('three@1300：压力卸载右轨（no-right + is-collapsed，轨道释放）；点击 → 右浮窗 + scrim；scrim 点击 → 回 AUTO_HIDDEN', async () => {
-    breakpointRef.value = 'three'
-    setViewportWidth(1300)
+  it('D@1300：左 DOCKED w300、右 AUTO_HIDDEN（轨道释放 w0）；点击 → 右浮窗 + scrim；scrim → 回 AUTO_HIDDEN', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1300) // K_after=1300-300-320=680 < 1080 → 右 AUTO_HIDDEN
     const w = await mountShell()
     await selectFirstSession(w)
     const shell = w.get('[data-testid="shell"]')
-    // 中栏预留 1300-800=500 < 720 → 右轨 AUTO_HIDDEN 且轨道释放（no-right 覨写轨宽 0）；
-    // 释放后 900 ≥ 720 左轨保留。
-    expect(shell.classes()).toContain('shell--three-no-right')
-    expect(shell.classes()).not.toContain('shell--three-no-left')
+    expect(shell.attributes('style')).toContain('--shell-left-w: 300px')
+    expect(shell.attributes('style')).toContain('--shell-right-w: 0px')
     expect(w.get('.shell__right').classes()).toContain('is-collapsed')
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
 
@@ -1182,16 +1180,14 @@ describe('MainShell 中栏空间压力降级（usePaneState 集成）', () => {
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
   })
 
-  it('two@800：左轨压力卸载（two-no-left）+ 右轨抽屉化恒释放（two-no-right）左栏隐藏；点击 → 左浮窗', async () => {
-    breakpointRef.value = 'two'
-    setViewportWidth(800)
+  it('B@800：双轨压力卸载（--shell-left-w 0）；点击 → 左浮窗', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(800) // 800-300=500 < 720 → 左 AUTO_HIDDEN；右恒 AUTO_HIDDEN
     const w = await mountShell()
     await selectFirstSession(w)
     const shell = w.get('[data-testid="shell"]')
-    // 800：rail 280，V−r=520 < 720 → 左轨 AUTO_HIDDEN（two-no-left）；
-    // two 档右栏是抽屉不占轨 → shell--two-no-right 恒在场。
-    expect(shell.classes()).toContain('shell--two-no-left')
-    expect(shell.classes()).toContain('shell--two-no-right')
+    expect(shell.attributes('style')).toContain('--shell-left-w: 0px')
+    expect(shell.attributes('style')).toContain('--shell-right-w: 0px')
     expect(w.get('.shell__left').classes()).toContain('is-collapsed')
     expect(w.get('.shell__left').classes()).not.toContain('shell__left--drawer')
 
@@ -1202,69 +1198,109 @@ describe('MainShell 中栏空间压力降级（usePaneState 集成）', () => {
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(true)
   })
 
-  it('three 宽度恢复（恢复阈值 800）：压力解除 → 轨道还原、浮窗自动关闭（FLOATING→DOCKED）、偏好零污染', async () => {
-    breakpointRef.value = 'three'
+  it('宽度恢复（自动 dock@1700）：压力解除 → 右轨还原 w320、浮窗自动关闭（FLOATING→DOCKED）、偏好零污染', async () => {
+    breakpointRef.value = 'desktop'
     setViewportWidth(1300)
     const w = await mountShell()
     await selectFirstSession(w)
     await openRightViaTopBar(w)
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(true)
 
-    setViewportWidth(1600) // 1600-800=800 ≥ 恢复阈值 → AUTO_HIDDEN/FLOATING 自动回 DOCKED
+    setViewportWidth(1700) // K_after=1080 ≥ 1080 → AUTO_HIDDEN/FLOATING 自动回 DOCKED
     await nextTick()
     await flushPromises()
     const shell = w.get('[data-testid="shell"]')
-    expect(shell.classes()).not.toContain('shell--three-no-right')
+    expect(shell.attributes('style')).toContain('--shell-right-w: 320px')
     expect(w.get('.shell__right').classes()).not.toContain('is-collapsed')
     expect(w.get('.shell__right').classes()).not.toContain('shell__right--float')
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
     expect(w.find('[data-testid="right-pane"]').exists()).toBe(true) // 无需点击即恢复（want 未污染）
   })
 
-  it('two 宽度恢复：左轨还原（two-no-left 消失）、左浮窗自动关闭；two 档右轨抽屉化恒释放（two-no-right 恒在场）', async () => {
-    breakpointRef.value = 'two'
+  it('左轨宽度恢复（dock@1020）：B→D 穿越浮窗自动关、左轨落轨 w300', async () => {
+    breakpointRef.value = 'desktop'
     setViewportWidth(800)
     const w = await mountShell()
     await selectFirstSession(w)
     await openLeftViaTopBar(w)
     expect(w.get('.shell__left').classes()).toContain('shell__left--float')
 
-    setViewportWidth(1200) // 1200-320=880 ≥ 800 → 左轨恢复常驻
+    setViewportWidth(1020) // 1020-300=720 ≥ 720 → 左轨恢复常驻
     await nextTick()
     await flushPromises()
     const shell = w.get('[data-testid="shell"]')
-    expect(shell.classes()).not.toContain('shell--two-no-left')
-    expect(shell.classes()).toContain('shell--two-no-right') // two 档右栏抽屉化不占轨，恒释放
+    expect(shell.attributes('style')).toContain('--shell-left-w: 300px')
     expect(w.get('.shell__left').classes()).not.toContain('is-collapsed')
     expect(w.get('.shell__left').classes()).not.toContain('shell__left--float')
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
   })
 
-  it('B1① three@1600 点击开关 DOCKED→HIDDEN：轨道即释放（no-right 覨写 grid 模板该轨宽 0）', async () => {
-    breakpointRef.value = 'three'
-    setViewportWidth(1600)
+  it('B2① desktop@1800 点击开关 DOCKED→HIDDEN：轨道即释放（--shell-right-w 0px）+ CSS 变量模板契约', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
     const w = await mountShell()
     await selectFirstSession(w)
     await openRightViaTopBar(w)
     const shell = w.get('[data-testid="shell"]')
-    expect(shell.classes()).toContain('shell--three-no-right')
+    expect(shell.attributes('style')).toContain('--shell-right-w: 0px')
     expect(w.get('.shell__right').classes()).toContain('is-collapsed')
-    // 轨道释放的 CSS 契约：no-right 覨写三轨模板为 400 | 1fr | 0（中栏扩张，
-    // ChatView measure 列 min(100%,--chat-measure) 在剩余工作区内自然居中）。
+    // 轨道释放的 CSS 契约：desktop 统一模板吃 --shell-right-w（0px 即该轨宽 0，
+    // 中栏扩张；ChatView measure 列 min(100%,--chat-measure) 在剩余工作区内自然居中）。
     const source = await readFile('src/views/MainShell.vue', 'utf8')
     expect(source).toMatch(
-      /\.shell--three\.shell--three-no-right\)\s*\{[^}]*grid-template-columns:\s*var\(--shell-three-rail\)\s+minmax\(0,\s*1fr\)\s+0/,
+      /\.shell--desktop\)\s*\{[^}]*grid-template-columns:\s*var\(--shell-left-w,\s*0px\)\s+minmax\(0,\s*1fr\)\s+var\(--shell-right-w,\s*0px\)/,
     )
   })
 
-  it('B1⑥ want 刷新后恢复：localStorage 持久化跨挂载生效（隐藏偏好不丢）', async () => {
-    breakpointRef.value = 'three'
-    setViewportWidth(1600)
+  it('B2② HIDDEN→非 dockable 一次直达 FLOATING（双击 bug 回归，集成）', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    await openRightViaTopBar(w) // DOCKED → HIDDEN
+    expect(w.get('.shell__right').classes()).toContain('is-collapsed')
+
+    setViewportWidth(1300) // 进入压力区（HIDDEN 保持）
+    await nextTick()
+    await flushPromises()
+    await openRightViaTopBar(w) // 一次点击直达浮窗（非二次点击）
+    expect(w.get('.shell__right').classes()).toContain('shell__right--float')
+    expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(true)
+  })
+
+  it('B2③ pin 集成：1500 浮窗态点「固定」→ 立即落轨 w320；「取消固定」→ 回浮窗', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1500) // K_after=880：未 pin <1080 浮；pin 阈 880 → dock
+    const w = await mountShell()
+    await selectFirstSession(w)
+    await openRightViaTopBar(w) // → 浮窗
+    const pinBtn = w.get('[data-testid="rightpane-pin"]')
+    expect(pinBtn.attributes('aria-label')).toBe('固定右栏')
+
+    await pinBtn.trigger('click') // pin
+    await nextTick()
+    await flushPromises()
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 320px')
+    expect(w.get('.shell__right').classes()).not.toContain('shell__right--float')
+    expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
+    // dock 态 + pinned：按钮转「取消固定」
+    expect(w.get('[data-testid="rightpane-pin"]').attributes('aria-label')).toBe('取消固定右栏')
+
+    await w.get('[data-testid="rightpane-pin"]').trigger('click') // unpin → 自动回浮窗
+    await nextTick()
+    await flushPromises()
+    expect(w.get('.shell__right').classes()).toContain('shell__right--float')
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 0px')
+  })
+
+  it('B2④ want 刷新后恢复：localStorage 持久化跨挂载生效（隐藏偏好不丢）', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
     // 第一帧：手动隐藏右栏 → wantRight=false 已写 localStorage（sync flush）
     const first = await mountShell()
     await selectFirstSession(first)
     await openRightViaTopBar(first)
-    expect(first.get('[data-testid="shell"]').classes()).toContain('shell--three-no-right')
+    expect(first.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 0px')
     expect(JSON.parse(window.localStorage.getItem('oc-webui:pane-want:v1') ?? '{}')).toEqual({
       left: true,
       right: false,
@@ -1274,11 +1310,11 @@ describe('MainShell 中栏空间压力降级（usePaneState 集成）', () => {
     // 第二帧：刷新语义（同视口重挂载）→ 偏好恢复，右栏仍 HIDDEN（轨道释放）
     const second = await mountShell()
     await flushPromises()
-    expect(second.get('[data-testid="shell"]').classes()).toContain('shell--three-no-right')
+    expect(second.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 0px')
     expect(second.get('.shell__right').classes()).toContain('is-collapsed')
     // 反向恢复：再点开关 → want=true → 空间充足直接 DOCKED
     await openRightViaTopBar(second)
-    expect(second.get('[data-testid="shell"]').classes()).not.toContain('shell--three-no-right')
+    expect(second.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 400px')
     expect(JSON.parse(window.localStorage.getItem('oc-webui:pane-want:v1') ?? '{}')).toEqual({
       left: true,
       right: true,
@@ -1287,45 +1323,46 @@ describe('MainShell 中栏空间压力降级（usePaneState 集成）', () => {
 })
 
 describe('MainShell 聊天可用宽度', () => {
-  it('B1 哲学：侧栏收起即释放轨道（no-* 覨写该轨宽 0），聊天列在剩余工作区居中', async () => {
+  it('B2 哲学：流体轨变量驱动统一模板（0px 即释放），聊天列在剩余工作区居中', async () => {
     const source = await readFile('src/views/MainShell.vue', 'utf8')
-    // 基础模板仍为三轨（DOCKED 全开时几何不变）
-    expect(source).toMatch(/\.shell--three\)\s*\{[\s\S]*?grid-template-columns:\s*var\(--shell-three-rail\)\s+minmax\(0,\s*1fr\)\s+var\(--shell-three-rail\)/)
-    expect(source).toMatch(/\.shell--two\)\s*\{[\s\S]*?grid-template-columns:\s*var\(--shell-two-rail\)\s+minmax\(0,\s*1fr\)\s+var\(--shell-two-rail\)/)
-    // B1 签字改写：no-* 类必须覆写 grid-template-columns（该轨宽 0，中栏扩张；替代旧对称空轨哲学）
-    expect(source).toMatch(/\.shell--three\.shell--three-no-right\)\s*\{[\s\S]*?grid-template-columns:\s*var\(--shell-three-rail\)\s+minmax\(0,\s*1fr\)\s+0/)
-    expect(source).toMatch(/\.shell--three\.shell--three-no-left\)\s*\{[\s\S]*?grid-template-columns:\s*0\s+minmax\(0,\s*1fr\)\s+var\(--shell-three-rail\)/)
-    expect(source).toMatch(/\.shell--two\.shell--two-no-right\)\s*\{[\s\S]*?grid-template-columns:\s*var\(--shell-two-rail\)\s+minmax\(0,\s*1fr\)\s+0/)
-    expect(source).toMatch(/\.shell--two\.shell--two-no-left\.shell--two-no-right\)\s*\{[\s\S]*?grid-template-columns:\s*0\s+minmax\(0,\s*1fr\)\s+0/)
-    // 旧对称空轨机制（release-* 覨写）必须彻底移除
+    // 统一 DESKTOP 模板：轨道宽由求解器 inline 注入（0 = 该轨释放，中栏扩张）。
+    expect(source).toMatch(
+      /\.shell--desktop\)\s*\{[^}]*grid-template-columns:\s*var\(--shell-left-w,\s*0px\)\s+minmax\(0,\s*1fr\)\s+var\(--shell-right-w,\s*0px\)/,
+    )
+    expect(source).toMatch(/\.shell--one\)\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/)
+    // 旧机制彻底移除：three/two 模板区分、no-* 覆写、release-* 对称空轨。
+    expect(source).not.toMatch(/shell--three/)
+    expect(source).not.toMatch(/shell--two/)
     expect(source).not.toMatch(/shell--release-(?:left|right)/)
+    expect(source).not.toMatch(/no-(?:left|right)[^{]*\{[^}]*grid-template-columns/)
+    // 中栏内容列 min(100%,--chat-measure) 在剩余工作区内自然居中（ChatView
+    // measure 语义），shell__center 自身不产生横向滚动。
     expect(source).toMatch(/\.shell__center\)\s*\{[\s\S]*?min-width:\s*0[\s\S]*?overflow-x:\s*hidden/)
   })
 
-  it('three 档左右栏等宽（固定 400px 轨道）填满各自轨道，紧贴中栏', async () => {
+  it('B2 流体轨：--shell-left-w/--shell-right-w 由求解结果 inline 注入；浮窗宽取上限常量', async () => {
     const source = await readFile('src/views/MainShell.vue', 'utf8')
-    // --shell-three-rail 由 shellConstants RAIL_THREE 通过 inline style 注入
-    expect(source).toContain('RAIL_THREE}px')
-    expect(source).not.toMatch(/--shell-three-left-pane/)
-    expect(source).toMatch(/\.shell--three \.shell__left\)\s*\{[^}]*width:\s*var\(--shell-three-rail\)/)
-    expect(source).toMatch(/\.shell--three \.shell__right\)\s*\{[^}]*width:\s*var\(--shell-three-rail\)/)
+    expect(source).toContain(`'--shell-left-w'`)
+    expect(source).toContain(`'--shell-right-w'`)
+    expect(source).toContain('L_MAX}px')
+    expect(source).toContain('R_MAX}px')
+    // 栏宽随轨道拉伸（stretch），无第二套宽度来源（固定 width 规则已删）。
+    expect(source).not.toMatch(/\.shell--desktop \.shell__left[^{]*\{[^}]*width:/)
+    expect(source).not.toMatch(/\.shell--desktop \.shell__right[^{]*\{[^}]*width:/)
   })
 
   it('宽屏侧栏收起直接隐藏（display:none），不滑出视口产生页面滚动条', async () => {
     const source = await readFile('src/views/MainShell.vue', 'utf8')
-    expect(source).toMatch(/\.shell--three \.shell__left\.is-collapsed[^{]*\{[^}]*display:\s*none/)
-    expect(source).toMatch(/\.shell--two \.shell__left\.is-collapsed[^{]*\{[^}]*display:\s*none/)
-    expect(source).toMatch(/\.shell--three \.shell__right\.is-collapsed[^{]*\{[^}]*display:\s*none/)
+    expect(source).toMatch(/\.shell--desktop \.shell__left\.is-collapsed[^{]*\{[^}]*display:\s*none/)
+    expect(source).toMatch(/\.shell--desktop \.shell__right\.is-collapsed[^{]*\{[^}]*display:\s*none/)
     expect(source).not.toMatch(/\.is-collapsed[^{}]*\{[^}]*transform/)
   })
 
   it('Pane 显式固定列位：隐藏左栏后中栏仍占第 2 轨，不被自动放置挤入第 1 轨', async () => {
     const source = await readFile('src/views/MainShell.vue', 'utf8')
-    expect(source).toMatch(/\.shell--three \.shell__left[^{]*\{[^}]*grid-column:\s*1/)
-    expect(source).toMatch(/\.shell--two \.shell__left[^{]*\{[^}]*grid-column:\s*1/)
-    expect(source).toMatch(/\.shell--three \.shell__center[^{]*\{[^}]*grid-column:\s*2/)
-    expect(source).toMatch(/\.shell--two \.shell__center[^{]*\{[^}]*grid-column:\s*2/)
-    expect(source).toMatch(/\.shell--three \.shell__right[^{]*\{[^}]*grid-column:\s*3/)
+    expect(source).toMatch(/\.shell--desktop \.shell__left[^{]*\{[^}]*grid-column:\s*1/)
+    expect(source).toMatch(/\.shell--desktop \.shell__center[^{]*\{[^}]*grid-column:\s*2/)
+    expect(source).toMatch(/\.shell--desktop \.shell__right[^{]*\{[^}]*grid-column:\s*3/)
   })
 
   it('三列头部采用主题高亮带，中栏带横贯轨道而控件仍收束在聊天列', async () => {

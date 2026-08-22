@@ -1,167 +1,300 @@
 /**
- * usePaneState 单元测试（B1 状态机批）。
- * 覆盖：solvePaneSpace 纯函数矩阵（(S, want, hist) 纯映射：DOCKED/HIDDEN/AUTO_HIDDEN/
- * FLOATING/DRAWER 归一化枚举 + 迟滞带 720/800 防往复）+ want localStorage 持久化 +
- * usePaneSpace 响应式封装（resize 迟滞 / toggle 转换表 / Esc 收浮窗 / 断档迁移 /
- * scope 销毁）+ railTwoWidth clamp 三段（自 useRailSpace.test.ts 迁移）+
- * MainShell CSS 镜像同步契约（防漂移锁，自 useRailSpace.test.ts 迁移）。
+ * usePaneState 单元测试（B2 几何批：吃余量流体轨 + 统一 DESKTOP 求解）。
+ * 覆盖：solvePaneSpace 纯函数分档矩阵（oracle A–H 分档表）+ dock 迟滞（左
+ * 640/720、右 stay800 / restore 1080·pin880）+ K(V)=min(C,1080) 升窗单调扫描
+ * + 固定 V 迭代收敛（无往复）+ 宽度分配优先级（中栏下限 > dock 最小宽 > 帽 >
+ * R 生长 +80 > L 生长 +100 > gutter）+ want/pin localStorage 持久化 +
+ * usePaneSpace 响应式封装（转换表 / Esc / pin 交互 / 断档 / scope 销毁）+
+ * MainShell CSS 镜像同步契约（变量驱动统一模板）。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, type ComputedRef, type Ref } from 'vue'
 import {
-  CENTER_PRESSURE,
-  CENTER_RESTORE,
-  RAIL_THREE,
-  TWO_RAIL_MAX,
-  TWO_RAIL_MIN,
-  railTwoWidth,
+  C_CAP,
+  C_FLOOR,
+  L_MAX,
+  L_MIN,
+  R_MAX,
+  R_MIN,
+  SHELL_MAX_WIDTH,
 } from './shellConstants'
 import {
+  loadPanePin,
   loadPaneWant,
+  PANE_PIN_STORAGE_KEY,
   PANE_WANT_STORAGE_KEY,
+  savePanePin,
   savePaneWant,
   solvePaneSpace,
   usePaneSpace,
   type PaneSpaceState,
+  type PaneSolve,
   type RailHist,
   type RailTier,
 } from './usePaneState'
 import mainShellSource from '../views/MainShell.vue?raw'
 
-/* ------------------------------------------------------------------------- *
- * solvePaneSpace 纯函数矩阵（(S, want, hist) 映射：几何 + 状态归一化）
- * ------------------------------------------------------------------------- */
+const FF = { left: false, right: false } // hist：上一帧双侧未 dock（升窗/新鲜评估侧）
+const TT = { left: true, right: true } // hist：上一帧双侧 dock（保持侧）
 
-const DOCKED = { state: 'DOCKED', dockable: true, occupiesRail: true } as const
-const HIDDEN = (dockable = false) => ({ state: 'HIDDEN', dockable, occupiesRail: false })
-const AUTO_HIDDEN = (dockable = false) => ({ state: 'AUTO_HIDDEN', dockable, occupiesRail: false })
-
-/** 期望快捷构造：左右解 + 下一帧 hist 建议。 */
-function expectSpace(
-  left: { state: string; dockable: boolean; occupiesRail: boolean },
-  right: { state: string; dockable: boolean; occupiesRail: boolean },
-  histNext: { left: boolean; right: boolean },
+/** 迭代求解到 hist 不动点（纯函数无副作用，收敛 ≤ 3 次）。 */
+function converge(
+  vw: number,
+  tier: RailTier = 'desktop',
+  wantLeft = true,
+  wantRight = true,
+  floatedLeft = false,
+  floatedRight = false,
+  pinnedRight = false,
+  hist: RailHist = FF,
 ): PaneSpaceState {
-  return { left: left as PaneSpaceState['left'], right: right as PaneSpaceState['right'], histNext }
+  let h = hist
+  for (let i = 0; i < 10; i++) {
+    const s = solvePaneSpace(vw, tier, wantLeft, wantRight, floatedLeft, floatedRight, pinnedRight, h)
+    if (s.histNext.left === h.left && s.histNext.right === h.right) return s
+    h = s.histNext
+  }
+  throw new Error(`solvePaneSpace(${vw}) 未收敛（hist 振荡）`)
 }
 
-type SolveCase = [
-  name: string,
-  vw: number,
-  tier: RailTier,
-  wantLeft: boolean,
-  wantRight: boolean,
-  hist: RailHist,
-  expected: PaneSpaceState,
-]
+function solve(
+  state: PaneSolve['state'],
+  dockable: boolean,
+  width: number,
+): PaneSolve {
+  return { state, dockable, occupiesRail: state === 'DOCKED', width } as PaneSolve
+}
 
-const HH = { left: true, right: true } // hist：上一帧双侧 dock
+/** 期望快捷构造：左/右解 + center + histNext。 */
+function expectSpace(
+  left: PaneSolve,
+  right: PaneSolve,
+  center: number,
+  histNext: RailHist,
+): PaneSpaceState {
+  return { left, right, center, histNext }
+}
 
-const SOLVE_MATRIX: SolveCase[] = [
-  // ---- three 档（rail 恒 400；shellW = min(vw, 1800)；centerReserved = shellW − 800）----
-  ['three@1800 双开：centerReserved=1000 → 双 DOCKED', 1800, 'three', true, true, HH,
-    expectSpace(DOCKED, DOCKED, { left: true, right: true })],
-  ['three@2000 超 shell 上限按 1800 计', 2000, 'three', true, true, HH,
-    expectSpace(DOCKED, DOCKED, { left: true, right: true })],
-  ['three@1520：centerReserved=720 恰不触发（压力阈值含等号）', 1520, 'three', true, true, HH,
-    expectSpace(DOCKED, DOCKED, { left: true, right: true })],
-  ['three@1500：centerReserved=700 < 720 → 右 AUTO_HIDDEN；让渡后 1100 左 DOCKED', 1500, 'three', true, true, HH,
-    expectSpace(DOCKED, AUTO_HIDDEN(false), { left: true, right: false })],
-  ['three@1280 下限：右 AUTO_HIDDEN；让渡后 880 ≥ 720 左 DOCKED', 1280, 'three', true, true, HH,
-    expectSpace(DOCKED, AUTO_HIDDEN(false), { left: true, right: false })],
-  ['three@1400 用户藏右（want=false）：右 HIDDEN 不占轨；1000 ≥ 720 左 DOCKED', 1400, 'three', true, false, HH,
-    expectSpace(DOCKED, HIDDEN(false), { left: true, right: false })],
-  // ---- 迟滞带 [720, 800)：dock 布尔快照决定用哪一侧阈值 ----
-  ['three@1560 hist.right=true（上一帧 dock）：760 ≥ 720 不卸载 → 右 DOCKED', 1560, 'three', true, true, HH,
-    expectSpace(DOCKED, DOCKED, { left: true, right: true })],
-  ['three@1560 hist.right=false（已卸载）：760 < 800 带内不恢复 → 右 AUTO_HIDDEN（防往复）', 1560, 'three', true, true, { left: true, right: false },
-    expectSpace(DOCKED, AUTO_HIDDEN(false), { left: true, right: false })],
-  ['three@1600 hist.right=false：800 ≥ 800 恢复阈值含等号 → 右 DOCKED', 1600, 'three', true, true, { left: true, right: false },
-    expectSpace(DOCKED, DOCKED, { left: true, right: true })],
-  ['three@1599 hist.right=false：799 < 800 仍未恢复 → AUTO_HIDDEN', 1599, 'three', true, true, { left: true, right: false },
-    expectSpace(DOCKED, AUTO_HIDDEN(false), { left: true, right: false })],
-  // ---- HIDDEN / FLOATING 占位语义 ----
-  ['three@1600 用户藏右（宽视口）：右 HIDDEN 轨道即释放（occupiesRail=false，新哲学）', 1600, 'three', true, false, HH,
-    expectSpace(DOCKED, HIDDEN(false), { left: true, right: false })],
-  ['three@1300 用户藏左（wantLeft=false）：左 HIDDEN + 右 AUTO_HIDDEN → 双轨释放', 1300, 'three', false, true, HH,
-    expectSpace(HIDDEN(false), AUTO_HIDDEN(false), { left: false, right: false })],
-  // ---- two 档（rail = clamp(280, 30vw, 320)；右栏抽屉化恒不占轨；压力量 = V − rail）----
-  ['two@768：rail 280，488 < 720 → 左 AUTO_HIDDEN；右 HIDDEN 恒不占轨', 768, 'two', true, true, HH,
-    expectSpace(AUTO_HIDDEN(false), HIDDEN(false), { left: false, right: true })],
-  ['two@1024：rail 307.2，716.8 < 720 → 左 AUTO_HIDDEN', 1024, 'two', true, true, HH,
-    expectSpace(AUTO_HIDDEN(false), HIDDEN(false), { left: false, right: true })],
-  ['two@1040：rail 312，728 ≥ 720 → 左 DOCKED（hist.left=true 压力阈值侧）', 1040, 'two', true, true, HH,
-    expectSpace(DOCKED, HIDDEN(false), { left: true, right: true })],
-  ['two@1040 hist.left=false：728 < 800 带内不恢复 → 左 AUTO_HIDDEN（迟滞）', 1040, 'two', true, true, { left: false, right: true },
-    expectSpace(AUTO_HIDDEN(false), HIDDEN(false), { left: false, right: true })],
-  ['two@1200：rail 320，880 ≥ 800 → 左 DOCKED（hist.left=false 恢复侧）', 1200, 'two', true, true, { left: false, right: true },
-    expectSpace(DOCKED, HIDDEN(false), { left: true, right: true })],
-  ['two@800 wantLeft=false：左 HIDDEN（用户意图优先，非压力态）', 800, 'two', false, true, HH,
-    expectSpace(HIDDEN(false), HIDDEN(false), { left: false, right: true })],
-  // ---- one 档（双侧抽屉，状态机不适用；histNext 记 want 保持断档往返无扰动）----
-  ['one 档：与视口无关双 DRAWER 不占轨；histNext=want', 320, 'one', true, true, HH,
-    expectSpace({ state: 'DRAWER', dockable: true, occupiesRail: false },
-      { state: 'DRAWER', dockable: true, occupiesRail: false }, { left: true, right: true })],
-  ['one 档（双侧偏好关）：DRAWER + dockable=false', 700, 'one', false, false, HH,
-    expectSpace({ state: 'DRAWER', dockable: false, occupiesRail: false },
-      { state: 'DRAWER', dockable: false, occupiesRail: false }, { left: false, right: false })],
-]
+/* ------------------------------------------------------------------------- *
+ * 分档矩阵（oracle 分档表：want 双 true、未 pin、升窗路径 hist 从 FF 收敛）
+ * ------------------------------------------------------------------------- */
 
-describe('solvePaneSpace 纯函数矩阵', () => {
-  it.each(SOLVE_MATRIX)('%s', (_name, vw, tier, wantLeft, wantRight, hist, expected) => {
-    expect(solvePaneSpace(vw, tier, wantLeft, wantRight, false, false, hist)).toEqual(expected)
-  })
+const DOCKED_L = (width: number) => solve('DOCKED', true, width)
+const DOCKED_R = (width: number, dockable = true) => solve('DOCKED', dockable, width)
+const AH = (dockable: boolean) => solve('AUTO_HIDDEN', dockable, 0)
 
-  it('floated 参与 FLOATING 归约：左浮窗优先于 dock 判定（three@1600 左 FLOATING）', () => {
-    const s = solvePaneSpace(1600, 'three', true, true, true, false, HH)
-    expect(s.left).toEqual({ state: 'FLOATING', dockable: true, occupiesRail: false })
-    expect(s.right).toEqual(DOCKED)
-  })
-
-  it('迟滞常量锁定：压力 720 / 恢复 800（Δ80 防往复带）', () => {
-    expect(CENTER_PRESSURE).toBe(720)
-    expect(CENTER_RESTORE).toBe(800)
-    expect(RAIL_THREE).toBe(400)
-    expect([TWO_RAIL_MIN, TWO_RAIL_MAX]).toEqual([280, 320])
-  })
-
-  it('纯函数无记忆：同参数重复求值结果一致（hist 仅经显式参数进入）', () => {
-    expect(solvePaneSpace(1560, 'three', true, true, false, false, { left: true, right: false }))
-      .toEqual(solvePaneSpace(1560, 'three', true, true, false, false, { left: true, right: false }))
+describe('solvePaneSpace 分档矩阵（desktop 统一求解）', () => {
+  it.each([
+    // ---- B 带 768–939：双 float（左 dock 需 S≥1020；右 K_after=S−320 不足）----
+    ['B@939 双 AUTO_HIDDEN，轨宽 0，center=939', 939,
+      expectSpace(AH(false), AH(false), 939, { left: false, right: false })],
+    // ---- D 带 1020–1699：左 dock L=300、右 float（自动 dock 需 S≥1700）----
+    ['D@1020 左 DOCKED w300（dock@1020），右 AH；center=720=C_FLOOR', 1020,
+      expectSpace(DOCKED_L(300), AH(false), 720, { left: true, right: false })],
+    ['D@1380 K 达 1080 封顶（center=1080）', 1380,
+      expectSpace(DOCKED_L(300), AH(false), 1080, { left: true, right: false })],
+    ['D@1500 右 AH：K_after=880<1080；L 不生长（slack<0），center=1200', 1500,
+      expectSpace(DOCKED_L(300), AH(false), 1200, { left: true, right: false })],
+    ['D@1699 右 AH：K_after=1079<1080（自动 dock@1700）', 1699,
+      expectSpace(DOCKED_L(300), AH(false), 1399, { left: true, right: false })],
+    // ---- G 带 1700–1799：右自动 dock R=320→400 吃 slack ----
+    ['G@1700 右 DOCKED w320（1080≥1080），center=1080', 1700,
+      expectSpace(DOCKED_L(300), DOCKED_R(320), 1080, { left: true, right: true })],
+    ['G@1740 R 先长：slack=40 → R=360', 1740,
+      expectSpace(DOCKED_L(300), DOCKED_R(360), 1080, { left: true, right: true })],
+    ['G@1780 R 封顶 400', 1780,
+      expectSpace(DOCKED_L(300), DOCKED_R(400), 1080, { left: true, right: true })],
+    ['G@1790 R 封顶后 L 接力：slack=90 → R=400、L=310', 1790,
+      expectSpace(DOCKED_L(310), DOCKED_R(400), 1080, { left: true, right: true })],
+    // ---- H 带 ≥1800：冻结 L=320 + K1080 + R400（shell 上限）----
+    ['H@1800 冻结：L=320、R=400、center=1080（总和=1800）', 1800,
+      expectSpace(DOCKED_L(320), DOCKED_R(400), 1080, { left: true, right: true })],
+    ['H@2560 超 shell 上限按 1800 计（同 1800）', 2560,
+      expectSpace(DOCKED_L(320), DOCKED_R(400), 1080, { left: true, right: true })],
+  ])('%s', (_name, vw, expected) => {
+    expect(converge(vw)).toEqual(expected)
   })
 })
 
 /* ------------------------------------------------------------------------- *
- * want 持久化（localStorage，版本前缀 key，与未来拖拽宽度分开）
+ * 迟滞带（hist 侧决定阈值：左 640/720（C 带 940–1019）、右 800/1080·880）
  * ------------------------------------------------------------------------- */
 
-describe('want 持久化', () => {
+describe('solvePaneSpace dock 迟滞', () => {
+  it('左迟滞带 940–1019：hist=true 保持 dock（stay=640），hist=false 不恢复（restore=720）', () => {
+    expect(converge(940, 'desktop', true, true, false, false, false, TT).left)
+      .toEqual(solve('DOCKED', true, 300))
+    expect(converge(1019, 'desktop', true, true, false, false, false, TT).left)
+      .toEqual(solve('DOCKED', true, 300))
+    expect(converge(1019, 'desktop', true, true, false, false, false, FF).left.state).toBe('AUTO_HIDDEN')
+    expect(converge(939, 'desktop', true, true, false, false, false, TT).left.state).toBe('AUTO_HIDDEN')
+  })
+
+  it('右迟滞带 1420–1699：hist=true 保持 dock（stay=800）到 1419 才卸载', () => {
+    expect(converge(1420, 'desktop', true, true, false, false, false, TT).right)
+      .toEqual(solve('DOCKED', true, 320))
+    expect(converge(1419, 'desktop', true, true, false, false, false, TT).right.state).toBe('AUTO_HIDDEN')
+    // hist=false（升窗/新鲜评估）：未 pin 需 1080，1420 不复 dock（防往复）
+    expect(converge(1420, 'desktop', true, true, false, false, false, FF).right.state).toBe('AUTO_HIDDEN')
+  })
+
+  it('pin 把右 dock 阈从 1080 降到 880（dock@1500）', () => {
+    expect(converge(1500, 'desktop', true, true, false, false, true, FF).right)
+      .toEqual(solve('DOCKED', true, 320))
+    expect(converge(1499, 'desktop', true, true, false, false, true, FF).right.state).toBe('AUTO_HIDDEN')
+    expect(converge(1699, 'desktop', true, true, false, false, true, FF).right.state).toBe('DOCKED')
+    expect(converge(1699, 'desktop', true, true, false, false, false, FF).right.state).toBe('AUTO_HIDDEN')
+  })
+})
+
+/* ------------------------------------------------------------------------- *
+ * K(V) 单调扫描（升窗）+ 固定 V 收敛（降窗无往复）
+ * ------------------------------------------------------------------------- */
+
+describe('K(V) 核心不变量扫描', () => {
+  it('升窗 768→2560（步长 4）：带内 K 单调不减；停靠事件恰为 1020/1700；封顶后恒 1080；dock 时 center≥C_FLOOR', () => {
+    let hist: RailHist = FF // 从窄升窗
+    let prevK = Number.NEGATIVE_INFINITY
+    let prevDockL = false
+    let prevDockR = false
+    let capped = false
+    const dockEvents: number[] = []
+    for (let v = 768; v <= 2560; v += 4) {
+      const s = solvePaneSpace(v, 'desktop', true, true, false, false, false, hist)
+      const K = Math.min(s.center, C_CAP)
+      const dockEvent = (s.left.occupiesRail && !prevDockL) || (s.right.occupiesRail && !prevDockR)
+      if (dockEvent) {
+        dockEvents.push(v)
+        // 停靠事件唯一允许的 K 下降点：左轨换 300px（1020：1019→720），右轨在帽上无损（1700）
+        expect(K).toBeGreaterThanOrEqual(C_FLOOR)
+      } else {
+        expect(K).toBeGreaterThanOrEqual(prevK) // 带内单调不减
+      }
+      if (s.left.occupiesRail || s.right.occupiesRail) {
+        expect(s.center).toBeGreaterThanOrEqual(C_FLOOR) // 中栏下限为 dock 分配最高优先级
+      }
+      if (K >= C_CAP) capped = true
+      if (capped) expect(K).toBe(C_CAP) // 封顶后生长只吃 slack，不再回落
+      prevK = K
+      prevDockL = s.left.occupiesRail
+      prevDockR = s.right.occupiesRail
+      hist = s.histNext
+    }
+    expect(dockEvents).toEqual([1020, 1700])
+  })
+
+  it('固定 V 迭代求解收敛：任意 hist 初值 ≤ 3 次达到不动点（无往复振荡）', () => {
+    const starts: RailHist[] = [TT, FF, { left: true, right: false }, { left: false, right: true }]
+    for (let v = 768; v <= 2560; v += 4) {
+      for (const start of starts) {
+        let h = start
+        let s = solvePaneSpace(v, 'desktop', true, true, false, false, false, h)
+        for (let i = 0; i < 3; i++) {
+          if (s.histNext.left === h.left && s.histNext.right === h.right) break
+          h = s.histNext
+          s = solvePaneSpace(v, 'desktop', true, true, false, false, false, h)
+        }
+        expect([s.histNext.left, s.histNext.right]).toEqual([h.left, h.right])
+      }
+    }
+  })
+})
+
+/* ------------------------------------------------------------------------- *
+ * 宽度分配优先级（中栏下限 > dock 最小宽 > 帽 > R 生长 > L 生长 > gutter）
+ * ------------------------------------------------------------------------- */
+
+describe('宽度分配优先级', () => {
+  it('帽截断：K<1080 时轨不吃余量（D 带 L 恒 300）', () => {
+    expect(converge(1300).left.width).toBe(L_MIN)
+    expect(converge(1500).left.width).toBe(L_MIN)
+  })
+
+  it('R 先长（+80 封顶）后 L 接力（+100 封顶），剩余 gutter 不侵占 K=1080', () => {
+    expect(converge(1720).right.width).toBe(R_MIN + 20) // slack=20 全给 R
+    expect(converge(1720).left.width).toBe(L_MIN)
+    expect(converge(1800)).toEqual(
+      expectSpace(solve('DOCKED', true, 320), solve('DOCKED', true, 400), 1080, TT),
+    )
+    expect(320 + R_MAX + C_CAP).toBe(SHELL_MAX_WIDTH) // H 带 1800 恰好吃满（L=320/R=400/K=1080）
+  })
+
+  it('单侧在位也吃余量：wantL=false@1800 → R=400、center=1400', () => {
+    const s = converge(1800, 'desktop', false, true, false, false, false, FF)
+    expect(s.left).toEqual(solve('HIDDEN', false, 0))
+    expect(s.right).toEqual(solve('DOCKED', true, R_MAX))
+    expect(s.center).toBe(1400)
+  })
+
+  it('wantL=true/wantR=false@1800 → L=400（左轨独享余量）、右 HIDDEN w0', () => {
+    const s = converge(1800, 'desktop', true, false, false, false, false, FF)
+    expect(s.left).toEqual(solve('DOCKED', true, L_MAX))
+    expect(s.right).toEqual(solve('HIDDEN', false, 0))
+    expect(s.center).toBe(1400)
+  })
+
+  it('双 HIDDEN@1800：轨宽 0，center=1800（全让渡）', () => {
+    const s = converge(1800, 'desktop', false, false, false, false, false, FF)
+    expect(s.left.width).toBe(0)
+    expect(s.right.width).toBe(0)
+    expect(s.center).toBe(1800)
+  })
+
+  it('AUTO_HIDDEN 右仍占 R_MIN 储备：1500（K_after=880<1080）左轨不越权生长', () => {
+    // oracle D 带：C=S−300（至 1199@1499），余量留给潜在右轨而非中栏/左轨。
+    expect(converge(1500).center).toBe(1200)
+  })
+
+  it('FLOATING 不占轨但占储备：1300 右浮窗 → center=1000（S−L300），dockable=false', () => {
+    const s = converge(1300, 'desktop', true, true, false, true, false, FF)
+    expect(s.right).toEqual(solve('FLOATING', false, 0))
+    expect(s.left).toEqual(solve('DOCKED', true, 300))
+    expect(s.center).toBe(1000)
+  })
+
+  it('one 档：双 DRAWER w0，histNext=want（断档往返无扰动）', () => {
+    const s = solvePaneSpace(700, 'one', true, false, false, false, false, TT)
+    expect(s.left).toEqual(solve('DRAWER', true, 0))
+    expect(s.right).toEqual(solve('DRAWER', false, 0))
+    expect(s.histNext).toEqual({ left: true, right: false })
+  })
+})
+
+/* ------------------------------------------------------------------------- *
+ * want / pin 持久化（localStorage，版本前缀 key）
+ * ------------------------------------------------------------------------- */
+
+describe('want / pin 持久化', () => {
   afterEach(() => {
     localStorage.clear()
   })
 
-  it('默认值：无存储时 {left:true, right:true}', () => {
-    localStorage.clear()
+  it('want 默认值 + round-trip + 坏值字段级回退', () => {
     expect(loadPaneWant()).toEqual({ left: true, right: true })
-  })
-
-  it('round-trip：save 后 load 读回', () => {
     savePaneWant({ left: false, right: true })
     expect(loadPaneWant()).toEqual({ left: false, right: true })
-    savePaneWant({ left: true, right: false })
+    localStorage.setItem(PANE_WANT_STORAGE_KEY, '{"left":"x","right":false}')
     expect(loadPaneWant()).toEqual({ left: true, right: false })
   })
 
-  it('坏值防御：非 JSON / 非布尔字段 → 字段级回退默认 true', () => {
-    localStorage.setItem(PANE_WANT_STORAGE_KEY, 'not-json')
-    expect(loadPaneWant()).toEqual({ left: true, right: true })
-    localStorage.setItem(PANE_WANT_STORAGE_KEY, '{"left":"x","right":false}')
-    expect(loadPaneWant()).toEqual({ left: true, right: false })
+  it('pin 默认 false + round-trip + 坏值回退 false', () => {
+    expect(loadPanePin()).toBe(false)
+    savePanePin(true)
+    expect(loadPanePin()).toBe(true)
+    localStorage.setItem(PANE_PIN_STORAGE_KEY, 'not-json')
+    expect(loadPanePin()).toBe(false)
+    localStorage.setItem(PANE_PIN_STORAGE_KEY, '{"pinned":"x"}')
+    expect(loadPanePin()).toBe(false)
+  })
+
+  it('pin key 与 want key 分离（独立演进）', () => {
+    expect(PANE_WANT_STORAGE_KEY).toBe('oc-webui:pane-want:v1')
+    expect(PANE_PIN_STORAGE_KEY).toBe('oc-webui:pane-pin:v1')
   })
 })
 
 /* ------------------------------------------------------------------------- *
- * usePaneSpace 响应式封装
+ * usePaneSpace 响应式封装（转换表 / 迟滞 / pin / 断档 / scope）
  * ------------------------------------------------------------------------- */
 
 function setViewportWidth(w: number): void {
@@ -173,15 +306,17 @@ interface PanesHandle {
   tier: Ref<RailTier>
   wantLeft: Ref<boolean>
   wantRight: Ref<boolean>
+  pinnedRight: Ref<boolean>
   space: ComputedRef<PaneSpaceState>
   toggleLeft(): void
   toggleRight(): void
+  togglePin(): void
   closeFloats(): void
   floatOpen: ComputedRef<boolean>
   stop(): void
 }
 
-function createPanes(vw = 1600, tier: RailTier = 'three'): PanesHandle {
+function createPanes(vw = 1800, tier: RailTier = 'desktop'): PanesHandle {
   vi.stubGlobal('innerWidth', vw)
   const tierRef = ref<RailTier>(tier)
   const wantLeft = ref(true)
@@ -189,10 +324,14 @@ function createPanes(vw = 1600, tier: RailTier = 'three'): PanesHandle {
   const scope = effectScope()
   const panes = scope.run(() => usePaneSpace(tierRef, wantLeft, wantRight))!
   return {
-    tier: tierRef, wantLeft, wantRight,
+    tier: tierRef,
+    wantLeft,
+    wantRight,
+    pinnedRight: panes.pinnedRight,
     space: panes.space,
     toggleLeft: panes.toggleLeft,
     toggleRight: panes.toggleRight,
+    togglePin: panes.togglePin,
     closeFloats: panes.closeFloats,
     floatOpen: panes.floatOpen,
     stop: () => scope.stop(),
@@ -202,178 +341,206 @@ function createPanes(vw = 1600, tier: RailTier = 'three'): PanesHandle {
 describe('usePaneSpace 响应式封装', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
+    localStorage.clear()
   })
 
-  it('setup 即时求值：1500 → 右 AUTO_HIDDEN 左 DOCKED（hist 初值按 dock 假定）', () => {
-    const h = createPanes(1500)
+  it('setup 即时求值：1800 → 左 DOCKED w320 / 右 DOCKED w400 / center=1080（H 带）', () => {
+    const h = createPanes(1800)
+    expect(h.space.value.left).toEqual(solve('DOCKED', true, 320))
+    expect(h.space.value.right).toEqual(solve('DOCKED', true, 400))
+    expect(h.space.value.center).toBe(1080)
+    h.stop()
+  })
+
+  it('右迟滞无往复：1700（dock）→1600（stay）→1419（卸载）→1420（带内不恢复）→1700（恢复）', async () => {
+    const h = createPanes(1700)
+    expect(h.space.value.right.state).toBe('DOCKED')
+    await nextTick() // hist 反馈落帧（watch 写 histNext），stay 侧阈值才生效
+    setViewportWidth(1600) // K_after=980 ≥ 800 保持
+    expect(h.space.value.right.state).toBe('DOCKED')
+    await nextTick()
+    setViewportWidth(1419) // 799 < 800 卸载
     expect(h.space.value.right.state).toBe('AUTO_HIDDEN')
+    await nextTick()
+    setViewportWidth(1420) // 带内 800 < 1080 不复 dock（防往复）
+    expect(h.space.value.right.state).toBe('AUTO_HIDDEN')
+    await nextTick()
+    setViewportWidth(1700)
+    expect(h.space.value.right.state).toBe('DOCKED')
+    h.stop()
+  })
+
+  it('左迟滞无往复：1020（dock）→940（stay 640）→939（卸载）→1019（带内不恢复）→1020（恢复）', async () => {
+    const h = createPanes(1020)
+    expect(h.space.value.left.state).toBe('DOCKED')
+    await nextTick() // hist 反馈落帧，stay 侧阈值才生效
+    setViewportWidth(940)
+    expect(h.space.value.left.state).toBe('DOCKED')
+    await nextTick()
+    setViewportWidth(939)
+    expect(h.space.value.left.state).toBe('AUTO_HIDDEN')
+    await nextTick()
+    setViewportWidth(1019) // 719 < 720 不恢复
+    expect(h.space.value.left.state).toBe('AUTO_HIDDEN')
+    await nextTick()
+    setViewportWidth(1020)
     expect(h.space.value.left.state).toBe('DOCKED')
     h.stop()
   })
 
-  it('迟滞带内无往复：1600 → 1500（卸载）→ 1560（带内保持 AUTO_HIDDEN）→ 1600（恢复 DOCKED）', async () => {
-    const h = createPanes(1600)
-    expect(h.space.value.right.state).toBe('DOCKED')
-
-    setViewportWidth(1500)
-    expect(h.space.value.right.state).toBe('AUTO_HIDDEN')
-    await nextTick() // hist 快照写入（上一帧 dock=false）
-
-    setViewportWidth(1560) // 720 ≤ 760 < 800 迟滞带
-    expect(h.space.value.right.state).toBe('AUTO_HIDDEN') // 不往复
-    await nextTick()
-
-    setViewportWidth(1600) // 800 恢复阈值
-    expect(h.space.value.right.state).toBe('DOCKED')
-    h.stop()
-  })
-
-  it('转换·点击开关：DOCKED → HIDDEN（want=false，轨道释放 occupiesRail=false）', () => {
-    const h = createPanes(1600)
+  it('转换·点击开关：DOCKED → HIDDEN（want=false，轨宽 0）', () => {
+    const h = createPanes(1800)
     h.toggleRight()
     expect(h.wantRight.value).toBe(false)
-    expect(h.space.value.right).toEqual({ state: 'HIDDEN', dockable: false, occupiesRail: false })
-    h.stop()
-  })
-
-  it('转换·点击开关：HIDDEN → 空间不足一次直达 FLOATING(origin=HIDDEN)（双击 bug 回归）', async () => {
-    const h = createPanes(1600)
-    h.toggleRight() // → HIDDEN（want=false）
-    await nextTick()
-    setViewportWidth(1300) // 进入压力区：want=false 仍 HIDDEN
-    await nextTick()
-
-    h.toggleRight() // 一次点击：want=true + 重算后 !dockable → 直达浮窗
-    expect(h.wantRight.value).toBe(true)
-    expect(h.space.value.right.state).toBe('FLOATING')
-    expect(h.space.value.right.occupiesRail).toBe(false)
-    expect(h.floatOpen.value).toBe(true)
+    expect(h.space.value.right).toEqual(solve('HIDDEN', false, 0))
     h.stop()
   })
 
   it('转换·点击开关：HIDDEN → 空间充足直接 DOCKED（不绕浮窗）', () => {
-    const h = createPanes(1600)
-    h.toggleRight() // → HIDDEN
-    h.toggleRight() // 1600 空间充足 → 一次点击回 DOCKED
+    const h = createPanes(1800)
+    h.toggleRight()
+    h.toggleRight() // K_after=1480 ≥ 1080 → 一次回 DOCKED
     expect(h.space.value.right.state).toBe('DOCKED')
     expect(h.floatOpen.value).toBe(false)
     h.stop()
   })
 
-  it('转换·点击开关：AUTO_HIDDEN → FLOATING(origin=AUTO_HIDDEN)（want 不动）；Esc → 回 AUTO_HIDDEN', async () => {
+  it('转换·点击开关：HIDDEN → 空间不足一次直达 FLOATING(origin=HIDDEN)（双击 bug 回归）', async () => {
+    const h = createPanes(1800)
+    h.toggleRight() // HIDDEN
+    await nextTick()
+    setViewportWidth(1300) // K_after=680 < 1080
+    await nextTick()
+    h.toggleRight() // 一次点击：want=true + 重算后 !dockable → 直达浮窗
+    expect(h.wantRight.value).toBe(true)
+    expect(h.space.value.right.state).toBe('FLOATING')
+    expect(h.floatOpen.value).toBe(true)
+    h.stop()
+  })
+
+  it('转换·AUTO_HIDDEN → FLOATING(origin=AUTO_HIDDEN)（want 不动）；Esc → 回 AUTO_HIDDEN', async () => {
     const h = createPanes(1500)
     expect(h.space.value.right.state).toBe('AUTO_HIDDEN')
     h.toggleRight()
-    expect(h.wantRight.value).toBe(true) // 偏好零污染
+    expect(h.wantRight.value).toBe(true)
     expect(h.space.value.right.state).toBe('FLOATING')
-
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await nextTick()
     expect(h.space.value.right.state).toBe('AUTO_HIDDEN')
-    expect(h.wantRight.value).toBe(true)
     expect(h.floatOpen.value).toBe(false)
     h.stop()
   })
 
-  it('转换·关浮窗回 origin：HIDDEN-origin 关浮窗 → want 回写 false（回 HIDDEN）', async () => {
-    const h = createPanes(1600)
-    h.toggleRight() // HIDDEN
+  it('转换·关浮窗回 origin：HIDDEN-origin 关浮窗 → want 回写 false', async () => {
+    const h = createPanes(1800)
+    h.toggleRight()
     await nextTick()
     setViewportWidth(1300)
     await nextTick()
-    h.toggleRight() // → FLOATING(origin=HIDDEN)
-    expect(h.space.value.right.state).toBe('FLOATING')
-
+    h.toggleRight() // FLOATING(origin=HIDDEN)
     h.closeFloats()
-    expect(h.wantRight.value).toBe(false) // 回 origin=HIDDEN
+    expect(h.wantRight.value).toBe(false)
     expect(h.space.value.right.state).toBe('HIDDEN')
     h.stop()
   })
 
-  it('转换·resize 解除压力：FLOATING 自动回 DOCKED（浮窗清除，无需点击）', async () => {
+  it('转换·resize 解除压力：FLOATING 自动回 DOCKED（1700 达自动阈值，浮窗清除）', async () => {
     const h = createPanes(1300)
-    expect(h.space.value.right.state).toBe('AUTO_HIDDEN')
-    h.toggleRight()
-    expect(h.space.value.right.state).toBe('FLOATING')
-
-    setViewportWidth(1600)
+    h.toggleRight() // FLOATING
+    setViewportWidth(1700)
     await nextTick()
     expect(h.space.value.right.state).toBe('DOCKED')
+    expect(h.space.value.right.width).toBe(320)
     expect(h.floatOpen.value).toBe(false)
     h.stop()
   })
 
-  it('转换·断档 DESKTOP→MOBILE：浮窗关闭、want 保留', async () => {
+  it('转换·断档 desktop→one：浮窗关闭、want 保留', async () => {
     const h = createPanes(1300)
-    h.toggleRight() // FLOATING
+    h.toggleRight()
     expect(h.floatOpen.value).toBe(true)
     h.tier.value = 'one'
     await nextTick()
     expect(h.floatOpen.value).toBe(false)
-    expect(h.wantRight.value).toBe(true) // 偏好保留
+    expect(h.wantRight.value).toBe(true)
+    h.stop()
+  })
+
+  it('pin 交互：1500 浮窗态 pin → 立即 DOCKED（880 阈，watch 收浮窗）；unpin → K_after<1080 自动回浮窗', async () => {
+    const h = createPanes(1500)
+    expect(h.space.value.right.state).toBe('AUTO_HIDDEN')
+    h.toggleRight() // FLOATING
+    h.togglePin() // pin：K_after=880 ≥ 880 → dockable，watch 收浮窗落轨
+    expect(h.pinnedRight.value).toBe(true)
+    await nextTick()
+    expect(h.space.value.right.state).toBe('DOCKED')
+    expect(h.space.value.right.width).toBe(320)
+    h.togglePin() // unpin：hist 复位重评估，880 < 1080 → 自动回浮窗（保可见）
+    expect(h.pinnedRight.value).toBe(false)
+    expect(h.space.value.right.state).toBe('FLOATING')
+    expect(h.wantRight.value).toBe(true)
+    h.stop()
+  })
+
+  it('pin 在宽屏 unpin：K_after≥1080 保持 DOCKED（不回浮窗）', async () => {
+    const h = createPanes(1800)
+    h.togglePin()
+    expect(h.space.value.right.state).toBe('DOCKED')
+    await nextTick()
+    h.togglePin()
+    expect(h.space.value.right.state).toBe('DOCKED')
+    h.stop()
+  })
+
+  it('pin 持久化：预置 localStorage → pinnedRight 初值 true', () => {
+    localStorage.setItem(PANE_PIN_STORAGE_KEY, 'true')
+    const h = createPanes(1500)
+    expect(h.pinnedRight.value).toBe(true)
+    expect(h.space.value.right.state).toBe('DOCKED') // 1500 pin 阈 880 直接 dock
     h.stop()
   })
 
   it('作用域销毁：resize 监听随 scope.stop 移除，销毁后求值冻结', async () => {
-    const h = createPanes(1600)
+    const h = createPanes(1800)
     expect(h.space.value.right.state).toBe('DOCKED')
     h.stop()
-    setViewportWidth(1300)
+    setViewportWidth(800)
     expect(h.space.value.right.state).toBe('DOCKED') // vw 快照不再更新
   })
 })
 
 /* ------------------------------------------------------------------------- *
- * railTwoWidth：CSS clamp(280px, 30vw, 320px) 的 JS 镜像（自 useRailSpace.test.ts 迁移）
- * ------------------------------------------------------------------------- */
-
-describe('railTwoWidth clamp 三段', () => {
-  it.each([
-    ['下限段：30vw < 280 → 280', 700, 280],
-    ['下限边界：933.33 → ≈280', 933.33, 280],
-    ['中段：1000 → 300', 1000, 300],
-    ['中段：1024 → 307.2', 1024, 307.2],
-    ['上限段：1200 → 320', 1200, 320],
-  ])('%s', (_name, vw, expected) => {
-    expect(railTwoWidth(vw)).toBeCloseTo(expected, 6)
-  })
-})
-
-/* ------------------------------------------------------------------------- *
- * CSS 镜像同步契约（自 useRailSpace.test.ts 迁移 + B1 轨道释放新契约）
+ * MainShell CSS 镜像同步契约（B2：变量驱动统一 desktop 模板）
  * ------------------------------------------------------------------------- */
 
 describe('MainShell CSS 镜像同步契约', () => {
-  it('轨道宽常量由 shellConstants 驱动 inline style（--shell-three-rail / --shell-two-rail）', () => {
-    expect(mainShellSource).toContain(`RAIL_THREE}px`)
-    expect(mainShellSource).toContain(`TWO_RAIL_MIN}px`)
-    expect(mainShellSource).toContain(`TWO_RAIL_VW * 100}vw`)
-    expect(mainShellSource).toContain(`TWO_RAIL_MAX}px`)
-    expect([TWO_RAIL_MIN, TWO_RAIL_MAX]).toEqual([280, 320])
+  it('轨道宽由求解结果 inline 注入（--shell-left-w / --shell-right-w / 浮窗宽常量）', () => {
+    expect(mainShellSource).toContain(`'--shell-left-w'`)
+    expect(mainShellSource).toContain(`'--shell-right-w'`)
+    expect(mainShellSource).toContain(`L_MAX}px`)
+    expect(mainShellSource).toContain(`R_MAX}px`)
   })
 
-  it('B1 轨道释放：no-* 类覆写 grid-template-columns（对应轨宽 0，中栏扩张）', () => {
-    // three 无右：400 | 1fr | 0
+  it('B2 统一模板：desktop 三轨变量驱动（0px 兜底即轨道释放），one 单列', () => {
     expect(mainShellSource).toMatch(
-      /\.shell--three\.shell--three-no-right\)\s*\{[^}]*grid-template-columns:\s*var\(--shell-three-rail\)\s+minmax\(0,\s*1fr\)\s+0/,
+      /\.shell--desktop\)\s*\{[^}]*grid-template-columns:\s*var\(--shell-left-w,\s*0px\)\s+minmax\(0,\s*1fr\)\s+var\(--shell-right-w,\s*0px\)/,
     )
-    // three 无左：0 | 1fr | 400
-    expect(mainShellSource).toMatch(
-      /\.shell--three\.shell--three-no-left\)\s*\{[^}]*grid-template-columns:\s*0\s+minmax\(0,\s*1fr\)\s+var\(--shell-three-rail\)/,
-    )
-    // three 双无：0 | 1fr | 0
-    expect(mainShellSource).toMatch(
-      /\.shell--three\.shell--three-no-left\.shell--three-no-right\)\s*\{[^}]*grid-template-columns:\s*0\s+minmax\(0,\s*1fr\)\s+0/,
-    )
-    // two 恒无右（右栏抽屉化不占轨）：rail | 1fr | 0
-    expect(mainShellSource).toMatch(
-      /\.shell--two\.shell--two-no-right\)\s*\{[^}]*grid-template-columns:\s*var\(--shell-two-rail\)\s+minmax\(0,\s*1fr\)\s+0/,
-    )
-    // two 无左：0 | 1fr | 0
-    expect(mainShellSource).toMatch(
-      /\.shell--two\.shell--two-no-left\.shell--two-no-right\)\s*\{[^}]*grid-template-columns:\s*0\s+minmax\(0,\s*1fr\)\s+0/,
-    )
-    // 旧对称空轨 release-* 类已删除
+    expect(mainShellSource).toMatch(/\.shell--one\)\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/)
+  })
+
+  it('旧机制清除：无 three/two 模板区分、无 no-* 模板覆写、无 release-*', () => {
+    expect(mainShellSource).not.toMatch(/shell--three/)
+    expect(mainShellSource).not.toMatch(/shell--two/)
     expect(mainShellSource).not.toMatch(/shell--release-(?:left|right)/)
+    expect(mainShellSource).not.toMatch(/no-(?:left|right)[^{]*\{[^}]*grid-template-columns/)
+  })
+
+  it('列位与收起：desktop 左1/中2/右3；is-collapsed display:none；center min-width:0', () => {
+    expect(mainShellSource).toMatch(/\.shell--desktop \.shell__left\)\s*\{[^}]*grid-column:\s*1/)
+    expect(mainShellSource).toMatch(/\.shell--desktop \.shell__center\)\s*\{[^}]*grid-column:\s*2/)
+    expect(mainShellSource).toMatch(/\.shell--desktop \.shell__right\)\s*\{[^}]*grid-column:\s*3/)
+    expect(mainShellSource).toMatch(/\.shell--desktop \.shell__left\.is-collapsed[^{]*\{[^}]*display:\s*none/)
+    expect(mainShellSource).toMatch(/\.shell--desktop \.shell__right\.is-collapsed[^{]*\{[^}]*display:\s*none/)
+    expect(mainShellSource).toMatch(/\.shell__center\)\s*\{[\s\S]*?min-width:\s*0[\s\S]*?overflow-x:\s*hidden/)
   })
 })

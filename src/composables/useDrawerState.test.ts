@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { toggleDrawer, type DrawerState } from './useDrawerState'
 
-describe('toggleDrawer', () => {
+describe('toggleDrawer（B2：one/desktop 合并）', () => {
   it('one 档打开左栏时关闭右栏', () => {
     const state: DrawerState = { leftOpen: false, rightOpen: true }
     expect(toggleDrawer('one', 'left', state)).toEqual({ leftOpen: true, rightOpen: false })
@@ -12,18 +12,20 @@ describe('toggleDrawer', () => {
     expect(toggleDrawer('one', 'right', state)).toEqual({ leftOpen: false, rightOpen: true })
   })
 
-  it('three 档右栏可切换（可见性开关）；左侧常驻列不响应', () => {
-    expect(toggleDrawer('three', 'right', { leftOpen: false, rightOpen: true })).toEqual({
+  it('one 档关闭时双收', () => {
+    expect(toggleDrawer('one', 'right', { leftOpen: false, rightOpen: true })).toEqual({
       leftOpen: false,
       rightOpen: false,
     })
-    expect(toggleDrawer('three', 'right', { leftOpen: false, rightOpen: false })).toEqual({
+    expect(toggleDrawer('one', 'left', { leftOpen: true, rightOpen: false })).toEqual({
       leftOpen: false,
-      rightOpen: true,
+      rightOpen: false,
     })
-    expect(toggleDrawer('three', 'left', { leftOpen: false, rightOpen: true })).toEqual({
-      leftOpen: false,
-      rightOpen: true,
-    })
+  })
+
+  it('desktop 档无抽屉语义：任何 toggle 原样返回（侧栏由 usePaneState 状态机接管）', () => {
+    const state: DrawerState = { leftOpen: false, rightOpen: false }
+    expect(toggleDrawer('desktop', 'left', state)).toBe(state)
+    expect(toggleDrawer('desktop', 'right', state)).toBe(state)
   })
 })

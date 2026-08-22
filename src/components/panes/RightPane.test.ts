@@ -126,3 +126,59 @@ describe('RightPane：ContextTab toast 双参转发（T2-C4）', () => {
     expect(wrapper.emitted('toast')?.[0]).toEqual(expected)
   })
 })
+
+/* ------------------------------------------------------------------------- *
+ * B2 几何批：右栏 pin（固定）按钮——浮窗态「固定」/dock 态「取消固定」。
+ * ------------------------------------------------------------------------- */
+describe('RightPane：pin 按钮（B2）', () => {
+  function mountPin(props: { pin?: 'float' | 'dock' | null; pinned?: boolean }) {
+    return mount(RightPane, {
+      props: {
+        sessionId: 'sess-1',
+        directory: '/work',
+        session: { id: 'sess-1', directory: '/work' },
+        messages: [],
+        contextMessages: [],
+        providers: [],
+        contextUsage: null,
+        ...props,
+      },
+      global: {
+        stubs: { FilesTab: true, DiffTab: true, ContextTab: true },
+      },
+    })
+  }
+
+  it('pin=null（默认/one 档抽屉）：不渲染按钮', () => {
+    const wrapper = mountPin({})
+    expect(wrapper.find('[data-testid="rightpane-pin"]').exists()).toBe(false)
+  })
+
+  it('浮窗态（pin=float）：渲染「固定右栏」按钮，点击 emit togglePin', async () => {
+    const wrapper = mountPin({ pin: 'float', pinned: false })
+    const btn = wrapper.get('[data-testid="rightpane-pin"]')
+    expect(btn.attributes('aria-label')).toBe('固定右栏')
+    await btn.trigger('click')
+    expect(wrapper.emitted('togglePin')).toHaveLength(1)
+  })
+
+  it('dock 态已固定（pin=dock, pinned）：aria-label「取消固定右栏」+ active 态样式钩子', async () => {
+    const wrapper = mountPin({ pin: 'dock', pinned: true })
+    const btn = wrapper.get('[data-testid="rightpane-pin"]')
+    expect(btn.attributes('aria-label')).toBe('取消固定右栏')
+    expect(btn.classes()).toContain('right-pane__pin--active')
+    await btn.trigger('click')
+    expect(wrapper.emitted('togglePin')).toHaveLength(1)
+  })
+
+  it('浮窗态已 pin（无处可 dock 时）：显示「取消固定右栏」', () => {
+    const wrapper = mountPin({ pin: 'float', pinned: true })
+    expect(wrapper.get('[data-testid="rightpane-pin"]').attributes('aria-label')).toBe('取消固定右栏')
+  })
+
+  it('按钮收束在 tabs 行尾（不与 tab 均分冲突，源码契约）', async () => {
+    const source = await import('./RightPane.vue?raw')
+    expect(source.default).toMatch(/\.right-pane__pin\s*\{[^}]*flex:\s*0 0 auto/)
+    expect(source.default).toMatch(/\.right-pane__tab\s*\{[^}]*flex:\s*1/)
+  })
+})
