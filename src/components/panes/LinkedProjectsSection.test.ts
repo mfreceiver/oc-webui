@@ -4,6 +4,7 @@ import LinkedProjectsSection from './LinkedProjectsSection.vue'
 import type { SessionSkeleton } from '../../api/protocol'
 import linkedSource from './LinkedProjectsSection.vue?raw'
 import { directoryColor } from '../../composables/useDirectoryColor'
+import { sessionKey, type CompositeStatus } from '../../composables/useRecentSessions'
 
 const session = (overrides: Record<string, unknown> = {}): SessionSkeleton =>
   ({
@@ -56,7 +57,7 @@ describe('LinkedProjectsSection：Link 双入口（Wave 3 F1 拆分为直开按�
     expect(wrapper.get('h2').text()).not.toContain('linked')
   })
 
-  it('② 项目行名称左侧渲染主题色点（directoryColor，同目录恒同色且与近期会话/hash 色一致）', () => {
+  it('② 项目行名称左侧渲染主题色点（directoryColor，同目录恒同色且与近期会话/hash 色一致），行首为展开三角', () => {
     const wrapper = mount(LinkedProjectsSection, {
       props: {
         collapsed: false,
@@ -74,11 +75,63 @@ describe('LinkedProjectsSection：Link 双入口（Wave 3 F1 拆分为直开按�
     expect(dots[0]!.attributes('aria-hidden')).toBe('true')
     expect(dots[0]!.attributes('style')).toContain(`background-color: ${directoryColor('/p/x')}`)
     expect(dots[1]!.attributes('style')).toContain(`background-color: ${directoryColor('/p/y')}`)
-    // 色点为项目行第一个子元素（缀在项目名左侧）。
-    const row = wrapper.get('[data-testid="linked-project-row"]')
-    expect(row.element.firstElementChild).toBe(dots[0]!.element)
     // 不同目录不同色（固定样本 /p/x、/p/y djb2 % 12 实测不同）。
     expect(dots[0]!.attributes('style')).not.toBe(dots[1]!.attributes('style'))
+    // 行首为展开/折叠三角号（取代原色点位置）。
+    const row = wrapper.get('[data-testid="linked-project-row"]')
+    const chevron = row.element.firstElementChild
+    expect(chevron).not.toBeNull()
+    expect(chevron!.getAttribute('data-testid')).toBe('project-chevron')
+  })
+
+  it('三角号存在且点击整行切换展开态：折叠态 → 展开 → 收起', async () => {
+    const wrapper = mount(LinkedProjectsSection, {
+      props: {
+        collapsed: false,
+        favorites: ['/work/project'],
+        directories: [{ directory: '/work/project', rootSessionCount: 1, activeRootSessionCount: 1 }],
+        projectGroups: {
+          'work/project': [session()],
+        },
+        partial: [],
+      },
+    })
+    const row = wrapper.get('[data-testid="linked-project-row"]')
+    const chevron = wrapper.get('[data-testid="project-chevron"]')
+    expect(chevron).toBeTruthy()
+    // 初始折叠 → 子会话不可见
+    expect(wrapper.find('[data-testid="linked-project-session"]').exists()).toBe(false)
+    // 点击展开
+    await row.trigger('click')
+    expect(wrapper.findAll('[data-testid="linked-project-session"]')).toHaveLength(1)
+    // 再次点击收起
+    await row.trigger('click')
+    expect(wrapper.find('[data-testid="linked-project-session"]').exists()).toBe(false)
+  })
+
+  it('行首三角与近期会话根行统一：row-chevron 共享类 + 18px 三角 + 行级 aria-expanded（折叠▶/展开▼语义）', async () => {
+    const wrapper = mount(LinkedProjectsSection, {
+      props: {
+        collapsed: false,
+        favorites: ['/work/project'],
+        directories: [{ directory: '/work/project', rootSessionCount: 1, activeRootSessionCount: 1 }],
+        projectGroups: { 'work/project': [session()] },
+        partial: [],
+      },
+    })
+    const row = wrapper.get('[data-testid="linked-project-row"]')
+    const chevron = wrapper.get('[data-testid="project-chevron"]')
+    // 两区共享三角列类（列宽/颜色单一来源 style.css .row-chevron）
+    expect(chevron.classes()).toContain('row-chevron')
+    // 18px 三角（与 SessionRow session-expand 同尺寸 = --icon-sm）
+    expect(chevron.get('svg').attributes('width')).toBe('18')
+    expect(chevron.get('svg').attributes('height')).toBe('18')
+    // 行级展开语义 + 三角方向随展开切换（chevron_right ▶ → expand_more ▼）
+    expect(row.attributes('aria-expanded')).toBe('false')
+    const collapsedPath = chevron.get('svg path').attributes('d')
+    await row.trigger('click')
+    expect(row.attributes('aria-expanded')).toBe('true')
+    expect(chevron.get('svg path').attributes('d')).not.toBe(collapsedPath)
   })
 
   it('点击项目本体只展开共享列表中的未归档 primary 根会话，再次点击收起', async () => {
@@ -409,5 +462,190 @@ describe('LinkedProjectsSection：SF2 取消关联纯净性', () => {
     expect(fetchSpy).not.toHaveBeenCalled() // 无 SlimAPI 请求（也不新发其它网络请求）
     expect(groups).toEqual(groupsBefore) // session.directory 等数据未被组件改写
     expect(wrapper.findAll('[data-testid="linked-project-session"]')).toHaveLength(1) // 行未收起
+  })
+})
+
+describe('LinkedProjectsSection：item 统一（子会话行 SessionRow 同款 + 项目行最近活跃时间）', () => {
+  function mountUnified(extra: Record<string, unknown> = {}) {
+    return mount(LinkedProjectsSection, {
+      props: {
+        collapsed: false,
+        favorites: ['/p/a'],
+        directories: [{ directory: '/p/a', rootSessionCount: 1, activeRootSessionCount: 1 }],
+        projectGroups: { 'p/a': [session()] },
+        partial: [],
+        ...extra,
+      },
+    })
+  }
+
+  it('子会话行渲染 SessionRow 同款：同款标题 + 相对时间 + 右侧菜单按钮；无 chevron、无 hash 点', async () => {
+    const now = Date.now()
+    const wrapper = mountUnified({
+      projectGroups: {
+        'p/a': [
+          session({ id: 's1', directory: '/p/a', title: '甲', time: { updated: new Date(now - 120_000).toISOString() } }),
+        ],
+      },
+    })
+    await wrapper.get('[data-testid="linked-project-row"]').trigger('click')
+    const row = wrapper.get('[data-testid="linked-project-session"]')
+    // 样式基座 = SessionRow（两区 item 同款）
+    expect(row.classes()).toContain('session-row')
+    // 同款标题 + 相对时间副标题
+    expect(row.get('.session-row__title').text()).toBe('甲')
+    expect(row.get('.session-row__subtitle').text()).toMatch(/^\d+ min$/)
+    // 右侧菜单按钮（与近期会话行相同）
+    expect(row.find('[data-testid="session-menu-trigger"]').exists()).toBe(true)
+    // 目录模式：无展开 chevron、无 hash 点、无目录名前缀
+    expect(row.find('[data-testid="session-expand"]').exists()).toBe(false)
+    expect(row.find('[data-testid="session-project-dot"]').exists()).toBe(false)
+    expect(row.get('.session-row__subtitle').text()).not.toContain('·')
+    // 行点击仍走 selectSession（SessionRow select 链复刻原行为）
+    await row.get('[data-testid="session-select"]').trigger('click')
+    expect(wrapper.emitted('selectSession')?.[0]).toEqual([{ id: 's1', directory: '/p/a' }])
+  })
+
+  it('子会话菜单事件链与近期会话同形：rename/archive 经 SessionRow 真实菜单上抛', async () => {
+    const wrapper = mountUnified({
+      projectGroups: { 'p/a': [session({ id: 's1', directory: '/p/a', title: '甲' })] },
+    })
+    await wrapper.get('[data-testid="linked-project-row"]').trigger('click')
+    const trigger = wrapper.get('[data-testid="linked-project-session"] [data-testid="session-menu-trigger"]')
+
+    // 重命名：SessionActionMenu → SessionRow rename → 本组件原样上抛
+    await trigger.trigger('click')
+    const renameBtn = document.body.querySelector<HTMLElement>('[data-testid="session-action-rename"]')
+    expect(renameBtn).not.toBeNull()
+    renameBtn!.click()
+    await Promise.resolve()
+    await Promise.resolve()
+    const renameEvents = wrapper.emitted('rename')
+    expect(renameEvents).toHaveLength(1)
+    const renamePayload = renameEvents![0]![0] as { session: SessionSkeleton; returnFocusEl: HTMLElement | null }
+    expect(renamePayload.session.id).toBe('s1')
+    expect(renamePayload.session.directory).toBe('/p/a')
+    expect(renamePayload.returnFocusEl).not.toBeNull()
+
+    // 归档：同链
+    await trigger.trigger('click')
+    const archiveBtn = document.body.querySelector<HTMLElement>('[data-testid="session-action-archive"]')
+    expect(archiveBtn).not.toBeNull()
+    archiveBtn!.click()
+    await Promise.resolve()
+    await Promise.resolve()
+    const archiveEvents = wrapper.emitted('archive')
+    expect(archiveEvents).toHaveLength(1)
+    const archivePayload = archiveEvents![0]![0] as { session: SessionSkeleton; returnFocusEl: HTMLElement | null }
+    expect(archivePayload.session.id).toBe('s1')
+  })
+
+  it('项目行最近活跃时间：无已加载子会话（含时间全无效）→ 时间节点整个不渲染', async () => {
+    const wrapper = mountUnified({
+      favorites: ['/p/empty', '/p/notime'],
+      directories: [
+        { directory: '/p/empty', rootSessionCount: 0, activeRootSessionCount: 0 },
+        { directory: '/p/notime', rootSessionCount: 1, activeRootSessionCount: 1 },
+      ],
+      projectGroups: {
+        // 有会话但 updated 全缺失 → max 无有效值 → 同样不渲染（不显示退化值）
+        'p/notime': [session({ id: 's-nt', time: {} })],
+      },
+    })
+    expect(wrapper.findAll('[data-testid="project-latest-activity"]')).toHaveLength(0)
+    // 全文无占位/退化时间文本
+    expect(wrapper.text()).not.toContain('刚刚')
+    expect(wrapper.text()).not.toContain('-')
+  })
+
+  it('项目行最近活跃时间：有子会话 → max(updated) 的相对格式（取最新一条）', async () => {
+    const now = Date.now()
+    const wrapper = mountUnified({
+      projectGroups: {
+        'p/a': [
+          session({ id: 'old', title: '旧', time: { updated: new Date(now - 7_200_000).toISOString() } }),
+          session({ id: 'new', title: '新', time: { updated: new Date(now - 30_000).toISOString() } }),
+        ],
+      },
+    })
+    const time = wrapper.get('[data-testid="project-latest-activity"]')
+    // max = now-30s（新），非 2 hr 前（旧）
+    expect(time.text()).toMatch(/^\d+ sec$/)
+    expect(time.text()).not.toContain('hr')
+  })
+
+  it('两区行样式基座统一（源码级）：项目行 48px 行高对齐 SessionRow，子行直接复用 SessionRow', () => {
+    expect(linkedSource).toContain('min-height: 48px')
+    expect(linkedSource).toMatch(/<SessionRow/)
+    // 项目行保留既有「断开关联」「新建会话」独立按钮（不加菜单）
+    expect(linkedSource).toMatch(/data-testid="linked-project-unlink"/)
+    expect(linkedSource).toMatch(/data-testid="linked-project-new-session"/)
+  })
+})
+
+describe('LinkedProjectsSection：T8 composite/busy 接通（子会话行菜单真实数据入口）', () => {
+  const busyComposite: CompositeStatus = {
+    selfBusy: true,
+    busyChildCount: 0,
+    busyChildTitleSamples: [],
+    busyChildOverflowCount: 0,
+  }
+
+  function mountWithComposite(extra: Record<string, unknown> = {}) {
+    return mount(LinkedProjectsSection, {
+      props: {
+        collapsed: false,
+        favorites: ['/p/a'],
+        directories: [{ directory: '/p/a', rootSessionCount: 1, activeRootSessionCount: 1 }],
+        projectGroups: { 'p/a': [session({ id: 's1', directory: '/p/a', title: '甲' })] },
+        partial: [],
+        ...extra,
+      },
+      attachTo: document.body,
+    })
+  }
+
+  it('composite 忙态经 sessionKey 到达子会话 SessionRow：busy 徽标 + 菜单出现强止项', async () => {
+    const wrapper = mountWithComposite({
+      compositeStatuses: new Map([[sessionKey('/p/a', 's1'), busyComposite]]),
+    })
+    await wrapper.get('[data-testid="linked-project-row"]').trigger('click')
+    // busy 徽标渲染（composite 数据驱动的 SessionRow 既有逻辑）
+    expect(wrapper.find('[data-testid="badge-busy"]').exists()).toBe(true)
+    // 菜单出现「强制中止」项（composite busy → SessionActionMenu 强止入口）
+    await wrapper.get('[data-testid="linked-project-session"] [data-testid="session-menu-trigger"]').trigger('click')
+    const forceBtn = document.body.querySelector<HTMLElement>('[data-testid="session-action-force-abort"]')
+    expect(forceBtn).not.toBeNull()
+    forceBtn!.click()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(wrapper.emitted('forceAbort')?.[0]).toEqual([{ rootId: 's1', directory: '/p/a' }])
+    wrapper.unmount()
+  })
+
+  it('busySessionIds 命中 → 操作中菜单禁用（与近期会话链同源行为）', async () => {
+    const wrapper = mountWithComposite({ busySessionIds: new Set(['s1']) })
+    await wrapper.get('[data-testid="linked-project-row"]').trigger('click')
+    const trigger = wrapper.get(
+      '[data-testid="linked-project-session"] [data-testid="session-menu-trigger"]',
+    ).element as HTMLButtonElement
+    expect(trigger.disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('无 composite 数据 → 菜单无强止项（入口不凭空出现）', async () => {
+    const wrapper = mountWithComposite()
+    await wrapper.get('[data-testid="linked-project-row"]').trigger('click')
+    await wrapper.get('[data-testid="linked-project-session"] [data-testid="session-menu-trigger"]').trigger('click')
+    expect(document.body.querySelector('[data-testid="session-action-force-abort"]')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('源码级：composite/busy 下传 SessionRow；toast 死契约已删除（无事件源不声明）', () => {
+    expect(linkedSource).toMatch(/:composite="compositeOf\(session\)"/)
+    expect(linkedSource).toMatch(/:busy="busySessionIds\?\.has\(session\.id\)"/)
+    // toast emit 已删：组件内无 emit('toast'，声明表无 toast:。
+    expect(linkedSource).not.toMatch(/emit\('toast'/)
+    expect(linkedSource).not.toMatch(/^\s*toast:\s*\[/m)
   })
 })

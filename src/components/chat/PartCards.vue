@@ -266,18 +266,8 @@ const detailFiles = computed(() => {
 const filesTotal = computed<number | null>(
   () => asCount(detailMetadata.value['filesTotal']) ?? asCount(props.part['filesTotal']),
 )
-/** slimapi 4.9.0：state.output 省略时附的 JSON wire 字节数；仅当 output 内容
- * 不可得（内联省略且未拉取到展开值）时展示，避免与已见正文冗余。 */
-const outputBytes = computed<number | null>(() =>
-  detailOutput.value === undefined ? asCount(state.value['outputBytes']) : null,
-)
-
-/** slimapi 4.9.0：B/KB/MB 三档字节数格式化（KB/MB 1 位小数，如 512B、1.2KB、3.4MB）。 */
-function formatBytes(n: number): string {
-  if (n < 1024) return `${Math.round(n)}B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`
-  return `${(n / (1024 * 1024)).toFixed(1)}MB`
-}
+/* 需求 1：文件尺寸展示已移除——outputBytes（output 省略时的 wire 字节数）
+ * 及 formatBytes 格式化不再进入卡片摘要渲染。 */
 
 function expandRefFor(category: ExpandCategory): ExpandRef | undefined {
   return (props.expandRefs ?? []).find(
@@ -430,9 +420,16 @@ const title = computed<string>(() => {
 const subtitle = computed<string>(() => {
   let value: string
   switch (props.category) {
-    case 'READS':
-      value = path.value ?? asString(input.value['pattern']) ?? ''
+    case 'READS': {
+      // grep 等无 path 的 READS 卡回落 pattern（可含 \n）：只取第一行再 clip，
+      // 防多行 pattern 撑高折叠摘要；path 本身单行，统一走 firstLine 无害。
+      // 需求 2（禁止第二行副标题）：原折叠态第二行的 stateTitle 摘要（grep
+      // 命中数、read 行数等关键信息）以「左文本 · 摘要」并入单行 subtitle。
+      const primary = firstLine(path.value ?? asString(input.value['pattern']) ?? '')
+      const summary = stateTitle.value === undefined ? '' : firstLine(stateTitle.value)
+      value = primary === '' ? summary : summary === '' ? primary : `${primary} · ${summary}`
       break
+    }
     case 'EDITS':
       if (detailFiles.value.length > 0) {
         const first = detailFiles.value[0]!.path
@@ -466,40 +463,20 @@ const subtitle = computed<string>(() => {
   return clip(value, 50)
 })
 
-const bodyLines = computed<string[]>(() => {
-  const lines: string[] = []
-  switch (props.category) {
-    case 'READS':
-      if (stateTitle.value !== undefined && path.value !== undefined) {
-        lines.push(clip(stateTitle.value, 160))
-      }
-      break
-    case 'EDITS':
-      if (detailFiles.value.length > 0) {
-        // slimapi 4.9.0：files 超 cap（filesTotal > 已载条数）时披露源计数。
-        const total = filesTotal.value
-        lines.push(
-          total !== null && total > detailFiles.value.length
-            ? `共 ${total} 个文件（已载前 ${detailFiles.value.length}）`
-            : `${detailFiles.value.length} 个文件`,
-        )
-      }
-      break
-    case 'SHELL':
-      break
-    case 'THINKING':
-      break
-    case 'CONTROL': {
-      break
-    }
-    case 'OTHER':
-      break
+/** 任务 4：EDITS 卡文件数文本（副标题行右对齐——同栏 flex 单行，非第二行）。 */
+const fileCountLabel = computed<string | null>(() => {
+  if (props.category !== 'EDITS') return null
+  if (detailFiles.value.length === 0) return null
+  const total = filesTotal.value
+  if (total !== null && total > detailFiles.value.length) {
+    return `共 ${total} 个文件（已载前 ${detailFiles.value.length}）`
   }
-  if (status.value === 'error' && errorText.value !== undefined) {
-    lines.push(`错误：${clip(errorText.value, 160)}`)
-  }
-  return lines
+  return `${detailFiles.value.length} 个文件`
 })
+
+/* 需求 2：折叠态第二行预览机制（bodyLines）已整体移除——所有类别折叠态仅
+ * 单行 subtitle。原产出面的去向：READS stateTitle 摘要并入 subtitle（见上）；
+ * 「错误：」内联行不再渲染（失败由状态徽标提示，错误正文只在展开态详情）。 */
 
 /** slimapi 4.9.0：EDITS 展开态文件行（path + 可选 status 徽标数据）；error 态
  *  沿用 detailLines 的错误正文，不混排文件列表。 */
@@ -547,6 +524,7 @@ const detailLines = computed<string[]>(() => {
     :icon="icon"
     :title="title"
     :status="status"
+    :status-text="false"
     :expanded="cardExpanded"
     :chevron="cardExpandable"
     :interactive="cardExpandable"
@@ -554,29 +532,29 @@ const detailLines = computed<string[]>(() => {
     data-testid="part-card"
     @select="onCardSelect"
   >
-    <template #meta v-if="hasDiffStats || outputBytes !== null">
-      <span v-if="hasDiffStats" aria-hidden="true"> · </span>
+    <!-- 需求 1：meta 仅保留 ±行数徽标；outputBytes 尺寸徽标已移除不渲染。 -->
+    <template #meta v-if="hasDiffStats">
+      <span aria-hidden="true"> · </span>
       <span v-if="diffAdditions !== null" class="part-card__diff-add" data-testid="diff-add">
         +{{ diffAdditions }}
       </span>
       <span v-if="diffDeletions !== null" class="part-card__diff-delete" data-testid="diff-delete">
         −{{ diffDeletions }}
       </span>
-      <!-- slimapi 4.9.0：output 省略时的 wire 字节数提示（与 ±徽标同排）。 -->
-      <span
-        v-if="outputBytes !== null"
-        class="part-card__output-size"
-        data-testid="output-size"
-        title="输出内容大小（压缩前 wire 字节）"
-        aria-label="输出内容大小（压缩前 wire 字节）"
-      >
-        {{ formatBytes(outputBytes) }}
-      </span>
     </template>
-    <!-- T5 #10：折叠摘要区（#preview）——旧 subtitle（工具名）+ 摘要行/流式
-         骨架；思考统一由标题 chevron 展开，省略文本首次展开时内联拉取。 -->
+    <!-- T5 #10：折叠摘要区（#preview）——需求 2：仅单行 subtitle（EDITS 另有
+         同栏右侧文件数）；流式/加载骨架为状态指示非预览文本，思考由 chevron 展开。 -->
     <template #preview>
-      <span v-if="subtitle" class="tool-card__subtitle" data-testid="tool-card-subtitle">{{ subtitle }}</span>
+      <!-- 任务 4：EDITS 卡副标题行 flex 布局——左侧路径截断、右侧文件数右对齐 -->
+      <div
+        v-if="category === 'EDITS' && subtitle"
+        class="tool-card__subtitle-row"
+        data-testid="tool-card-subtitle-row"
+      >
+        <span class="tool-card__subtitle truncate-single" data-testid="tool-card-subtitle">{{ subtitle }}</span>
+        <span v-if="fileCountLabel" class="tool-card__file-count" data-testid="tool-card-file-count">{{ fileCountLabel }}</span>
+      </div>
+      <span v-else-if="subtitle" class="tool-card__subtitle truncate-single" data-testid="tool-card-subtitle">{{ subtitle }}</span>
       <p v-if="category === 'THINKING' && streaming" class="part-card__line" data-testid="expand-skeleton">
         生成中…
       </p>
@@ -586,17 +564,6 @@ const detailLines = computed<string[]>(() => {
       <p v-else-if="thinkingFetchState === 'error'" class="part-card__line" data-testid="thinking-network-error">
         加载失败，再次点击标题重试
       </p>
-      <template v-else>
-        <p
-          v-for="(line, k) in bodyLines"
-          :key="k"
-          class="part-card__line"
-          :class="{ 'part-card__line--mono': category === 'SHELL' }"
-          data-testid="part-card-line"
-        >
-          {{ line }}
-        </p>
-      </template>
     </template>
     <!-- 展开详情按类别延迟补齐，不复用折叠摘要。 -->
     <template #detail>
@@ -637,7 +604,7 @@ const detailLines = computed<string[]>(() => {
           >{{ file.status }}</span>
         </p>
         <p
-          v-for="(line, k) in category === 'THINKING' ? bodyLines : detailLines"
+          v-for="(line, k) in detailLines"
           :key="k"
           class="part-card__line"
           :class="{ 'part-card__line--mono': category === 'SHELL' || category === 'READS' || category === 'OTHER' || status === 'error' }"
@@ -676,18 +643,28 @@ const detailLines = computed<string[]>(() => {
   background: var(--surface-variant);
   color: var(--on-surface-variant);
 }
-/* slimapi 4.9.0：output 省略时的 wire 字节数提示（沿用 meta 徽标模式，令牌化）。 */
-.part-card__output-size {
-  padding: 0 var(--sp-1);
-  font-size: var(--fs-caption);
-  border-radius: var(--r-pill);
-  background: var(--surface-variant);
-  color: var(--on-surface-variant);
-}
 .part-card__line--mono {
   max-height: 18rem;
   overflow: auto;
   white-space: pre-wrap;
   font-family: var(--font-mono);
+}
+/* 任务 4：EDITS 副标题行 flex 单行——路径截断居左，文件数右对齐不折行 */
+.tool-card__subtitle-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.tool-card__subtitle-row > .tool-card__subtitle {
+  flex: 1;
+  min-width: 0;
+}
+.tool-card__file-count {
+  flex: none;
+  margin-left: auto;
+  white-space: nowrap;
+  font-size: var(--fs-caption);
+  color: var(--on-surface-variant);
 }
 </style>

@@ -5,7 +5,9 @@ import type { CompositeStatus } from '../../composables/useRecentSessions'
 import { directoryColor, paletteForegroundColor } from '../../composables/useDirectoryColor'
 import { dirBasename } from '../../utils/path'
 import { formatCompactRelative, toTs } from '../../utils/time'
+import { useNowTick } from '../../composables/useNowTick'
 import SessionActionMenu from './SessionActionMenu.vue'
+import SyncedSpinner from './SyncedSpinner.vue'
 import {
   IconChat,
   IconChevronRight,
@@ -43,6 +45,9 @@ const props = defineProps<{
   composite?: CompositeStatus
   /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
   topologyIncomplete?: boolean
+  /** 目录模式（已关联项目展开的子会话行）：副标题隐藏目录名与 hash 色点，
+   *  只留相对时间——项目名/色点语境已由所属项目行提供。 */
+  hideDirectoryMeta?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -63,17 +68,21 @@ watch(() => props.drawerOpen, (open) => {
   if (open === false) menuOpen.value = false
 })
 
+const nowTick = useNowTick()
+
 const title = computed(() => {
   const t = props.session.title?.trim()
   return t && t.length > 0 ? t : props.session.id.slice(0, 8)
 })
 
 const subtitle = computed(() => {
-  const dir = dirBasename(props.session.directory)
   // wire v4 time.updated 为 epoch ms 数字——裸 Date.parse(数字) → NaN → 误显
   // '-'；统一经 toTs 归一（number 直取 / ISO 与纯数字字符串走解析，缺失→null）。
   const ts = props.activity ?? toTs(props.session.time?.updated)
-  const rel = formatCompactRelative(ts, Date.now())
+  const rel = formatCompactRelative(ts, nowTick.now)
+  // 目录模式：项目行已提供目录语境，副标题只留相对时间。
+  if (props.hideDirectoryMeta) return rel ?? ''
+  const dir = dirBasename(props.session.directory)
   return rel ? `${dir} · ${rel}` : dir
 })
 
@@ -154,7 +163,7 @@ function requestAction(action: 'archive' | 'delete'): void {
     <button
       v-if="expandable"
       type="button"
-      class="session-row__expand"
+      class="session-row__expand row-chevron"
       :class="{ 'session-row__expand--descendant-selected': descendantSelected && !expanded }"
       data-testid="session-expand"
       :aria-expanded="expanded ? 'true' : 'false'"
@@ -177,9 +186,11 @@ function requestAction(action: 'archive' | 'delete'): void {
       <IconChat v-if="!expandable" class="session-row__glyph" :size="18" :style="glyphStyle" />
       <span class="session-row__text">
         <span class="session-row__title truncate-single">{{ title }}</span>
-        <!-- 左栏改造 ②：项目名（目录名）左侧的主题色圆点（同 key 恒同色）。 -->
+        <!-- 左栏改造 ②：项目名（目录名）左侧的主题色圆点（同 key 恒同色）。
+             目录模式（hideDirectoryMeta）隐藏圆点——项目行已提供 hash 色。 -->
         <span class="session-row__subtitle truncate-single">
           <span
+            v-if="!hideDirectoryMeta"
             class="session-row__project-dot"
             :style="{ backgroundColor: projectDotColor }"
             aria-hidden="true"
@@ -195,7 +206,7 @@ function requestAction(action: 'archive' | 'delete'): void {
         <IconErrorOutline :size="14" aria-hidden="true" />重试中
       </span>
       <span v-else-if="badge === 'busy'" class="session-row__badge" data-testid="badge-busy">
-        <span class="spinner" :title="busyBadgeLabel" :aria-label="busyBadgeLabel" />
+        <SyncedSpinner :title="busyBadgeLabel" :aria-label="busyBadgeLabel" />
       </span>
       <span
         v-else-if="showUnknownBadge"
@@ -205,7 +216,7 @@ function requestAction(action: 'archive' | 'delete'): void {
         aria-label="子任务列表不完整"
         >?</span
       >
-      <span v-if="busy" class="spinner" data-testid="session-operation-spinner" title="操作中" aria-label="操作中" />
+      <SyncedSpinner v-if="busy" data-testid="session-operation-spinner" title="操作中" aria-label="操作中" />
     </button>
     <button
       ref="menuButton"

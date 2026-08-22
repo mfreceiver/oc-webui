@@ -335,7 +335,7 @@ const todoCompletedText = computed(() => {
             <span v-else-if="item.status === 'in_progress'" class="spinner" />
             <span v-else class="context-todo-circle" />
           </span>
-          <span class="context-todo-text truncate-single">{{ item.content }}</span>
+          <span class="context-todo-text">{{ item.content }}</span>
         </li>
       </ul>
     </section>
@@ -520,5 +520,10 @@ const todoCompletedText = computed(() => {
 
 .context-todo-text {
   color: var(--on-surface);
+  /* 长待办自动换行（不截断）：flex 行内占满剩余宽，超长词（路径/URL）强制断行 */
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 </style>

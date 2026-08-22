@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { effectScope, nextTick, ref, type Ref } from 'vue'
+import { effectScope, nextTick, ref, type EffectScope, type Ref } from 'vue'
 import { getSessions, getSessionStatus, postSessionDetails } from '../api/endpoints'
 import type { BatchDetailsResponse, SessionSkeleton, SessionStatusEntry } from '../api/protocol'
 import { useRecentSessions, sessionKey, rollupCompositeStatuses } from './useRecentSessions'
@@ -33,10 +33,18 @@ function page(items: SessionSkeleton[]) {
   return { items, nextCursor: null, complete: true }
 }
 
+/**
+ * 全部 scope 登记 + 根 afterEach 统一 stop：未 stop 的 scope 会把
+ * visibilitychange listener / 轮询 interval 泄漏到共享 jsdom document，
+ * 被后续用例的 dispatchEvent 重新武装（跨用例污染）。
+ */
+const liveScopes: EffectScope[] = []
+
 /** 独立 effect scope 承载（onScopeDispose 清理可测）。 */
 function setup(favs: string[]) {
   const favorites: Ref<string[]> = ref(favs)
   const scope = effectScope()
+  liveScopes.push(scope)
   let api!: ReturnType<typeof useRecentSessions>
   scope.run(() => {
     api = useRecentSessions({ favorites })
@@ -85,6 +93,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  for (const s of liveScopes) s.stop()
+  liveScopes.length = 0
 })
 
 describe('useRecentSessions', () => {
@@ -1836,6 +1846,7 @@ describe('useRecentSessions T7 composite busy（#6）', () => {
   function setupTopo(favs: string[]) {
     const favorites: Ref<string[]> = ref(favs)
     const scope = effectScope()
+    liveScopes.push(scope)
     let api!: ReturnType<typeof useRecentSessions>
     scope.run(() => {
       api = useRecentSessions({ favorites, topology: true })
@@ -2124,5 +2135,168 @@ describe('useRecentSessions T7 composite busy（#6）', () => {
     resolveStatus({ B: { type: 'busy' } }) // 清理前迟到 → 不得回填
     await vi.advanceTimersByTimeAsync(20)
     expect(api.compositeStatuses.value.get(sessionKey('/p/a', 'A'))).toBeUndefined()
+  })
+})
+
+/* ---------------- rev-sgpt 门控复审：polling initial-hidden guard ---------------- */
+
+describe('useRecentSessions polling: initial-hidden guard', () => {
+  let hidden = false
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.mocked(getSessions).mockReset()
+    vi.mocked(getSessionStatus).mockReset().mockResolvedValue({})
+    hidden = false
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => false,
+    })
+  })
+
+  it('初始 hidden → 不启动轮询', async () => {
+    hidden = true
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { scope } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0) // initial refresh 完成
+    vi.mocked(getSessions).mockClear()
+
+    await vi.advanceTimersByTimeAsync(60_000 * 3) // 3 个轮询周期
+    expect(getSessions).not.toHaveBeenCalled()
+    scope.stop()
+  })
+
+  it('初始可见 → 每 60s 触发一次 refresh', async () => {
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { scope } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    await vi.advanceTimersByTimeAsync(60_000 + 5_000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(getSessions).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(60_000 + 5_000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(getSessions).toHaveBeenCalledTimes(2)
+    scope.stop()
+  })
+
+  it('visibilitychange：可见→隐藏停轮询，隐藏→可见恢复', async () => {
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { scope } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    // 一轮正常 tick：advance 65s 让 interval + trailing 都触达
+    await vi.advanceTimersByTimeAsync(60_000 + 5_000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    vi.mocked(getSessions).mockClear()
+
+    // 切隐藏 → 停轮询
+    hidden = true
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(60_000 * 2)
+    expect(getSessions).not.toHaveBeenCalled()
+
+    // 恢复可见 → 轮询恢复
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+
+    await vi.advanceTimersByTimeAsync(60_000 + 5_000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    scope.stop()
+  })
+
+  /* ---- Minor（rev-sgpt 终审）：隐藏期 digest 不重建 trailing timer ---- */
+
+  it('隐藏期 digest 到达 → 不重建 trailing timer（隐藏期零请求）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { api, scope } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0) // initial refresh 完成
+    vi.mocked(getSessions).mockClear()
+
+    // 切隐藏：停轮询 + 取消在途 trailing（stopPolling）
+    hidden = true
+    document.dispatchEvent(new Event('visibilitychange'))
+
+    // 隐藏期 digest（缺省 changed → scheduleThrottled 全量 fallback 路径）
+    api.onDigest({ sessionID: 's1', directory: '/p/a' })
+    api.onDigest({ sessionID: 's2', directory: '/p/a' })
+
+    // 5s trailing 窗口早已越过（未修复时 timer 会在此触发）
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(getSessions).not.toHaveBeenCalled()
+    scope.stop()
+  })
+
+  it('恢复可见 → 隐藏期 pending 的 digest 经首个 poll tick 合并补发恰 1 次', async () => {
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { api, scope } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    hidden = true
+    document.dispatchEvent(new Event('visibilitychange'))
+    api.onDigest({ sessionID: 's1', directory: '/p/a' })
+    api.onDigest({ sessionID: 's2', directory: '/p/a' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(getSessions).not.toHaveBeenCalled()
+
+    // 恢复可见 → 轮询恢复；首个 poll tick（+60s）排定 trailing（wait=0），
+    // 隐藏期多条 pending 合并为一次 refresh（补发后 pendingRefresh 消费清零）
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(60_000 + 5_000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(getSessions).toHaveBeenCalledTimes(1)
+
+    // 下一轮 poll tick 前无多余触发（pendingRefresh 已被 refresh 消费）
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    scope.stop()
+  })
+
+  it('可见期 digest → 5s trailing 照旧（窗口内合并恰一次）', async () => {
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { api, scope } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    api.onDigest({ sessionID: 's1', directory: '/p/a' })
+    api.onDigest({ sessionID: 's1', directory: '/p/a' })
+    await vi.advanceTimersByTimeAsync(4_999) // 窗口内 → 合并不重拉
+    expect(getSessions).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1) // t=5000：trailing 一次
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(getSessions).toHaveBeenCalledTimes(1)
+    scope.stop()
+  })
+
+  it('scope dispose → interval 清除', async () => {
+    vi.mocked(getSessions).mockResolvedValue(page([]))
+    const { scope } = setup(['/p/a'])
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getSessions).mockClear()
+
+    scope.stop()
+    await vi.advanceTimersByTimeAsync(60_000 * 3)
+    expect(getSessions).not.toHaveBeenCalled()
   })
 })

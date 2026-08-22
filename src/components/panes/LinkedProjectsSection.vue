@@ -2,9 +2,13 @@
 import { computed, ref } from 'vue'
 import type { DirectoryEntry, SessionSkeleton } from '../../api/protocol'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
+import { sessionKey, type CompositeStatus, type SessionKey } from '../../composables/useRecentSessions'
 import { directoryColor } from '../../composables/useDirectoryColor'
+import { useNowTick } from '../../composables/useNowTick'
+import { formatCompactRelative, toTs } from '../../utils/time'
 import { IconAdd, IconChevronRight, IconClose, IconExpandMore, IconManageSearch } from '../chat/icons'
 import { dirBasename, disambiguateByParent } from '../../utils/path'
+import SessionRow from './SessionRow.vue'
 
 /**
  * 已关联项目分区（redesign §2.3；Wave 3 F1 拆分入口）：项目行 = 色点 +
@@ -35,6 +39,12 @@ const props = defineProps<{
   collapsed?: boolean
   /** 单一中轨中，另一个分区收起时填满剩余空间。 */
   fill?: boolean
+  /** T8 同款：composite busy 状态表（键 sessionKey(directory, sid)，LeftPane
+   *  与 RecentSessionsSection 共用同一数据源下传）——子会话行 force-abort
+   *  菜单项与 busy 徽标的真实数据入口。 */
+  compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus>
+  /** 归档/删除执行中的 sid 集合（与近期会话链同源）——操作中禁用子行菜单。 */
+  busySessionIds?: ReadonlySet<string>
 }>()
 
 const emit = defineEmits<{
@@ -48,12 +58,22 @@ const emit = defineEmits<{
   toggleCollapse: []
   /** B4：在此项目新建会话。 */
   createInProject: [directory: string]
+  /* 以下与 RecentSessionsSection 上抛链同形（SessionRow 菜单链透传，MainShell
+   * 既有 requestSessionAction/handleRename/requestForceAbort 处理器可直接消费）。
+   * 注：无 toast——子会话菜单动作的提示由 MainShell 处理器自行弹出。 */
+  archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  forceAbort: [payload: { rootId: string; directory: string }]
 }>()
 
 const names = computed(() => {
   const display = disambiguateByParent(props.favorites)
   return new Map(props.favorites.map((dir, i) => [dir, display[i]]))
 })
+
+/** 项目行最近活跃时间的相对格式化时钟（useNowTick：30s tick，后台暂停）。 */
+const nowTick = useNowTick()
 
 const dirIndex = computed(() => {
   const map = new Map<string, DirectoryEntry>()
@@ -88,6 +108,26 @@ function countBadge(directory: string): string | null {
 
 function sessionsFor(directory: string): SessionSkeleton[] {
   return sessionsByDir.value.get(normalizeDirKey(directory)) ?? []
+}
+
+/**
+ * 项目行最近活跃时间 = 已加载非归档根会话 time.updated 的 max；无会话 → null
+ * （整个时间节点条件渲染，不显示占位/退化值）。与 RecentSessionsSection 的
+ * rootActivity（max(根 updated, 子活动)) 同语义的目录级聚合。
+ */
+function latestActivityMs(directory: string): number | null {
+  let latest: number | null = null
+  for (const s of sessionsFor(directory)) {
+    const ts = toTs(s.time?.updated)
+    if (ts !== null && (latest === null || ts > latest)) latest = ts
+  }
+  return latest
+}
+
+/** T8 同款：按 sessionKey（禁手写 \u0000 拼接）查 composite 状态——与
+ *  RecentSessionsSection.compositeOf 同逻辑（key 构造同源）。 */
+function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
+  return props.compositeStatuses?.get(sessionKey(s.directory, s.id))
 }
 
 /**
@@ -218,20 +258,37 @@ function onUnlink(directory: string): void {
           @keydown.enter="onRowKeydown($event, dir)"
           @keydown.space="onRowKeydown($event, dir)"
         >
-          <!-- 左栏改造 ②：项目色点统一走 directoryColor（与近期会话条目/hash 色同 key 同色）。 -->
+          <!-- 展开/折叠三角（取代原色点位置），点击切换展开/收起。
+               row-chevron：全局共享三角列（24px 命中区/18px 图标/on-surface-variant），
+               与近期会话根行 SessionRow 的行首三角同尺寸同缩进。 -->
           <span
-            class="project-row__dot"
-            :style="{ backgroundColor: directoryColor(dir) }"
+            class="row-chevron"
             aria-hidden="true"
-            data-testid="project-dot"
-          />
+            data-testid="project-chevron"
+          >
+            <IconChevronRight v-if="!expanded.has(normalizeDirKey(dir))" :size="18" />
+            <IconExpandMore v-else :size="18" />
+          </span>
           <span class="project-row__text">
             <span class="project-row__name-line">
+              <span
+                class="project-row__name-dot"
+                :style="{ backgroundColor: directoryColor(dir) }"
+                aria-hidden="true"
+                data-testid="project-dot"
+              />
               <span class="project-row__name truncate-single">{{ names.get(dir) ?? dirBasename(dir) }}</span>
               <span v-if="countBadge(dir) !== null" class="project-row__count">· {{ countBadge(dir) }}</span>
             </span>
             <span class="project-row__dir truncate-single">{{ dir }}</span>
           </span>
+          <!-- 最近活跃时间 = 子会话 time.updated 的 max；无会话整个节点不渲染
+               （无占位/退化值）。样式对齐 SessionRow 副标题时间（fs-small + tabular-nums）。 -->
+          <span
+            v-if="latestActivityMs(dir) !== null"
+            class="project-row__time"
+            data-testid="project-latest-activity"
+          >{{ formatCompactRelative(latestActivityMs(dir), nowTick.now) }}</span>
           <!-- B4：取消关联按钮移到名称/计数右侧（同一文本行组之后）。 -->
           <button
             type="button"
@@ -259,17 +316,24 @@ function onUnlink(directory: string): void {
           </button>
         </div>
         <div v-if="expanded.has(normalizeDirKey(dir))" class="project-sessions">
-          <button
+          <!-- 子会话行 = 近期会话同款（SessionRow 复用）：同款标题/相对时间
+               （useNowTick 自动刷新）/右侧菜单按钮及菜单项，事件链与
+               RecentSessionsSection 同形上抛。目录模式：无 chevron（非 expandable）、
+               无项目名与 hash 点（hideDirectoryMeta）。 -->
+          <SessionRow
             v-for="session in sessionsFor(dir)"
             :key="session.id"
-            type="button"
-            class="project-session"
+            :session="session"
+            :hide-directory-meta="true"
+            :composite="compositeOf(session)"
+            :busy="busySessionIds?.has(session.id)"
             data-testid="linked-project-session"
-            @click="emit('selectSession', { id: session.id, directory: session.directory })"
-          >
-            <span class="project-session__title truncate-single">{{ session.title?.trim() || session.id.slice(0, 8) }}</span>
-            <span class="project-session__id truncate-single">{{ session.id }}</span>
-          </button>
+            @select="emit('selectSession', $event)"
+            @archive="emit('archive', $event)"
+            @delete="emit('delete', $event)"
+            @rename="emit('rename', $event)"
+            @force-abort="emit('forceAbort', $event)"
+          />
           <!-- B2：M>0 不得显示「暂无」类假空态；N=0 且 M>0 → 「有 M 个会话未加载」。 -->
           <p v-if="sessionsFor(dir).length === 0" class="project-sessions__empty" data-testid="linked-project-empty">
             {{ emptyLine(dir) }}
@@ -373,11 +437,14 @@ function onUnlink(directory: string): void {
   text-align: center;
 }
 
+/* 行高与近期会话行（SessionRow 48px）一致；左缘 padding 0 使三角列贴滚动容器
+ * padding 边（var(--sp-2)），与近期会话根行的 chevron 列同水平缩进。 */
 .project-row {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
+  min-height: 48px;
+  padding: var(--sp-2) var(--sp-3) var(--sp-2) 0;
   border-radius: var(--r-md);
   cursor: pointer;
 }
@@ -386,11 +453,15 @@ function onUnlink(directory: string): void {
   background: var(--surface-c);
 }
 
-.project-row__dot {
+/* 三角列几何/颜色统一走全局 .row-chevron（style.css）。 */
+
+/* 行内 hash 色点（项目名左侧），取代原行首色点位置。 */
+.project-row__name-dot {
   flex: none;
   width: 10px;
   height: 10px;
   border-radius: 50%;
+  display: inline-block;
 }
 
 .project-row__text {
@@ -435,36 +506,21 @@ function onUnlink(directory: string): void {
   border-left: 1px solid var(--outline-variant);
 }
 
-.project-session {
-  display: grid;
-  gap: var(--sp-0);
-  min-width: 0;
-  padding: var(--sp-1) var(--sp-2);
-  border-radius: var(--r-sm);
-  text-align: left;
-}
+/* 子会话行样式基座 = SessionRow（同款行高/内边距/菜单），此处不留行级覆盖。 */
 
-.project-session:hover {
-  background: var(--surface-c);
-}
-
-/* project-session__title/__id 截断由全局 .truncate-single 提供（R6.2）。 */
-
-.project-session__title {
-  color: var(--on-surface);
-  font-size: var(--fs-small);
-}
-
-.project-session__id,
 .project-sessions__empty,
 .project-sessions__partial {
   color: var(--on-surface-variant);
   font-size: var(--fs-caption);
+  margin: var(--sp-1) 0;
 }
 
-.project-sessions__empty,
-.project-sessions__partial {
-  margin: var(--sp-1) 0;
+/* 最近活跃时间（有会话才渲染）：对齐 SessionRow 副标题时间档。 */
+.project-row__time {
+  flex: none;
+  font-size: var(--fs-small);
+  color: var(--on-surface-variant);
+  font-variant-numeric: tabular-nums;
 }
 
 .project-row__unlink {

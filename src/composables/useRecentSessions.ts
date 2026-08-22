@@ -868,9 +868,19 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     return groups
   })
 
-  /** 5s trailing 节流（与 useDirectories 恢复窗口同款）。 */
+  /**
+   * 5s trailing 节流（与 useDirectories 恢复窗口同款）。
+   *
+   * Minor（rev-sgpt 终审）隐藏期守卫：页面隐藏期间到达的 digest/resync（含
+   * 精拉兜底/总量护栏 fallback）**不重建 trailing timer**——stopPolling 已清
+   * 在途 timer，此处再排定会在隐藏期间触发，违背「仅可见时轮询」语义。只置
+   * pendingRefresh（数据标记），恢复可见后由首个 poll tick 的本函数合并补发。
+   * 可见期行为不变（正常 5s trailing）；无 document 环境（SSR/无 DOM 测试）
+   * 视作可见，不崩。
+   */
   function scheduleThrottled(): void {
     pendingRefresh = true
+    if (typeof document !== 'undefined' && document.hidden) return
     if (timer !== null) return // 窗口内 → 合并
     const wait = Math.max(0, THROTTLE_MS - (Date.now() - lastFetchAt))
     timer = setTimeout(() => {
@@ -1280,10 +1290,47 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   // 创建即冷启动（ReadyShell ready 门控内创建，卸载即清理）。
   void refresh()
 
-  onScopeDispose(() => {
+  /* ---- 60s 轻量轮询（仅 document 可见时运行） ---- */
+  let pollTimer: ReturnType<typeof setInterval> | null = null
+
+  function startPolling(): void {
+    if (pollTimer !== null) return
+    pollTimer = setInterval(() => scheduleThrottled(), 60_000)
+  }
+
+  function stopPolling(): void {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    // 隐藏/销毁时一并取消在途 trailing timer（「仅可见时轮询」语义——
+    // 隐藏前最后一个 poll tick 排定的 5s trailing 不得在隐藏期间触发）。
+    // pendingRefresh 保留：恢复可见后首个 poll tick 的 scheduleThrottled
+    // 合并补发（含隐藏期间到达的 digest/resync 待刷）。
     if (timer !== null) {
       clearTimeout(timer)
       timer = null
+    }
+  }
+
+  function onPollVisChange(): void {
+    if (document.hidden) {
+      stopPolling()
+    } else {
+      startPolling()
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    // 初始即隐藏时不启动（与 useNowTick 的 hidden 守卫一致）
+    if (!document.hidden) startPolling()
+    document.addEventListener('visibilitychange', onPollVisChange)
+  }
+
+  onScopeDispose(() => {
+    stopPolling()
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onPollVisChange)
     }
   })
 

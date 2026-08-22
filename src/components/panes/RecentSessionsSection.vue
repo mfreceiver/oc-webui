@@ -4,8 +4,10 @@ import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
 import { getChildren } from '../../api/endpoints'
 import { sessionKey, type CompositeStatus, type SessionKey } from '../../composables/useRecentSessions'
 import { formatCompactRelative, toTs } from '../../utils/time'
+import { useNowTick } from '../../composables/useNowTick'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import SessionRow from './SessionRow.vue'
+import SyncedSpinner from './SyncedSpinner.vue'
 import { IconAdd, IconChevronRight, IconExpandMore, IconHelpOutline, IconSearchOff } from '../chat/icons'
 
 /**
@@ -60,6 +62,8 @@ const emit = defineEmits<{
   forceAbort: [payload: { rootId: string; directory: string }]
 }>()
 
+const nowTick = useNowTick()
+
 /* ---------------- 需求 2：子会话展开态（组件内缓存，不持久化） ---------------- */
 
 const expandedSids = ref(new Set<string>())
@@ -105,7 +109,7 @@ async function toggleExpand(s: SessionSkeleton): Promise<void> {
 
 function childMeta(c: SessionSkeleton): string {
   const agent = c.agent?.trim()
-  const rel = formatCompactRelative(c.time?.updated, Date.now())
+  const rel = formatCompactRelative(c.time?.updated, nowTick.now)
   return agent ? `${agent} · ${rel}` : rel
 }
 
@@ -185,7 +189,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
         近期会话 <span class="pane-count" data-testid="recent-section-count">{{ sessions.length }}</span>
       </h2>
       <div class="recent__actions">
-        <span v-if="loading" class="spinner" aria-label="刷新中" />
+        <SyncedSpinner v-if="loading" aria-label="刷新中" />
         <button
           type="button"
           class="recent__create"
@@ -306,8 +310,7 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
                 <!-- busy：agent 名保留，spinner 顶替时间位；非 busy：agent · 相对时间。 -->
                 <template v-if="childBadge(c) === 'busy'">
                   <span v-if="c.agent?.trim()">{{ c.agent.trim() }} ·</span>
-                  <span
-                    class="spinner"
+                  <SyncedSpinner
                     data-testid="child-meta-busy"
                     title="忙碌中"
                     aria-label="忙碌中"

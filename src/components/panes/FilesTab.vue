@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/client'
-import { listDir } from '../../api/endpoints'
+import { getFileContent, listDir } from '../../api/endpoints'
 import { errorCopy } from '../../api/errorCopy'
-import type { LegacyEntry } from '../../api/protocol'
+import type { LegacyContent, LegacyEntry } from '../../api/protocol'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import { useRightPane } from '../../composables/useRightPane'
 import FilePreview from '../chat/FilePreview.vue'
-import { IconArrowBack, IconCloudOff, IconDescription, IconFolder, IconVisibility, IconVisibilityOff } from '../chat/icons'
+import { IconArrowBack, IconCloudOff, IconDescription, IconFolder, IconMoreVert, IconVisibility, IconVisibilityOff } from '../chat/icons'
+import FileBrowseDialog from './FileBrowseDialog.vue'
 
 const props = defineProps<{ directory: string }>()
 
@@ -19,6 +20,12 @@ const loading = ref(false)
 const error = ref<unknown>(null)
 const selectedPath = ref<string | null>(null)
 const showHidden = ref(false)
+const menuOpenFor = ref<string | null>(null)
+const browseTarget = ref<{ path: string; filename: string } | null>(null)
+const lastBrowseEntryPath = ref<string | null>(null)
+const downloadError = ref<string | null>(null)
+/** 最后 n 个条目的菜单应向上弹出避免被右栏 overflow 裁剪。 */
+const menuUpwardCount = 2
 let loadGeneration = 0
 
 function normalizePath(value: string): string {
@@ -124,6 +131,93 @@ function closePreview(): void {
   selectedPath.value = null
 }
 
+function toggleMenu(entry: LegacyEntry): void {
+  if (menuOpenFor.value === entry.absolute) {
+    menuOpenFor.value = null
+  } else {
+    menuOpenFor.value = entry.absolute
+  }
+}
+
+function openBrowse(entry: LegacyEntry): void {
+  browseTarget.value = {
+    path: entry.path,
+    filename: entry.name,
+  }
+  lastBrowseEntryPath.value = entry.absolute
+  menuOpenFor.value = null
+}
+
+function closeBrowse(): void {
+  browseTarget.value = null
+  // 恢复焦点到触发文件行按钮
+  if (lastBrowseEntryPath.value !== null) {
+    const absPath = lastBrowseEntryPath.value
+    lastBrowseEntryPath.value = null
+    const btn = document.querySelector<HTMLElement>(
+      `[data-testid="files-entry"][data-abs="${CSS.escape(absPath)}"]`,
+    )
+    if (btn && typeof btn.focus === 'function') btn.focus()
+  }
+}
+
+async function downloadFile(entry: LegacyEntry): Promise<void> {
+  menuOpenFor.value = null
+  downloadError.value = null
+  try {
+    const body = await getFileContent(props.directory, entry.path)
+    triggerDownload(body, entry.name)
+  } catch (error) {
+    downloadError.value = errorCopy(error)
+  }
+}
+
+function triggerDownload(body: LegacyContent, filename: string): void {
+  let blob: Blob
+  if (body.type === 'text') {
+    blob = new Blob([body.content], { type: 'text/plain;charset=utf-8' })
+  } else {
+    const binary = atob(body.content)
+    const buffer = new ArrayBuffer(binary.length)
+    const bytes = new Uint8Array(buffer)
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    const mime = typeof body.mimeType === 'string' && body.mimeType !== ''
+      ? body.mimeType
+      : 'application/octet-stream'
+    blob = new Blob([bytes], { type: mime })
+  }
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
+function onDocumentMousedown(event: MouseEvent): void {
+  if (menuOpenFor.value !== null) {
+    const target = event.target
+    if (!(target instanceof HTMLElement)) {
+      menuOpenFor.value = null
+      return
+    }
+    if (!target.closest('.files-entry-menu') && !target.closest('.files-entry-more')) {
+      menuOpenFor.value = null
+    }
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('mousedown', onDocumentMousedown)
+  cwd.value = rootPath.value
+  consumeFileRequest()
+  void loadDirectory(rootPath.value)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', onDocumentMousedown)
+})
+
 watch(fileRequest, consumeFileRequest)
 watch(
   () => props.directory,
@@ -134,16 +228,15 @@ watch(
     entries.value = []
     error.value = null
     selectedPath.value = null
+    browseTarget.value = null
+    menuOpenFor.value = null
+    downloadError.value = null
     consumeFileRequest()
     void loadDirectory(rootPath.value)
   },
 )
 
-onMounted(() => {
-  cwd.value = rootPath.value
-  consumeFileRequest()
-  void loadDirectory(rootPath.value)
-})
+/* onMounted 已在上方定义（含 document mousedown 监听） */
 </script>
 
 <template>
@@ -211,10 +304,29 @@ onMounted(() => {
 
     <p v-else-if="visibleEntries.length === 0" data-testid="files-empty" class="files-state">空目录</p>
 
-    <ul v-else class="files-list">
-      <li v-for="entry in visibleEntries" :key="`${entry.type}:${entry.absolute}`">
+    <div v-if="downloadError" class="files-download-error" data-testid="files-download-error" role="alert">
+      <span>{{ downloadError }}</span>
+      <button
+        type="button"
+        class="files-download-error__dismiss"
+        aria-label="关闭"
+        data-testid="files-download-error-dismiss"
+        @click="downloadError = null"
+      >
+        ×
+      </button>
+    </div>
+
+    <ul v-if="visibleEntries.length > 0" class="files-list">
+      <li
+        v-for="(entry, index) in visibleEntries"
+        :key="`${entry.type}:${entry.absolute}`"
+        class="files-list-item"
+        :class="{ 'files-list-item--last-rows': index >= visibleEntries.length - menuUpwardCount }"
+      >
         <button
           data-testid="files-entry"
+          :data-abs="entry.absolute"
           class="files-entry"
           :class="{ 'files-entry--directory': entry.type === 'directory' }"
           type="button"
@@ -225,7 +337,7 @@ onMounted(() => {
             <IconFolder v-if="entry.type === 'directory'" :size="16" />
             <IconDescription v-else :size="16" />
           </span>
-          <span>{{ entry.name }}</span>
+          <span class="files-entry__name truncate-single">{{ entry.name }}</span>
           <span
             v-if="entry.ignored === true"
             data-testid="files-entry-ignored"
@@ -237,8 +349,47 @@ onMounted(() => {
             <IconCloudOff :size="14" />
           </span>
         </button>
+        <button
+          v-if="entry.type === 'file'"
+          type="button"
+          class="files-entry-more"
+          data-testid="files-entry-more"
+          aria-label="文件操作"
+          @click.stop="toggleMenu(entry)"
+        >
+          <IconMoreVert :size="16" />
+        </button>
+        <div
+          v-if="menuOpenFor === entry.absolute"
+          class="files-entry-menu"
+          :class="{ 'files-entry-menu--up': index >= visibleEntries.length - menuUpwardCount }"
+          data-testid="files-entry-menu"
+        >
+          <button
+            type="button"
+            data-testid="files-menu-browse"
+            @click="openBrowse(entry)"
+          >
+            浏览
+          </button>
+          <button
+            type="button"
+            data-testid="files-menu-download"
+            @click="downloadFile(entry)"
+          >
+            下载
+          </button>
+        </div>
       </li>
     </ul>
+
+    <FileBrowseDialog
+      :open="browseTarget !== null"
+      :directory="directory"
+      :path="browseTarget?.path ?? ''"
+      :filename="browseTarget?.filename ?? ''"
+      @close="closeBrowse"
+    />
   </section>
 </template>
 
@@ -376,6 +527,127 @@ onMounted(() => {
   flex: 0 0 auto;
   place-items: center;
   color: var(--on-surface-variant);
+}
+
+.files-list-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+
+.files-entry {
+  flex: 1;
+  min-width: 0;
+}
+
+.files-entry__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.files-entry-more {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--on-surface-variant);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.files-list-item:hover .files-entry-more,
+.files-entry-more:focus-visible {
+  opacity: 1;
+}
+
+.files-entry-more:hover {
+  background: var(--surface-c);
+  color: var(--on-surface);
+}
+
+.files-entry-menu {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: var(--z-popover, 100);
+  display: flex;
+  flex-direction: column;
+  min-width: 100px;
+  padding: var(--sp-1);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-md);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-modal);
+}
+
+.files-entry-menu button {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--on-surface);
+  font: inherit;
+  font-size: var(--fs-small);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.files-entry-menu button:hover {
+  background: var(--surface-hover);
+}
+
+.files-download-error {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--error-container, rgba(186, 26, 26, 0.08));
+  color: var(--error);
+  font-size: var(--fs-small);
+  line-height: var(--lh-body);
+}
+
+.files-download-error__dismiss {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--error);
+  cursor: pointer;
+  font-size: var(--fs-body);
+  line-height: 1;
+}
+
+.files-download-error__dismiss:hover {
+  background: rgba(186, 26, 26, 0.12);
+}
+
+/* 底部行的菜单向上弹出避免被右栏 overflow-y 裁剪。 */
+.files-entry-menu--up {
+  top: auto;
+  bottom: 100%;
 }
 
 .files-state {

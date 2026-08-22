@@ -191,15 +191,25 @@ describe('ChatComposer：Agent 弹出层（AgentCommandPicker 迁移）', () => 
     expect(wrapper.find('[data-testid="composer-agent-option-plan"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="composer-agent-option-secret"]').exists()).toBe(true)
 
+    // agentName 为 null → 默认项可见
+    expect(wrapper.find('[data-testid="composer-agent-default"]').exists()).toBe(true)
     await wrapper.get('[data-testid="composer-agent-default"]').trigger('click')
     expect(wrapper.emitted('selectAgent')).toEqual([[null]])
 
+    // 选中 agent → 默认项不再可见
     await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
     await flushPromises()
     await wrapper.get('[data-testid="composer-agent-option-build"]').trigger('click')
     expect(wrapper.emitted('selectAgent')).toEqual([[null], ['build']])
     // 选择后弹出层关闭。
     expect(wrapper.find('[data-testid="composer-agent-panel"]').exists()).toBe(false)
+
+    // 模拟父级更新 agentName prop（emit 后父级同步选中态）
+    await wrapper.setProps({ agentName: 'build' })
+    // 重新打开 → 默认项不存在（agentName 有值）
+    await wrapper.get('[data-testid="composer-agent-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-agent-default"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -235,22 +245,27 @@ describe('ChatComposer：Agent 弹出层（AgentCommandPicker 迁移）', () => 
     await wrapper.get('[data-testid="composer-agent-option-build"]').trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('selectAgent')).toEqual([['build']])
 
+    // 模拟父级更新 agentName
+    await wrapper.setProps({ agentName: 'build' })
+
     await trigger.trigger('click')
     await flushPromises()
-    await wrapper.get('[data-testid="composer-agent-default"]').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[data-testid="composer-agent-default"]').exists()).toBe(false)
+    // 选中后无默认项，Escape 关闭面板并还焦
+    await wrapper.get('[data-testid="composer-agent-option-build"]').trigger('keydown', { key: 'Escape' })
     expect(wrapper.find('[data-testid="composer-agent-panel"]').exists()).toBe(false)
     expect(document.activeElement).toBe(trigger.element)
 
     await trigger.trigger('click')
     await flushPromises()
-    await wrapper.get('[data-testid="composer-agent-default"]').trigger('keydown', { key: 'Tab' })
+    await wrapper.get('[data-testid="composer-agent-option-build"]').trigger('keydown', { key: 'Tab' })
     expect(wrapper.find('[data-testid="composer-agent-panel"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })
 
 describe('ChatComposer：模型选择器', () => {
-  it('渲染 provider/model，默认项清空；模型项显示选中态并 emit 精确 ID', async () => {
+  it('渲染 provider/model，默认项只在 null 时展示；模型项显示选中态并 emit 精确 ID', async () => {
     const wrapper = mountComposer({
       providers: PROVIDERS,
       selectedModel: { providerID: 'openai', modelID: 'gpt-5' },
@@ -260,6 +275,9 @@ describe('ChatComposer：模型选择器', () => {
     await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
     await flushPromises()
 
+    // selectedModel 有值 → 默认项不存在
+    expect(wrapper.find('[data-testid="composer-model-default"]').exists()).toBe(false)
+
     expect(wrapper.get('[data-testid="composer-model-provider-openai"]').text()).toBe('OpenAI')
     const selected = wrapper.get('[data-testid="composer-model-option-openai-gpt-5"]')
     expect(selected.attributes('role')).toBe('option')
@@ -268,14 +286,27 @@ describe('ChatComposer：模型选择器', () => {
 
     await wrapper.get('[data-testid="composer-model-option-openai-gpt-mini"]').trigger('click')
     expect(wrapper.emitted('selectModel')).toEqual([[{ providerID: 'openai', modelID: 'gpt-mini' }]])
+    wrapper.unmount()
+  })
 
+  it('模型默认项：selectedModel 为 null 时可见；选中后重新打开不再显示', async () => {
+    const wrapper = mountComposer({ providers: PROVIDERS })
+    await flushPromises()
+    // 初始 null → 默认项可见
     await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
     await flushPromises()
-    await wrapper.get('[data-testid="composer-model-default"]').trigger('click')
-    expect(wrapper.emitted('selectModel')).toEqual([
-      [{ providerID: 'openai', modelID: 'gpt-mini' }],
-      [null],
-    ])
+    expect(wrapper.find('[data-testid="composer-model-default"]').exists()).toBe(true)
+
+    // 选中一个模型
+    await wrapper.get('[data-testid="composer-model-option-openai-gpt-5"]').trigger('click')
+    expect(wrapper.emitted('selectModel')).toEqual([[{ providerID: 'openai', modelID: 'gpt-5' }]])
+
+    // 模拟父级更新 selectedModel
+    await wrapper.setProps({ selectedModel: { providerID: 'openai', modelID: 'gpt-5' } })
+    // 重新打开 → 默认项不再存在
+    await wrapper.get('[data-testid="composer-model-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="composer-model-default"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -290,6 +321,7 @@ describe('ChatComposer：模型选择器', () => {
     expect(wrapper.find('[data-testid="composer-agent-panel"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="composer-model-panel"]').exists()).toBe(true)
 
+    // 初始 null → 默认项存在，方向键从默认项移到第一模型
     await wrapper.get('[data-testid="composer-model-default"]').trigger('keydown', { key: 'ArrowDown' })
     expect((document.activeElement as HTMLElement)?.dataset.testid).toBe('composer-model-option-openai-gpt-5')
     await wrapper.get('[data-testid="composer-model-option-openai-gpt-5"]').trigger('keydown', { key: ' ' })

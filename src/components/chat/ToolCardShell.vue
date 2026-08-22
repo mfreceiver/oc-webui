@@ -11,6 +11,7 @@
 //   - title 恒定单行截断（不再两态切换换行）；两态均填满正文列；
 //     chevron 在 head 内唯一（margin-left:auto）
 import type { Component } from 'vue'
+import { computed } from 'vue'
 import { IconCheckCircle, IconChevronRight } from './icons'
 
 type ToolIcon = Component | string
@@ -21,6 +22,10 @@ const props = withDefaults(
     subtitle?: string
     /** 四态徽标。 */
     status?: 'success' | 'error' | 'running' | 'pending' | null
+    /** 状态徽标文字开关：false 时运行中/完成退化为纯图标（spinner/✓），
+     * 失败（✗ 失败）与待运行文字恒保留（错误反馈不丢）。缺省 true（旧消费者
+     * SubAgentCard/FrameworkNoticeCard 零改动契约）。 */
+    statusText?: boolean
     expanded?: boolean
     chevron?: boolean
     /** interactive 形态：根节点渲染 <button>，emit select。 */
@@ -28,7 +33,7 @@ const props = withDefaults(
     disabled?: boolean
   }>(),
   {
-    subtitle: '', status: null, expanded: false, chevron: false,
+    subtitle: '', status: null, statusText: true, expanded: false, chevron: false,
     interactive: false, disabled: false,
   },
 )
@@ -45,6 +50,12 @@ const STATUS_LABELS: Record<string, string> = {
 function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? status
 }
+
+/** 需求（tool card 不显示「运行中/已完成」文字）：文字仅 statusText 开启时渲染；
+ * 失败/待运行文字恒渲染（错误反馈不能丢）。图标/spinner 恒渲染，徽标容器不空。 */
+const showStatusText = computed(
+  () => props.statusText || props.status === 'error' || props.status === 'pending',
+)
 
 function onClick(): void {
   if (props.interactive && !props.disabled) {
@@ -82,12 +93,14 @@ function onClick(): void {
         class="tool-card__status"
         :class="`tool-card__status--${status}`"
         data-testid="tool-card-status"
+        :aria-label="showStatusText ? undefined : statusLabel(status)"
       >
         <IconCheckCircle v-if="status === 'success'" :size="12" />
         <span v-else-if="status === 'running'" class="spinner" aria-hidden="true"></span>
         <span v-else-if="status === 'error'" class="tool-card__status-x" aria-hidden="true">✗</span>
         <span v-else-if="status === 'pending'" class="tool-card__status-dot" aria-hidden="true"></span>
-        {{ statusLabel(status) }}</span
+        <!-- 前导空格显式拼接：template 包裹后 condense 会丢弃元素间空白文本节点。 -->
+        <template v-if="showStatusText">{{ ' ' + statusLabel(status) }}</template></span
       >
       <!-- Wave 3 F4：Material `chevron_right`，展开态 CSS 旋转 90°（朝下）。 -->
       <IconChevronRight v-if="chevron" class="tool-card__chevron" :size="14" />

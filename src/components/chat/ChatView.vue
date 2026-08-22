@@ -156,6 +156,9 @@ const directoryRef = computed<string>(() => props.directory)
  * M3（Wave 1）：agent 选择器接线（v4.5.2 起 command 清单回归——/command 补全）
  * ------------------------------------------------------------------------ */
 
+/** ref to ChatMessageList for scroll-to-bottom on send. */
+const messageListRef = ref<InstanceType<typeof ChatMessageList> | null>(null)
+
 /** 选中 agent（会话内状态；null = 默认不指定）。选中态持有在本组件——
  *  ChatComposer 为纯受控展示（F6 同源语义）。 */
 const selectedAgent = ref<string | null>(null)
@@ -768,6 +771,8 @@ async function send(text: string): Promise<void> {
   }
   sending.value = true
   sendError.value = null
+  // 任务 3：用户发送即强制跳底，无论此前是否在底部。
+  messageListRef.value?.forceScrollToBottom()
   // 捕获发送时的会话 id 与代次：发送在途用户可能已切走，成功清除暂存不得
   // 误删新会话的暂存（props.sessionId 此时可能已变）；迟到 resolve 不写状态。
   const gen = genToken
@@ -1360,6 +1365,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
     </div>
     <template v-else>
       <ChatMessageList
+        ref="messageListRef"
         :rows="rows"
         :session-id="sessionId"
         :directory="directory"

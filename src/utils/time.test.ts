@@ -13,37 +13,37 @@ describe('formatCompactRelative', () => {
     expect(formatCompactRelative('not-a-date')).toBe('-')
   })
 
-  it('<60s → N秒（含轻微未来偏移）', () => {
+  it('<60s → N sec（含轻微未来偏移）', () => {
     const now = at(2026, 8, 17)
-    expect(formatCompactRelative(now - 59_000, now)).toBe('59秒')
-    expect(formatCompactRelative(now - 1_000, now)).toBe('1秒')
-    expect(formatCompactRelative(now + 30_000, now)).toBe('1秒')
+    expect(formatCompactRelative(now - 59_000, now)).toBe('59 sec')
+    expect(formatCompactRelative(now - 1_000, now)).toBe('1 sec')
+    expect(formatCompactRelative(now + 30_000, now)).toBe('1 sec')
   })
 
-  it('1-59 分钟 → N分', () => {
+  it('1-59 分钟 → N min', () => {
     const now = at(2026, 8, 17)
-    expect(formatCompactRelative(now - 60_000, now)).toBe('1分')
-    expect(formatCompactRelative(now - 6 * 60_000, now)).toBe('6分')
-    expect(formatCompactRelative(now - 59 * 60_000, now)).toBe('59分')
+    expect(formatCompactRelative(now - 60_000, now)).toBe('1 min')
+    expect(formatCompactRelative(now - 6 * 60_000, now)).toBe('6 min')
+    expect(formatCompactRelative(now - 59 * 60_000, now)).toBe('59 min')
   })
 
-  it('1-23 小时 → N时', () => {
+  it('1-23 小时 → N hr', () => {
     const now = at(2026, 8, 17)
-    expect(formatCompactRelative(now - 3_600_000, now)).toBe('1时')
-    expect(formatCompactRelative(now - 9 * 3_600_000, now)).toBe('9时')
-    expect(formatCompactRelative(now - 23 * 3_600_000, now)).toBe('23时')
+    expect(formatCompactRelative(now - 3_600_000, now)).toBe('1 hr')
+    expect(formatCompactRelative(now - 9 * 3_600_000, now)).toBe('9 hr')
+    expect(formatCompactRelative(now - 23 * 3_600_000, now)).toBe('23 hr')
   })
 
-  it('≥1 天 → N天（7 天内）', () => {
+  it('≥1 天 → N day（30 天内）', () => {
     const now = at(2026, 8, 17, 12)
-    expect(formatCompactRelative(now - 24 * 3_600_000, now)).toBe('1天')
-    expect(formatCompactRelative(now - 3 * 86_400_000, now)).toBe('3天')
-    expect(formatCompactRelative(now - 6 * 86_400_000, now)).toBe('6天')
+    expect(formatCompactRelative(now - 24 * 3_600_000, now)).toBe('1 day')
+    expect(formatCompactRelative(now - 3 * 86_400_000, now)).toBe('3 day')
+    expect(formatCompactRelative(now - 6 * 86_400_000, now)).toBe('6 day')
   })
 
-  it('>7 天 → YYYY-M-D 绝对日期（与长格式一致）', () => {
+  it('>30 天 → YYYY-M-D 绝对日期', () => {
     const now = at(2026, 8, 17, 12)
-    expect(formatCompactRelative(at(2026, 8, 9, 12), now)).toBe('2026-8-9')
+    expect(formatCompactRelative(at(2026, 7, 15, 12), now)).toBe('2026-7-15')
     expect(formatCompactRelative(at(2025, 12, 31, 12), now)).toBe('2025-12-31')
   })
 })

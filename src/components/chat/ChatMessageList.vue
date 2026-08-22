@@ -299,6 +299,18 @@ function jumpToBottom(): void {
   scrollToBottom()
 }
 
+/**
+ * 强制置底（跨车道契约：Lane A ChatView 发送后经 ref 调用）。
+ * 与 jumpToBottom 的差异：不动 FAB 显隐状态机（发送场景 FAB 通常本就隐藏），
+ * 语义就是「用户刚发出消息 → 锁底 + 下一帧滚底」。
+ */
+function forceScrollToBottom(): void {
+  atBottom.value = true
+  void nextTick().then(() => scrollToBottom())
+}
+
+defineExpose({ forceScrollToBottom })
+
 // 新内容（新消息/深页计数变化/live 流文本增长）且锁底 → 下一帧滚底；
 // 回调内复查 atBottom（执行时用户可能已上滚解锁）。prepend 分页在本 watcher
 // 里做 scrollTop 差值补偿（新行在顶部时 atBottom 通常为 false，不冲突）。
@@ -519,14 +531,14 @@ watch(
   text-align: center;
 }
 
-/* B4 空态精修：单元素空态按标题级处理（fs-large + fw-medium；
- * 现有 DOM 无副文行，不加元素不加图标；色保持 on-surface-variant 弱化语义）。 */
+/* 空态与聊天区正文同级排版（fs-body / fw-regular，色保持 on-surface-variant
+ * 弱化语义）——不再使用标题级大字号，与页面其他提示文本风格一致。 */
 .chat-list__empty {
   padding: var(--sp-8) 0;
   text-align: center;
   color: var(--on-surface-variant);
-  font-size: var(--fs-large);
-  font-weight: var(--fw-medium);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-regular);
 }
 
 .chat-list__reconnect {

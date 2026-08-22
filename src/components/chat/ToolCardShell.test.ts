@@ -44,6 +44,29 @@ describe('ToolCardShell', () => {
     expect(wrapper.find('.tool-card__status-dot').exists()).toBe(true)
   })
 
+  it('statusText=false：运行中/完成纯图标无文字（spinner 保留）；失败/待运行文字保留', () => {
+    // 运行中：文字移除，spinner 仍在（动画不在本组件测试范围），aria-label 兜底。
+    const running = mount(ToolCardShell, { props: { icon: '❯', title: 'x', status: 'running', statusText: false } })
+    expect(running.find('[data-testid="tool-card-status"]').text()).toBe('')
+    expect(running.find('[data-testid="tool-card-status"]').attributes('aria-label')).toBe('运行中')
+    expect(running.find('.spinner').exists()).toBe(true)
+    expect(running.text()).not.toContain('运行中')
+
+    // 完成：✓ 图标仍在（徽标容器不空、不塌），文字移除。
+    const done = mount(ToolCardShell, { props: { icon: '❯', title: 'x', status: 'success', statusText: false } })
+    expect(done.find('[data-testid="tool-card-status"]').text()).toBe('')
+    expect(done.find('.tool-card__status svg').exists()).toBe(true)
+    expect(done.text()).not.toContain('完成')
+
+    // 失败：错误反馈不丢——✗ 失败 文字保留。
+    const failed = mount(ToolCardShell, { props: { icon: '❯', title: 'x', status: 'error', statusText: false } })
+    expect(failed.find('[data-testid="tool-card-status"]').text()).toBe('✗ 失败')
+
+    // 待运行：用户未点名，文字保留。
+    const pending = mount(ToolCardShell, { props: { icon: '⚙', title: 'x', status: 'pending', statusText: false } })
+    expect(pending.find('[data-testid="tool-card-status"]').text()).toBe('待运行')
+  })
+
   it('无 status/subtitle 不渲染对应节点；缺省无 chevron', () => {
     const wrapper = mount(ToolCardShell, {
       props: { icon: '⚙', title: 'x' },

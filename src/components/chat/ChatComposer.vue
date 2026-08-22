@@ -158,15 +158,20 @@ const modelLabel = computed(() => {
   return selected == null ? 'Model' : `${selected.providerID}/${selected.modelID}`
 })
 
+function hasDefault(kind: PickerKind): boolean {
+  return kind === 'agent' ? props.agentName == null : props.selectedModel == null
+}
+
 function optionCount(kind: PickerKind): number {
-  return 1 + (kind === 'agent' ? visibleAgents.value.length : modelOptions.value.length)
+  return (hasDefault(kind) ? 1 : 0) + (kind === 'agent' ? visibleAgents.value.length : modelOptions.value.length)
 }
 
 function selectedIndex(kind: PickerKind): number {
+  const hd = hasDefault(kind)
   if (kind === 'agent') {
     if (props.agentName == null) return 0
     const index = visibleAgents.value.findIndex((agent) => agent.name === props.agentName)
-    return index < 0 ? 0 : index + 1
+    return index < 0 ? 0 : index + (hd ? 1 : 0)
   }
   if (props.selectedModel == null) return 0
   const index = modelOptions.value.findIndex(
@@ -174,7 +179,7 @@ function selectedIndex(kind: PickerKind): number {
       model.providerID === props.selectedModel?.providerID &&
       model.modelID === props.selectedModel?.modelID,
   )
-  return index < 0 ? 0 : index + 1
+  return index < 0 ? 0 : index + (hd ? 1 : 0)
 }
 
 function focusOption(kind: PickerKind): void {
@@ -235,12 +240,15 @@ function pickModel(model: SelectedModel | null): void {
 
 function chooseActive(kind: PickerKind): void {
   const index = activeOptionIndex.value
-  if (kind === 'agent') pickAgent(index === 0 ? null : (visibleAgents.value[index - 1]?.name ?? null))
-  else {
-    const model = modelOptions.value[index - 1]
+  const hd = hasDefault(kind)
+  if (kind === 'agent') {
+    pickAgent(index === 0 && hd ? null : (visibleAgents.value[index - (hd ? 1 : 0)]?.name ?? null))
+  } else {
+    const offset = hd ? 1 : 0
+    const model = modelOptions.value[index - offset]
     pickModel(
-      index === 0 || model === undefined
-        ? null
+      index === 0 && hd ? null
+        : model === undefined ? null
         : { providerID: model.providerID, modelID: model.modelID },
     )
   }
@@ -468,6 +476,7 @@ const placeholder = computed(() => {
         @keydown="onPanelKeydown('agent', $event)"
       >
         <button
+          v-if="agentName == null"
           type="button"
           class="composer__picker-option"
           :class="{ 'composer__picker-option--active': agentName == null }"
@@ -488,10 +497,10 @@ const placeholder = computed(() => {
           class="composer__picker-option"
           :class="{ 'composer__picker-option--active': agentName === a.name }"
           :data-testid="`composer-agent-option-${a.name}`"
-          :data-picker-index="index + 1"
+          :data-picker-index="index + (agentName == null ? 1 : 0)"
           role="option"
           :aria-selected="agentName === a.name"
-          @focus="activeOptionIndex = index + 1"
+          @focus="activeOptionIndex = index + (agentName == null ? 1 : 0)"
           @click="pickAgent(a.name)"
         >
           <span>{{ a.name }}</span><IconCheck v-if="agentName === a.name" :size="14" />
@@ -530,6 +539,7 @@ const placeholder = computed(() => {
           @keydown="onPanelKeydown('model', $event)"
         >
           <button
+            v-if="selectedModel == null"
             type="button"
             class="composer__picker-option"
             :class="{ 'composer__picker-option--active': selectedModel == null }"
@@ -559,10 +569,10 @@ const placeholder = computed(() => {
                   selectedModel?.providerID === provider.id && selectedModel?.modelID === model.id,
               }"
               :data-testid="`composer-model-option-${provider.id}-${model.id}`"
-              :data-picker-index="modelOptions.findIndex((item) => item.providerID === provider.id && item.modelID === model.id) + 1"
+              :data-picker-index="modelOptions.findIndex((item) => item.providerID === provider.id && item.modelID === model.id) + (selectedModel == null ? 1 : 0)"
               role="option"
               :aria-selected="selectedModel?.providerID === provider.id && selectedModel?.modelID === model.id"
-              @focus="activeOptionIndex = modelOptions.findIndex((item) => item.providerID === provider.id && item.modelID === model.id) + 1"
+              @focus="activeOptionIndex = modelOptions.findIndex((item) => item.providerID === provider.id && item.modelID === model.id) + (selectedModel == null ? 1 : 0)"
               @click="pickModel({ providerID: provider.id, modelID: model.id })"
             >
               <span>{{ model.name || model.id }}</span>
@@ -928,6 +938,11 @@ const placeholder = computed(() => {
   outline: none;
   resize: none;
   line-height: var(--lh-body);
+  /* 任务 2：超 3 行不显示垂直滚动条——滚动能力保留，视觉隐藏 */
+  scrollbar-width: none;
+}
+.composer__textarea::-webkit-scrollbar {
+  display: none;
 }
 
 .composer__textarea::placeholder {

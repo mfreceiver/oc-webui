@@ -334,6 +334,67 @@ describe('ChatMessageList #2：滚动锚定（自 MessageView 迁移）', () => 
   })
 })
 
+describe('ChatMessageList：live 流守卫与 forceScrollToBottom（发送后置底契约）', () => {
+  it('解锁（上翻浏览历史）后 liveText 增长 / rows 增长均不改动 scrollTop', async () => {
+    const wrapper = mountList({ showLive: true })
+    await flushPromises()
+    const el = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
+    stubScrollGeometry(el, 2000, 500, 600) // 距底 900 ≥ 80 → 解锁
+    el.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+
+    // liveText 流式增长（watch 依赖含 liveText，与 rows 同一 atBottom 守卫）。
+    await wrapper.setProps({ liveText: '流式半截输出' })
+    await flushPromises()
+    expect(el.scrollTop).toBe(600)
+
+    // rows 增长同样不打扰浏览。
+    await wrapper.setProps({ rows: [textRow('m1', '你好，世界'), textRow('m2', '新行')] })
+    await flushPromises()
+    expect(el.scrollTop).toBe(600)
+    wrapper.unmount()
+  })
+
+  it('锁底时 liveText 增长 → 下一帧滚到底', async () => {
+    const wrapper = mountList({ showLive: true })
+    await flushPromises()
+    const el = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
+    stubScrollGeometry(el, 2000, 500, 1500) // 距底 0 → 锁底
+    el.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    await wrapper.setProps({ liveText: '第一段流式' })
+    await flushPromises()
+    expect(el.scrollTop).toBe(2000)
+    wrapper.unmount()
+  })
+
+  it('forceScrollToBottom()：解锁状态下调用 → 恢复锁底并滚到底（defineExpose 契约）', async () => {
+    const wrapper = mountList()
+    await flushPromises()
+    const el = wrapper.get('[data-testid="message-scroll"]').element as HTMLElement
+    stubScrollGeometry(el, 2000, 500, 600) // 距底 900 → 解锁
+    el.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(true)
+
+    const vm = wrapper.vm as unknown as { forceScrollToBottom?: () => void }
+    expect(typeof vm.forceScrollToBottom).toBe('function')
+    vm.forceScrollToBottom!()
+    await flushPromises()
+    // 置底完成 + atBottom 恢复 true（跳底 FAB 消失）。
+    expect(el.scrollTop).toBe(2000)
+    expect(wrapper.find('[data-testid="message-jump"]').exists()).toBe(false)
+
+    // 锁底已恢复：后续新行继续跟底。
+    stubScrollGeometry(el, 2600, 500, 2000)
+    await wrapper.setProps({ rows: [textRow('m1', '你好，世界'), textRow('m2', '新行')] })
+    await flushPromises()
+    expect(el.scrollTop).toBe(2600)
+    wrapper.unmount()
+  })
+})
+
 describe('ChatMessageList §3.8：自动分页与 prepend 锚定', () => {
   it('scrollTop <200 且 hasMore 触发 loadMore；守卫态不触发', async () => {
     // 触发：hasMore 且接近顶部。

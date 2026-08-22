@@ -157,7 +157,7 @@ describe('SessionRow 行内容与事件', () => {
       props: { session: makeSession({ time: { updated: Date.now() - 90_000 } }) },
     })
     const subtitle = wrapper.find('.session-row__subtitle').text()
-    expect(subtitle).toContain('1分')
+    expect(subtitle).toContain('1 min')
     expect(subtitle).not.toContain('-')
   })
 
@@ -167,11 +167,11 @@ describe('SessionRow 行内容与事件', () => {
         session: makeSession({ time: { updated: new Date(Date.now() - 90_000).toISOString() } }),
       },
     })
-    expect(iso.find('.session-row__subtitle').text()).toContain('1分')
+    expect(iso.find('.session-row__subtitle').text()).toContain('1 min')
     const digitString = mount(SessionRow, {
       props: { session: makeSession({ time: { updated: String(Date.now() - 90_000) } }) },
     })
-    expect(digitString.find('.session-row__subtitle').text()).toContain('1分')
+    expect(digitString.find('.session-row__subtitle').text()).toContain('1 min')
     const missing = mount(SessionRow, { props: { session: makeSession({ time: {} }) } })
     expect(missing.find('.session-row__subtitle').text()).toContain('-')
   })
@@ -221,6 +221,31 @@ describe('SessionRow 展开子会话 chevron（左栏改造需求 2）', () => {
     expect(wrapper.find('.session-row__glyph').exists()).toBe(false)
     await wrapper.setProps({ expanded: true })
     expect(wrapper.get('[data-testid="session-expand"]').attributes('aria-expanded')).toBe('true')
+  })
+
+  it('行首三角与已关联项目行统一：row-chevron 共享类 + 18px 三角（折叠▶/展开▼语义）', async () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession(), expandable: true, expanded: false },
+    })
+    const expandBtn = wrapper.get('[data-testid="session-expand"]')
+    // 两区共享三角列类（列宽/颜色单一来源 style.css .row-chevron）
+    expect(expandBtn.classes()).toContain('row-chevron')
+    // 18px 三角（与 LinkedProjectsSection project-chevron 同尺寸 = --icon-sm）
+    expect(expandBtn.get('svg').attributes('width')).toBe('18')
+    expect(expandBtn.get('svg').attributes('height')).toBe('18')
+    expect(expandBtn.attributes('aria-expanded')).toBe('false')
+    // 展开态三角方向切换（chevron_right ▶ → expand_more ▼）
+    const collapsedPath = expandBtn.get('svg path').attributes('d')
+    await wrapper.setProps({ expanded: true })
+    expect(expandBtn.get('svg path').attributes('d')).not.toBe(collapsedPath)
+  })
+
+  it('spinner 冻结修复：delay 由 SyncedSpinner 在元素挂载时采样（源码锁定，不逐渲染重算）', () => {
+    // 旧用法 :style="syncedSpinnerStyle()" 每次渲染重写内联 animation-delay →
+    // 浏览器 seek 运行中动画，高频重渲染下视觉冻结；条件 spinner 也不能用消费
+    // 组件 setup 的陈旧采样（相位可差近 800ms）——统一走 SyncedSpinner 包装。
+    expect(sessionRowSource).not.toContain('syncedSpinnerStyle')
+    expect(sessionRowSource).toMatch(/<SyncedSpinner\b/)
   })
 })
 
@@ -431,5 +456,26 @@ describe('审计③/⑫：glyph 双变量注入 + 选中底 color-mix 化', () =
       `--session-selected: color-mix(in srgb, ${directoryColor(makeSession().directory)} 18%, transparent)`,
     )
     expect(sessionRowSource).not.toMatch(/\$\{directoryColor\([^)]*\)\}2E/)
+  })
+})
+
+describe('SessionRow hideDirectoryMeta（目录模式：已关联项目展开的子会话行）', () => {
+  it('副标题只留相对时间：无 hash 色点、无目录名前缀', () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession({ time: { updated: Date.now() - 90_000 } }), hideDirectoryMeta: true },
+    })
+    expect(wrapper.find('[data-testid="session-project-dot"]').exists()).toBe(false)
+    const subtitle = wrapper.get('.session-row__subtitle')
+    expect(subtitle.text()).toMatch(/^\d+ min$/)
+    expect(subtitle.text()).not.toContain('·')
+    expect(subtitle.text()).not.toContain('foo') // dirBasename 不再出现
+  })
+
+  it('默认（非目录模式）保留 hash 点与「目录 · 时间」副标题', () => {
+    const wrapper = mount(SessionRow, {
+      props: { session: makeSession({ time: { updated: Date.now() - 90_000 } }) },
+    })
+    expect(wrapper.find('[data-testid="session-project-dot"]').exists()).toBe(true)
+    expect(wrapper.get('.session-row__subtitle').text()).toMatch(/^foo · \d+ min$/)
   })
 })

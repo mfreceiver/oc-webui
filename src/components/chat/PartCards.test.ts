@@ -1,7 +1,7 @@
 /**
  * PartCards 组件测试（M4B §3 + UX Batch D T5）：
  *  - 各类别摘要渲染——READS 文件路径、EDITS ±行数、SHELL $cmd 首行、
- *    THINKING 思考摘要、CONTROL 待办计数、OTHER（task）描述、错误内联行；
+ *    THINKING 思考摘要、CONTROL 待办计数、OTHER（task）描述、错误徽标；
  *    异常形状降级不抛错。数据形状对齐 sidecar thin skeleton 投影。
  *  - T5（#9/#10）：旧 subtitle（工具名等）迁入 #preview——折叠卡
  *    .tool-card__preview 非空且 head 文本不含该片段；展开卡渲染
@@ -74,7 +74,7 @@ function mountExpandable(part: RawPart, category: Parameters<typeof mount>[1] ex
 }
 
 describe('PartCards', () => {
-  it('READS：工具名标题 + 路径副标题 + 轻量摘要行', () => {
+  it('READS：工具名标题 + 单行 subtitle（stateTitle 摘要并入，无第二行）', () => {
     const wrapper = mount(PartCards, {
       props: {
         part: toolOf({
@@ -85,9 +85,13 @@ describe('PartCards', () => {
       },
     })
     expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('read')
-    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('/w/src/a.ts')
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('/w/src/a.ts · Read 10 lines')
+    // 需求（状态文字收敛）：完成态文字不显示——纯 ✓ 图标。
+    expect(wrapper.find('[data-testid="tool-card-status"]').text()).toBe('')
     expectPreviewSplit(wrapper, '/w/src/a.ts')
-    expect(linesOf(wrapper)).toEqual(['Read 10 lines'])
+    // 需求 2：折叠态不渲染任何 part-card-line 第二行元素。
+    expect(wrapper.find('[data-testid="part-card-line"]').exists()).toBe(false)
+    expect(linesOf(wrapper)).toEqual([])
   })
 
   it('READS：filePath/file_path 变体路径；无路径时标题保持工具名', () => {
@@ -104,6 +108,79 @@ describe('PartCards', () => {
     })
     expect(bare.find('[data-testid="tool-card-title"]').text()).toBe('read')
     expect(bare.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
+  })
+
+  it('READS（grep）：无 path 回落 pattern——多行只取第一行，subtitle 单行且挂 truncate-single', () => {
+    const wrapper = mount(PartCards, {
+      props: {
+        part: toolOf({
+          tool: 'grep',
+          state: { status: 'success', input: { pattern: '第一行pattern\n第二行\n第三行' } },
+        }),
+        category: 'READS',
+      },
+    })
+    const subtitle = wrapper.get('[data-testid="tool-card-subtitle"]')
+    expect(subtitle.text()).toBe('第一行pattern')
+    expect(subtitle.text()).not.toContain('\n')
+    expect(subtitle.classes()).toContain('truncate-single')
+  })
+
+  it('READS（grep）：首行超 50 字先取首行再 clip；read（path 单行）subtitle 原样', () => {
+    const grep = mount(PartCards, {
+      props: {
+        part: toolOf({
+          tool: 'grep',
+          state: { status: 'success', input: { pattern: `${'长'.repeat(60)}\n第二行` } },
+        }),
+        category: 'READS',
+      },
+    })
+    const clipped = grep.get('[data-testid="tool-card-subtitle"]').text()
+    expect(clipped).toBe(`${'长'.repeat(50)}…`)
+    expect(clipped).not.toContain('\n')
+
+    const read = mount(PartCards, {
+      props: {
+        part: toolOf({
+          tool: 'read',
+          state: { status: 'success', input: { path: '/w/src/a.ts' } },
+        }),
+        category: 'READS',
+      },
+    })
+    const pathSubtitle = read.get('[data-testid="tool-card-subtitle"]')
+    expect(pathSubtitle.text()).toBe('/w/src/a.ts')
+    expect(pathSubtitle.classes()).toContain('truncate-single')
+  })
+
+  it('READS（grep）：命中摘要并入单行 subtitle；合并超长统一 clip 50 保持单行', () => {
+    const grep = mount(PartCards, {
+      props: {
+        part: toolOf({
+          tool: 'grep',
+          state: { status: 'success', title: '3 处命中', input: { pattern: 'useDirectoryColor' } },
+        }),
+        category: 'READS',
+      },
+    })
+    const subtitle = grep.get('[data-testid="tool-card-subtitle"]')
+    expect(subtitle.text()).toBe('useDirectoryColor · 3 处命中')
+    expect(subtitle.classes()).toContain('truncate-single')
+    expect(grep.find('[data-testid="part-card-line"]').exists()).toBe(false)
+    expect(linesOf(grep)).toEqual([])
+
+    // 左文本 + 摘要合并超 50 字 → 整体 clip，信息并入但不突破单行截断约定。
+    const read = mount(PartCards, {
+      props: {
+        part: toolOf({
+          tool: 'read',
+          state: { status: 'success', title: 'Read 10 lines', input: { path: `${'长'.repeat(60)}/a.ts` } },
+        }),
+        category: 'READS',
+      },
+    })
+    expect(read.get('[data-testid="tool-card-subtitle"]').text()).toBe(`${'长'.repeat(50)}…`)
   })
 
   it('EDITS：工具名标题 + 路径副标题 + diffStats ±行数徽标', () => {
@@ -128,7 +205,7 @@ describe('PartCards', () => {
     expect(wrapper.find('[data-testid="diff-delete"]').classes()).toContain('part-card__diff-delete')
   })
 
-  it('EDITS（patch part）：files[] 文件列表 + 溢出「等 N 个文件」+ 汇总 ±行数', () => {
+  it('EDITS（patch part）：files[] 文件列表 + 溢出「等 N 个文件」+ 文件数在副标题行右侧', () => {
     const wrapper = mount(PartCards, {
       props: {
         part: {
@@ -146,9 +223,12 @@ describe('PartCards', () => {
       },
     })
     expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('patch')
+    // 副标题行 flex 容器：左侧路径摘要、右侧文件数
+    expect(wrapper.find('[data-testid="tool-card-subtitle-row"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('/a.ts 等 3 个文件')
-    expectPreviewSplit(wrapper, '/a.ts 等 3 个文件')
-    expect(linesOf(wrapper)).toEqual(['4 个文件'])
+    expect(wrapper.find('[data-testid="tool-card-file-count"]').text()).toBe('4 个文件')
+    // bodyLines 不再含文件数
+    expect(linesOf(wrapper)).toEqual([])
   })
 
   it('SHELL：bash 标题 + 命令首行副标题', () => {
@@ -217,7 +297,9 @@ describe('PartCards', () => {
     expect(wrapper.find('[data-testid="tool-card-title"]').text()).toBe('task')
     expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('分析代码库')
     expect(wrapper.get('.tool-card__preview').text()).toContain('分析代码库')
-    expect(wrapper.find('[data-testid="tool-card-status"]').text()).toBe('运行中')
+    // 需求（状态文字收敛）：「运行中」文字不再显示——spinner 仍在，徽标容器不空。
+    expect(wrapper.find('[data-testid="tool-card-status"]').text()).toBe('')
+    expect(wrapper.find('.spinner').exists()).toBe(true)
   })
 
   it('OTHER（cancel task）：output 首行作为副标题，正文不重复摘要', () => {
@@ -234,7 +316,7 @@ describe('PartCards', () => {
     expect(linesOf(wrapper)).toEqual([])
   })
 
-  it('error 状态：阈值内联的小 error 追加「错误：」摘要行 + 失败徽标', () => {
+  it('error 状态：折叠态仅单行 subtitle + 失败徽标（错误正文只在展开态详情）', () => {
     const wrapper = mount(PartCards, {
       props: {
         part: toolOf({
@@ -245,7 +327,10 @@ describe('PartCards', () => {
       },
     })
     expect(wrapper.find('[data-testid="tool-card-status"]').text()).toBe('✗ 失败')
-    expect(linesOf(wrapper)).toEqual(['错误：command not found: foo'])
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').text()).toBe('foo')
+    // 需求 2：原 bodyLines「错误：」内联行不再出现在折叠态。
+    expect(wrapper.find('[data-testid="part-card-line"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('错误：')
   })
 
   it('异常形状（state 非 object / 缺字段）：降级渲染不抛错', () => {
@@ -377,7 +462,7 @@ describe('PartCards T5-C3：逐 tool 展开态 .tool-card__detail', () => {
         expectDetail: '修复登录跳转',
       },
       {
-        // OTHER 展开态正文走 bodyLines 的 error 行（description/subtitle 均只在折叠 preview）。
+        // OTHER 展开态正文走 detailLines 的 error 行（description/subtitle 均只在折叠 preview）。
         part: toolOf({ tool: 'task', state: { status: 'error', error: 'boom', input: { description: '分析代码库' } } }),
         category: 'OTHER',
         expectDetail: 'boom',
@@ -541,12 +626,12 @@ describe('PartCards 需求①：思考卡展开门槛', () => {
  * slimapi 4.9.0（wire 4,4 不变，纯客户端消费）：
  *  - filesTotal：cap 10 超限时折叠行披露「共 N 个文件（已载前 M）」，
  *    副标题「x 等 N 个文件」的 N 取 filesTotal ?? files.length；
- *  - outputBytes：output 省略时 meta 徽标展示格式化 wire 字节（B/KB/MB）；
  *  - files 条目 status：展开态文件行渲染 status 小徽标；
- *  - 旧形状防御锁定：string 条目跳过、无 filesTotal 维持「N 个文件」。
+ *  - 旧形状防御锁定：string 条目跳过、无 filesTotal 维持「N 个文件」；
+ *  - 需求 1：outputBytes 尺寸徽标已从卡片摘要移除（不再渲染）。
  * ======================================================================= */
-describe('PartCards slimapi 4.9.0：filesTotal/outputBytes/status 徽标', () => {
-  it('EDITS（patch）：filesTotal 超限时折叠行披露总数 + 副标题 N 取 filesTotal；无 filesTotal 维持现状', () => {
+describe('PartCards slimapi 4.9.0：filesTotal/status 徽标', () => {
+  it('EDITS（patch）：filesTotal 超限时副标题行文件数披露总数 + 副标题 N 取 filesTotal；无 filesTotal 维持现状', () => {
     const files = Array.from({ length: 10 }, (_, i) => ({ path: `/f${i}.ts`, additions: 1, deletions: 0 }))
     const capped = mount(PartCards, {
       props: {
@@ -555,7 +640,8 @@ describe('PartCards slimapi 4.9.0：filesTotal/outputBytes/status 徽标', () =>
       },
     })
     expect(capped.get('[data-testid="tool-card-subtitle"]').text()).toBe('/f0.ts 等 24 个文件')
-    expect(linesOf(capped)).toEqual(['共 25 个文件（已载前 10）'])
+    expect(capped.get('[data-testid="tool-card-file-count"]').text()).toBe('共 25 个文件（已载前 10）')
+    expect(linesOf(capped)).toEqual([])
 
     const plain = mount(PartCards, {
       props: {
@@ -564,10 +650,11 @@ describe('PartCards slimapi 4.9.0：filesTotal/outputBytes/status 徽标', () =>
       },
     })
     expect(plain.get('[data-testid="tool-card-subtitle"]').text()).toBe('/f0.ts 等 1 个文件')
-    expect(linesOf(plain)).toEqual(['2 个文件'])
+    expect(plain.get('[data-testid="tool-card-file-count"]').text()).toBe('2 个文件')
+    expect(linesOf(plain)).toEqual([])
   })
 
-  it('EDITS（tool）：skeleton state.metadata.files/filesTotal 驱动折叠态副标题与总数披露；string 旧形状跳过', () => {
+  it('EDITS（tool）：skeleton state.metadata.files/filesTotal 驱动折叠态副标题与文件数行右对齐；string 旧形状跳过', () => {
     const metaFiles = [
       ...Array.from({ length: 3 }, (_, i) => ({ path: `/m${i}.ts`, additions: 1, deletions: 0 })),
       ...Array.from({ length: 2 }, (_, i) => ({ path: `/x${i}.ts` })),
@@ -587,7 +674,8 @@ describe('PartCards slimapi 4.9.0：filesTotal/outputBytes/status 徽标', () =>
     })
     // 折叠态无需 expand：skeleton state.metadata 即得文件列表与源计数。
     expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe('/m0.ts 等 7 个文件')
-    expect(linesOf(wrapper)).toEqual(['共 8 个文件（已载前 5）'])
+    expect(wrapper.get('[data-testid="tool-card-file-count"]').text()).toBe('共 8 个文件（已载前 5）')
+    expect(linesOf(wrapper)).toEqual([])
 
     // filesTotal 未超 cap（= 已载条数）→ 维持「N 个文件」现状文案。
     const within = mount(PartCards, {
@@ -600,7 +688,8 @@ describe('PartCards slimapi 4.9.0：filesTotal/outputBytes/status 徽标', () =>
       },
     })
     expect(within.get('[data-testid="tool-card-subtitle"]').text()).toBe('/m0.ts 等 1 个文件')
-    expect(linesOf(within)).toEqual(['2 个文件'])
+    expect(within.get('[data-testid="tool-card-file-count"]').text()).toBe('2 个文件')
+    expect(linesOf(within)).toEqual([])
 
     // 旧形状防御锁定：string[] 条目全部跳过 → 无文件列表，副标题回退 input path。
     const legacy = mount(PartCards, {
@@ -625,7 +714,8 @@ describe('PartCards slimapi 4.9.0：filesTotal/outputBytes/status 徽标', () =>
         category: 'EDITS',
       },
     })
-    expect(linesOf(malformed)).toEqual(['2 个文件'])
+    expect(malformed.get('[data-testid="tool-card-file-count"]').text()).toBe('2 个文件')
+    expect(linesOf(malformed)).toEqual([])
     const fractional = mount(PartCards, {
       props: {
         part: toolOf({
@@ -636,51 +726,30 @@ describe('PartCards slimapi 4.9.0：filesTotal/outputBytes/status 徽标', () =>
       },
     })
     expect(fractional.get('[data-testid="tool-card-subtitle"]').text()).toBe('/m0.ts 等 1 个文件')
-    expect(linesOf(fractional)).toEqual(['2 个文件'])
+    expect(fractional.get('[data-testid="tool-card-file-count"]').text()).toBe('2 个文件')
+    expect(linesOf(fractional)).toEqual([])
   })
 
-  it('outputBytes：output 省略时 meta 显示格式化大小（含 title 说明）；无 outputBytes / output 在场均不显示', () => {
+  it('outputBytes：尺寸徽标已移除——折叠态不再渲染任何文件尺寸信息', () => {
     const withBytes = mount(PartCards, {
       props: {
         part: toolOf({ tool: 'bash', state: { status: 'success', input: { command: 'pnpm test' }, outputBytes: 1234 } }),
         category: 'SHELL',
       },
     })
-    const badge = withBytes.get('[data-testid="output-size"]')
-    expect(badge.text()).toBe('1.2KB')
-    expect(badge.attributes('title')).toBe('输出内容大小（压缩前 wire 字节）')
-    expect(badge.attributes('aria-label')).toBe('输出内容大小（压缩前 wire 字节）')
-    expect(withBytes.get('[data-testid="tool-card-meta"]').text()).toContain('1.2KB')
+    expect(withBytes.find('[data-testid="output-size"]').exists()).toBe(false)
+    expect(withBytes.find('[data-testid="tool-card-meta"]').exists()).toBe(false)
 
-    const tiny = mount(PartCards, {
+    // grep 等 output 省略的 READS 卡同理：无尺寸文本进入折叠态渲染结果。
+    const grep = mount(PartCards, {
       props: {
-        part: toolOf({ tool: 'bash', state: { status: 'success', input: { command: 'ls' }, outputBytes: 512 } }),
-        category: 'SHELL',
+        part: toolOf({ tool: 'grep', state: { status: 'success', input: { pattern: 'foo' }, outputBytes: 4096 } }),
+        category: 'READS',
       },
     })
-    expect(tiny.get('[data-testid="output-size"]').text()).toBe('512B')
-
-    const withoutBytes = mount(PartCards, {
-      props: { part: toolOf({ tool: 'bash', state: { status: 'success', input: { command: 'pnpm test' } } }), category: 'SHELL' },
-    })
-    expect(withoutBytes.find('[data-testid="output-size"]').exists()).toBe(false)
-
-    // 畸形字节数防御：负数 outputBytes 视为缺失（asCount 过滤）。
-    const negativeBytes = mount(PartCards, {
-      props: {
-        part: toolOf({ tool: 'bash', state: { status: 'success', input: { command: 'ls' }, outputBytes: -3 } }),
-        category: 'SHELL',
-      },
-    })
-    expect(negativeBytes.find('[data-testid="output-size"]').exists()).toBe(false)
-
-    const inline = mount(PartCards, {
-      props: {
-        part: toolOf({ tool: 'bash', state: { status: 'success', input: { command: 'ls' }, output: '小输出', outputBytes: 2048 } }),
-        category: 'SHELL',
-      },
-    })
-    expect(inline.find('[data-testid="output-size"]').exists()).toBe(false)
+    expect(grep.find('[data-testid="output-size"]').exists()).toBe(false)
+    expect(grep.text()).not.toContain('4.0KB')
+    expect(grep.text()).not.toContain('4096')
   })
 
   it('EDITS 展开态：metadata.files 条目带 status 时渲染徽标；string 旧形状条目防御跳过', async () => {

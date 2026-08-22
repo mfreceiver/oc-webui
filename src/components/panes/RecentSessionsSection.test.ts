@@ -80,6 +80,37 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
     expect(getChildrenMock).toHaveBeenCalledTimes(1)
   })
 
+  it('行首三角与已关联项目行统一：row-chevron 共享类 + 18px 三角 + aria-expanded', async () => {
+    getChildrenMock.mockResolvedValue([])
+    const wrapper = mountSection([sess('root-1', '/p/a')])
+    const expandBtn = wrapper.get('[data-testid="session-expand"]')
+    // 两区共享三角列类（列宽/颜色单一来源 style.css .row-chevron）
+    expect(expandBtn.classes()).toContain('row-chevron')
+    expect(expandBtn.get('svg').attributes('width')).toBe('18')
+    expect(expandBtn.get('svg').attributes('height')).toBe('18')
+    expect(expandBtn.attributes('aria-expanded')).toBe('false')
+    await expandBtn.trigger('click')
+    expect(expandBtn.attributes('aria-expanded')).toBe('true')
+  })
+
+  it('spinner 冻结修复：animation-delay 为挂载快照，重渲染不重算（不再逐渲染 seek 动画）', async () => {
+    vi.setSystemTime(1_700_000_000_000)
+    const wrapper = mountSection([sess('root-1', '/p/a')], { loading: true })
+    const delay = wrapper.get('.recent__actions .spinner').attributes('style')
+    expect(delay).toMatch(/animation-delay:\s*-\d+\.\d{3}s/)
+    // 拨时钟 +300ms 再触发无关重渲染：若模板逐渲染实时重算 delay（冻结 bug 根因
+    // 路径——每次重写内联 animation-delay 令浏览器 seek 运行中动画），值必变；
+    // 挂载快照语义下保持不变。
+    vi.setSystemTime(1_700_000_000_300)
+    await wrapper.setProps({ hasMore: true })
+    expect(wrapper.get('.recent__actions .spinner').attributes('style')).toBe(delay)
+    // 源码层锁死用法：spinner 一律走 SyncedSpinner（元素挂载时采样），本组件
+    // 不再直接触碰 syncedSpinnerStyle。
+    expect(recentSource).not.toContain('syncedSpinnerStyle')
+    expect(recentSource).toMatch(/<SyncedSpinner\b/)
+    vi.useRealTimers()
+  })
+
   it('子行点击 → emit select 携带子会话 id/directory（走既有选择链直达子会话）', async () => {
     getChildrenMock.mockResolvedValue([
       sess('child-2', '/p/a', { parentID: 'root-1', agent: 'builder' }),
@@ -164,14 +195,17 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
   it('wire v4 数字 epoch ms：根行副标题显示相对时间（非 —）；子会话按 updated 降序', async () => {
     const now = Date.now()
     getChildrenMock.mockResolvedValue([
-      sess('c-old', '/p/a', { parentID: 'root-1', time: { updated: now - 7_200_000 } }),
-      sess('c-new', '/p/a', { parentID: 'root-1', time: { updated: now - 59_000 } }),
+      // 子会话时间戳：用远大于漂移偏差的差值，确保稳定落入目标粒度
+      sess('c-old', '/p/a', { parentID: 'root-1', time: { updated: now - 14_400_000 } }), // 4 hr
+      sess('c-new', '/p/a', { parentID: 'root-1', time: { updated: now - 59_000 } }),     // 59 sec
     ])
-    const wrapper = mountSection([sess('root-1', '/p/a', { time: { updated: now - 3_600_000 } })])
+    const wrapper = mountSection([sess('root-1', '/p/a', { time: { updated: now - 7_200_000 } })])
 
     // 根行副标题：数字时间戳 → 相对时间（修复前 Date.parse(数字) → NaN → 占位符）
+    // 注：useNowTick 为模块级单例，now 值可能略早于本测试的 Date.now()，
+    // 因此使用远大于漂移偏差的差值（2h→稳定落入 hr 粒度）。
     const subtitle = wrapper.get('.session-row__subtitle').text()
-    expect(subtitle).toContain('1时')
+    expect(subtitle).toMatch(/\d+ hr/)
     expect(subtitle).not.toContain('-')
 
     await wrapper.get('[data-testid="session-expand"]').trigger('click')
@@ -182,8 +216,10 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
     expect(rows[0]!.text()).toContain('c-new')
     expect(rows[1]!.text()).toContain('c-old')
     // 子行 meta 相对时间同样正确（childMeta）
-    expect(rows[0]!.text()).toContain('59秒')
-    expect(rows[1]!.text()).toContain('2时')
+    // 注：useNowTick.now 为模块级单例，可能略早于 Date.now()，
+    // 因此只校验单位而非精确数值。
+    expect(rows[0]!.text()).toMatch(/\d+ sec/)
+    expect(rows[1]!.text()).toMatch(/\d+ hr/)
   })
 
   it('③ 兜底：updated 相同 created 不同 → 按 created 倒序 tie-break', async () => {

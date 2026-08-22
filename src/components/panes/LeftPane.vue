@@ -230,6 +230,8 @@ watch(() => props.drawerOpen, (open) => {
         :partial="partial"
         :collapsed="collapsed.projects"
         :fill="sectionLayout === 'recent-collapsed'"
+        :composite-statuses="compositeStatuses"
+        :busy-session-ids="busySessionIds"
         @project-click="emit('projectClick', $event)"
         @select-session="emit('selectProjectSession', $event)"
         @unlink="emit('unlink', $event)"
@@ -237,6 +239,10 @@ watch(() => props.drawerOpen, (open) => {
         @open-folder-picker="folderPickerOpen = true"
         @toggle-collapse="toggleSection('projects')"
         @create-in-project="emit('createInProject', $event)"
+        @archive="emit('archive', $event)"
+        @delete="emit('delete', $event)"
+        @rename="emit('rename', $event)"
+        @force-abort="emit('forceAbort', $event)"
       />
     </div>
 
