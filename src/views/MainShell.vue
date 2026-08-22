@@ -818,9 +818,9 @@ const ReadyShell = defineComponent({
       if (lastSeenEpoch === undefined) {
         lastSeenEpoch = epoch
         cancelReconnectReconcile() // 防御闭合（基线至多一次，正常无候选）
-        // Q4：初次连接（建基线）即视为已对账——同批/紧随的 connected 帧会再
-        // 排一次决策并落入同 epoch 分支，30s 时间戳窗吞掉其对账（初次由
-        // loadInitial/重放覆盖，无静默丢失窗口）。
+        // Q4：初次连接（建基线）即视为已对账——初次同步由 loadInitial/重放
+        // 覆盖，无静默丢失窗口；其后同 epoch 决策（如重复 meta）由 30s
+        // 时间戳窗吞掉。
         lastReconnectReconcileAt = Date.now()
         return
       }
