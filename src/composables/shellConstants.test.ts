@@ -13,9 +13,12 @@ import {
   DRAWER_LEFT_VW,
   DRAWER_RIGHT,
   DRAWER_RIGHT_VW,
+  DRAG_STEP,
+  L_DRAG_MAX,
   L_GROW,
   L_MAX,
   L_MIN,
+  R_DRAG_MAX,
   R_GROW,
   R_MAX,
   R_MIN,
@@ -57,5 +60,11 @@ describe('shellConstants 常量值快照（B2 流体轨）', () => {
   it('聊天列布局', () => {
     expect(CHAT_INLINE_GUTTER).toBe(16)
     expect(CHAT_MEASURE).toBe(1080)
+  })
+
+  it('B4 拖拽调宽：用户显式宽覆盖流体生长（区间宽于流体档）', () => {
+    expect(L_DRAG_MAX).toBe(480)
+    expect(R_DRAG_MAX).toBe(640)
+    expect(DRAG_STEP).toBe(16)
   })
 })

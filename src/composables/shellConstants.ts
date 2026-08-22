@@ -56,6 +56,20 @@ export const R_MAX = 400
 export const R_GROW = 80
 export const L_GROW = 100
 
+// ======================== 拖拽调宽（B4） ========================
+
+/**
+ * 用户显式拖宽上限（px）：DOCKED 栏可拖出流体档之外的宽度（S4 手柄）。
+ * 区间：左 [L_MIN, L_DRAG_MAX]、右 [R_MIN, R_DRAG_MAX]；未拖（null）走流体
+ * 生长。拖宽值参与 dock 迟滞判定（eff 口径：拖 480 后左轨 dock 阈值耦合为
+ * S−480 ≥ C_FLOOR）。dock/流体生长常量（L_MAX/R_MAX）不受此影响。
+ */
+export const L_DRAG_MAX = 480
+export const R_DRAG_MAX = 640
+
+/** 键盘步进（px）：手柄 focus 后 ArrowLeft/Right 调宽步长。 */
+export const DRAG_STEP = 16
+
 // ======================== 抽屉宽度（one 档，几何不变） ========================
 
 /** 左抽屉基准宽（px）。CSS: `min(320px, 85vw)`。 */

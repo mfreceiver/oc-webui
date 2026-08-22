@@ -34,9 +34,11 @@ import {
   C_CAP,
   C_COMFORT,
   C_FLOOR,
+  L_DRAG_MAX,
   L_GROW,
   L_MAX,
   L_MIN,
+  R_DRAG_MAX,
   R_GROW,
   R_MAX,
   R_MIN,
@@ -104,11 +106,27 @@ export const PANE_WANT_STORAGE_KEY = 'oc-webui:pane-want:v1'
 /** 右栏 pin 持久化 key（独立于 want，坏值回退 false）。 */
 export const PANE_PIN_STORAGE_KEY = 'oc-webui:pane-pin:v1'
 
+/** 用户拖宽持久化 key（B4，独立于 want/pin；null=未定制走流体）。 */
+export const PANE_WIDTHS_STORAGE_KEY = 'oc-webui:pane-widths:v1'
+
+/** 拖宽 clamp：左 [L_MIN, L_DRAG_MAX] / 右 [R_MIN, R_DRAG_MAX]，四舍五入取整。 */
+export function clampPaneWidth(side: 'left' | 'right', w: number): number {
+  const lo = side === 'left' ? L_MIN : R_MIN
+  const hi = side === 'left' ? L_DRAG_MAX : R_DRAG_MAX
+  return Math.round(Math.min(hi, Math.max(lo, w)))
+}
+
 /**
  * solvePaneSpace：侧栏轨道状态与流体轨宽纯映射。
  *
  * 状态归约（优先级从高到低）：floated → FLOATING；!want → HIDDEN；
  * !dockable → AUTO_HIDDEN；否则 DOCKED。
+ *
+ * B4 拖宽（userW）：非 null 的显式宽覆盖流体生长——参与 dock 迟滞判定
+ * （eff 口径：L_eff=userW??L_MIN，拖 480 后左轨 dock 阈值耦合为 S−480 ≥
+ * C_FLOOR=1200 / undock S−480 ≥ 640=1120）、参与 slack 储备与右轨 K_after；
+ * DOCKED 时 width=clamp(userW)（不再吃余量）。实时保护：实际中栏
+ * C=S−Σwidth ≥ LEFT_STAY(640)，破线卸载拖宽栏（右先），want 保留。
  */
 export function solvePaneSpace(
   vw: number,
@@ -119,6 +137,8 @@ export function solvePaneSpace(
   floatedRight: boolean,
   pinnedRight: boolean,
   hist: RailHist,
+  userLeftW: number | null = null,
+  userRightW: number | null = null,
 ): PaneSpaceState {
   const shellW = Math.min(vw, SHELL_MAX_WIDTH)
 
@@ -132,46 +152,72 @@ export function solvePaneSpace(
     }
   }
 
-  // ---- 驻留判定（迟滞，K 口径）----
-  const leftDockable =
-    wantLeft && (hist.left ? shellW - L_MIN >= LEFT_STAY : shellW - L_MIN >= C_FLOOR)
-  const leftBase = leftDockable ? L_MIN : 0
-  const kAfterRight = shellW - leftBase - R_MIN
+  // ---- 驻留判定（迟滞，K 口径；B4：eff = 用户拖宽 ?? 最小宽）----
+  const lEff = userLeftW !== null ? clampPaneWidth('left', userLeftW) : L_MIN
+  const rEff = userRightW !== null ? clampPaneWidth('right', userRightW) : R_MIN
+  let leftDockable =
+    wantLeft && (hist.left ? shellW - lEff >= LEFT_STAY : shellW - lEff >= C_FLOOR)
+  const leftBase = leftDockable ? lEff : 0
+  const kAfterRight = shellW - leftBase - rEff
   const rightRestore = pinnedRight ? C_COMFORT : C_CAP
-  const rightDockable =
+  let rightDockable =
     wantRight && (hist.right ? kAfterRight >= RIGHT_STAY : kAfterRight >= rightRestore)
 
-  const leftState: DesktopPaneState = floatedLeft
+  let leftState: DesktopPaneState = floatedLeft
     ? 'FLOATING'
     : !wantLeft
       ? 'HIDDEN'
       : leftDockable
         ? 'DOCKED'
         : 'AUTO_HIDDEN'
-  const rightState: DesktopPaneState = floatedRight
+  let rightState: DesktopPaneState = floatedRight
     ? 'FLOATING'
     : !wantRight
       ? 'HIDDEN'
       : rightDockable
         ? 'DOCKED'
         : 'AUTO_HIDDEN'
-  const leftDocked = leftState === 'DOCKED'
-  const rightDocked = rightState === 'DOCKED'
+  let leftDocked = leftState === 'DOCKED'
+  let rightDocked = rightState === 'DOCKED'
 
   // ---- 流体轨宽分配（仅 DOCKED 栏）----
-  // 储备口径：want 的轨道按最小宽参与 slack 储备——AUTO_HIDDEN/FLOATING 的
-  // 右轨仍预留 R_MIN（决策一致性，防止左轨抢食右轨回归空间）；HIDDEN 不预留。
-  const lReserve = wantLeft ? L_MIN : 0
-  const rReserve = wantRight ? R_MIN : 0
+  // 储备口径：want 的轨道按其 eff 宽参与 slack 储备（拖宽抑制未定制侧生长，
+  // 与 dock 判定一致）；HIDDEN 不预留。
+  const lReserve = wantLeft ? lEff : 0
+  const rReserve = wantRight ? rEff : 0
   let slack = Math.max(0, shellW - lReserve - rReserve - C_CAP)
   let rightWidth = 0
   let leftWidth = 0
   if (rightDocked) {
-    rightWidth = Math.min(R_MAX, R_MIN + Math.min(R_GROW, slack))
-    slack -= rightWidth - R_MIN
+    if (userRightW !== null) {
+      rightWidth = rEff // 显式覆盖：不吃余量
+    } else {
+      rightWidth = Math.min(R_MAX, R_MIN + Math.min(R_GROW, slack))
+      slack -= rightWidth - R_MIN
+    }
   }
   if (leftDocked) {
-    leftWidth = Math.min(L_MAX, L_MIN + Math.min(L_GROW, slack))
+    leftWidth = userLeftW !== null ? lEff : Math.min(L_MAX, L_MIN + Math.min(L_GROW, slack))
+  }
+
+  // ---- B4 实时保护（防御性不变量）：C = S − Σwidth ≥ LEFT_STAY ----
+  // 破线时卸载拖宽栏（右先，卸载次序与生长次序对称），want 保留（压力卸载
+  // 语义）。当前常量几何下迟滞判定已保证 C ≥ LEFT_STAY（左 stay C=S−L_eff、
+  // 右 stay C=K_after ≥ 800），守卫防御未来常量漂移/组合漏洞。
+  let centerNow = shellW - leftWidth - rightWidth
+  if (centerNow < LEFT_STAY && userRightW !== null && rightDocked) {
+    centerNow += rightWidth
+    rightState = 'AUTO_HIDDEN'
+    rightDockable = false
+    rightDocked = false
+    rightWidth = 0
+  }
+  if (centerNow < LEFT_STAY && userLeftW !== null && leftDocked) {
+    centerNow += leftWidth
+    leftState = 'AUTO_HIDDEN'
+    leftDockable = false
+    leftDocked = false
+    leftWidth = 0
   }
 
   return {
@@ -240,6 +286,40 @@ export function savePanePin(pinned: boolean): void {
   }
 }
 
+/** 用户拖宽结构（B4）：null = 未定制（走流体生长）。 */
+export interface PaneWidths {
+  left: number | null
+  right: number | null
+}
+
+/** 读取拖宽偏好：越界 clamp 回区间；坏值/缺字段/非 JSON 回 null；SSR 防御。 */
+export function loadPaneWidths(): PaneWidths {
+  const fallback: PaneWidths = { left: null, right: null }
+  if (typeof localStorage === 'undefined') return { ...fallback }
+  try {
+    const raw = localStorage.getItem(PANE_WIDTHS_STORAGE_KEY)
+    if (raw === null) return { ...fallback }
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null) return { ...fallback }
+    const rec = parsed as Record<string, unknown>
+    const read = (v: unknown, side: 'left' | 'right'): number | null =>
+      typeof v === 'number' && Number.isFinite(v) ? clampPaneWidth(side, v) : null
+    return { left: read(rec['left'], 'left'), right: read(rec['right'], 'right') }
+  } catch {
+    return { ...fallback }
+  }
+}
+
+/** 写入拖宽偏好（setPaneWidth 提交时调用；null 同样落盘表达「复位」）。 */
+export function savePaneWidths(widths: PaneWidths): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(PANE_WIDTHS_STORAGE_KEY, JSON.stringify(widths))
+  } catch {
+    // 隐私模式/配额：静默放弃持久化（内存态不受影响）
+  }
+}
+
 /* ------------------------------------------------------------------------- *
  * 响应式封装
  * ------------------------------------------------------------------------- */
@@ -261,6 +341,13 @@ export interface UsePaneSpace {
   floatOpen: ComputedRef<boolean>
   /** 右栏 pin（localStorage 持久化，MainShell 透传给 RightPane 按钮）。 */
   pinnedRight: Ref<boolean>
+  /**
+   * B4 用户拖宽（null=未定制走流体）。拖拽 pointermove 期间可直接写 ref
+   * （跟手、不落盘），pointerup/键盘/双击复位经 setPaneWidth 提交持久化。
+   */
+  userWidths: { left: Ref<number | null>; right: Ref<number | null> }
+  /** 提交拖宽（clamp + 持久化）；传 null = 复位回流体分配。 */
+  setPaneWidth(side: 'left' | 'right', w: number | null): void
 }
 
 /**
@@ -288,6 +375,12 @@ export function usePaneSpace(
     right: null,
   })
   const pinnedRight = ref(loadPanePin())
+  // B4 拖宽：内存 ref 即时参与求解（load 一次），持久化只发生在 setPaneWidth
+  const initialWidths = loadPaneWidths()
+  const userWidths = {
+    left: ref<number | null>(initialWidths.left),
+    right: ref<number | null>(initialWidths.right),
+  }
 
   if (canListen) {
     const onResize = (): void => {
@@ -314,6 +407,8 @@ export function usePaneSpace(
       floated.value.right,
       pinnedRight.value,
       hist.value,
+      userWidths.left.value,
+      userWidths.right.value,
     ),
   )
 
@@ -418,9 +513,25 @@ export function usePaneSpace(
     closeFloat('right')
   }
 
+  /** B4：提交拖宽（clamp + 持久化）；null = 复位。move 期间直接写 ref 不落盘。 */
+  function setPaneWidth(side: 'left' | 'right', w: number | null): void {
+    userWidths[side].value = w === null ? null : clampPaneWidth(side, w)
+    savePaneWidths({ left: userWidths.left.value, right: userWidths.right.value })
+  }
+
   const floatOpen = computed(
     () => space.value.left.state === 'FLOATING' || space.value.right.state === 'FLOATING',
   )
 
-  return { space, toggleLeft, toggleRight, togglePin, closeFloats, floatOpen, pinnedRight }
+  return {
+    space,
+    toggleLeft,
+    toggleRight,
+    togglePin,
+    setPaneWidth,
+    closeFloats,
+    floatOpen,
+    pinnedRight,
+    userWidths,
+  }
 }

@@ -19,12 +19,16 @@ import {
   SHELL_MAX_WIDTH,
 } from './shellConstants'
 import {
+  clampPaneWidth,
   loadPanePin,
   loadPaneWant,
+  loadPaneWidths,
   PANE_PIN_STORAGE_KEY,
   PANE_WANT_STORAGE_KEY,
+  PANE_WIDTHS_STORAGE_KEY,
   savePanePin,
   savePaneWant,
+  savePaneWidths,
   solvePaneSpace,
   usePaneSpace,
   type PaneSpaceState,
@@ -308,9 +312,11 @@ interface PanesHandle {
   wantRight: Ref<boolean>
   pinnedRight: Ref<boolean>
   space: ComputedRef<PaneSpaceState>
+  userWidths: { left: Ref<number | null>; right: Ref<number | null> }
   toggleLeft(): void
   toggleRight(): void
   togglePin(): void
+  setPaneWidth(side: 'left' | 'right', w: number | null): void
   closeFloats(): void
   floatOpen: ComputedRef<boolean>
   stop(): void
@@ -329,9 +335,11 @@ function createPanes(vw = 1800, tier: RailTier = 'desktop'): PanesHandle {
     wantRight,
     pinnedRight: panes.pinnedRight,
     space: panes.space,
+    userWidths: panes.userWidths,
     toggleLeft: panes.toggleLeft,
     toggleRight: panes.toggleRight,
     togglePin: panes.togglePin,
+    setPaneWidth: panes.setPaneWidth,
     closeFloats: panes.closeFloats,
     floatOpen: panes.floatOpen,
     stop: () => scope.stop(),
@@ -506,6 +514,192 @@ describe('usePaneSpace 响应式封装', () => {
     h.stop()
     setViewportWidth(800)
     expect(h.space.value.right.state).toBe('DOCKED') // vw 快照不再更新
+  })
+})
+
+/* ------------------------------------------------------------------------- *
+ * B4 拖拽调宽：userW 显式覆盖流体轨（dock 阈值 eff 耦合 + 分配覆盖 + 保护）
+ * ------------------------------------------------------------------------- */
+
+describe('B4 拖拽宽度（solvePaneSpace userW 耦合）', () => {
+  /** 带用户宽度的收敛求解（双 want、无浮窗）。 */
+  function convergeUW(
+    vw: number,
+    userLeftW: number | null,
+    userRightW: number | null,
+    hist: RailHist = FF,
+    pinnedRight = false,
+  ): PaneSpaceState {
+    let h = hist
+    for (let i = 0; i < 10; i++) {
+      const s = solvePaneSpace(
+        vw,
+        'desktop',
+        true,
+        true,
+        false,
+        false,
+        pinnedRight,
+        h,
+        userLeftW,
+        userRightW,
+      )
+      if (s.histNext.left === h.left && s.histNext.right === h.right) return s
+      h = s.histNext
+    }
+    throw new Error(`solvePaneSpace(${vw}) 未收敛（hist 振荡）`)
+  }
+
+  it('userLeftW=480 阈值耦合：dock@S−480≥720 → 1200；undock@S−480<640 → 1119（oracle 例）', () => {
+    expect(convergeUW(1199, 480, null).left.state).toBe('AUTO_HIDDEN')
+    const at1200 = convergeUW(1200, 480, null)
+    expect(at1200.left.state).toBe('DOCKED')
+    expect(at1200.left.width).toBe(480)
+    expect(at1200.center).toBe(720) // 拖 480 的中栏预算恰 C_FLOOR
+    expect(convergeUW(1120, 480, null, TT).left.state).toBe('DOCKED') // stay: 640
+    expect(convergeUW(1119, 480, null, TT).left.state).toBe('AUTO_HIDDEN')
+  })
+
+  it('userRightW=640：K_after 封顶 860 < 880 → 1800 也无法 dock（几何事实：满拖须浮窗/隐藏）', () => {
+    expect(convergeUW(1800, null, 640).right.state).toBe('AUTO_HIDDEN')
+    expect(convergeUW(1800, null, 640, FF, true).right.state).toBe('AUTO_HIDDEN')
+  })
+
+  it('pin + userRightW=480@1800：K_after=1020 ≥ 880 → DOCKED w480', () => {
+    const s = convergeUW(1800, null, 480, FF, true)
+    expect(s.right.state).toBe('DOCKED')
+    expect(s.right.width).toBe(480)
+  })
+
+  it('分配覆盖流体：定制宽直取（不吃余量），slack 归未定制侧；未定制仍走 R→L 生长', () => {
+    // 左拖 360：L=360 覆盖；slack=1800−360−320−1080=40 全给右 → R=360
+    const a = convergeUW(1800, 360, null)
+    expect(a.left.width).toBe(360)
+    expect(a.right.width).toBe(360)
+    expect(a.center).toBe(1080)
+    // 右拖 360：R=360 覆盖且不耗 slack → slack=60 全给左 → L=360
+    const b = convergeUW(1800, null, 360)
+    expect(b.right.width).toBe(360)
+    expect(b.left.width).toBe(360)
+    expect(b.center).toBe(1080)
+    // pin 下右拖 480 覆盖流体 400（对照组：未拖 R=400、L=320）
+    const c = convergeUW(1800, null, 480, FF, true)
+    expect(c.right.width).toBe(480)
+    expect(c.left.width).toBe(300) // slack=1800−300−480−1080<0 → 起步宽
+    const d = convergeUW(1800, null, null, FF, true)
+    expect(d.right.width).toBe(400)
+    expect(d.left.width).toBe(320)
+  })
+
+  it('clamp：userLeftW 100→300 / 999→480；userRightW 100→320；null=未定制走流体', () => {
+    expect(convergeUW(1800, 100, null).left.width).toBe(300)
+    expect(convergeUW(1800, 999, null).left.width).toBe(480)
+    expect(convergeUW(1800, null, 100).right.width).toBe(320)
+    // 右满拖 640 无法 dock（几何事实，见上条）——上限 clamp 由
+    // clampPaneWidth / loadPaneWidths 覆盖；此处验证拖 480（pin 阈内）
+    expect(convergeUW(1800, null, 480, FF, true).right.width).toBe(480)
+    expect(convergeUW(1800, null, null).left.width).toBe(320)
+  })
+
+  it('未定制侧 K 单调保持：userLeftW=480 升窗扫描，dock 跳变（1200）为唯一例外且 center≥640', () => {
+    let prev = -Infinity
+    let events = 0
+    for (let v = 768; v <= 1800; v += 4) {
+      const s = convergeUW(v, 480, null)
+      const k = Math.min(s.center, C_CAP)
+      const jumped = prev !== -Infinity && k + 1e-9 < prev
+      if (jumped) {
+        events += 1
+        expect(s.left.occupiesRail).toBe(true) // 跳变只许发生在 dock 事件
+        expect(s.center).toBeGreaterThanOrEqual(640)
+      } else {
+        expect(k).toBeGreaterThanOrEqual(prev - 1e-9)
+      }
+      prev = k
+    }
+    expect(events).toBeLessThanOrEqual(1)
+  })
+
+  it('C≥640 实时保护不变量：userW 网格 × vw 扫描（pin ×2），凡 DOCKED 组合 center 恒 ≥ 640', () => {
+    for (let v = 768; v <= 1800; v += 16) {
+      for (const uL of [null, 300, 480] as const) {
+        for (const uR of [null, 320, 640] as const) {
+          for (const pin of [false, true]) {
+            const s = convergeUW(v, uL, uR, FF, pin)
+            if (s.left.occupiesRail || s.right.occupiesRail) {
+              expect(s.center).toBeGreaterThanOrEqual(640)
+            }
+          }
+        }
+      }
+    }
+  })
+})
+
+describe('B4 拖拽宽度持久化（pane-widths:v1）', () => {
+  afterEach(() => {
+    localStorage.clear()
+  })
+
+  it('默认 {null,null}；round-trip；坏值回 null；越界 clamp 回区间；缺字段 null；非 JSON 回退', () => {
+    expect(loadPaneWidths()).toEqual({ left: null, right: null })
+    savePaneWidths({ left: 360, right: 500 })
+    expect(loadPaneWidths()).toEqual({ left: 360, right: 500 })
+    localStorage.setItem(PANE_WIDTHS_STORAGE_KEY, '{"left":"x","right":true}')
+    expect(loadPaneWidths()).toEqual({ left: null, right: null })
+    localStorage.setItem(PANE_WIDTHS_STORAGE_KEY, '{"left":999,"right":10}')
+    expect(loadPaneWidths()).toEqual({ left: 480, right: 320 })
+    localStorage.setItem(PANE_WIDTHS_STORAGE_KEY, '{}')
+    expect(loadPaneWidths()).toEqual({ left: null, right: null })
+    localStorage.setItem(PANE_WIDTHS_STORAGE_KEY, 'not-json')
+    expect(loadPaneWidths()).toEqual({ left: null, right: null })
+  })
+
+  it('clampPaneWidth：左 [300,480] / 右 [320,640]，四舍五入取整', () => {
+    expect(clampPaneWidth('left', 0)).toBe(300)
+    expect(clampPaneWidth('left', 999)).toBe(480)
+    expect(clampPaneWidth('left', 355.6)).toBe(356)
+    expect(clampPaneWidth('right', 0)).toBe(320)
+    expect(clampPaneWidth('right', 999)).toBe(640)
+    expect(clampPaneWidth('right', 511.4)).toBe(511)
+  })
+})
+
+describe('B4 usePaneSpace 拖拽宽度集成', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  it('setPaneWidth：clamp + ref 即时生效 + up 时点持久化；null 复位回流体', async () => {
+    const h = createPanes(1800)
+    expect(h.userWidths.left.value).toBeNull()
+    h.setPaneWidth('left', 360)
+    await nextTick()
+    expect(h.space.value.left.width).toBe(360)
+    expect(JSON.parse(localStorage.getItem(PANE_WIDTHS_STORAGE_KEY) ?? '{}')).toEqual({
+      left: 360,
+      right: null,
+    })
+    h.setPaneWidth('left', 999) // clamp 到 480
+    expect(h.space.value.left.width).toBe(480)
+    h.setPaneWidth('left', null) // 复位：回流体
+    await nextTick()
+    expect(h.space.value.left.width).toBe(320)
+    expect(JSON.parse(localStorage.getItem(PANE_WIDTHS_STORAGE_KEY) ?? '{}')).toEqual({
+      left: null,
+      right: null,
+    })
+    h.stop()
+  })
+
+  it('刷新恢复：预置 localStorage → setup 即得 userW 并参与求解（阈值耦合生效）', () => {
+    localStorage.setItem(PANE_WIDTHS_STORAGE_KEY, '{"left":480,"right":null}')
+    const h = createPanes(1800)
+    expect(h.space.value.left.width).toBe(480)
+    // 1300 下左轨迟滞带内（S−480=820 ≥ 640 stay）保持 DOCKED，非拖宽则 1300 dock 需 ≥720 也成立
+    expect(h.space.value.left.state).toBe('DOCKED')
+    h.stop()
   })
 })
 

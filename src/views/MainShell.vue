@@ -51,12 +51,17 @@ import type {
 import { useBreakpoint } from '../composables/useBreakpoint'
 import { loadPaneWant, savePaneWant, usePaneSpace } from '../composables/usePaneState'
 import {
+  DRAG_STEP,
   DRAWER_LEFT,
   DRAWER_LEFT_VW,
   DRAWER_RIGHT,
   DRAWER_RIGHT_VW,
+  L_DRAG_MAX,
   L_MAX,
+  L_MIN,
+  R_DRAG_MAX,
   R_MAX,
+  R_MIN,
   SHELL_MAX_WIDTH,
 } from '../composables/shellConstants'
 import { toggleDrawer } from '../composables/useDrawerState'
@@ -234,6 +239,71 @@ const ReadyShell = defineComponent({
       { immediate: true },
     )
     const showOverlay = computed(() => layout.value === 'one' && (leftOpen.value || rightOpen.value))
+
+    // B4 拖拽调宽：拖拽中 is-dragging 抑制轨道 transition（跟手）；pointerup 提交持久化。
+    // move 期间直接写 userWidths ref 即时求解，不落盘；双击手柄 / Escape 均复位（null 回流体）。
+    const dragging = ref<'left' | 'right' | null>(null)
+    const dragStart = { x: 0, w: 0 }
+    const space = panes.space
+    const paneWidths = panes.userWidths
+    const setPaneWidth = panes.setPaneWidth
+
+    function beginPaneDrag(side: 'left' | 'right', ev: PointerEvent): void {
+      dragging.value = side
+      dragStart.x = ev.clientX
+      dragStart.w =
+        side === 'left'
+          ? paneWidths.left.value ?? space.value.left.width
+          : paneWidths.right.value ?? space.value.right.width
+      if (ev.currentTarget instanceof HTMLElement) ev.currentTarget.setPointerCapture(ev.pointerId)
+    }
+    function movePaneDrag(side: 'left' | 'right', ev: PointerEvent): void {
+      if (dragging.value !== side) return
+      const dx = ev.clientX - dragStart.x
+      // 左栏向右拖增宽；右栏向左拖（dx<0）增宽。clamp 在 setPaneWidth/求解器内兜底。
+      const next = side === 'left' ? dragStart.w + dx : dragStart.w - dx
+      paneWidths[side].value = Math.round(next)
+    }
+    function endPaneDrag(): void {
+      if (dragging.value === null) return
+      const side = dragging.value
+      dragging.value = null
+      setPaneWidth(side, paneWidths[side].value)
+    }
+    /** 键盘步进（DRAG_STEP=16）与跳边；End=最大、Home=最小。 */
+    function stepPaneWidth(side: 'left' | 'right', ev: KeyboardEvent): void {
+      const grow = side === 'left' ? 'ArrowRight' : 'ArrowLeft'
+      const shrink = side === 'left' ? 'ArrowLeft' : 'ArrowRight'
+      const min = side === 'left' ? L_MIN : R_MIN
+      const max = side === 'left' ? L_DRAG_MAX : R_DRAG_MAX
+      const now = paneWidths[side].value ?? space.value[side].width
+      let next: number
+      if (ev.key === grow) next = now + DRAG_STEP
+      else if (ev.key === shrink) next = now - DRAG_STEP
+      else if (ev.key === 'End') next = max
+      else if (ev.key === 'Home') next = min
+      else return
+      if (next < min || next > max) return
+      setPaneWidth(side, next)
+    }
+
+    function makeRailHandle(side: 'left' | 'right') {
+      const docked = space.value[side].state === 'DOCKED'
+      if (layout.value !== 'desktop' || !docked) return null
+      return h('div', {
+        class: 'shell__resize',
+        role: 'separator',
+        'aria-label': side === 'left' ? '调整左栏宽度' : '调整右栏宽度',
+        'data-testid': `shell-resize-${side}`,
+        tabindex: 0,
+        onPointerdown: (ev: PointerEvent) => beginPaneDrag(side, ev),
+        onPointermove: (ev: PointerEvent) => movePaneDrag(side, ev),
+        onPointerup: endPaneDrag,
+        onPointercancel: endPaneDrag,
+        onDblclick: () => setPaneWidth(side, null),
+        onKeydown: (ev: KeyboardEvent) => stepPaneWidth(side, ev),
+      })
+    }
 
     /** 选中会话 + 聊天视图实例（digest/resync 投递目标）。 */
     const selected = ref<SelectedSession | null>(null)
@@ -1025,7 +1095,7 @@ const ReadyShell = defineComponent({
         'div',
         {
           style: shellStyle.value,
-          class: ['shell', `shell--${layout.value}`],
+          class: ['shell', `shell--${layout.value}`, dragging.value !== null ? 'is-dragging' : null],
           'data-testid': 'shell',
           onTransitionend: onShellTransitionEnd,
         },
@@ -1124,6 +1194,8 @@ const ReadyShell = defineComponent({
                 void requestForceAbort(payload)
               },
              }),
+             // B4：左栏右缘拖拽手柄（desktop DOCKED 时渲染）。
+             makeRailHandle('left'),
           ],
         ),
         // 中栏（§3）：SSE 重连横幅（§3.9，恢复 300ms 淡出见样式）+ ChatView / 空态。
@@ -1325,6 +1397,8 @@ const ReadyShell = defineComponent({
               },
               onToast: showToast,
             }),
+            // B4：右栏左缘拖拽手柄（desktop DOCKED 时渲染）。
+            makeRailHandle('right'),
           ],
         ),
         toast.value !== null
@@ -1675,11 +1749,54 @@ onMounted(() => {
     --shell-right-w var(--dur-base) var(--ease-out);
 }
 
+/* B4 拖拽中抑制轨道过渡（跟手），pointerup 后恢复（回落到目标值动画收尾）。 */
+:deep(.shell--desktop.is-dragging) {
+  transition: none;
+}
+
+/* B4 拖拽手柄：贴边 6px 热区（左栏右缘 / 右栏左缘），hover/focus 可视 2px 线。
+   手柄为栏内最后一个子元素，绝对定位不占内容流。 */
+:deep(.shell__resize) {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 1;
+  outline: none;
+  touch-action: none;
+}
+
+:deep(.shell__left .shell__resize) {
+  right: -3px; /* 跨栏缘居中，热区一半落在中栏侧便于命中 */
+}
+
+:deep(.shell__right .shell__resize) {
+  left: -3px;
+}
+
+:deep(.shell__resize::after) {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: transparent;
+  transition: background var(--dur-quick) var(--ease-out);
+}
+
+:deep(.shell__resize:hover::after),
+:deep(.shell__resize:focus-visible::after),
+:deep(.shell__resize:active::after) {
+  background: var(--outline);
+}
+
 :deep(.shell--one) {
   grid-template-columns: minmax(0, 1fr);
 }
 
 :deep(.shell__left) {
+  position: relative; /* B4：拖拽手柄绝对定位基准 */
   justify-self: stretch;
   min-height: 0;
   box-sizing: border-box;
@@ -1688,6 +1805,7 @@ onMounted(() => {
 }
 
 :deep(.shell__right) {
+  position: relative; /* B4：拖拽手柄绝对定位基准 */
   justify-self: stretch;
   min-height: 0;
   box-sizing: border-box;

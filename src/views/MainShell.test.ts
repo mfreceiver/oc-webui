@@ -1554,6 +1554,131 @@ describe('B3a 动画 CSS 契约（@property 轨道变量 + 过渡编排）', () 
   })
 })
 
+describe('B4 拖拽调宽（S4 手柄 + S5 外壳边界）', () => {
+  it('手柄渲染：desktop DOCKED 栏贴边手柄（separator + aria-label）；AUTO_HIDDEN / one 档无手柄', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const left = w.get('[data-testid="shell-resize-left"]')
+    expect(left.attributes('role')).toBe('separator')
+    expect(left.attributes('aria-label')).toBe('调整左栏宽度')
+    expect(w.get('[data-testid="shell-resize-right"]').attributes('aria-label')).toBe('调整右栏宽度')
+
+    setViewportWidth(800) // B 带：双 AUTO_HIDDEN → 无手柄
+    await nextTick()
+    await flushPromises()
+    expect(w.find('[data-testid="shell-resize-left"]').exists()).toBe(false)
+    expect(w.find('[data-testid="shell-resize-right"]').exists()).toBe(false)
+
+    breakpointRef.value = 'one' // 抽屉档无手柄
+    setViewportWidth(600)
+    await nextTick()
+    await flushPromises()
+    expect(w.find('[data-testid="shell-resize-left"]').exists()).toBe(false)
+    expect(w.find('[data-testid="shell-resize-right"]').exists()).toBe(false)
+  })
+
+  it('pointer 拖拽：down→move 跟手（is-dragging + --shell-left-w 即时），up 提交持久化', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const shell = w.get('[data-testid="shell"]')
+    expect(shell.attributes('style')).toContain('--shell-left-w: 320px') // 流体起点
+
+    const handle = w.get('[data-testid="shell-resize-left"]')
+    await handle.trigger('pointerdown', { pointerId: 1, clientX: 1000 })
+    expect(shell.classes()).toContain('is-dragging')
+    await handle.trigger('pointermove', { pointerId: 1, clientX: 1048 }) // dx=+48 向右增宽
+    await nextTick()
+    expect(shell.attributes('style')).toContain('--shell-left-w: 368px')
+    expect(window.localStorage.getItem('oc-webui:pane-widths:v1')).toBeNull() // up 前不落盘
+
+    await handle.trigger('pointerup', { pointerId: 1 })
+    await nextTick()
+    expect(shell.classes()).not.toContain('is-dragging')
+    expect(shell.attributes('style')).toContain('--shell-left-w: 368px')
+    expect(JSON.parse(window.localStorage.getItem('oc-webui:pane-widths:v1') ?? '{}')).toEqual({
+      left: 368,
+      right: null,
+    })
+  })
+
+  it('右栏反向：向左拖（dx<0）增宽；越界 clamp 到 [320,640]', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const handle = w.get('[data-testid="shell-resize-right"]')
+    await handle.trigger('pointerdown', { pointerId: 1, clientX: 1000 })
+    await handle.trigger('pointermove', { pointerId: 1, clientX: 960 }) // dx=−40 → 400+40
+    await nextTick()
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 440px')
+    await handle.trigger('pointermove', { pointerId: 1, clientX: -9000 }) // 越界 → clamp 640
+    await nextTick()
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 640px')
+    await handle.trigger('pointerup', { pointerId: 1 })
+    expect(JSON.parse(window.localStorage.getItem('oc-webui:pane-widths:v1') ?? '{}')).toEqual({
+      left: null,
+      right: 640,
+    })
+  })
+
+  it('双击手柄复位：拖宽后 dblclick → userW=null 回流体 + 持久化复位', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const handle = w.get('[data-testid="shell-resize-left"]')
+    await handle.trigger('pointerdown', { pointerId: 1, clientX: 1000 })
+    await handle.trigger('pointermove', { pointerId: 1, clientX: 1048 })
+    await handle.trigger('pointerup', { pointerId: 1 })
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-left-w: 368px')
+
+    await w.get('[data-testid="shell-resize-left"]').trigger('dblclick')
+    await nextTick()
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-left-w: 320px')
+    expect(JSON.parse(window.localStorage.getItem('oc-webui:pane-widths:v1') ?? '{}')).toEqual({
+      left: null,
+      right: null,
+    })
+  })
+
+  it('键盘步进：左栏 ArrowRight 增/ArrowLeft 减（±16），End/Home 到 max/min；右栏 ArrowLeft 增宽', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const left = w.get('[data-testid="shell-resize-left"]')
+    await left.trigger('keydown', { key: 'ArrowRight' })
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-left-w: 336px')
+    await left.trigger('keydown', { key: 'ArrowRight' })
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-left-w: 352px')
+    await left.trigger('keydown', { key: 'ArrowLeft' })
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-left-w: 336px')
+    await left.trigger('keydown', { key: 'End' })
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-left-w: 480px')
+    await left.trigger('keydown', { key: 'Home' })
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-left-w: 300px')
+
+    const right = w.get('[data-testid="shell-resize-right"]') // 右栏反向：ArrowLeft 增宽
+    await right.trigger('keydown', { key: 'ArrowLeft' })
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 416px')
+  })
+
+  it('CSS 契约：手柄热区 6px/col-resize + hover 2px 线；is-dragging 抑制轨道过渡；>1801 外壳边界线', async () => {
+    const source = await readFile('src/views/MainShell.vue', 'utf8')
+    expect(source).toMatch(/\.shell__resize\)\s*\{[^}]*width:\s*6px[^}]*cursor:\s*col-resize/)
+    expect(source).toMatch(/\.shell__resize::after\)\s*\{[^}]*width:\s*2px/)
+    expect(source).toMatch(/:deep\(\.shell--desktop\.is-dragging\)\s*\{[^}]*transition:\s*none/)
+    const css = await readFile('src/style.css', 'utf8')
+    expect(css).toMatch(
+      /@media \(min-width:\s*1801px\)\s*\{[\s\S]*?border-inline:\s*1px solid var\(--outline-variant\)/,
+    )
+  })
+})
+
 describe('MainShell 聊天可用宽度', () => {
   it('B2 哲学：流体轨变量驱动统一模板（0px 即释放），聊天列在剩余工作区居中', async () => {
     const source = await readFile('src/views/MainShell.vue', 'utf8')

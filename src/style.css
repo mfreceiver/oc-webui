@@ -552,3 +552,13 @@ code {
   inherits: false;
   initial-value: 0px;
 }
+
+/* ====================== B4/S5：超宽屏外壳边界 ======================
+ * >1800px（shell 最大宽 + 1px 余量）时给 .shell 左右加 1px 分割线，让
+ * 外壳工作区边界可感知（视觉克制：--outline-variant 弱色）。不加宽、
+ * 不做专注模式。 */
+@media (min-width: 1801px) {
+  .shell {
+    border-inline: 1px solid var(--outline-variant);
+  }
+}
