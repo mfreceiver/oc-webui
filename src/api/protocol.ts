@@ -21,6 +21,8 @@ export const API_PATHS = {
   permissions: '/slimapi/permissions',
   /** T6（UX Batch D）actions 全局通道——全局路由，无 directory（§5 directory 消费集之外）。 */
   actions: '/slimapi/actions',
+  /** §18 批量会话详情（POST，全局路由无 directory；请求体 {"sids": string[]}）。 */
+  sessionsDetails: '/slimapi/sessions/details',
 } as const
 
 /** messages 路由前缀 = `/slimapi/messages/{sid}`（router prefix + ""；full = 前缀 + `/full/{mid}`）。 */
@@ -210,8 +212,12 @@ export const V4_QUERY = {
 export const V4_ERROR_CODES = {
   /** keyset 指纹失配（400；优先于 503）→ 丢 cursor 重拉首页 + 指数退避（R9）。 */
   invalidCursor: 'invalid_cursor',
-  /** 辅助数据源不可用（503，附 Retry-After）；带 cursor 时 → 清 cursor 取降级页。 */
+  /** 辅助数据源不可用（503，附 Retry-After=30）；带 cursor 时 → 清 cursor 取降级页；
+   *  §18 批量详情端点同码 503 时**不属于**重试范围（dbaux 不可用非瞬态）。 */
   auxiliaryUnavailable: 'auxiliary_unavailable',
+  /** 瞬态转换池满载（503，Retry-After: 2，§18）——唯一客户端自动重试的 503：
+   *  withTransformBusyRetry 按 retryAfterSeconds（缺省 2s）+ 指数退避重试。 */
+  transformBusy: 'transform_busy',
   /** v4 收 directory（任何形式）→ 400——v4 全局列表绝不携带 directory。 */
   directoryRetired: 'directory_retired_in_v4',
 } as const
@@ -334,6 +340,21 @@ export interface SessionsPage extends Page<SessionSkeleton> {
   /** v4 降级页标记（200+degraded:true+complete 为 best-effort，禁精确判定；
    *  §13.1 修订后为 required 布尔，合法 false 显式出现——类型 `?: boolean`）。 */
   degraded?: boolean
+}
+
+/**
+ * §18 批量会话详情响应（POST /slimapi/sessions/details，v4-only）：
+ * `{sessions, missing}`——**无 degraded 字段**：端点整体 fail-closed（任一 sid
+ * 不可表示 → 整响应 503，服务端显式排除部分降级/partial 混装，客户端无降级分支）。
+ * - 请求体 `{"sids": string[]}`，去重后上限 50（服务端 _MAX_BATCH_SIDS），
+ *   超限 400 code=too_many_sids；
+ * - sessions：SessionSkeletonV4 条目（assertSessionSkeletons 同规校验）；
+ * - missing：上游 404 或 dbaux 投影不存在的 sid 集合——「当前不可得」，
+ *   不完全等价「已删」（消费端不得仅凭 missing 直接移除会话）。
+ */
+export interface BatchDetailsResponse {
+  sessions: SessionSkeletonV4[]
+  missing: string[]
 }
 
 /** skeleton_session 投影（SESSION_KEYS + time/summary/revert 白名单，skeleton.py:548-563）。 */

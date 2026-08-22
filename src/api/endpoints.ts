@@ -35,6 +35,7 @@ import type {
   ActionInfo,
   ActionInvokeResult,
   AgentEntry,
+  BatchDetailsResponse,
   CommandEntry,
   CreatedSession,
   DirectoryEntry,
@@ -65,6 +66,7 @@ import {
   API_PATHS,
   PAGE_ENVELOPE_KEYS,
   WIRE_QUERY_KEYS,
+  V4_ERROR_CODES,
   V4_QUERY,
   CLIENT_SUPPORTED_WIRE,
   WIRE_VERSION,
@@ -572,6 +574,140 @@ export async function getSessionSkeleton(
   return skeleton
 }
 
+/* ---------------------------------------------------------------------------
+ * §18 批量会话详情（POST /slimapi/sessions/details，v4-only 全局路由）。
+ * -------------------------------------------------------------------------
+ */
+
+/** §18 单批 sids 去重后上限（服务端 _MAX_BATCH_SIDS 同值；超限本地拒绝不打网）。 */
+const MAX_BATCH_SIDS = 50
+
+/** transform_busy 缺省退避秒数（服务端 Retry-After: 2；错误未携带时的兜底）。 */
+const TRANSFORM_BUSY_DEFAULT_RETRY_SECONDS = 2
+
+/**
+ * §18 共享重试辅助：ApiError code=transform_busy（503 瞬态转换池满载）时按
+ * retryAfterSeconds（缺省 2s）+ 指数退避（2s→4s，setTimeout 异步——fake timers
+ * 可测）重试，重试耗尽抛最后一个错误；其他错误（含 503 auxiliary_unavailable
+ * ——dbaux 不可用非瞬态，Retry-After: 30）直接抛。
+ */
+export async function withTransformBusyRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await fn()
+    } catch (error) {
+      if (
+        !(error instanceof ApiError) ||
+        error.code !== V4_ERROR_CODES.transformBusy ||
+        attempt >= maxRetries
+      ) {
+        throw error
+      }
+      const base = error.retryAfterSeconds ?? TRANSFORM_BUSY_DEFAULT_RETRY_SECONDS
+      await new Promise<void>((resolve) => setTimeout(resolve, base * 2 ** attempt * 1000))
+    }
+  }
+}
+
+/**
+ * §18 批量会话详情：POST /slimapi/sessions/details?v=4，body `{"sids": string[]}`。
+ * 全局路由无 directory——禁止复用 modePost（§6.1 空目录守卫不适用），对照
+ * invokeAction 走 writeFetch 直连 + 显式 !response.ok 检查。单批语义：sids
+ * 去重后 >50（MAX_BATCH_SIDS）本地抛 ApiError too_many_sids（不打网，与
+ * 服务端 400 同 code）。响应整体 fail-closed 解析（无 degraded——任一 sid
+ * 不可表示时服务端整响应 503，无部分降级混装）：sessions 数组过
+ * assertSessionSkeletons 同规校验 + applyV4TokenColumns（与列表投影同形），
+ * missing 必须为 string[]（上游 404 / dbaux 投影不存在——「当前不可得」，
+ * 不完全等价「已删」），畸形 200 抛 malformed_response。解析后执行严格分区
+ * 校验（fail-closed）：sessions/missing 须恰好分割请求集合——成员 ∈ 请求集、
+ * 互斥、各自唯一、并集全覆盖；顶层 truthy degraded 拒绝（§18 无此字段，
+ * 条目级 skeleton.degraded 是合法 per-item 语义，只拒顶层）。503 transform_busy
+ * 内置 withTransformBusyRetry 自动重试（auxiliary_unavailable 不重试）。
+ */
+export async function postSessionDetails(
+  sids: string[],
+  opts: { signal?: AbortSignal } = {},
+): Promise<BatchDetailsResponse> {
+  const unique = [...new Set(sids)]
+  if (unique.length > MAX_BATCH_SIDS) {
+    throw new ApiError({
+      code: 'too_many_sids',
+      message: `批量会话详情 sids 去重后 ${unique.length} 个，超单批上限 ${MAX_BATCH_SIDS}`,
+      httpStatus: 0,
+    })
+  }
+  return await withTransformBusyRetry(async () => {
+    const params = new URLSearchParams()
+    params.set(...wireVersionParam(WIRE_VERSION))
+    const response = await writeFetch(
+      `${API_PATHS.sessionsDetails}?${params.toString()}`,
+      'POST',
+      {
+        ...clientIdentityHeaders(),
+        'Content-Type': 'application/json',
+      },
+      { sids: unique },
+      opts.signal,
+    )
+    // writeFetch 不查 response.ok——此处必须显式检查（invokeAction 同款流程）。
+    if (!response.ok) {
+      throw await apiErrorFromResponse(response)
+    }
+    const body = await readJsonBody(response, 'sessions/details')
+    if (!isRecord(body) || Array.isArray(body)) {
+      throw malformed('sessions/details 响应非对象')
+    }
+    // §18 响应无 degraded 字段（整批 fail-closed，无部分降级混装）——顶层出现
+    // truthy degraded 即契约外形状，拒绝。区分：sessions 条目内 skeleton 自身的
+    // degraded 是合法 per-item 语义，不在此列，只拒顶层。
+    if (body['degraded']) {
+      throw malformed('sessions/details 顶层出现契约外 degraded 字段（§18 无部分降级混装）')
+    }
+    if (!Array.isArray(body['sessions'])) {
+      throw malformed('sessions/details 响应缺 sessions 数组')
+    }
+    const sessions = body['sessions'] as unknown[]
+    assertSessionSkeletons(sessions, 'sessions/details')
+    const skeletons = sessions as BatchDetailsResponse['sessions']
+    const missing = body['missing']
+    if (!Array.isArray(missing) || !missing.every((sid) => typeof sid === 'string')) {
+      throw malformed('sessions/details missing 缺失或非 string[]')
+    }
+    // 严格分区校验：sessions/missing 必须恰好分割去重后的请求集合——遗漏会让
+    // 消费方停止兜底刷新（旧缓存无限保留），越界会凭空插入会话，同 sid 双现
+    // 会被先 upsert 后 remove 乱序消费，一律 malformed_response。
+    const requested = new Set(unique)
+    const sessionSids = new Set<string>()
+    for (const item of skeletons) {
+      if (!requested.has(item.id)) {
+        throw malformed(`sessions/details sessions 含未请求的 sid（越界插入）: ${item.id}`)
+      }
+      if (sessionSids.has(item.id)) {
+        throw malformed(`sessions/details sessions 含重复 sid: ${item.id}`)
+      }
+      sessionSids.add(item.id)
+    }
+    const missingSids = new Set<string>()
+    for (const sid of missing) {
+      if (!requested.has(sid)) {
+        throw malformed(`sessions/details missing 含未请求的 sid（越界）: ${sid}`)
+      }
+      if (sessionSids.has(sid)) {
+        throw malformed(`sessions/details sid 同时出现于 sessions 与 missing: ${sid}`)
+      }
+      if (missingSids.has(sid)) {
+        throw malformed(`sessions/details missing 含重复 sid: ${sid}`)
+      }
+      missingSids.add(sid)
+    }
+    if (sessionSids.size + missingSids.size !== requested.size) {
+      throw malformed('sessions/details 响应遗漏请求的 sid（sessions/missing 分区不完整）')
+    }
+    for (const item of skeletons) applyV4TokenColumns(item)
+    return { sessions: skeletons, missing }
+  })
+}
+
 /**
  * 会话 busy/idle/retry 状态表（rev4 §4.3: **不 envelope 化**，裸 Record）——
  * 逐条目 type 强校验（F3：∈ {busy,idle,retry}，非法/缺失 reject）。
@@ -1065,18 +1201,21 @@ async function modePost(req: ModePostRequest): Promise<Response> {
   return modeWrite({ ...req, method: 'POST' })
 }
 
-/** method-aware 写 fetch：网络错误映射 ApiError network_error（与 client.ts 同款语义）。 */
+/** method-aware 写 fetch：网络错误映射 ApiError network_error（与 client.ts 同款语义）；
+ *  可选 signal 透传 fetch（§18 postSessionDetails 消费）。 */
 async function writeFetch(
   url: string,
   method: WriteMethod,
   headers: Record<string, string>,
   body: unknown,
+  signal?: AbortSignal,
 ): Promise<Response> {
   try {
     return await fetch(url, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     })
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') {

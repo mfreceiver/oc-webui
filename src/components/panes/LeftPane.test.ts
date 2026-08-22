@@ -202,7 +202,7 @@ describe('LeftPane：recent__notice 提示条（degraded 驱动）', () => {
     })
     await flushPromises()
     expect(wrapper.find('.recent__notice').exists()).toBe(true)
-    expect(wrapper.find('.recent__notice').text()).toBe('列表可能不完整')
+    expect(wrapper.find('.recent__notice').text()).toBe('数据可能滞后，列表可能不完整')
   })
 })
 

@@ -91,7 +91,7 @@ describe('useMessages 骨架与分页', () => {
     await vi.advanceTimersByTimeAsync(0)
 
     expect(getMessages).toHaveBeenNthCalledWith(1, 'sess-1', {
-      limit: 20, // #3：loadInitial 首屏近期优先（INITIAL_LIMIT）
+      limit: 100, // 首开分页：loadInitial 首屏（INITIAL_LIMIT）
       directory: '/work',
       mode: 'merged',
     })
@@ -114,7 +114,7 @@ describe('useMessages 骨架与分页', () => {
     setup()
     await vi.advanceTimersByTimeAsync(0)
 
-    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 20, directory: '/work' }) // #3：首屏 20
+    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 100, directory: '/work' }) // 首开分页：首屏 100
     expect(vi.mocked(getMessages).mock.calls[0]?.[1]).not.toHaveProperty('mode')
   })
 
@@ -127,12 +127,12 @@ describe('useMessages 骨架与分页', () => {
     await vi.advanceTimersByTimeAsync(0)
 
     expect(getMessages).toHaveBeenNthCalledWith(1, 'sess-1', {
-      limit: 20, // #3：loadInitial 首屏（merged 乐观请求同 20）
+      limit: 100, // loadInitial 首屏（merged 乐观请求同 100）
       directory: '/work',
       mode: 'merged',
     })
     expect(getMessages).toHaveBeenNthCalledWith(2, 'sess-1', {
-      limit: 20, // #3：skeleton 回退同属首屏（INITIAL_LIMIT）
+      limit: 100, // skeleton 回退同属首屏（INITIAL_LIMIT）
       directory: '/work',
     })
     expect(getMessages).toHaveBeenCalledTimes(2)
@@ -188,7 +188,7 @@ describe('useMessages 骨架与分页', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(ids(list)).toEqual(['new'])
     expect(getMessages).toHaveBeenNthCalledWith(3, 'sess-2', {
-      limit: 20, // #3：切换会话首页同为首屏 loadInitial
+      limit: 100, // 切换会话首页同为首屏 loadInitial
       directory: '/work',
       mode: 'merged',
     })
@@ -198,11 +198,11 @@ describe('useMessages 骨架与分页', () => {
     expect(ids(list)).toEqual(['new'])
   })
 
-  it('loadInitial 拉取最新一页（limit=20）并按游标推导 hasMore', async () => {
+  it('loadInitial 拉取最新一页（limit=100）并按游标推导 hasMore', async () => {
     vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '你好')], 'cur-1'))
     const { list } = setup()
     await vi.advanceTimersByTimeAsync(0)
-    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 20, directory: '/work' }) // #3：首屏近期优先
+    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 100, directory: '/work' }) // 首开分页：首屏
     expect(ids(list)).toEqual(['m1'])
     expect(list.hasMore.value).toBe(true)
     expect(list.loading.value).toBe(false)
@@ -213,7 +213,7 @@ describe('useMessages 骨架与分页', () => {
     vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('m1', '全文'))
     const { list } = setup()
     await vi.advanceTimersByTimeAsync(0)
-    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 20, directory: '/work' }) // #3：首屏 20
+    expect(getMessages).toHaveBeenCalledWith('sess-1', { limit: 100, directory: '/work' }) // 首开分页：首屏 100
     await list.expandMessage('m1')
     expect(getMessageFull).toHaveBeenCalledWith('sess-1', 'm1', '/work')
     await list.expandMessage('m9', '/explicit')
@@ -859,6 +859,114 @@ describe('useMessages resync（F1：权威冷启动恢复）', () => {
   })
 })
 
+describe('useMessages 首屏 100 条折算 drain 预算（rev-sgpt Major 4）', () => {
+  /** 连续编号消息 m(offset+1)..m(offset+count)，升序（旧→新）。 */
+  function msgs(count: number, offset = 0): MessageSkeleton[] {
+    return Array.from({ length: count }, (_, i) => textMsg(`m${offset + i + 1}`, `m${offset + i + 1} 文本`))
+  }
+
+  function idList(count: number, offset = 0): string[] {
+    return Array.from({ length: count }, (_, i) => `m${offset + i + 1}`)
+  }
+
+  it('初始 100 条 → 一次正常 resync 恢复 50+50 两页：列表不截断、锚点保留、expanded 状态保留', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf(msgs(100))) // #1 首屏 100 条（服务端无更旧）
+      .mockResolvedValueOnce(pageOf(msgs(50, 50), 'c1')) // #2 恢复权威首页（最新 50：m51..m100）
+      .mockResolvedValueOnce(pageOf(msgs(50), null)) // #3 drain 第二页（m1..m50，含锚点 m1）
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockResolvedValueOnce(textMsg('m30', 'm30 旧全文'))
+      .mockResolvedValueOnce(textMsg('m30', 'm30 新全文')) // resync 重验证取新内容
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenNthCalledWith(1, 'sess-1', { limit: 100, directory: '/work' })
+    expect(ids(list)).toEqual(idList(100))
+
+    await list.expandMessage('m30') // 更旧半区（第二张 50 条页内）消息展开
+    expect(firstText(list, 'm30')).toBe('m30 旧全文')
+
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(getMessages).toHaveBeenCalledTimes(1) // 节流窗口内合并
+    await vi.advanceTimersByTimeAsync(1)
+    // 恢复恰拉两页：权威首页 50 + drain 50（ceil(100/50)=2 预算折算）
+    expect(getMessages).toHaveBeenNthCalledWith(2, 'sess-1', { limit: 50, directory: '/work' })
+    expect(getMessages).toHaveBeenNthCalledWith(3, 'sess-1', { before: 'c1', limit: 50, directory: '/work' })
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(ids(list)).toEqual(idList(100)) // 不截断：恢复前锚点 m1 仍在最旧端
+    expect(list.expanded.value.has('m30')).toBe(true) // 深页展开态保留（重验证成功）
+    expect(firstText(list, 'm30')).toBe('m30 新全文')
+    expect(getMessageFull).toHaveBeenCalledTimes(2) // 初次展开 + resync 重验证
+    expect(list.recovering.value).toBe(false)
+    expect(list.hasMore.value).toBe(false) // drain 游标尽
+    expect(list.error.value).toBeNull()
+  })
+
+  it('边界：初始恰 50 条（ceil=1）→ resync 首页后不 drain 第二页', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf(msgs(50))) // #1 首屏恰 50 条
+      // #2 恢复首页：断连期间 m1 已删、m51/m52 新到 → 最新 50 = m3..m52，锚点 m1 不在
+      .mockResolvedValueOnce(pageOf(msgs(50, 2), 'c1'))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids(list)).toEqual(idList(50))
+
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(2) // 仅权威首页：pagesLoaded(1) = pageCap(1) → 不 drain
+    expect(getMessages).toHaveBeenNthCalledWith(2, 'sess-1', { limit: 50, directory: '/work' })
+    expect(ids(list)).toEqual(idList(50, 2)) // m3..m52
+    expect(list.hasMore.value).toBe(true) // c1 未尽：预算封顶（锚点未覆盖，同「页数上限」语义）
+    expect(list.recovering.value).toBe(false)
+  })
+
+  it('边界：初始 51 条（ceil=2）→ resync 首页后恰 drain 一页后封顶', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf(msgs(51))) // #1 首屏 51 条 → ceil(51/50)=2
+      .mockResolvedValueOnce(pageOf(msgs(50, 2), 'c1')) // #2 恢复首页 m3..m52（m1 删、m52 新到）
+      .mockResolvedValueOnce(pageOf([textMsg('m2', 'm2 文本')], 'c2')) // #3 drain：仅剩 m2（锚点 m1 已删）
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onResync()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(3) // 权威首页 + 恰一页 drain（预算 2）
+    expect(getMessages).toHaveBeenNthCalledWith(3, 'sess-1', { before: 'c1', limit: 50, directory: '/work' })
+    expect(ids(list)).toEqual(['m2', ...idList(50, 2)]) // m2..m52 全量落地（51 条深度保真）
+    expect(list.hasMore.value).toBe(true) // c2 未尽（更旧历史仍在）
+    expect(list.recovering.value).toBe(false)
+  })
+
+  it('100 条首开 → 普通刷新不回退深层游标 → loadMore 不重复取第二组 50 条', async () => {
+    const older = Array.from({ length: 10 }, (_, i) => textMsg(`o${i + 1}`, `o${i + 1} 文本`)) // c0 之前的真更旧历史
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf(msgs(100), 'c0')) // #1 首屏 100 条（c0 指向第 100 条之前）
+      .mockResolvedValueOnce(pageOf(msgs(50, 51), 'c1')) // #2 digest 刷新首页 m52..m101（1 新到；c1 仅指向 m52 之前）
+      .mockResolvedValueOnce(pageOf(older, null)) // #3 loadMore：从深层 c0 取真更旧一页
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenNthCalledWith(1, 'sess-1', { limit: 100, directory: '/work' })
+
+    list.onDigest(digestOf('sess-1'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenNthCalledWith(2, 'sess-1', { limit: 50, directory: '/work' })
+    expect(ids(list)).toEqual(idList(101)) // 合并新首页：m1..m101（无重复）
+
+    await list.loadMore()
+    // 关键：loadMore 用首开的深层游标 c0（未被刷新覆盖），不向 c1 重复取已缓存的第二组 50 条
+    expect(getMessages).toHaveBeenNthCalledWith(3, 'sess-1', { before: 'c0', limit: 50, directory: '/work' })
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(ids(list)).toEqual([...older.map((m) => m.info.id), ...idList(101)]) // 新增恰 10 条真更旧消息
+    expect(list.hasMore.value).toBe(false) // 更旧页游标尽
+    expect(list.loadingMore.value).toBe(false)
+  })
+})
+
 describe('useMessages directory fail-closed（F3：列表与 full 请求全部零调用）', () => {
   it('无 opts（运行时违约）→ 列表端点零请求 + 列表级错误', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -930,7 +1038,7 @@ describe('useMessages 错误态与会话切换', () => {
     expect(list.expanded.value.size).toBe(1)
     sidRef.value = 'sess-2'
     await vi.advanceTimersByTimeAsync(0)
-    expect(getMessages).toHaveBeenLastCalledWith('sess-2', { limit: 20, directory: '/work' }) // #3：切换会话首页 20
+    expect(getMessages).toHaveBeenLastCalledWith('sess-2', { limit: 100, directory: '/work' }) // 切换会话首页 100
     expect(list.expanded.value.size).toBe(0) // 展开态重置
     expect(list.messages.value.length).toBe(1) // 新会话首页
   })

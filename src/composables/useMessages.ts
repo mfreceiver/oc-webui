@@ -6,7 +6,8 @@
  * digest 节流首页刷新（已展开消息不回退为 skeleton）。
  *
  * 分页语义（endpoints.ts MessagesQuery）：
- *  - loadInitial：getMessages {limit:20} 最新一页（#3 近期优先；INITIAL_LIMIT）；
+ *  - loadInitial：getMessages {limit:100} 最新一页（首开分页；INITIAL_LIMIT），
+ *    成功后 pagesLoaded 按 ceil(条数/PAGE_LIMIT) 折算页深（100 条 → 2）；
  *  - loadMore：getMessages {before: nextCursor, limit:50} 更旧一页，前插列表；
  *  - refresh / resyncRecovery 首页仍 {limit:50}（PAGE_LIMIT——刷新深度与 drain 预算不变）；
  *  - hasMore ≡ nextCursor !== null（Page.complete 同义，推导为准）。
@@ -60,10 +61,11 @@ import { getMessageFull, getMessages, type MessagesQuery } from '../api/endpoint
 import type { DigestPayload, MessageSkeleton, Page } from '../api/protocol'
 
 const PAGE_LIMIT = 50
-/** #3（近期优先 lazy load）：仅 loadInitial 首屏请求用的小分页——进入会话只
- *  读近期一段，滚到底/恢复 drain 再按 PAGE_LIMIT 预算逐步补全。loadMore 与
- *  refresh/resyncRecovery 首页仍用 PAGE_LIMIT（drain 预算与首页刷新深度不变）。 */
-const INITIAL_LIMIT = 20
+/** 首开分页：loadInitial 首屏一次取 100 条（服务端 messages limit 上限 200，
+ *  100 为首开体验与载荷的折中），滚到底经 loadMore（before 游标，body
+ *  nextCursor）继续向旧翻页。loadMore 与 refresh/resyncRecovery 首页仍用
+ *  PAGE_LIMIT（drain 预算与首页刷新深度不变）。 */
+const INITIAL_LIMIT = 100
 const REFRESH_THROTTLE_MS = 5_000
 /** T5 兜底对账间隔：覆盖 message.removed 不进 digest 与 SSE 断连两盲区。 */
 const CATCH_UP_INTERVAL_MS = 60_000
@@ -152,9 +154,12 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
 
   /** 首页游标（loadMore 的 before 参数）；null = 游标尽。 */
   let nextCursor: string | null = null
-  /** 已加载页数（resync drain 的封顶预算）。 */
+  /** 已加载页深（按 PAGE_LIMIT=50 折算的等效页数；loadInitial 的 100 条首屏
+   *  折算为 2 页——rev-sgpt Major 4：否则 resync drain 的 pageCap=1 会在第一张
+   *  50 条页后停止，把 100 条首屏截成最新 50 条）。resync drain 的封顶预算。 */
   let pagesLoaded = 0
-  /** 已用 loadMore 翻过深层页：digest 首页刷新不回退深层游标。 */
+  /** 已加载跨度超过一页（loadMore 深翻页，或首开折算 pagesLoaded > 1）：
+   *  digest/直通首页刷新不回退深层游标。 */
   let pagedDeep = false
   /** 初始加载已成功（帧处理分流 loadInitial / refresh / resyncRecovery）。 */
   let loaded = false
@@ -378,8 +383,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     refreshing.value = true // 首页在途：阻断翻页（游标未定）
     error.value = null
     lastFetchAt = Date.now()
-    // #3：首屏 = 近期优先的轻量页（INITIAL_LIMIT=20）；loadMore 仍按 PAGE_LIMIT
-    // 预算向旧翻页，无其它行为变化。
+    // 首开分页：首屏 = INITIAL_LIMIT=100；loadMore 仍按 PAGE_LIMIT 预算向旧翻页。
     const q: MessagesQuery = { ...messagesQuery(dir), limit: INITIAL_LIMIT }
     try {
       let page: Page<MessageSkeleton>
@@ -398,8 +402,15 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       messages.value = page.items
       nextCursor = page.nextCursor
       hasMore.value = page.nextCursor !== null
-      pagesLoaded = 1
-      pagedDeep = false
+      // 首屏按实际条数折算 PAGE_LIMIT 等效页深（100 条 → 2、恰 50 → 1、51 → 2）：
+      // resyncRecovery 的 drain 预算以 PAGE_LIMIT 页为单位，固定 1 会让一次正常
+      // resync 把 100 条列表截成最新 50 条（丢失更旧半区的 expanded/锚点覆盖）。
+      pagesLoaded = Math.max(1, Math.ceil(page.items.length / PAGE_LIMIT))
+      // 深页状态与折算页深对齐（100 条首开已跨 2 页，同 resyncRecovery 的
+      // pagesLoaded > 1 判定）：pagedDeep=true 保住深层游标，普通刷新不得用
+      // 最新 50 条页的游标覆盖——否则第一次 loadMore 会重复取回已缓存的第二组
+      // 50 条（去重零新增却推进游标、虚增 resync 预算一页）。
+      pagedDeep = pagesLoaded > 1
       loaded = true
       pendingRecoveryCtx = null // 列表已整页替换：旧恢复上下文作废
       startCatchUp() // T5：首次成功加载后启动兜底对账 interval
@@ -661,7 +672,8 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     const seq = bumpSeq()
     const prevExpanded = new Set(expanded.value)
     const anchor = pendingRecoveryCtx?.anchor ?? midOf(messages.value[0]) // drain 覆盖目标
-    const pageCap = pendingRecoveryCtx?.pageCap ?? Math.max(1, pagesLoaded) // 之前页数 = 预算上限
+    // 之前页深 = 预算上限（loadInitial 的 100 条首屏已折算为 2 页，drain 不截断）
+    const pageCap = pendingRecoveryCtx?.pageCap ?? Math.max(1, pagesLoaded)
     pendingRecoveryCtx = { anchor, pageCap } // 失败后保留供重试复用
     recovering.value = true
     recoveryError.value = null

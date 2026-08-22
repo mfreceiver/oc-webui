@@ -44,11 +44,15 @@
  */
 import { computed, onScopeDispose, reactive, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import { ApiError } from '../api/client'
-import { getSessions, getSessionStatus } from '../api/endpoints'
-import type { DigestPayload, SessionSkeleton, SessionStatusEntry, SessionsPage } from '../api/protocol'
+import { getSessions, getSessionStatus, postSessionDetails } from '../api/endpoints'
+import type {
+  DigestPayload,
+  SessionSkeleton,
+  SessionStatusEntry,
+  SessionsPage,
+} from '../api/protocol'
 import { normalizeDirKey } from './useProjectFavorites'
 import { lookupSidDirectory, recordSidDirectory } from './sidDirectoryCache'
-import { fetchSessionSkeletonCached } from './skeletonFetchCache'
 import { toTs } from '../utils/time'
 
 /** 权威判定：status 精确等于 'busy' 或 'idle'。 */
@@ -70,11 +74,15 @@ const CURSOR_RETRY_MAX = 3
 /** invalid_cursor 指数退避基数（ms）：base * 2^(attempt-1)。 */
 const CURSOR_RETRY_BASE_MS = 250
 /**
- * 任务 2（changed-refinement）：global changed 定向精拉目标数上限。与
- * 既有全局刷新回退阈值保持一致——wire=4 契约下 changed
- * 恒单元素，聚合形状（未来预留）超过该阈值即回退全量刷新，防打爆单查。
+ * 任务 2（changed-refinement，§18 批量化修订）：global changed 定向**批量**精拉的
+ * 去重后 sid 总量护栏（= 4 个批量批）。超过即回退全量节流刷新——防恶意/异常
+ * digest 帧打爆批量端点。原逐 sid 点查时代的 20 上限随批量化退役（50/批内
+ * 分批消化上量场景，本常量接替其防打爆职责，语义从「单查数上限」调整为
+ * 「去重后总量上限」）。
  */
-const CHANGED_DISCOVERY_LIMIT = 20
+const CHANGED_DISCOVERY_LIMIT = 200
+/** §18 批量单批 sid 上限（与服务端 _MAX_BATCH_SIDS 对齐；分批保证单批不超限）。 */
+const BATCH_DETAILS_BATCH_SIZE = 50
 
 /* ---------------- T7（ux-batch-d #6）：composite busy 拓扑 ---------------- */
 
@@ -309,9 +317,48 @@ function compareDescWithChildActivity(
   return a.id < b.id ? 1 : a.id > b.id ? -1 : 0
 }
 
-/** 收藏集签名：normalize 键去重排序（顺序无关——MRU 头插不改变集合语义）。 */
+/**
+ * 收藏集签名：normalize 键去重排序（顺序无关——MRU 头插不改变集合语义）。
+ * 六轮门控（🔴 修复）：JSON.stringify 数组编码——**无歧义**（字符串引号/转义
+ * 边界即元素边界，任何合法 POSIX 路径元素组合产生唯一签名；旧 '\u0001' 拼接
+ * 在路径含 U+0001 时碰撞——`{'a\u0001b'}` ≡ `{'a','b'}`，会绕过 refresh 的
+ * 数据所有权解绑：碰撞组切换 myKey===lastSuccessKey → 发起/失败均不清旧数据）。
+ * 覆盖其全部调用点（myKey/lastSuccessKey/coveredGen 配对/covered 判定等）。
+ */
 function dirsSignature(dirs: string[]): string {
-  return [...new Set(dirs.map(normalizeDirKey))].sort().join('\u0001')
+  return JSON.stringify([...new Set(dirs.map(normalizeDirKey))].sort())
+}
+
+/**
+ * 五轮门控（🟡 疑点修复）：收藏集合**真实相等**比较（favEpoch 递增判定专用）。
+ * Set 大小 + 逐元素成员比较——收藏集很小，代价可忽略；epoch 判定用集合直接
+ * 比较而非签名比较（六轮起 dirsSignature 已无碰撞，此处保留集合比较作为
+ * 语义上最直接的「真实相等」表达）。
+ */
+function sameDirSet(a: Set<string>, b: Set<string>): boolean {
+  if (a.size !== b.size) return false
+  for (const d of a) if (!b.has(d)) return false
+  return true
+}
+
+/**
+ * pending 项/在途轮的入队 era（四轮门控）：favEpoch=收藏所有权代（实际集合
+ * 变化时递增，ABA 也递增）；gen=全量代次（refresh/loadMore 发起即递增）。
+ */
+interface PendingEra {
+  gen: number
+  favEpoch: number
+}
+
+/**
+ * era 新旧比较（四轮门控入队合并规则）：**(favEpoch, gen) 字典序**——所有权代
+ * 优先（跨所有权代的旧 era 永不得覆盖新 era 的 pending，防 ABA/换集回退）；
+ * 同代内按 gen（随 refresh/loadMore 发起单调递增，晚入队者 ≥ 早入队者）。
+ * 仅当新项 era ≥ 既有 era 才覆盖同 sid pending。
+ */
+function eraAtLeast(next: PendingEra, prev: PendingEra): boolean {
+  if (next.favEpoch !== prev.favEpoch) return next.favEpoch > prev.favEpoch
+  return next.gen >= prev.gen
 }
 
 /** v4 全局翻页一趟执行结果（runGlobalLoop）。 */
@@ -364,6 +411,35 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   /** 续拉状态（跨 loadMore 保留；refresh 重置）。 */
   let globalCursor: string | null = null
   let globalItems: SessionSkeleton[] = []
+
+  /**
+   * Major 2（rev-sgpt 门控复审）+ Major（rev-sgpt 二/三/四轮门控）：changed 批量
+   * 精拉串行 coalesce 状态——在途标记 + pending 表（sid → **入队时** era）。
+   * digest 到达时若 discovery 在途，changed sid 并入 pending 直接返回；在途轮
+   * 完成后自动发起新一轮消费 pending。同 sid 永不并发在网 → 并发乱序覆盖
+   * （旧响应盖掉新数据 / 旧 missing 删掉新会话）在结构上不可能发生。
+   *
+   * era = (favEpoch, gen)：favEpoch 为**收藏所有权代**（实际收藏集合变化时递增
+   * ——签名相同的 A→B→A 也会递增，ABA 防护；同集数组替换不递增）；gen 为全量
+   * 代次（refresh/loadMore 发起即递增）。覆盖判定用 coveredGen/coveredFavEpoch
+   * （仅同收藏集完整 refresh 成功结算时推进）；所有权判定一律以 favEpoch 为准
+   * （签名比较无法检测 ABA 期间的中途切换）。
+   */
+  let discoveryInFlight = false
+  const pendingChangedSids = new Map<string, PendingEra>()
+  /** 覆盖代：最近一次完整 refresh 成功落地（refreshGlobal 结算路径）时的代次
+   *  与收藏所有权代。loadMore 续拉 / refresh 失败**不推进**。 */
+  let coveredGen = 0
+  let coveredFavEpoch = -1
+  /**
+   * 收藏所有权 epoch（四轮门控，五轮修订）：仅**实际收藏集合变化**时递增。
+   * 五轮：判定基准从 dirsSignature 签名改为**真实集合相等**（sameDirSet——
+   * '\u0001' 拼接存在理论碰撞，见其注释），基准为 normalize 后的 Set；
+   * A→B→A 的每次切换都递增（同 tick 折叠由 flush:'sync' 消除，见 watcher）；
+   * 同集刷新/loadMore/同集数组替换（含原地修改）不递增。
+   */
+  let favEpoch = 0
+  let lastFavDirs = new Set(opts.favorites.value.map(normalizeDirKey)) // 初始集基准（同集替换不递增）
 
   /* ---------------- T7（ux-batch-d #6）：composite busy 状态源 ---------------- */
 
@@ -460,9 +536,11 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
     partial.value = []
     groupsByKey.value = {}
     degraded.value = false
+    pageDegraded.value = false // Minor 1（rev-sgpt 门控复审）：页级降级旗标同步清
     precise.value = false
     hasMore.value = false
     childActivityByRootKey.clear()
+    pendingChangedSids.clear() // Major 2：数据所有权切换 → 跨代 pending 一并丢弃
     // T7：raw 状态表 + 拓扑同步清空；epoch/topoGen 递增使清理前的迟到响应全部作废。
     rawStatusEpoch++
     rawStatusesBySid.value = {}
@@ -620,11 +698,11 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       if (groups[k] !== undefined) favGroups[k] = groups[k]
     }
     groupsByKey.value = favGroups
-    // RECENT 合并：收藏目录会话合并 desc 取 top（语义保留）。
+    // RECENT 合并（Major 3：提取 deriveRecentSessions 与精拉路径统一——
+    // fullMerged 按当前收藏目录过滤 + 排序后取 top，不混入非收藏条目）。
     const favSessions = nonArchived.filter((s) => favKeys.has(normalizeDirKey(s.directory)))
-    favSessions.sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
     fullMerged.value = nonArchived // N2：截断前全局快照（activity 从全局数据派生）
-    sessions.value = favSessions.slice(0, top)
+    deriveRecentSessions()
     // v4 状态旗标（③④ 冻结判据暴露）。
     degraded.value = run.degraded
     pageDegraded.value = run.degraded
@@ -667,6 +745,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
 
   /** v4 全局刷新（refresh 路径：从首页开始，重置累积）。 */
   async function refreshGlobal(myGen: number, myKey: string, dirs: string[]): Promise<void> {
+    const myFavEpoch = favEpoch // 四轮：结算推进覆盖代时的所有权代（中途换集必然 gen 作废本轮回调）
     globalItems = []
     globalCursor = null
     const requestEpoch = rawStatusEpoch // T7：全量 status 请求发出前捕获 epoch
@@ -681,6 +760,11 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       rawStatusesBySid.value = statusMap
     }
     settleGlobal(run, statusMap, dirs, myKey)
+    // 三/四轮门控：完整 refresh 成功结算 → 推进覆盖代（此前的 pending/在途精拉
+    // targets 均被本页权威数据覆盖）。loadMoreGlobal 走 settleGlobal 但**不推进**
+    // （仅续拉旧页，不构成对 changed 的覆盖）。
+    coveredGen = myGen
+    coveredFavEpoch = myFavEpoch
   }
 
   /** 手动续拉（loadMore：从已存 cursor 续读，累积去重；不复用自动循环触发）。 */
@@ -729,6 +813,8 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       error.value = err instanceof Error ? err.message : String(err)
     } finally {
       if (myGen === gen) loading.value = false
+      // 三轮门控：失败 refresh 不构成覆盖——释放 loading 后重启消费存活 pending
+      restartDiscoveryIfPending()
     }
   }
 
@@ -748,6 +834,8 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       error.value = err instanceof Error ? err.message : String(err)
     } finally {
       if (myGen === gen) loading.value = false
+      // 三轮门控：loadMore 不构成覆盖——释放 loading 后重启消费存活 pending
+      restartDiscoveryIfPending()
     }
   }
 
@@ -804,31 +892,54 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   )
 
   /**
+   * Major 3（rev-sgpt 门控复审）：RECENT sessions 统一派生——fullMerged（全局
+   * primary 快照）按**当前收藏目录**过滤（含未归档 primary 不变量复检）+
+   * child-activity comparator 排序后取 top-N。正常路径（settleGlobal）与三处
+   * 精拉路径（applySessionUpsert / removeMissingSession / 子活动重排）及
+   * deleted 定点移除一律走此函数——直接 fullMerged.slice(0, top) 会把更高
+   * 时间戳的非收藏会话混入 RECENT。fullMerged 本身不过滤（N2/projectGroups
+   * 数据源语义保留）。
+   */
+  function deriveRecentSessions(): void {
+    const favKeys = new Set(opts.favorites.value.map(normalizeDirKey))
+    const fav = fullMerged.value.filter(
+      (s) => !s.time?.archived && !s.parentID && favKeys.has(normalizeDirKey(s.directory)),
+    )
+    fav.sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
+    sessions.value = fav.slice(0, top)
+  }
+
+  /**
    * 任务 2（changed-refinement）：global 模式单 skeleton 定向 upsert 落地。
    *
    * - 归档真值 / subagent（parentID，F2 防御纵深）→ 从 fullMerged 移除（同
    *   deleted 的移除路径，不插入）；
-   * - directory 经 normalizeDirKey 不在收藏域 → 跳过不插入（settleGlobal
-   *   现行收藏域过滤语义，不得引入域外会话）；
+   * - Major 3（rev-sgpt 门控复审）：fullMerged 保持**全局 primary 快照**——
+   *   收藏域不再是其 eligibility：已存在条目（无论收藏与否）更新保留（旧规则
+   *   会把快照内非收藏 sid 整条删除，污染 activityByKey/projectGroups）；
+   *   非收藏且不在快照 → 不插入（不得经精拉引入域外会话）；
    * - 同 id 替换 / 不存在插入 → compareDesc 重排（settleGlobal 同一 comparator，
    *   勿写第二套排序）；
-   * - 原子重派生 sessions top-N + groupsByKey 定点更新（参照 deleted 定点移除
-   *   的展开方式）；activityByKey / projectGroups 为 fullMerged 的 computed
-   *   派生视图 → 自动随动。
+   * - 原子重派生 sessions top-N（deriveRecentSessions）+ groupsByKey 定点更新
+   *   （仅收藏域条目入组，参照 deleted 定点移除的展开方式）；
+   *   activityByKey / projectGroups 为 fullMerged 的 computed 派生视图 → 自动随动。
    */
   function applySessionUpsert(skeleton: SessionSkeleton): void {
     const favKeys = new Set(opts.favorites.value.map(normalizeDirKey))
     const norm = normalizeDirKey(skeleton.directory)
-    const eligible = !skeleton.time?.archived && !skeleton.parentID && favKeys.has(norm)
     const prev = fullMerged.value.find((s) => s.id === skeleton.id)
-    if (!eligible && prev === undefined) return // 域外/归档新 sid → 零副作用
-    // fullMerged 定点替换（维持「未归档 primary」不变量；域外/归档 → 移除）
+    const primary = !skeleton.time?.archived && !skeleton.parentID
+    // 新 sid：仅收藏域内未归档 primary 才引入（域外/归档/subagent → 零副作用）。
+    if (prev === undefined && !(primary && favKeys.has(norm))) return
+    // fullMerged 定点替换（维持「未归档 primary」不变量；已存在条目无论
+    // 收藏与否更新保留——Major 3 全局快照语义；归档/subagent 真值 → 移除）。
     const merged = fullMerged.value.filter((s) => s.id !== skeleton.id)
-    if (eligible) merged.push(skeleton)
+    if (primary) merged.push(skeleton)
     merged.sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
     fullMerged.value = merged
-    sessions.value = merged.slice(0, top)
-    // groupsByKey 定点更新（deleted 移除同款展开方式：旧键移除 + 新键插入）
+    deriveRecentSessions()
+    // groupsByKey 定点更新（deleted 移除同款展开方式：旧键移除 + 新键插入；
+    // 仅收藏域入组——域外条目不进收藏组视图）
     const nextGroups = Object.assign(Object.create(null) as Record<string, SessionSkeleton[]>, groupsByKey.value)
     if (prev !== undefined) {
       const oldNorm = normalizeDirKey(prev.directory)
@@ -837,7 +948,7 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
         nextGroups[oldNorm] = oldGroup.filter((s) => s.id !== skeleton.id)
       }
     }
-    if (eligible) {
+    if (primary && favKeys.has(norm)) {
       const group = [...(nextGroups[norm] ?? [])]
       group.push(skeleton)
       group.sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
@@ -847,45 +958,180 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   }
 
   /**
-   * 任务 2（changed-refinement）：global 模式 changed 定向精拉调度。
+   * §18 missing sid 定点剔除（「当前不可得」——上游 404 / dbaux 不可投影，
+   * **不完全等价已删**）：从 fullMerged/sessions/groupsByKey/statuses 移除，
+   * 全量 refresh 对账时若会话仍存在会自然带回。rawStatusesBySid（T7）不动——
+   * missing 非删除真值，保留其 busy 态；compositeStatuses 只对 fullMerged ∪
+   * 拓扑引用节点出值，残留 raw 条目无显示面。展开方式与 deleted 帧移除同构。
+   */
+  function removeMissingSession(sid: string): void {
+    const prev = fullMerged.value.find((s) => s.id === sid)
+    if (prev === undefined) return
+    fullMerged.value = fullMerged.value.filter((s) => s.id !== sid)
+    const norm = normalizeDirKey(prev.directory)
+    const group = groupsByKey.value[norm]
+    if (group !== undefined) {
+      groupsByKey.value = Object.assign(
+        Object.create(null) as Record<string, SessionSkeleton[]>,
+        groupsByKey.value,
+        { [norm]: group.filter((s) => s.id !== sid) },
+      )
+    }
+    const statusKey = `${prev.directory}\u0000${sid}`
+    if (Object.hasOwn(statuses.value, statusKey)) {
+      const next = { ...statuses.value }
+      delete next[statusKey]
+      statuses.value = next
+    }
+    deriveRecentSessions() // Major 3：过滤+排序取 top，不混入非收藏
+  }
+
+  /**
+   * 任务 2（changed-refinement，§18 批量化修订）+ Major 2（rev-sgpt 门控复审）：
+   * global changed 定向**批量**精拉调度——串行 coalesce 入口。
+   *
+   * digest 到达时：refresh 在途（loading）→ 既有全量节流回退；discovery 在途
+   * → changed sid 并入 pendingChangedSids（去重）直接返回；否则发起一轮消费。
+   * 同 sid 永不并发在网 → 并发乱序覆盖（旧响应盖掉新数据 / 旧 missing 删掉
+   * 新会话）在结构上不可能发生（此前 myGen 只绑定全量代次，两个 changed
+   * digest 并发时捕获相同 gen+签名，迟到旧响应仍能通过守卫）。
    *
    * 全量 fallback 触发（任一命中 → scheduleThrottled，不精拉）：
-   * 1. targets > CHANGED_DISCOVERY_LIMIT（聚合形状打爆单查）；
-   * 2. refresh 在途（loading——全量落地自带新数据，精拉会被覆盖）；
-   * 3. 任一 target directory 解析失败（解析序：fullMerged 该 sid 条目 →
-   *    lookupSidDirectory(sid) → targets.length===1 且有帧 directory → null）；
-   * 4. 精拉任一 reject（一次性兜底，不重试风暴）。
-   *
-   * 精拉经任务 1 共享层（fetchSessionSkeletonCached）；apply 前 gen/收藏集
-   * 签名双守卫，迟到结果整批丢弃。
+   * 1. 轮起始 targets 总数 > CHANGED_DISCOVERY_LIMIT（防恶意流量护栏）；
+   * 2. digest 到达时 refresh 在途（loading——全量落地自带新数据）；
+   * 3. 任一批 reject（一次性兜底，不重试风暴——含本地 too_many_sids 防御
+   *    抛错；分批保证单批 ≤50，正常不触发）。
    */
-  async function discoverChangedGlobal(targets: string[], frameDirectory?: string): Promise<void> {
-    if (targets.length > CHANGED_DISCOVERY_LIMIT || loading.value) {
+  function discoverChangedGlobal(targets: string[]): void {
+    if (loading.value) {
       scheduleThrottled()
       return
     }
-    const resolved: Array<{ sid: string; directory: string }> = []
+    // 入队 era 标注（四轮）：(favEpoch, gen)——所有权代+全量代；同 sid 已有
+    // pending 时按 eraAtLeast 合并（仅新 era ≥ 旧 era 才覆盖，防旧轮重入队
+    // 以旧 era 回退新 digest 的 pending）。
+    const era: PendingEra = { gen, favEpoch }
     for (const sid of targets) {
-      const known = fullMerged.value.find((s) => s.id === sid)?.directory
-      const directory =
-        known ??
-        lookupSidDirectory(sid) ??
-        (targets.length === 1 && typeof frameDirectory === 'string' ? frameDirectory : null)
-      if (typeof directory !== 'string' || directory === '') {
-        scheduleThrottled() // 解析失败 → 全量兜底
-        return
-      }
-      resolved.push({ sid, directory })
+      const existing = pendingChangedSids.get(sid)
+      if (existing === undefined || eraAtLeast(era, existing)) pendingChangedSids.set(sid, era)
     }
-    const myGen = gen
-    const myKey = dirsSignature(opts.favorites.value)
+    if (discoveryInFlight) return // 在途轮完成后自动消费 pending
+    void runChangedDiscovery()
+  }
+
+  /**
+   * Major（rev-sgpt 二/三/四轮门控）：修剪 pending。
+   * - **旧所有权代残留**（era.favEpoch ≠ 当前 favEpoch，含 ABA——中途切换过
+   *   即使签名相同也算换主）→ 剪除（clearData 已清常态项，此为防御纵深）；
+   * - **已被权威数据覆盖**（era.favEpoch === coveredFavEpoch 且 era.gen **严格
+   *   小于** coveredGen）→ 剪除：一次完整 refresh 在该项入队之后发起并成功
+   *   落地，其响应必然包含该变更。严格小于而非 ≤：era.gen === coveredGen 的
+   *   项入队于该 refresh 落地之后（loading 释放后），不可剪。
+   * loadMore / 失败 refresh 不推进覆盖代 → 修剪天然不受其影响。
+   */
+  function pruneStalePending(): void {
+    for (const [sid, era] of pendingChangedSids) {
+      if (
+        era.favEpoch !== favEpoch ||
+        (era.favEpoch === coveredFavEpoch && era.gen < coveredGen)
+      ) {
+        pendingChangedSids.delete(sid)
+      }
+    }
+  }
+
+  /**
+   * Major（rev-sgpt 三轮门控）：refresh/loadMore 结算释放 loading 后，若 pending
+   * 仍有存活项（如全刷在途期间被重入队的 targets）→ 主动重启 runner 消费。
+   * runner 因 loading 门退出后若无此钩子，pending 将悬置至下一个 digest 才被
+   * 消费。
+   */
+  function restartDiscoveryIfPending(): void {
+    if (pendingChangedSids.size > 0 && !discoveryInFlight && !loading.value) {
+      void runChangedDiscovery()
+    }
+  }
+
+  /**
+   * 串行 coalesce 执行体（仅经 discoverChangedGlobal / restartDiscoveryIfPending
+   * 进入；finally 复位在途标记）。每轮消费 pending 快照；轮完成后 pending 非空
+   * → 自动发起新一轮。**新一轮发起前必经 pruneStalePending + loading 门**：
+   * 全刷在途（loading=true——期间被非覆盖性失效重入队的 targets 即处此态）→
+   * 保留 pending 退出，待 refresh/loadMore 结算释放 loading 后经
+   * restartDiscoveryIfPending 重启消费，杜绝精拉与全刷并发。分批**串行**理由：
+   * digest 触发频率低（wire=4 下 changed 恒单元素），串行天然限制批量端点瞬时
+   * 并发——不放大 503 transform_busy 压力（重试已内置于 endpoint 层，此处不
+   * 重复重试）。
+   */
+  async function runChangedDiscovery(): Promise<void> {
+    discoveryInFlight = true
     try {
-      const skeletons = await Promise.all(
-        resolved.map(({ sid, directory }) => fetchSessionSkeletonCached(sid, directory)),
-      )
-      if (myGen !== gen || myKey !== dirsSignature(opts.favorites.value)) return // 迟到整批丢弃
+      for (;;) {
+        pruneStalePending() // 仅当前代次项可消费（旧代项静默丢弃）
+        if (pendingChangedSids.size === 0) return
+        if (loading.value) return // 全刷在途 → 不消费（防并发；pending 留存）
+        const targets = [...pendingChangedSids.keys()]
+        pendingChangedSids.clear()
+        if (targets.length > CHANGED_DISCOVERY_LIMIT) {
+          scheduleThrottled() // 总量护栏 → 全量回退（targets 已随快照丢弃）
+          continue
+        }
+        await runChangedDiscoveryRound(targets)
+      }
+    } finally {
+      discoveryInFlight = false
+    }
+  }
+
+  /**
+   * Major（rev-sgpt 三/四轮门控）：在途轮因 gen/所有权变化失效时的处置分类。
+   * - **所有权已换**（myFavEpoch ≠ 当前 favEpoch——签名相同的 ABA 期间切换也
+   *   会被 epoch 捕获）→ 丢弃（新所有权全量接管；clearData 已清 pending，
+   *   fail-closed 空态不得被旧轮衍生数据回填）；
+   * - **覆盖性失效**（myGen < coveredGen 且同所有权代）：一次完整 refresh 在
+   *   本轮 targets 入队之后发起并成功落地，其响应已包含这些 sid 的变更 → 丢弃；
+   * - **非覆盖性失效**（loadMore 续拉 / refresh 失败或在途）：targets 以**轮的
+   *   原始 era**（非当前 era）重入队——随后 refresh 成功结算时 coveredGen 推进
+   *   至高于原始 gen，严格 < 判据即可修剪（四轮修复：以当前 era 重入队会使
+   *   era.gen === coveredGen 而免修剪，导致成功全刷后仍多发一次精拉）。同 sid
+   *   合并按 eraAtLeast（旧 era 不覆盖新 era pending）。
+   */
+  function handleRoundInvalidation(myEra: PendingEra, targets: string[]): void {
+    if (myEra.favEpoch !== favEpoch) return // 所有权已换（含 ABA）→ 丢弃
+    if (myEra.favEpoch === coveredFavEpoch && myEra.gen < coveredGen) return // 覆盖性 → 已被全量数据包含
+    for (const sid of targets) {
+      const existing = pendingChangedSids.get(sid)
+      if (existing === undefined || eraAtLeast(myEra, existing)) {
+        pendingChangedSids.set(sid, myEra) // 非覆盖性 → 以原始 era 重入队
+      }
+    }
+  }
+
+  /**
+   * 单轮执行：BATCH_DETAILS_BATCH_SIZE=50 分批串行 postSessionDetails →
+   * sessions 逐条走既有合并路径（applySessionUpsert + Lane E1 子活动提升，
+   * 行为等价于原逐 sid 点查成功路径）→ missing sid 定点剔除缓存
+   * （removeMissingSession，「当前不可得」非「已删」）。apply 前代次/收藏
+   * 所有权 epoch 双守卫，迟到结果整批丢弃；所有批次完成后才统一 apply（任一
+   * 批失败即整批放弃，等价原 Promise.all 语义）。失效处置经 handleRoundInvalidation
+   * 分类（三/四轮：非覆盖性失效以原始 era 重入队，不直接丢）。
+   */
+  async function runChangedDiscoveryRound(targets: string[]): Promise<void> {
+    const myEra: PendingEra = { gen, favEpoch } // 轮原始 era（失效重入队时原样保留）
+    try {
+      const batchSessions: SessionSkeleton[] = []
+      const missingSids: string[] = []
+      for (let i = 0; i < targets.length; i += BATCH_DETAILS_BATCH_SIZE) {
+        const res = await postSessionDetails(targets.slice(i, i + BATCH_DETAILS_BATCH_SIZE))
+        if (myEra.gen !== gen || myEra.favEpoch !== favEpoch) {
+          handleRoundInvalidation(myEra, targets)
+          return // 迟到响应丢弃
+        }
+        batchSessions.push(...res.sessions)
+        missingSids.push(...res.missing)
+      }
       let childActivityRecorded = false
-      for (const skeleton of skeletons) {
+      for (const skeleton of batchSessions) {
         recordSidDirectory(skeleton.id, skeleton.directory)
         // Lane E1：子会话 skeleton 带 parentID → 若父根在列表，提升其排序位置
         if (skeleton.parentID) {
@@ -903,12 +1149,13 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
         }
         applySessionUpsert(skeleton)
       }
+      for (const sid of missingSids) removeMissingSession(sid)
       // 若子活动已记录但 applySessionUpsert 因子会话不可插入（parentID 过滤）未触发重排，
       // 显式重排所有视图以反映提升后的排序
       if (childActivityRecorded) {
         const merged = [...fullMerged.value].sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
         fullMerged.value = merged
-        sessions.value = merged.slice(0, top)
+        deriveRecentSessions() // Major 3：过滤+排序取 top，不混入非收藏
         const nextGroups = Object.assign(Object.create(null) as Record<string, SessionSkeleton[]>, groupsByKey.value)
         for (const k of Object.keys(nextGroups)) {
           nextGroups[k] = [...nextGroups[k]].sort((a, b) => compareDescWithChildActivity(a, b, childActivityByRootKey))
@@ -916,7 +1163,10 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
         groupsByKey.value = nextGroups
       }
     } catch {
-      if (myGen !== gen || myKey !== dirsSignature(opts.favorites.value)) return
+      if (myEra.gen !== gen || myEra.favEpoch !== favEpoch) {
+        handleRoundInvalidation(myEra, targets) // 失效分类：非覆盖性 → 以原始 era 重入队
+        return
+      }
       scheduleThrottled() // 一次性兜底，不重试风暴
     }
   }
@@ -953,8 +1203,8 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
           )
         }
       }
-      // 重派生 sessions top-N
-      sessions.value = fullMerged.value.slice(0, top)
+      // 重派生 sessions top-N（Major 3：统一 deriveRecentSessions，不混入非收藏）
+      deriveRecentSessions()
       return
     }
 
@@ -984,17 +1234,18 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
       statuses.value = { ...statuses.value, [key]: entry }
     }
 
-    // 任务 2（changed-refinement）：wire=4 契约 §7.2——digest 帧出现即该 sid
-    // 变更，changed 恒单元素 [帧sid]（数组形状为聚合预留）。命中时走 per-sid
-    // 定向精拉 upsert（经任务 1 共享层）；超限/
-    // 在途/解析失败/精拉失败一律一次性回退全量节流。缺省 changed = 旧
-    // sidecar → 保留现行 scheduleThrottled() 全量 fallback。
+    // 任务 2（changed-refinement，§18 批量化修订 + Major 2 串行 coalesce）：
+    // wire=4 契约 §7.2——digest 帧出现即该 sid 变更，changed 恒单元素 [帧sid]
+    // （数组形状为聚合预留）。命中时走批量定向精拉 upsert（postSessionDetails
+    // ≤50/批分批串行，总量护栏 200，在途时并入 pending）；超护栏/refresh 在途/
+    // 批量失败一律一次性回退全量节流。缺省 changed = 旧 sidecar → 保留现行
+    // scheduleThrottled() 全量 fallback。
     if (Array.isArray(payload.changed)) {
       const targets = [
         ...new Set(payload.changed.filter((c): c is string => typeof c === 'string' && c !== '')),
       ]
       if (targets.length > 0) {
-        void discoverChangedGlobal(targets, payload.directory)
+        discoverChangedGlobal(targets)
         return
       }
     }
@@ -1002,9 +1253,29 @@ export function useRecentSessions(opts: UseRecentSessionsOptions): UseRecentSess
   }
 
   // 收藏集变化（数组整体替换，useProjectFavorites toggle 语义）→ 立刻重拉。
-  watch(opts.favorites, () => {
-    void refresh()
-  })
+  // 五轮门控（🔴 修复）：
+  // - **flush:'sync' + deep:true**——默认 pre-flush 会折叠同一调度窗口内的
+  //   同 tick A→B→A（回调只看到最终 A），sig 未变则 epoch 漏递增，旧 A 轮经
+  //   epoch 所有权判断复活。sync 下每次同步变更即时触发；deep 兜底原地数组
+  //   修改（push/splice）。
+  // - epoch 递增判定用 sameDirSet 真实集合相等（🟡 碰撞修复，见其注释）。
+  // - 同 tick 连续两次变更会连发两次 refresh：已验证自洽——gen++ 单调使先发
+  //   轮在其首个 await 后被判废（clearData/loading 语义按后发轮为准，fail-closed
+  //   保持，无未捕获异常；refresh 的 catch/finally 均有代次门）；代价仅为被
+  //   作废轮的一次冗余请求（与现状下跨 tick 快速连续 toggle 等价），故**不加**
+  //   重入保护——任何「跳过后发 refresh」的保护反而会引入漏拉风险。
+  watch(
+    opts.favorites,
+    () => {
+      const dirs = new Set(opts.favorites.value.map(normalizeDirKey))
+      if (!sameDirSet(dirs, lastFavDirs)) {
+        favEpoch++
+        lastFavDirs = dirs
+      }
+      void refresh()
+    },
+    { flush: 'sync', deep: true },
+  )
 
   // 创建即冷启动（ReadyShell ready 门控内创建，卸载即清理）。
   void refresh()

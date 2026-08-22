@@ -2859,3 +2859,243 @@ describe('T6-C5 sessions parentID 透传回归（protocol.ts:357 字段既有，
     expect(page.items[0]).toMatchObject({ id: 's_child', parentID: 's_parent' })
   })
 })
+
+/* ---------------- §18 批量会话详情 postSessionDetails（v4-only 全局路由） ---------------- */
+
+describe('postSessionDetails（v4-contract §18；全局路由无 directory）', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('正常批：POST /slimapi/sessions/details?v=4，body {"sids"}；sessions/missing 透传（missing 非空 + tokenColumns 同规归一）', async () => {
+    installFetch(
+      route(versionsV4, () =>
+        jsonResponse({
+          sessions: [
+            { id: 's1', directory: '/w' },
+            { id: 's2', directory: '/w', tokens_input: 12 },
+          ],
+          missing: ['s_gone'],
+        }),
+      ),
+    )
+    const { postSessionDetails } = await loadEndpoints()
+    const result = await postSessionDetails(['s1', 's2', 's_gone'])
+    expect(result).toEqual({
+      sessions: [
+        { id: 's1', directory: '/w' },
+        { id: 's2', directory: '/w', tokens_input: 12, tokenColumns: { input: 12 } },
+      ],
+      missing: ['s_gone'],
+    })
+    expect(calls.length).toBe(1)
+    expect(calls[0].method).toBe('POST')
+    expect(pathOf(calls[0].url)).toBe('/slimapi/sessions/details')
+    expect(queryOf(calls[0].url).get('v')).toBe('4')
+    expect(queryOf(calls[0].url).get('directory')).toBeNull()
+    expect(headerGet(calls[0].headers, 'content-type')).toBe('application/json')
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ sids: ['s1', 's2', 's_gone'] })
+  })
+
+  it('sids 去重后打网：重复 sid 合并；去重后恰 50（原始 51 含重复）→ 放行', async () => {
+    const sids50 = Array.from({ length: 50 }, (_, i) => `s${i}`)
+    let n = 0
+    installFetch(
+      route(versionsV4, () => {
+        n += 1
+        // 分区校验（rev-sgpt Major 1）要求响应恰好覆盖请求集合——以 missing 全集回显
+        return jsonResponse(
+          n === 1 ? { sessions: [], missing: ['s1', 's2'] } : { sessions: [], missing: sids50 },
+        )
+      }),
+    )
+    const { postSessionDetails } = await loadEndpoints()
+    await postSessionDetails(['s1', 's1', 's2'])
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ sids: ['s1', 's2'] })
+    await postSessionDetails([...sids50, 's0'])
+    expect(JSON.parse(calls[1].body ?? '')).toEqual({ sids: sids50 })
+    expect(calls.length).toBe(2)
+  })
+
+  it('>50 拒绝：去重后 51 个 → 本地 ApiError too_many_sids（不打网）', async () => {
+    installFetch(route(versionsV4, () => jsonResponse({ sessions: [], missing: [] })))
+    const { postSessionDetails } = await loadEndpoints()
+    const sids = Array.from({ length: 51 }, (_, i) => `s${i}`)
+    await expect(postSessionDetails(sids)).rejects.toMatchObject({
+      code: 'too_many_sids',
+      httpStatus: 0,
+    })
+    expect(calls.length).toBe(0)
+  })
+
+  it('503 transform_busy 首次失败 → 按 Retry-After=2 重试成功（fake timers 推进）', async () => {
+    let n = 0
+    installFetch(
+      route(versionsV4, () => {
+        n += 1
+        return n === 1
+          ? jsonResponse(
+              { code: 'transform_busy', retry_after: 2 },
+              { status: 503, headers: { 'retry-after': '2' } },
+            )
+          : jsonResponse({ sessions: [{ id: 's1', directory: '/w' }], missing: [] })
+      }),
+    )
+    vi.useFakeTimers()
+    const { postSessionDetails } = await loadEndpoints()
+    const pending = postSessionDetails(['s1'])
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(calls.length).toBe(1) // 退避未到，未重试
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(pending).resolves.toEqual({
+      sessions: [{ id: 's1', directory: '/w' }],
+      missing: [],
+    })
+    expect(calls.length).toBe(2)
+  })
+
+  it('503 transform_busy 无 Retry-After 头/字段 → 缺省 2s 退避（§18 Retry-After: 2 兜底）', async () => {
+    let n = 0
+    installFetch(
+      route(versionsV4, () => {
+        n += 1
+        return n === 1
+          ? jsonResponse({ code: 'transform_busy' }, { status: 503 })
+          : jsonResponse({ sessions: [], missing: ['s1'] })
+      }),
+    )
+    vi.useFakeTimers()
+    const { postSessionDetails } = await loadEndpoints()
+    const pending = postSessionDetails(['s1'])
+    await vi.advanceTimersByTimeAsync(2000)
+    await expect(pending).resolves.toEqual({ sessions: [], missing: ['s1'] })
+    expect(calls.length).toBe(2)
+  })
+
+  it('重试耗尽（maxRetries=2 → 共 3 次请求，2s→4s 指数退避）→ 抛最后一个 transform_busy', async () => {
+    installFetch(
+      route(
+        versionsV4,
+        () =>
+          jsonResponse(
+            { code: 'transform_busy', retry_after: 2 },
+            { status: 503, headers: { 'retry-after': '2' } },
+          ),
+      ),
+    )
+    vi.useFakeTimers()
+    const { postSessionDetails } = await loadEndpoints()
+    const pending = expect(postSessionDetails(['s1'])).rejects.toMatchObject({
+      code: 'transform_busy',
+      httpStatus: 503,
+      retryAfterSeconds: 2,
+    })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(calls.length).toBe(2) // 第一次退避（2s）结束 → 第 2 次请求
+    await vi.advanceTimersByTimeAsync(3999)
+    expect(calls.length).toBe(2) // 第二次退避（4s）差 1ms → 第 3 次未发
+    await vi.advanceTimersByTimeAsync(1)
+    expect(calls.length).toBe(3)
+    await pending
+  })
+
+  it('503 auxiliary_unavailable（Retry-After: 30，dbaux 不可用）不属重试范围 → 直接抛，单次请求', async () => {
+    installFetch(
+      route(
+        versionsV4,
+        () =>
+          jsonResponse(
+            { code: 'auxiliary_unavailable' },
+            { status: 503, headers: { 'retry-after': '30' } },
+          ),
+      ),
+    )
+    const { postSessionDetails } = await loadEndpoints()
+    await expect(postSessionDetails(['s1'])).rejects.toMatchObject({
+      code: 'auxiliary_unavailable',
+      httpStatus: 503,
+      retryAfterSeconds: 30,
+    })
+    expect(calls.length).toBe(1)
+  })
+
+  it.each([
+    ['sessions 缺失', { missing: [] }],
+    ['sessions 非数组', { sessions: {}, missing: [] }],
+    ['missing 缺失', { sessions: [] }],
+    ['missing 非 string[]（含数字）', { sessions: [], missing: ['a', 1] }],
+    ['条目无 id', { sessions: [{ directory: '/w' }], missing: [] }],
+    ['条目缺 directory', { sessions: [{ id: 's1' }], missing: [] }],
+  ])('fail-closed：%s → malformed_response（单次请求不重试）', async (_name, body) => {
+    installFetch(route(versionsV4, () => jsonResponse(body)))
+    const { postSessionDetails } = await loadEndpoints()
+    await expect(postSessionDetails(['s1'])).rejects.toMatchObject({
+      code: 'malformed_response',
+    })
+    expect(calls.length).toBe(1)
+  })
+
+  // rev-sgpt Major 1：严格分区校验——sessions/missing 须恰好分割请求集合
+  it.each<[string, string[], Record<string, unknown>]>([
+    ['遗漏请求 sid（全空响应）', ['s1'], { sessions: [], missing: [] }],
+    [
+      '遗漏请求 sid（部分覆盖）',
+      ['s1', 's2'],
+      { sessions: [{ id: 's1', directory: '/w' }], missing: [] },
+    ],
+    [
+      'sessions 越界（含未请求 sid）',
+      ['s1'],
+      { sessions: [{ id: 's2', directory: '/w' }], missing: [] },
+    ],
+    ['missing 越界（含未请求 sid）', ['s1'], { sessions: [], missing: ['s2'] }],
+    [
+      '同 sid 双现（sessions∩missing）',
+      ['s1'],
+      { sessions: [{ id: 's1', directory: '/w' }], missing: ['s1'] },
+    ],
+    [
+      'sessions 内重复 sid',
+      ['s1'],
+      { sessions: [{ id: 's1', directory: '/w' }, { id: 's1', directory: '/w' }], missing: [] },
+    ],
+    [
+      '顶层 degraded:true（§18 无此字段）',
+      ['s1'],
+      { sessions: [{ id: 's1', directory: '/w' }], missing: [], degraded: true },
+    ],
+  ])('分区校验 fail-closed：%s → malformed_response（单次请求不重试）', async (_name, sids, body) => {
+    installFetch(route(versionsV4, () => jsonResponse(body)))
+    const { postSessionDetails } = await loadEndpoints()
+    await expect(postSessionDetails(sids)).rejects.toMatchObject({
+      code: 'malformed_response',
+    })
+    expect(calls.length).toBe(1)
+  })
+
+  it('恰一分区：requested 全覆盖、无多余、互斥 → 正常返回；顶层 degraded:false 容忍，条目级 degraded 透传', async () => {
+    installFetch(
+      route(
+        versionsV4,
+        () =>
+          jsonResponse({
+            sessions: [
+              { id: 's1', directory: '/w' },
+              { id: 's3', directory: '/w', degraded: true },
+            ],
+            missing: ['s2'],
+            degraded: false,
+          }),
+      ),
+    )
+    const { postSessionDetails } = await loadEndpoints()
+    await expect(postSessionDetails(['s1', 's2', 's3'])).resolves.toEqual({
+      sessions: [
+        { id: 's1', directory: '/w' },
+        { id: 's3', directory: '/w', degraded: true },
+      ],
+      missing: ['s2'],
+    })
+    expect(calls.length).toBe(1)
+  })
+})

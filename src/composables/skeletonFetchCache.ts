@@ -1,11 +1,12 @@
 /**
  * skeletonFetchCache（changed-refinement 任务 1）：单会话 skeleton 精拉的
- * 共享去重层——useRecentSessions 的 digest changed 定向精拉与 global
- * changed 定向 upsert 经同一入口打网（useSessionList 消费方已随 F-016 退役）。
+ * 共享去重层——现役唯一消费者为 MainShell 的单查兜底（会话详情精拉，
+ * MainShell.vue:445）。useRecentSessions 的 digest changed 定向刷新已改走
+ * §18 批量端点 postSessionDetails（useSessionList 消费方此前已随 F-016 退役）。
  *
- * 动机（docs/changed-refinement-plan.md §3）：wire=4 下 digest 帧恒带 changed
- * （契约 §7.2），两个 store 对同一帧的重复单查必须合并为一次网络请求；
- * digest 风暴下同 sid 连续帧在短 TTL 窗口内不重复打网。
+ * 动机（docs/changed-refinement-plan.md §3，历史背景）：wire=4 下 digest 帧
+ * 恒带 changed（契约 §7.2），两个 store 对同一帧的重复单查必须合并为一次
+ * 网络请求；digest 风暴下同 sid 连续帧在短 TTL 窗口内不重复打网。
  *
  * 语义：
  * - **in-flight 合并**：同 sid 并发调用共享同一 Promise（只发一次网络；

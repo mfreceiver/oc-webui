@@ -467,3 +467,20 @@ async function flushPromisesPlain(): Promise<void> {
   await Promise.resolve()
   await Promise.resolve()
 }
+
+describe('v4 页级降级标记（degraded 驱动，弱化常显）', () => {
+  it('degraded true → 渲染 recent__notice「数据可能滞后，列表可能不完整」', () => {
+    const wrapper = mountSection([sess('root-1', '/p/a')], { degraded: true })
+    const notice = wrapper.find('[data-testid="recent-degraded"]')
+    expect(notice.exists()).toBe(true)
+    expect(notice.classes()).toContain('recent__notice')
+    expect(notice.text()).toBe('数据可能滞后，列表可能不完整')
+  })
+
+  it('degraded false / 缺省 → 不渲染降级标记', () => {
+    const off = mountSection([sess('root-1', '/p/a')], { degraded: false })
+    expect(off.find('[data-testid="recent-degraded"]').exists()).toBe(false)
+    const omitted = mountSection([sess('root-1', '/p/a')])
+    expect(omitted.find('[data-testid="recent-degraded"]').exists()).toBe(false)
+  })
+})

@@ -187,6 +187,18 @@ describe('ContextTab T3 tokens 权威化', () => {
     expect(w.find('[data-testid="context-token-partial"]').exists()).toBe(false)
   })
 
+  it('sessionPageDegraded：页级降级渲染弱化「数据可能滞后」标记；非降级不渲染', async () => {
+    const degraded = mountTokens({ ...baseSession }, true)
+    await flushPromises()
+    const marker = degraded.find('[data-testid="context-page-degraded"]')
+    expect(marker.exists()).toBe(true)
+    expect(marker.text()).toBe('会话列表数据可能滞后')
+
+    const clean = mountTokens({ ...baseSession })
+    await flushPromises()
+    expect(clean.find('[data-testid="context-page-degraded"]').exists()).toBe(false)
+  })
+
   it('单查失败：退回 skeleton 已知值求和 + 标记', async () => {
     vi.mocked(getSessionSkeleton).mockRejectedValueOnce(new Error('network down'))
     const w = mountTokens({ ...baseSession, tokenColumns: { input: 100, output: 200 } })

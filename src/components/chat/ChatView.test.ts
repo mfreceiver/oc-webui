@@ -359,7 +359,7 @@ describe('ChatView', () => {
     mountView({ directory: '/work' })
     await flushPromises()
     expect(getMessages).toHaveBeenCalledWith('sess-abcdef123456', {
-      limit: 20, // #3（近期优先）：首屏 loadInitial = INITIAL_LIMIT 20
+      limit: 100, // 首开分页：首屏 loadInitial = INITIAL_LIMIT 100
       directory: '/work',
     })
     expect(getMessageFull).not.toHaveBeenCalled()

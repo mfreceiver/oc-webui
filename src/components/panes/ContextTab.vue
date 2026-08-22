@@ -309,6 +309,11 @@ const todoCompletedText = computed(() => {
           <strong data-testid="context-token-breakdown">{{ tokenBreakdownText }}</strong>
         </template>
       </div>
+      <p
+        v-if="sessionPageDegraded === true"
+        class="context-page-degraded"
+        data-testid="context-page-degraded"
+      >会话列表数据可能滞后</p>
     </section>
 
     <section
@@ -422,6 +427,13 @@ const todoCompletedText = computed(() => {
   padding: 0 var(--sp-0);
   color: var(--on-surface-variant);
   font-size: var(--fs-small);
+}
+
+/* v4 会话页降级（dbaux 回退窗口）——弱化常显提示，非告警级（同 chat-list__replay-degraded 风格）。 */
+.context-page-degraded {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-small);
+  color: var(--on-surface-variant);
 }
 
 /* 会话 ID 标签和复制按钮共享统一行高。 */

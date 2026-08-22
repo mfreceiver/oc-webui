@@ -21,7 +21,7 @@ const props = defineProps<{
   sessions: SessionSkeleton[]
   /** 键：`directory\0sid`。 */
   statuses: Record<string, SessionStatusEntry>
-  /** v4 降级页（200+degraded:true）。 */
+  /** v4 降级页（200+degraded:true，dbaux 回退窗口——数据可能滞后）。 */
   degraded?: boolean
   /** per-directory 拉取失败的目录列表。 */
   partial: string[]
@@ -215,7 +215,11 @@ function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
       </div>
     </header>
 
-    <p v-if="!collapsed && degraded" class="recent__notice">列表可能不完整</p>
+    <p
+      v-if="!collapsed && degraded"
+      class="recent__notice"
+      data-testid="recent-degraded"
+    >数据可能滞后，列表可能不完整</p>
     <p v-else-if="!collapsed && error" class="recent__notice recent__notice--error">{{ error }}</p>
 
     <div v-if="!collapsed" class="recent__scroll">

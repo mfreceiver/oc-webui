@@ -949,7 +949,7 @@ const placeholder = computed(() => {
 }
 
 .composer__btn--send svg {
-  transform: rotate(-90deg);
+  transform: rotate(-45deg);
 }
 
 .composer__btn--send:not(:disabled):hover {
