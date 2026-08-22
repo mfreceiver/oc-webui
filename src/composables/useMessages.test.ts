@@ -3086,3 +3086,103 @@ describe('useMessages rev-1 BLOCK3（barrier hint 继承——结构性仲裁合
     expect(getMessages).toHaveBeenCalledTimes(3)
   })
 })
+
+describe('useMessages rev-2（权威证据带来源 IDs + hint 继承生命周期收敛）', () => {
+  it('BLOCK1：refresh 响应不含旧 MID 时 freshIds 以响应为准（merge 后 membership 保留旧行 ≠ 权威证据）', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('lm1', '断流前骨架'), textMsg('m0', '旧消息')])) // #1 init：旧列表已含 lm1
+      .mockResolvedValueOnce(pageOf([textMsg('m9', '新权威消息')])) // #2 refresh 响应：不含 lm1
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const genBefore = list.authorityWrite.value?.generation ?? 0
+    expect(list.authorityWrite.value?.freshIds.has('lm1')).toBe(true) // init 响应确含 lm1（来源真实）
+
+    await list.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    // merge 语义：旧 lm1 骨架行保留在列表（membership 假阳性源）
+    expect(list.messages.value.some((m) => m.info?.['id'] === 'lm1')).toBe(true)
+    // 证据以本次响应为准：generation 前进 + freshIds={m9} 不含 lm1
+    expect((list.authorityWrite.value?.generation ?? 0)).toBeGreaterThan(genBefore)
+    expect(list.authorityWrite.value?.freshIds.has('lm1')).toBe(false)
+    expect(list.authorityWrite.value?.freshIds.has('m9')).toBe(true)
+  })
+
+  it('BLOCK2：重试梯耗尽 → 60s 兜底全量成功结算 requirement → 继承源终结，后续无 hint barrier 单读不重试', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '一')], 't1')) // #1 init
+      .mockImplementation(async () => fullPage([textMsg('m1', '一')], 't2')) // 后续恒缺 lm-live
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.syncAfterBarrier('memory-limit', 'lm-live')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2) // 首读缺 hint → 进梯
+    await vi.advanceTimersByTimeAsync(500)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(getMessages).toHaveBeenCalledTimes(4) // 梯耗尽 → barrierPending
+
+    // 60s 兜底 tick 全量 refresh 成功 → adoptTokenFromFullPage 结算 requirement
+    //（barrierPendingHint === activeBarrierHint → 继承源配对清理）
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(getMessages).toHaveBeenCalledTimes(5)
+    expect(getMessages).toHaveBeenLastCalledWith('sess-1', { limit: 50, directory: '/work' })
+
+    // 继承源已终结：后续无 hint question 不再继承过期 MID → 单读不重试
+    list.syncAfterBarrier('question', undefined, 'q-x')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(6)
+    await vi.advanceTimersByTimeAsync(2_500) // 梯全过点：无继承 → 无新请求
+    expect(getMessages).toHaveBeenCalledTimes(6)
+  })
+
+  it('BLOCK2：retireBarrierHint(mid) 终结继承源（在途链自带 hint 爬梯至耗尽，文档化行为）；异 MID retire 无操作', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '一')], 't1')) // #1 init
+      .mockImplementation(async () => fullPage([textMsg('m1', '一')], 't2')) // 后续恒缺 lm-live
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.syncAfterBarrier('memory-limit', 'lm-live') // 首读缺 hint → 进 500ms 等待
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+
+    list.retireBarrierHint('lm-other') // 异 MID：无操作
+    list.retireBarrierHint('lm-live') // frozen 清除路径（removed/异 mid snapshot/切换/close）
+
+    // 在途链不被取消：自带 hintMessageID 爬完两档至耗尽
+    await vi.advanceTimersByTimeAsync(500)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+
+    // 继承源已终结 → 无 hint question 单读不重试
+    list.syncAfterBarrier('question', undefined, 'q-1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(5)
+    await vi.advanceTimersByTimeAsync(2_500)
+    expect(getMessages).toHaveBeenCalledTimes(5)
+  })
+
+  it('BLOCK2：挂起的 pendingBarrier 被 retire → hint 剥离但补发语义保留（resync 结算后单次读，不爬梯）', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockImplementation(async () => fullPage([textMsg('m1', '一')], 't1')) // 恒同页（无 lm-live）
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(1)
+
+    list.onResync() // pendingAction='resync'（5s 节流）→ barrier 只能挂起
+    list.syncAfterBarrier('memory-limit', 'lm-live') // 挂起：pendingBarrier={memory-limit, lm-live}
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(1) // 无 barrier 请求（挂起中）
+
+    list.retireBarrierHint('lm-live') // frozen 清除 → 挂起 barrier 的 hint 剥离、补发保留
+
+    await vi.advanceTimersByTimeAsync(5_000) // resync 冷启动 + 结算点补发 barrier（无 hint → 单读）
+    expect(getMessages).toHaveBeenCalledTimes(3) // #2 resyncRecovery 首页 + #3 barrier 单读
+    await vi.advanceTimersByTimeAsync(2_500) // 梯全过点：hint 已剥离 → 不爬梯
+    expect(getMessages).toHaveBeenCalledTimes(3)
+  })
+})
