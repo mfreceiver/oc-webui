@@ -47,7 +47,10 @@ import {
 
 /** 左轨迟滞 stay 侧阈值：C_FLOOR − 80 = 640（已 dock 者在此之上保持）。 */
 const LEFT_STAY = C_FLOOR - 80
-/** 右轨迟滞 stay 侧阈值：C_COMFORT − 80 = 800（已 dock 者在此之上保持）。 */
+/** 右轨迟滞 stay 侧阈值：C_COMFORT − 80 = 800（已 dock 者在此之上保持）。
+ *  设计出处（B6 🔴2 裁决）：oracle E 带 1420–1499 + C_COMFORT 口径——停靠中
+ *  栏仍有 800（C_COMFORT−80）舒适宽度即保持，宽屏优先信息密度；不采纳按
+ *  C_CAP−80 推导的 1620（那是「回到满帽才保持」，会把 E 带抬得过宽）。 */
 const RIGHT_STAY = C_COMFORT - 80
 
 /** 断档（useBreakpoint 语义，B2 合并）：desktop≥768 / one<768。 */

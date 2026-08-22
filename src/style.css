@@ -217,8 +217,9 @@
   --sp-6: 24px;
   --sp-8: 32px;
   --chat-inline-gutter: var(--sp-4);
-  /* 聊天列的唯一最大宽度：顶部栏、列表、状态与输入框共享。 */
-  --chat-measure: 1080px;
+  /* 聊天列唯一最大宽度 --chat-measure 已单源收敛（B6 🟡1，B0 模式）：
+     shellConstants.CHAT_MEASURE 经 MainShell shell inline 注入；本文件不再定义，
+     消费侧（ChatView）以 var(--chat-measure, 1080px) 兜底（与常量同步）。 */
   /* B3b 列内分级：行文本舒适阅读上限（prose max-width）；宽内容（代码/
      工具卡）继承列宽不受此约束。 */
   --chat-text-width: 880px;

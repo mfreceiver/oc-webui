@@ -22,6 +22,7 @@ import ChatView from '../components/chat/ChatView.vue'
 import LeftPane from '../components/panes/LeftPane.vue'
 import ContextTab from '../components/panes/ContextTab.vue'
 import { __resetFavoritesFromStorage } from '../composables/useProjectFavorites'
+import { CHAT_MEASURE } from '../composables/shellConstants'
 import { sessionKey } from '../composables/useRecentSessions'
 import { clearSkeletonFetchCache } from '../composables/skeletonFetchCache'
 import { checkVersionGate, getHealth, probeEndpoints } from '../api/health'
@@ -1061,6 +1062,83 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
   })
 
+  it('🔴4 one 档 a11y：抽屉关闭即 inert+aria-hidden（transform 退场不受 inert 阻断，动画照播）；打开即移除；互斥关闭的对侧同样', async () => {
+    breakpointRef.value = 'one'
+    const w = await mountShell()
+    await selectFirstSession(w)
+    // 初始双收：均 inert + aria-hidden
+    expect(w.get('.shell__left--drawer').attributes('aria-hidden')).toBe('true')
+    expect(w.get('.shell__left--drawer').attributes('inert')).toBeDefined()
+    expect(w.get('.shell__right--drawer').attributes('aria-hidden')).toBe('true')
+    expect(w.get('.shell__right--drawer').attributes('inert')).toBeDefined()
+    await openLeftViaTopBar(w)
+    expect(w.get('.shell__left--drawer').attributes('aria-hidden')).toBeUndefined()
+    expect(w.get('.shell__left--drawer').attributes('inert')).toBeUndefined()
+    expect(w.get('.shell__right--drawer').attributes('aria-hidden')).toBe('true') // 对侧仍关
+    await openRightViaTopBar(w) // 互斥：左关（inert 回归）右开
+    expect(w.get('.shell__left--drawer').attributes('aria-hidden')).toBe('true')
+    expect(w.get('.shell__left--drawer').attributes('inert')).toBeDefined()
+    expect(w.get('.shell__right--drawer').attributes('aria-hidden')).toBeUndefined()
+  })
+
+  it('🟠2 desktop 左浮窗内选会话 → closeFloats（对齐 one 档抽屉链）+ 焦点转移到顶栏左开关', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(800) // B 带：左 AUTO_HIDDEN → 点击开浮窗
+    const w = await mountShell()
+    document.body.appendChild(w.element) // happy-dom：脱离文档的元素 focus() 无效
+    try {
+      await w.get('button[aria-label="切换左栏"]').trigger('click') // 空态 topbar 入口
+      await flushPromises()
+      expect(w.get('.shell__left').classes()).toContain('shell__left--float')
+      // 焦点先落在浮窗子树内（模拟用户在浮窗内操作）
+      ;(w.get('.shell__left--float').element.querySelector('button') as HTMLElement | null)?.focus()
+      await selectFirstSession(w) // 在浮窗内选会话
+      await flushPromises()
+      await settleShellTransition(w, 'left') // B3a：浮窗退场提交
+      expect(w.get('.shell__left').classes()).not.toContain('shell__left--float')
+      expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
+      // 焦点：activeElement 原在浮窗子树 → 转移到 ChatView 顶栏左开关
+      expect(document.activeElement?.getAttribute('data-testid')).toBe('chat-topbar-left')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('🟠2 one 档 Esc：任一抽屉开 → 关；无抽屉开时 no-op（与 desktop Esc 链互不重复触发）', async () => {
+    breakpointRef.value = 'one'
+    const w = await mountShell()
+    await selectFirstSession(w)
+    await openRightViaTopBar(w)
+    expect(w.find('.shell__right--drawer.is-open').exists()).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+    await flushPromises()
+    expect(w.find('.shell__right--drawer.is-open').exists()).toBe(false)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) // 无开抽屉 → no-op
+    await nextTick()
+    expect(w.find('.shell__left--drawer.is-open').exists()).toBe(false)
+  })
+
+  it('🟠2 焦点转移：抽屉关闭（overlay 点击）时 activeElement 在抽屉子树内 → 聚焦对应顶栏开关', async () => {
+    breakpointRef.value = 'one'
+    const w = await mountShell()
+    document.body.appendChild(w.element) // happy-dom：脱离文档的元素 focus() 无效
+    try {
+      await selectFirstSession(w)
+      await openLeftViaTopBar(w)
+      const btn = w.get('.shell__left--drawer').element.querySelector('button')
+      ;(btn as HTMLElement | null)?.focus()
+      expect(document.activeElement).toBe(btn)
+      await w.get('.shell__overlay').trigger('click')
+      await nextTick()
+      await flushPromises()
+      expect(w.find('.shell__left--drawer.is-open').exists()).toBe(false)
+      expect(document.activeElement?.getAttribute('data-testid')).toBe('chat-topbar-left')
+    } finally {
+      w.unmount()
+    }
+  })
+
   it('断档迁移 desktop→one→desktop：抽屉态收起，宽屏侧栏偏好保持', async () => {
     breakpointRef.value = 'desktop'
     setViewportWidth(1800) // H 带：双 DOCKED（L=320、R=400），无空间降级
@@ -1605,24 +1683,85 @@ describe('B4 拖拽调宽（S4 手柄 + S5 外壳边界）', () => {
     })
   })
 
-  it('右栏反向：向左拖（dx<0）增宽；越界 clamp 到 [320,640]', async () => {
+  it('右栏反向：向左拖（dx<0）增宽；动态上限（restore 口径）clamp 到 420 = 1800−300−1080（未 pin）', async () => {
     breakpointRef.value = 'desktop'
     setViewportWidth(1800)
     const w = await mountShell()
     await selectFirstSession(w)
     const handle = w.get('[data-testid="shell-resize-right"]')
     await handle.trigger('pointerdown', { pointerId: 1, clientX: 1000 })
-    await handle.trigger('pointermove', { pointerId: 1, clientX: 960 }) // dx=−40 → 400+40
+    await handle.trigger('pointermove', { pointerId: 1, clientX: 960 }) // dx=−40 → 400+40=440 > 420
     await nextTick()
-    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 440px')
-    await handle.trigger('pointermove', { pointerId: 1, clientX: -9000 }) // 越界 → clamp 640
+    // 🔴3（B6）：动态上限 = max(R_MIN, V−L_eff−C_CAP) = 420（硬帽 640 在更窄视口
+    // 才生效）——保存的宽度在保存时视口下必可 restore dock（修刷新连续性）。
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 420px')
+    await handle.trigger('pointermove', { pointerId: 1, clientX: -9000 }) // 越界 → 仍 420
     await nextTick()
-    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 640px')
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 420px')
     await handle.trigger('pointerup', { pointerId: 1 })
     expect(JSON.parse(window.localStorage.getItem('oc-webui:pane-widths:v1') ?? '{}')).toEqual({
       left: null,
-      right: 640,
+      right: 420,
     })
+  })
+
+  it('🔴3 拖拽动态上限（restore 口径）：V=1100 左拖 461 → clamp 380（1100−720），全程 DOCKED 手柄不卸载（锁死路径消失）', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1100)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const handle = w.get('[data-testid="shell-resize-left"]')
+    await handle.trigger('pointerdown', { pointerId: 1, clientX: 500 })
+    await handle.trigger('pointermove', { pointerId: 1, clientX: 961 }) // dx=+461 → 300+461=761 → 动态上限
+    await nextTick()
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-left-w: 380px')
+    expect(w.find('[data-testid="shell-resize-left"]').exists()).toBe(true) // 未转 AUTO_HIDDEN
+    await handle.trigger('pointerup', { pointerId: 1 })
+    expect(JSON.parse(window.localStorage.getItem('oc-webui:pane-widths:v1') ?? '{}').left).toBe(380)
+  })
+
+  it('🔴3 兜底硬保险：lostpointercapture → endPaneDrag 幂等收尾（dragging 清空 + 宽度落盘；重复触发 no-op）', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const handle = w.get('[data-testid="shell-resize-left"]')
+    await handle.trigger('pointerdown', { pointerId: 1, clientX: 1000 })
+    await handle.trigger('pointermove', { pointerId: 1, clientX: 1048 })
+    await nextTick()
+    await handle.trigger('lostpointercapture', { pointerId: 1 }) // 拖拽中窗口失焦/捕获丢失
+    await nextTick()
+    expect(w.get('[data-testid="shell"]').classes()).not.toContain('is-dragging')
+    expect(JSON.parse(window.localStorage.getItem('oc-webui:pane-widths:v1') ?? '{}').left).toBe(368)
+    await handle.trigger('lostpointercapture', { pointerId: 1 }) // 幂等：重复 no-op
+    await handle.trigger('pointerup', { pointerId: 1 })
+    expect(JSON.parse(window.localStorage.getItem('oc-webui:pane-widths:v1') ?? '{}').left).toBe(368)
+  })
+
+  it('🔴3 刷新连续性：1800 未 pin 右最大 420 落盘后重挂载同视口 → 仍 DOCKED w420（restore 判定成立）；640 不可再达', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const handle = w.get('[data-testid="shell-resize-right"]')
+    await handle.trigger('pointerdown', { pointerId: 1, clientX: 1000 })
+    await handle.trigger('pointermove', { pointerId: 1, clientX: -9000 }) // 顶到动态上限
+    await handle.trigger('pointerup', { pointerId: 1 })
+    expect(JSON.parse(window.localStorage.getItem('oc-webui:pane-widths:v1') ?? '{}')).toEqual({
+      left: null,
+      right: 420,
+    })
+    w.unmount()
+    const w2 = await mountShell() // 刷新 ≈ 同视口重挂载
+    expect(w2.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 420px')
+    expect(w2.find('[data-testid="shell-resize-right"]').exists()).toBe(true) // DOCKED 保持
+    // 640 越过动态上限：拖拽路径不可达（旧 bug 值如 640 落盘则 restore 失败转 AUTO_HIDDEN——由求解器测试覆盖）
+    await w2.get('[data-testid="shell-resize-right"]').trigger('pointerdown', { pointerId: 1, clientX: 1000 })
+    await w2.get('[data-testid="shell-resize-right"]').trigger('pointermove', { pointerId: 1, clientX: -9000 })
+    await nextTick()
+    expect(w2.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 420px')
+    await w2.get('[data-testid="shell-resize-right"]').trigger('pointerup', { pointerId: 1 })
+    w2.unmount()
   })
 
   it('双击手柄复位：拖宽后 dblclick → userW=null 回流体 + 持久化复位', async () => {
@@ -1665,6 +1804,45 @@ describe('B4 拖拽调宽（S4 手柄 + S5 外壳边界）', () => {
     const right = w.get('[data-testid="shell-resize-right"]') // 右栏反向：ArrowLeft 增宽
     await right.trigger('keydown', { key: 'ArrowLeft' })
     expect(w.get('[data-testid="shell"]').attributes('style')).toContain('--shell-right-w: 416px')
+  })
+
+  it('🟠3 separator ARIA 补全：orientation/valuemin/valuemax（动态上限）/valuenow（eff 宽）/controls 指向 pane id', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1800)
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const left = w.get('[data-testid="shell-resize-left"]')
+    expect(left.attributes('aria-orientation')).toBe('vertical')
+    expect(left.attributes('aria-valuemin')).toBe('300')
+    expect(left.attributes('aria-valuemax')).toBe('480') // max(300, 1800−720)=1080 → 硬帽 480
+    expect(left.attributes('aria-valuenow')).toBe('320') // eff 宽（未定制=流体分配值）
+    expect(left.attributes('aria-controls')).toBe('shell-pane-left')
+    expect(w.get('.shell__left').attributes('id')).toBe('shell-pane-left')
+    const right = w.get('[data-testid="shell-resize-right"]')
+    expect(right.attributes('aria-valuemin')).toBe('320')
+    expect(right.attributes('aria-valuemax')).toBe('420') // 1800−300−1080（未 pin restore 口径）
+    expect(right.attributes('aria-valuenow')).toBe('400')
+    expect(right.attributes('aria-controls')).toBe('shell-pane-right')
+    expect(w.get('.shell__right').attributes('id')).toBe('shell-pane-right')
+    // 拖拽后 valuenow 跟随 eff 宽
+    await right.trigger('pointerdown', { pointerId: 1, clientX: 1000 })
+    await right.trigger('pointermove', { pointerId: 1, clientX: 980 }) // dx=−20 → 顶到 420
+    await nextTick()
+    expect(w.get('[data-testid="shell-resize-right"]').attributes('aria-valuenow')).toBe('420')
+    await right.trigger('pointerup', { pointerId: 1 })
+  })
+
+  it('🟡1 --chat-measure 单源收敛：shell inline 注入 CHAT_MEASURE；style.css 不再定义；ChatView 消费侧兜底=1080px', async () => {
+    breakpointRef.value = 'desktop'
+    setViewportWidth(1200)
+    const w = await mountShell()
+    expect(w.get('[data-testid="shell"]').attributes('style')).toContain(
+      `--chat-measure: ${CHAT_MEASURE}px`,
+    )
+    const css = await readFile('src/style.css', 'utf8')
+    expect(css).not.toMatch(/--chat-measure:\s*\d/) // token 双源定义移除（B0 模式：TS 常量单源）
+    const chat = await readFile('src/components/chat/ChatView.vue', 'utf8')
+    expect((chat.match(/var\(--chat-measure, 1080px\)/g) ?? []).length).toBeGreaterThanOrEqual(2)
   })
 
   it('CSS 契约：手柄热区 6px/col-resize + hover 2px 线；is-dragging 抑制轨道过渡；>1801 外壳边界线', async () => {

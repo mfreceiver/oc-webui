@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, type ComputedRef, type Ref } from 'vue'
 import {
   C_CAP,
+  C_COMFORT,
   C_FLOOR,
   L_MAX,
   L_MIN,
@@ -135,6 +136,9 @@ describe('solvePaneSpace dock 迟滞', () => {
   })
 
   it('右迟滞带 1420–1699：hist=true 保持 dock（stay=800）到 1419 才卸载', () => {
+    // 🔴2（B6 裁决）设计出处：oracle E 带 1420–1499 + C_COMFORT 口径——停靠中
+    // 栏仍有 800（C_COMFORT−80）舒适宽度即保持，宽屏优先信息密度；rev-sgpt
+    // 按 C_CAP−80 推导的 1620 不采纳（见 usePaneState.ts RIGHT_STAY 注释）。
     expect(converge(1420, 'desktop', true, true, false, false, false, TT).right)
       .toEqual(solve('DOCKED', true, 320))
     expect(converge(1419, 'desktop', true, true, false, false, false, TT).right.state).toBe('AUTO_HIDDEN')
@@ -156,35 +160,106 @@ describe('solvePaneSpace dock 迟滞', () => {
  * ------------------------------------------------------------------------- */
 
 describe('K(V) 核心不变量扫描', () => {
-  it('升窗 768→2560（步长 4）：带内 K 单调不减；停靠事件恰为 1020/1700；封顶后恒 1080；dock 时 center≥C_FLOOR', () => {
-    let hist: RailHist = FF // 从窄升窗
+  /** 🔴1（B6 裁决）步长 1 + 例外点白名单。oracle 设计例外条款：
+   *  「唯一例外 = 左栏 dock 台阶（物理不可消除，动画消化）；用户显式动作允许
+   *   破单调」——右自动 dock@1700 落在 K=1080 平台，不构成下降（须断言）。
+   *  例外 V 按公式动态计算，不写死字面量；userW 案例单独测（见 B4 段）。 */
+  it('升窗 768→2560（步长 1）：K 下降点=白名单（左 dock 台阶公式位）；例外点精确 K 值；右自动 dock@1700 无下降；封顶后恒 1080', () => {
+    const leftDockV = C_FLOOR + L_MIN // 首达 S−L_eff ≥ C_FLOOR（fresh 侧）
+    let hist: RailHist = FF // 从窄升窗（fresh）
     let prevK = Number.NEGATIVE_INFINITY
-    let prevDockL = false
-    let prevDockR = false
     let capped = false
-    const dockEvents: number[] = []
-    for (let v = 768; v <= 2560; v += 4) {
+    const drops: number[] = []
+    for (let v = 768; v <= 2560; v += 1) {
       const s = solvePaneSpace(v, 'desktop', true, true, false, false, false, hist)
-      const K = Math.min(s.center, C_CAP)
-      const dockEvent = (s.left.occupiesRail && !prevDockL) || (s.right.occupiesRail && !prevDockR)
-      if (dockEvent) {
-        dockEvents.push(v)
-        // 停靠事件唯一允许的 K 下降点：左轨换 300px（1020：1019→720），右轨在帽上无损（1700）
-        expect(K).toBeGreaterThanOrEqual(C_FLOOR)
-      } else {
-        expect(K).toBeGreaterThanOrEqual(prevK) // 带内单调不减
-      }
+      const k = Math.min(s.center, C_CAP)
+      if (k < prevK) drops.push(v)
       if (s.left.occupiesRail || s.right.occupiesRail) {
         expect(s.center).toBeGreaterThanOrEqual(C_FLOOR) // 中栏下限为 dock 分配最高优先级
       }
-      if (K >= C_CAP) capped = true
-      if (capped) expect(K).toBe(C_CAP) // 封顶后生长只吃 slack，不再回落
-      prevK = K
-      prevDockL = s.left.occupiesRail
-      prevDockR = s.right.occupiesRail
+      if (k >= C_CAP) capped = true
+      if (capped) expect(k).toBe(C_CAP) // 封顶后生长只吃 slack，不再回落
+      prevK = k
       hist = s.histNext
     }
-    expect(dockEvents).toEqual([1020, 1700])
+    // 白名单恰为左 dock 台阶（右自动 dock 在帽上无下降，不在例外中）
+    expect(drops).toEqual([leftDockV])
+    // 例外点精确 K 值：dock 前 = min(V−1, C_CAP)（无轨 dock，center=V−1）；
+    // dock 后 = C(V) ≥ C_FLOOR（左轨换 300px）；降差 = 公式值。
+    hist = FF
+    for (let v = 768; v < leftDockV - 1; v += 1) {
+      hist = solvePaneSpace(v, 'desktop', true, true, false, false, false, hist).histNext
+    }
+    const before = solvePaneSpace(leftDockV - 1, 'desktop', true, true, false, false, false, hist)
+    const at = solvePaneSpace(leftDockV, 'desktop', true, true, false, false, false, hist)
+    expect(Math.min(before.center, C_CAP)).toBe(Math.min(leftDockV - 1, C_CAP))
+    expect(at.left.occupiesRail).toBe(true)
+    expect(Math.min(at.center, C_CAP)).toBe(at.center)
+    expect(at.center).toBeGreaterThanOrEqual(C_FLOOR)
+    // 右自动 dock（fresh@1700，K_after 首达 1080）：帽上无损——前后 K 均 = C_CAP
+    const rightDockV = C_CAP + L_MIN + R_MIN // K_after = V−300−320 ≥ 1080
+    expect(rightDockV).toBe(1700)
+    let h2: RailHist = FF
+    for (let v = 768; v < rightDockV - 1; v += 1) {
+      h2 = solvePaneSpace(v, 'desktop', true, true, false, false, false, h2).histNext
+    }
+    const beforeR = solvePaneSpace(rightDockV - 1, 'desktop', true, true, false, false, false, h2)
+    const atR = solvePaneSpace(rightDockV, 'desktop', true, true, false, false, false, h2)
+    expect(atR.right.occupiesRail).toBe(true)
+    expect(Math.min(atR.center, C_CAP)).toBeGreaterThanOrEqual(Math.min(beforeR.center, C_CAP))
+    expect(Math.min(atR.center, C_CAP)).toBe(C_CAP)
+    expect(Math.min(beforeR.center, C_CAP)).toBe(C_CAP)
+  })
+
+  it('升窗（pin）：例外 = 左 dock 台阶 + 右 pin dock 台阶（显式 pin 选择），例外点精确 K 值', () => {
+    const leftDockV = C_FLOOR + L_MIN
+    const pinDockV = C_COMFORT + L_MIN + R_MIN // K_after = V−620 ≥ 880（pin restore 阈）
+    expect(pinDockV).toBe(1500)
+    let hist: RailHist = FF
+    let prevK = Number.NEGATIVE_INFINITY
+    const drops: number[] = []
+    for (let v = 768; v <= 2560; v += 1) {
+      const s = solvePaneSpace(v, 'desktop', true, true, false, false, true, hist)
+      const k = Math.min(s.center, C_CAP)
+      if (k < prevK) drops.push(v)
+      prevK = k
+      hist = s.histNext
+    }
+    expect(drops).toEqual([leftDockV, pinDockV])
+    // pin dock 台阶精确值：dock 前 K= C_CAP（左轨已 dock，center=V−300≥1080），
+    // dock 后 K = V−620 = 880（pin 舒适阈）
+    let h2: RailHist = FF
+    for (let v = 768; v < pinDockV - 1; v += 1) {
+      h2 = solvePaneSpace(v, 'desktop', true, true, false, false, true, h2).histNext
+    }
+    const at = solvePaneSpace(pinDockV, 'desktop', true, true, false, false, true, h2)
+    expect(at.right.occupiesRail).toBe(true)
+    expect(Math.min(at.center, C_CAP)).toBe(C_COMFORT)
+  })
+
+  it('降窗 2560→768（步长 1，携带 hist）：固定 V 收敛无振荡；undock 事件恰在 stay 公式位', () => {
+    // stay 侧阈值（迟滞带 Δ80）：右 = C_COMFORT−80、左 = C_FLOOR−80（与求解器
+    // 内 RIGHT_STAY/LEFT_STAY 同公式，此处由常量推导保持单一来源）。
+    const rightUndockV = (C_COMFORT - 80) + L_MIN + R_MIN - 1 // K_after = V−620 < 800 首达
+    const leftUndockV = (C_FLOOR - 80) + L_MIN - 1 // S−300 < 640 首达
+    expect(rightUndockV).toBe(1419)
+    expect(leftUndockV).toBe(939)
+    let hist: RailHist = TT // 从宽降窗（双侧 docked）
+    let prevL = true
+    let prevR = true
+    const undocks: number[] = []
+    for (let v = 2560; v >= 768; v -= 1) {
+      const s = solvePaneSpace(v, 'desktop', true, true, false, false, false, hist)
+      if (prevL && !s.left.occupiesRail) undocks.push(v)
+      if (prevR && !s.right.occupiesRail) undocks.push(v)
+      // 固定 V 收敛：携带 hist 已是不动点（再解一次 histNext 不变，无振荡）
+      const again = solvePaneSpace(v, 'desktop', true, true, false, false, false, s.histNext)
+      expect([again.histNext.left, again.histNext.right]).toEqual([s.histNext.left, s.histNext.right])
+      prevL = s.left.occupiesRail
+      prevR = s.right.occupiesRail
+      hist = s.histNext
+    }
+    expect(undocks).toEqual([rightUndockV, leftUndockV])
   })
 
   it('固定 V 迭代求解收敛：任意 hist 初值 ≤ 3 次达到不动点（无往复振荡）', () => {
@@ -601,23 +676,29 @@ describe('B4 拖拽宽度（solvePaneSpace userW 耦合）', () => {
     expect(convergeUW(1800, null, null).left.width).toBe(320)
   })
 
-  it('未定制侧 K 单调保持：userLeftW=480 升窗扫描，dock 跳变（1200）为唯一例外且 center≥640', () => {
-    let prev = -Infinity
-    let events = 0
-    for (let v = 768; v <= 1800; v += 4) {
-      const s = convergeUW(v, 480, null)
+  it('未定制侧 K 单调保持：userLeftW=480 升窗扫描（步长 1），例外 = 左 dock 台阶随 eff 移动（1200=720+480），例外点精确 K 值，center≥640', () => {
+    const leftDockV = C_FLOOR + 480 // 首达 S−480 ≥ C_FLOOR（fresh 侧，eff 阈随拖宽移动）
+    let hist: RailHist = FF
+    let prevK = Number.NEGATIVE_INFINITY
+    const drops: number[] = []
+    for (let v = 768; v <= 1800; v += 1) {
+      const s = solvePaneSpace(v, 'desktop', true, true, false, false, false, hist, 480, null)
       const k = Math.min(s.center, C_CAP)
-      const jumped = prev !== -Infinity && k + 1e-9 < prev
-      if (jumped) {
-        events += 1
-        expect(s.left.occupiesRail).toBe(true) // 跳变只许发生在 dock 事件
+      if (k < prevK) drops.push(v)
+      if (s.left.occupiesRail || s.right.occupiesRail) {
         expect(s.center).toBeGreaterThanOrEqual(640)
-      } else {
-        expect(k).toBeGreaterThanOrEqual(prev - 1e-9)
       }
-      prev = k
+      prevK = k
+      hist = s.histNext
     }
-    expect(events).toBeLessThanOrEqual(1)
+    expect(drops).toEqual([leftDockV]) // 未定制右轨在 ≤1800 内永不 dock（K_after=1000<1080）
+    // 例外点精确值：dock 前 K=V−1（无轨 dock），dock 后 K=V−480=720
+    const before = solvePaneSpace(leftDockV - 1, 'desktop', true, true, false, false, false, FF, 480, null)
+    const at = solvePaneSpace(leftDockV, 'desktop', true, true, false, false, false, FF, 480, null)
+    expect(before.left.occupiesRail).toBe(false)
+    expect(Math.min(before.center, C_CAP)).toBe(Math.min(leftDockV - 1, C_CAP))
+    expect(at.left.occupiesRail).toBe(true)
+    expect(at.center).toBe(C_FLOOR)
   })
 
   it('C≥640 实时保护不变量：userW 网格 × vw 扫描（pin ×2），凡 DOCKED 组合 center 恒 ≥ 640', () => {

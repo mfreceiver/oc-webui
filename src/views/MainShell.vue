@@ -21,7 +21,7 @@
 //
 // 断点（B2 合并）：desktop ≥768 / one <768；one 档双侧抽屉（遮罩
 // var(--scrim)，200ms ease-out）。
-import { computed, defineComponent, h, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineComponent, h, onMounted, onScopeDispose, reactive, ref, watch, nextTick } from 'vue'
 import { ApiError } from '../api/client'
 import { errorCopy } from '../api/errorCopy'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
@@ -49,8 +49,12 @@ import type {
   SessionSkeleton,
 } from '../api/protocol'
 import { useBreakpoint } from '../composables/useBreakpoint'
-import { loadPaneWant, savePaneWant, usePaneSpace } from '../composables/usePaneState'
+import { clampPaneWidth, loadPaneWant, savePaneWant, usePaneSpace } from '../composables/usePaneState'
 import {
+  C_CAP,
+  C_COMFORT,
+  C_FLOOR,
+  CHAT_MEASURE,
   DRAG_STEP,
   DRAWER_LEFT,
   DRAWER_LEFT_VW,
@@ -257,25 +261,40 @@ const ReadyShell = defineComponent({
           : paneWidths.right.value ?? space.value.right.width
       if (ev.currentTarget instanceof HTMLElement) ev.currentTarget.setPointerCapture(ev.pointerId)
     }
+    /** 🔴3（B6）拖拽动态上限（restore 口径）：拖到的宽度在当前视口下必满足
+     *  dock 判定——左 max(L_MIN, V−C_FLOOR)、右 max(R_MIN, V−L_eff−(pin?C_COMFORT:C_CAP))，
+     *  再夹 [MIN, DRAG_MAX] 硬帽。效果：拖拽全程栏不转 AUTO_HIDDEN（手柄不卸载，
+     *  锁死路径消失），且保存值刷新后必可 restore dock（连续性）。 */
+    function paneDragMax(side: 'left' | 'right'): number {
+      const vw = typeof window !== 'undefined' ? window.innerWidth : SHELL_MAX_WIDTH
+      const hard = side === 'left' ? L_DRAG_MAX : R_DRAG_MAX
+      const min = side === 'left' ? L_MIN : R_MIN
+      const lEff = paneWidths.left.value !== null ? clampPaneWidth('left', paneWidths.left.value) : L_MIN
+      const dyn =
+        side === 'left'
+          ? vw - C_FLOOR
+          : vw - lEff - (panes.pinnedRight.value ? C_COMFORT : C_CAP)
+      return Math.min(hard, Math.max(min, Math.round(dyn)))
+    }
     function movePaneDrag(side: 'left' | 'right', ev: PointerEvent): void {
       if (dragging.value !== side) return
       const dx = ev.clientX - dragStart.x
-      // 左栏向右拖增宽；右栏向左拖（dx<0）增宽。clamp 在 setPaneWidth/求解器内兜底。
+      // 左栏向右拖增宽；右栏向左拖（dx<0）增宽。动态上限见 paneDragMax（🔴3）。
       const next = side === 'left' ? dragStart.w + dx : dragStart.w - dx
-      paneWidths[side].value = Math.round(next)
+      paneWidths[side].value = Math.min(paneDragMax(side), Math.max(side === 'left' ? L_MIN : R_MIN, Math.round(next)))
     }
     function endPaneDrag(): void {
-      if (dragging.value === null) return
+      if (dragging.value === null) return // 幂等：多路兜底（handle up/cancel、lostpointercapture、window 级）竞态安全
       const side = dragging.value
       dragging.value = null
       setPaneWidth(side, paneWidths[side].value)
     }
-    /** 键盘步进（DRAG_STEP=16）与跳边；End=最大、Home=最小。 */
+    /** 键盘步进（DRAG_STEP=16）与跳边；End=动态上限（restore 口径）、Home=最小。 */
     function stepPaneWidth(side: 'left' | 'right', ev: KeyboardEvent): void {
       const grow = side === 'left' ? 'ArrowRight' : 'ArrowLeft'
       const shrink = side === 'left' ? 'ArrowLeft' : 'ArrowRight'
       const min = side === 'left' ? L_MIN : R_MIN
-      const max = side === 'left' ? L_DRAG_MAX : R_DRAG_MAX
+      const max = paneDragMax(side)
       const now = paneWidths[side].value ?? space.value[side].width
       let next: number
       if (ev.key === grow) next = now + DRAG_STEP
@@ -287,22 +306,82 @@ const ReadyShell = defineComponent({
       setPaneWidth(side, next)
     }
 
+    // 🔴3 兜底硬保险：拖拽中窗口失焦/指针捕获转移等边缘，window 级
+    // pointerup/pointercancel 亦路由 endPaneDrag（幂等 no-op 安全）。
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pointerup', endPaneDrag)
+      window.addEventListener('pointercancel', endPaneDrag)
+      onScopeDispose(() => {
+        window.removeEventListener('pointerup', endPaneDrag)
+        window.removeEventListener('pointercancel', endPaneDrag)
+      })
+    }
+
     function makeRailHandle(side: 'left' | 'right') {
       const docked = space.value[side].state === 'DOCKED'
       if (layout.value !== 'desktop' || !docked) return null
+      const min = side === 'left' ? L_MIN : R_MIN
       return h('div', {
         class: 'shell__resize',
         role: 'separator',
         'aria-label': side === 'left' ? '调整左栏宽度' : '调整右栏宽度',
+        // 🟠3（B6）separator ARIA：值域随动态上限（restore 口径）实时更新，
+        // valuenow=eff 宽（未定制=流体分配值），controls 指向对应 pane id。
+        'aria-orientation': 'vertical',
+        'aria-valuemin': String(min),
+        'aria-valuemax': String(paneDragMax(side)),
+        'aria-valuenow': String(paneWidths[side].value ?? space.value[side].width),
+        'aria-controls': `shell-pane-${side}`,
         'data-testid': `shell-resize-${side}`,
         tabindex: 0,
         onPointerdown: (ev: PointerEvent) => beginPaneDrag(side, ev),
         onPointermove: (ev: PointerEvent) => movePaneDrag(side, ev),
         onPointerup: endPaneDrag,
         onPointercancel: endPaneDrag,
+        onLostpointercapture: endPaneDrag,
         onDblclick: () => setPaneWidth(side, null),
         onKeydown: (ev: KeyboardEvent) => stepPaneWidth(side, ev),
       })
+    }
+
+    /** 🟠2（B6）覆盖层（浮窗/抽屉）关闭时的焦点转移：activeElement 仍在关闭
+     *  面板子树内（即将转 inert/aria-hidden）→ 聚焦对应顶栏开关，防焦点滞留。 */
+    function refocusToggle(side: 'left' | 'right'): void {
+      if (typeof document === 'undefined') return
+      const pane = paneEls[side]
+      const active = document.activeElement
+      if (pane === null || !(active instanceof HTMLElement) || !pane.contains(active)) return
+      const sel =
+        side === 'left'
+          ? '[data-testid="chat-topbar-left"], button[aria-label="切换左栏"]'
+          : '[data-testid="chat-topbar-usage"], [data-testid="chat-topbar-usage-empty"], button[aria-label="打开右栏"]'
+      document.querySelector<HTMLElement>(sel)?.focus()
+    }
+    /** 🟠2 one 档抽屉统一关闭链：焦点转移 + 双抽屉收起（overlay 点击 / Esc /
+     *  选会话共用）。 */
+    function closeDrawers(): void {
+      refocusToggle('left')
+      refocusToggle('right')
+      leftOpen.value = false
+      rightOpen.value = false
+    }
+
+    // 🟠2（B6）Esc 关闭链：one 档任一抽屉开 → 关（usePaneSpace 的 Esc 只作用于
+    // desktop 浮窗，one 档由此处补齐，互不重复触发）；desktop 浮窗关时同步焦点
+    // 转移（关闭本身由 usePaneSpace Esc 监听执行，幂等）。
+    if (typeof window !== 'undefined') {
+      const onShellKeydown = (ev: KeyboardEvent): void => {
+        if (ev.key !== 'Escape') return
+        if (layout.value === 'one') {
+          if (leftOpen.value || rightOpen.value) closeDrawers()
+        } else if (panes.floatOpen.value) {
+          refocusToggle('left')
+          refocusToggle('right')
+          panes.closeFloats()
+        }
+      }
+      window.addEventListener('keydown', onShellKeydown)
+      onScopeDispose(() => window.removeEventListener('keydown', onShellKeydown))
     }
 
     /** 选中会话 + 聊天视图实例（digest/resync 投递目标）。 */
@@ -841,10 +920,18 @@ const ReadyShell = defineComponent({
       }
       selected.value = { id: s.id, directory: s.directory }
       if (!preserveProject) selectedProjectDirectory.value = null
-      // 仅临时抽屉会在选择后收起，不能改写宽屏常驻栏的可见偏好。
+      // 仅临时覆盖层会在选择后收起，不能改写宽屏常驻栏的可见偏好。
       if (layout.value === 'one') {
-        leftOpen.value = false
-        rightOpen.value = false
+        closeDrawers() // 🟠2 抽屉关闭链（含焦点转移）
+      } else if (panes.floatOpen.value) {
+        // 🟠2（B6）：desktop 左浮窗内选会话 → 收浮窗（对齐 one 档抽屉链）。
+        // 焦点转移延到 nextTick：选择后中栏从空态 topbar 切到 ChatView，
+        // 聚焦目标（chat-topbar-left）在重渲染后才存在。
+        panes.closeFloats()
+        void nextTick(() => {
+          refocusToggle('left')
+          refocusToggle('right')
+        })
       }
     }
 
@@ -1067,6 +1154,10 @@ const ReadyShell = defineComponent({
         '--shell-max-width': `${SHELL_MAX_WIDTH}px`,
         '--drawer-left-width': `min(${DRAWER_LEFT}px, ${DRAWER_LEFT_VW * 100}vw)`,
         '--drawer-right-width': `min(${DRAWER_RIGHT}px, ${DRAWER_RIGHT_VW * 100}vw)`,
+        // 🟡1（B6）聊天列唯一最大宽度单源收敛（B0 模式）：TS 常量 CHAT_MEASURE
+        // 经 shell inline 注入；style.css 不再定义 token，消费侧（ChatView）
+        // var(--chat-measure, 1080px) 兜底（fallback 与常量同步，测试锁不漂移）。
+        '--chat-measure': `${CHAT_MEASURE}px`,
       } as Record<string, string>
     })
 
@@ -1103,10 +1194,7 @@ const ReadyShell = defineComponent({
         showOverlay.value
           ? h('div', {
               class: 'shell__overlay',
-              onClick: () => {
-                leftOpen.value = false
-                rightOpen.value = false
-              },
+              onClick: closeDrawers, // 🟠2 统一关闭链（含焦点转移）
             })
           : null,
         // 浮窗遮罩：点击关闭双浮窗，各回 origin 态（z 低于浮窗面、高于轨道内容）。
@@ -1124,6 +1212,7 @@ const ReadyShell = defineComponent({
         h(
           'div',
           {
+            id: 'shell-pane-left', // 🟠3 手柄 aria-controls 锚点
             ref: (el: unknown) => {
               paneEls.left = (el as HTMLElement | null) ?? null
             },
@@ -1135,8 +1224,16 @@ const ReadyShell = defineComponent({
               leftFloatingNow || leftExit === 'float' ? 'shell__left--float' : null,
               leftExiting ? 'is-leaving' : null,
             ],
-            'aria-hidden': leftRailHidden && !leftFloatingNow && !leftExiting ? 'true' : undefined,
-            inert: leftRailHidden && !leftFloatingNow && !leftExiting ? '' : undefined,
+            // 🔴4（B6）one 档抽屉关闭即 inert+aria-hidden（inert 不阻断 transform
+            // 退场动画）；desktop 档维持轨道语义（提交时机见 B3a railExit）。
+            'aria-hidden':
+              (layout.value === 'one' ? !leftOpen.value : leftRailHidden && !leftFloatingNow && !leftExiting)
+                ? 'true'
+                : undefined,
+            inert:
+              (layout.value === 'one' ? !leftOpen.value : leftRailHidden && !leftFloatingNow && !leftExiting)
+                ? ''
+                : undefined,
           },
           [
             h(LeftPane, {
@@ -1360,6 +1457,7 @@ const ReadyShell = defineComponent({
         h(
           'div',
           {
+            id: 'shell-pane-right', // 🟠3 手柄 aria-controls 锚点
             ref: (el: unknown) => {
               paneEls.right = (el as HTMLElement | null) ?? null
             },
@@ -1371,8 +1469,10 @@ const ReadyShell = defineComponent({
               rightFloatingNow || rightExit === 'float' ? 'shell__right--float' : null,
               rightExiting ? 'is-leaving' : null,
             ],
-            'aria-hidden': rightRailCollapsed ? 'true' : undefined,
-            inert: rightRailCollapsed ? '' : undefined,
+            // 🔴4（B6）one 档抽屉关闭即 inert+aria-hidden；desktop 档维持轨道语义。
+            'aria-hidden':
+              (layout.value === 'one' ? !rightOpen.value : rightRailCollapsed) ? 'true' : undefined,
+            inert: (layout.value === 'one' ? !rightOpen.value : rightRailCollapsed) ? '' : undefined,
           },
           [
             h(RightPane, {
