@@ -334,8 +334,9 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
    *  生命周期：终态帧逐键删（onQuestionSettled）+ resetForNewSession /
    *  onScopeDispose 清空。 */
   const questionBarrierKeys = new Set<string>()
-  /** resync 挂起/在途时暂存的 barrier（恢复结算点 consumePending('resync')
-   *  补发；成功失败同规——失败恢复没满足任何事件，不补发即饿死）。 */
+  /** resync 挂起/在途时暂存的 barrier（入口挂起 + rev-1 BLOCK 2 接管转存，
+   *  两路同汇）；恢复结算点 consumePending('resync') 补发（成功失败同规——
+   *  失败恢复没满足任何事件，不补发即饿死）。 */
   let pendingBarrier: { kind: SyncBarrierKind; hintMessageID?: string } | null = null
   /** hint 重试耗尽后的兜底标志：fallbackTick 见此即发全量 refresh（delta 对
    *  barrier 场景空转——part 更新不推进 since token）；仅 post-barrier 全量
@@ -869,7 +870,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       pendingBarrier = { kind, hintMessageID } // 挂起（新 barrier 覆盖旧挂起）
       return
     }
-    void runBarrierRead(hintMessageID)
+    void runBarrierRead(kind, hintMessageID)
   }
 
   /**
@@ -886,9 +887,23 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
    * 成功清除。无 hint（跨端提问等无 live）→ 无判据：单次读取不重试。
    *
    * 链式代次（barrierChain）：新 barrier 接管旧链（同 refreshImmediate 互
-   * 作废语义）；每步 await 后校验 chain/epoch/seq，被取代即静默终止零副作用。
+   * 作废语义）；每步 await 后校验，被取代即静默终止零副作用。
+   *
+   * rev-1 BLOCK 1：**每次尝试（含首次）前**统一等待 P6 auxiliary
+   * Retry-After 窗口（首次无基础延迟，纯退避窗口）——asked 到达前已建立的
+   * 退避窗不再被首次请求绕过（C3）。
+   *
+   * rev-1 BLOCK 2：每个网络 await 与重试 sleep await 后执行统一哨点，按
+   * 失配来源分派：
+   *  - chain/epoch 失配 → 新 barrier 链（或会话切换/卸载，reset 同步推进
+   *    chain）接管 → 让位静默退出，**不转存**（新链自带 barrier 语义）；
+   *  - 网络响应 seq 失配（chain/epoch 完好）→ 非 barrier 的权威读接管了
+   *    代次 → transferOrReissueBarrier 转存/补发（典型：resync）；
+   *  - 重试 sleep 醒来发现 resync 在途/挂起（recovering /
+   *    pendingAction==='resync'）→ 转存让位，**绝不再 bumpSeq 反向作废
+   *    高优先级恢复**（C3；此时尚无本尝试的 (gen,seq)，只查链与 resync 态）。
    */
-  async function runBarrierRead(hintMessageID?: string): Promise<void> {
+  async function runBarrierRead(kind: SyncBarrierKind, hintMessageID?: string): Promise<void> {
     const dir = dirOrFail('syncAfterBarrier')
     if (dir === null) {
       error.value = DIR_MISSING_LIST_MSG // F3：零请求 fail-closed（同 refreshImmediate）
@@ -906,20 +921,30 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     const chain = ++barrierChain
     const maxAttempts = hintMessageID !== undefined ? 1 + BARRIER_RETRY_DELAYS_MS.length : 1
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      if (attempt > 0) {
-        const base =
-          BARRIER_RETRY_DELAYS_MS[attempt - 1] ??
-          BARRIER_RETRY_DELAYS_MS[BARRIER_RETRY_DELAYS_MS.length - 1]
-        const wait = Math.max(base, auxBackoffUntil - Date.now()) // P6：Retry-After 优先于基础延迟
+      // BLOCK 1：每次尝试（含 attempt 0）前等待 aux Retry-After 窗口；重试
+      // 梯基础延迟与窗口取较大值，首次无基础延迟（纯退避窗口）。
+      const base =
+        attempt === 0
+          ? 0
+          : (BARRIER_RETRY_DELAYS_MS[attempt - 1] ??
+            BARRIER_RETRY_DELAYS_MS[BARRIER_RETRY_DELAYS_MS.length - 1])
+      const wait = Math.max(base, auxBackoffUntil - Date.now())
+      if (wait > 0) {
         await new Promise<void>((resolve) => {
           barrierRetryCancel = resolve
           barrierRetryTimer = setTimeout(() => {
             barrierRetryTimer = null
             barrierRetryCancel = null
             resolve()
-          }, Math.max(0, wait))
+          }, wait)
         })
-        if (chain !== barrierChain) return // 新链已接管 / 会话已切换：静默终止
+        // BLOCK 2 哨点（sleep 醒来）：新链/会话切换接管 → 让位；resync 在途/
+        // 挂起 → 转存让位（不 bumpSeq 反向作废恢复）。
+        if (chain !== barrierChain) return
+        if (recovering.value || pendingAction === 'resync') {
+          transferOrReissueBarrier(kind, hintMessageID)
+          return
+        }
       }
       const gen = epoch
       const seq = bumpSeq() // 代次切换：作废 barrier 前在途请求（含差分/翻页）
@@ -927,7 +952,13 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       lastFetchAt = Date.now()
       try {
         const page = await getMessages(sessionId.value, messagesQuery(dir))
-        if (gen !== epoch || seq !== refreshSeq || chain !== barrierChain) return
+        // BLOCK 2 哨点（网络响应）：chain/epoch 失配 → 新 barrier 链让位
+        //（不转存）；seq 失配 → 非 barrier 权威读接管 → 转存/补发。
+        if (chain !== barrierChain || gen !== epoch) return
+        if (seq !== refreshSeq) {
+          transferOrReissueBarrier(kind, hintMessageID)
+          return
+        }
         messages.value = mergeFirstPage(page.items)
         if (!pagedDeep) {
           nextCursor = page.nextCursor
@@ -945,7 +976,11 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
         if (page.items.some((m) => midOf(m) === hintMessageID)) return // hint 落地
         continue // hint 缺席 → 退避重试
       } catch (err) {
-        if (gen !== epoch || seq !== refreshSeq || chain !== barrierChain) return
+        if (chain !== barrierChain || gen !== epoch) return
+        if (seq !== refreshSeq) {
+          transferOrReissueBarrier(kind, hintMessageID)
+          return
+        }
         error.value = errMsg(err)
         noteAuxBackoff(err) // P6：503 auxiliary / Retry-After → 重试延迟感知
         if (hintMessageID === undefined) return
@@ -960,6 +995,25 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     }
     // 重试梯耗尽（仅存在 hint 判据时可达）：barrier 未满足 → 兜底全量（tick）
     barrierPending = true
+  }
+
+  /**
+   * rev-1 BLOCK 2：被接管的 barrier 链的转存/补发分派（哨点检测到本链已
+   * 让位时调用）。
+   *  - resync 在途（recovering）或挂起（pendingAction==='resync'）→ 转存
+   *    pendingBarrier，由该 resync 的 consumePending('resync') 结算点成功
+   *    失败同规补发；
+   *  - resync 已结算（典型：恢复启动后即失败——此时哨点才看到 seq 失配，
+   *    结算点已过、无人再补发）→ **立即重启 barrier 链**，否则 asked
+   *    barrier 永久丢失。
+   * 转存语义与 syncAfterBarrier 入口一致：新 barrier 覆盖旧挂起。
+   */
+  function transferOrReissueBarrier(kind: SyncBarrierKind, hintMessageID?: string): void {
+    if (recovering.value || pendingAction === 'resync') {
+      pendingBarrier = { kind, hintMessageID }
+      return
+    }
+    void runBarrierRead(kind, hintMessageID)
   }
 
   /** Q1：question 终态帧（replied/rejected）→ 逐键删 barrier 去重登记。 */
@@ -1379,7 +1433,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       if (pendingBarrier !== null) {
         const barrier = pendingBarrier
         pendingBarrier = null
-        void runBarrierRead(barrier.hintMessageID)
+        void runBarrierRead(barrier.kind, barrier.hintMessageID)
       }
       return
     }

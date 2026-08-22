@@ -906,7 +906,12 @@ const ReadyShell = defineComponent({
           //    barrier 去重登记（与卡片移除同源事件；他会话的终态也放行——
           //    Map 键自带 sessionID 域）。
           const frameType = typeof qp?.type === 'string' ? qp.type : ''
-          const normalizedType = frameType.split('.').filter((seg) => seg !== 'v2').join('.')
+          // 仅规范化明确合法的 v2 中缀形式（`question.v2.<event>`）；任意剥
+          // v2 段会把 `question.v2.v2.asked` 误识别为 `question.asked`
+          //（rev-1 建议 3 收紧）。
+          const normalizedType = frameType.startsWith('question.v2.')
+            ? `question.${frameType.slice('question.v2.'.length)}`
+            : frameType
           const props =
             typeof qp?.properties === 'object' && qp.properties !== null && !Array.isArray(qp.properties)
               ? (qp.properties as Record<string, unknown>)

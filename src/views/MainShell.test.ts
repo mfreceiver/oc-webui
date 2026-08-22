@@ -2767,3 +2767,29 @@ describe('MainShell Q1 question barrier 接线（question-sync 批次 Q1）', ()
     expect(getMessages).toHaveBeenCalledTimes(3)
   })
 })
+
+describe('MainShell Q1 rev-1 帧类型归一化收紧', () => {
+  it('question.v2.* 合法中缀触发 barrier；question.v2.v2.* 重复中缀不触发', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    expect(getMessages).toHaveBeenCalledTimes(1)
+    pushMessageFrame(
+      JSON.stringify({
+        directory: '/p/alpha',
+        type: 'question.v2.asked',
+        properties: { id: 'q-v2', sessionID: 'sess-1', questions: [{ question: 'x' }] },
+      }),
+    )
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(2) // 合法 v2 中缀 → 规范化后触发
+    pushMessageFrame(
+      JSON.stringify({
+        directory: '/p/alpha',
+        type: 'question.v2.v2.asked',
+        properties: { id: 'q-v2v2', sessionID: 'sess-1', questions: [{ question: 'x' }] },
+      }),
+    )
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(2) // 非法重复中缀不触发（新 qid 也零请求）
+  })
+})
