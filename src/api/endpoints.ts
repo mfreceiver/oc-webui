@@ -1882,19 +1882,6 @@ export async function getPermissions(): Promise<QpEnvelope<PermissionEntry>> {
  *  /file/content JSON 信封通道已随批次⑥ FileBrowseDialog 迁移整链拆除。 */
 export const FILE_RAW_PATH = '/slimapi/file/raw'
 
-/**
- * 文件裸字节链接 href（批次⑥自 /file/content 迁移）：产出 query 形态
- * `/slimapi/file/raw?path=<enc>&v=4&directory=<enc>`（与 getFileRaw 实际 wire
- * 同形——path/v=4/directory；v=4 使直开导航（新标签页/中键）命中服务端，
- * 点击拦截路径 parseFileContentHref 同规反解）。raw 响应 Content-Type 保真，
- * 浏览器原生渲染/下载。显式双 encodeURIComponent（不用 toQueryString/
- * URLSearchParams——其保留字符编码集不同，`&`/`=`/空格 会被编成 + 形态；
- * 此处要求 href 与 renderer 白名单、fileUrl 自身可逆解析严格同源）。
- */
-export function fileUrl(directory: string, path: string): string {
-  return `${FILE_RAW_PATH}?path=${encodeURIComponent(path)}&v=4&directory=${encodeURIComponent(directory)}`
-}
-
 /** path 参数安全前置校验（与 renderer.ts isAllowedFileContentLink 同规，防御纵深）：
  *  dot-segment（含拆段后 `.`/`..`）、反斜杠段分隔、前导 `/` 绝对路径逃逸一律拒绝。
  *  op = 调用方端点名（错误消息归属，批次⑤ C.1 参数化）。 */
@@ -1939,50 +1926,4 @@ export async function getFileRaw(directory: string, path: string): Promise<Respo
     query: [['path', path]],
     directory,
   })
-}
-
-/**
- * fileUrl 域反解（终审 F2：MessageView 点击拦截用）——href → 业务参数。
- * 严格规范：同源 + pathname 归一化（decode + 去空白/控制符 + dot-segment）后严格
- * 等于 /slimapi/file/raw（大小写敏感，与 renderer 白名单同规）+ query 携带
- * v=4 与非空 directory/path 且 path 无 dot-segment/反斜杠/前导斜杠。
- * 非 DOM 环境或任一不中 → null（调用方不拦截，放行默认行为）。
- */
-export function parseFileContentHref(href: string): { directory: string; path: string } | null {
-  if (typeof document === 'undefined' || !document.location) return null
-  let parsed: URL
-  try {
-    parsed = new URL(href, document.location.href)
-  } catch {
-    return null
-  }
-  if (parsed.origin !== document.location.origin) return null // 跨 origin 一律不认
-  let pathname = parsed.pathname
-  try {
-    pathname = decodeURIComponent(pathname)
-  } catch {
-    // 畸形 % 序列按原样判定 → 与规范路径必然不等 → 不拦截
-  }
-  const normalized = pathname
-    .replace(/[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200f\u2028\u2029\u202f\u205f\u2060\ufeff]/g, '')
-    .replace(/^\/+/, '')
-  // dot-segment 归一化（renderer 同款语义：`\` 视作段分隔符，超根 `..` 忽略）
-  const segs: string[] = []
-  for (const seg of normalized.replace(/\\/g, '/').split('/')) {
-    if (seg === '.') continue
-    if (seg === '..') {
-      if (segs.length > 1) segs.pop()
-      continue
-    }
-    segs.push(seg)
-  }
-  const joined = segs.join('/')
-  if (`/${joined}` !== FILE_RAW_PATH) return null
-  const directory = parsed.searchParams.get('directory')
-  const path = parsed.searchParams.get('path')
-  if (parsed.searchParams.get('v') !== '4') return null // 与 renderer gate 同规（直开导航需 v=4）
-  if (directory === null || directory === '' || path === null || path === '') return null
-  if (path.includes('\\') || path.startsWith('/')) return null
-  if (path.split('/').some((segment) => segment === '.' || segment === '..')) return null
-  return { directory, path }
 }
