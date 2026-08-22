@@ -3520,6 +3520,54 @@ describe('useMessages rev-1 门控修复（Q3：resync 接管在途初始请求 
     expect(getMessages).toHaveBeenCalledTimes(4) // 吸收干净：无 trailing 恢复/补偿
   })
 
+  it('A4（rev-1 复审 Q3）：resync 到达 → delta 先启动（held）→ resyncRecovery bumpSeq → 释放 delta → 整包丢弃（列表/token 不受影响），恢复页照常落地', async () => {
+    let releaseDelta!: (v: MessagesPage) => void
+    let releaseRecovery!: (v: MessagesPage) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '一')], 't1')) // #1 init → SYNCED(token t1)
+      .mockImplementationOnce(
+        () => new Promise<MessagesPage>((resolve) => (releaseDelta = resolve)),
+      ) // #2 delta（held——digest 先启，响应晚归）
+      .mockImplementationOnce(
+        () => new Promise<MessagesPage>((resolve) => (releaseRecovery = resolve)),
+      ) // #3 resyncRecovery 恢复页（held——保持恢复在途以观察 delta 晚归）
+      .mockResolvedValueOnce(deltaPage([], [], 't6')) // #4 token 探针
+      .mockResolvedValue(pageOf([textMsg('m9', '不应再有调用')]))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    list.onDigest(digestOf('sess-1')) // SYNCED → delta #2 直启（held 在途）
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getMessages).mock.calls[1]?.[1]).toMatchObject({ since: 't1' })
+    expect(list.recovering.value).toBe(false) // delta 在途，尚未恢复
+
+    list.onResync() // resync 到达 → microtask → resyncRecovery（bumpSeq 作废在途 delta）
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3) // 恢复请求 #3 已发出（held）
+    expect(list.recovering.value).toBe(true)
+
+    // 释放 held delta（晚归）：携带 m2 增量 + token t2——必须整包丢弃。
+    releaseDelta(deltaPage([textMsg('m2', 'delta 增量（必须丢弃）')], [], 't2'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids(list)).toEqual(['m1']) // 列表不受 delta 影响（m2 未落地）
+    expect(list.recovering.value).toBe(true) // 恢复仍持有所有权
+
+    releaseRecovery(fullPage([textMsg('m1', '权威恢复'), textMsg('m3', '恢复新增')], 't5')) // 恢复页落地
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids(list)).toEqual(['m1', 'm3']) // 恢复页整体替换照常
+    expect(firstText(list, 'm1')).toBe('权威恢复')
+    expect(list.recovering.value).toBe(false)
+
+    list.onDigest(digestOf('sess-1')) // token 探针：since=t5（恢复页 token——
+    // delta 的 t2 未推进、亦未被采纳）
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    expect(vi.mocked(getMessages).mock.calls[3]?.[1]).toMatchObject({ since: 't5' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getMessages).toHaveBeenCalledTimes(4) // 无多余
+  })
+
   it('建议②（第十轮 F1 回归）：aux 退避挂起 resync + retryRecovery() 强制启动 + digest——旧 resync 吸收、digest 因果保留，A 成功清退避后节流窗补偿恰一次', async () => {
     function aux503(retryAfter: number): ApiError {
       return new ApiError({
