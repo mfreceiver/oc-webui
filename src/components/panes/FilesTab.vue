@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/client'
 import { getFileRaw, listDir } from '../../api/endpoints'
+import { triggerDownload } from '../../utils/fileDownload'
 import { errorCopy } from '../../api/errorCopy'
 import type { LegacyEntry } from '../../api/protocol'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
@@ -163,26 +164,24 @@ function closeBrowse(): void {
 
 /** P5（批次④）：经 /file/raw 裸字节直读下载——response.blob() 的 Blob type 由
  *  响应 Content-Type 保真派生（服务端按文件真实 MIME 下发），atob/ArrayBuffer
- *  手工 base64 解码已拆除；ApiError 统一进 downloadError 展示路径。 */
+ *  手工 base64 解码已拆除；ApiError 统一进 downloadError 展示路径。
+ *  hygiene 批次：下载导航收敛到共享 utils/fileDownload（与 FilePreview/ChatView
+ *  同一实现），并加卸载竞态防护（与 FilePreview disposed 同款语义）。 */
+let disposed = false
+
 async function downloadFile(entry: LegacyEntry): Promise<void> {
   menuOpenFor.value = null
   downloadError.value = null
   try {
     const response = await getFileRaw(props.directory, entry.path)
+    if (disposed) return // 卸载后在途任务不落地（不触发下载、不写状态）
     const blob = await response.blob()
+    if (disposed) return
     triggerDownload(blob, entry.name)
   } catch (error) {
+    if (disposed) return
     downloadError.value = errorCopy(error)
   }
-}
-
-function triggerDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  anchor.click()
-  URL.revokeObjectURL(url)
 }
 
 function onDocumentMousedown(event: MouseEvent): void {
@@ -206,6 +205,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true // 作废在途下载任务（挂起的 getFileRaw()/blob() 完成后不落地）
   document.removeEventListener('mousedown', onDocumentMousedown)
 })
 

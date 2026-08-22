@@ -1,12 +1,10 @@
 /**
  * 文件裸字节下载触发（P5 /file/raw 通道的 UI 侧统一出口）。
  *
- * 语义与 FilesTab.downloadFile 内联实现同型（批次④建立）：objectURL →
- * a[download] click → revoke（click 同步发起下载后立即回收安全）。
- *
- * 终审 BLOCK①（评审）抽出为共享 util：markdown 文件入口（renderer 中和为
- * href="#" + data-file-path）的 ChatView 下载链路与 FilesTab 列表下载共用
- * 同一实现。FilesTab 本轮写域外，仍持内联副本——后续机械批次可换接此处。
+ * 语义沿革：批次④ FilesTab 内联实现 → 终审 BLOCK① 抽出共享（ChatView 文件
+ * 入口下载链路接入）→ hygiene 批次 FilesTab 换接收敛（内联副本拆除）。
+ * click 同步发起下载后立即回收安全；click 抛异常也经 finally revoke
+ * （不留泄漏窗口，与 FilePreview 本地副本同款语义）。
  */
 
 /** 触发浏览器下载：blob 经 objectURL 挂到临时 a[download] 并同步 click。 */
@@ -15,8 +13,11 @@ export function triggerDownload(blob: Blob, filename: string): void {
   const anchor = document.createElement('a')
   anchor.href = url
   anchor.download = filename
-  anchor.click()
-  URL.revokeObjectURL(url)
+  try {
+    anchor.click()
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }
 
 /**

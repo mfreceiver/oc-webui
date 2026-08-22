@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { ApiError } from '../../api/client'
 import { getFileRaw, listDir } from '../../api/endpoints'
 import { useRightPane } from '../../composables/useRightPane'
+import { triggerDownload } from '../../utils/fileDownload'
 import FilesTab from './FilesTab.vue'
 import FilesTabSource from './FilesTab.vue?raw'
 import RightPane from './RightPane.vue'
@@ -12,6 +13,13 @@ vi.mock('../../api/endpoints', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/endpoints')>()),
   listDir: vi.fn(),
   getFileRaw: vi.fn(),
+}))
+
+// hygiene B2：下载导航收敛到共享 util——此处 mock 以锁定「FilesTab 调用共享
+// util 且传参正确」；objectURL→a[download]→revoke 的机械语义由
+// src/utils/fileDownload.test.ts 单独锁定（不在组件层重复）。
+vi.mock('../../utils/fileDownload', () => ({
+  triggerDownload: vi.fn(),
 }))
 
 const FilePreviewStub = defineComponent({
@@ -38,6 +46,7 @@ function mountFiles(directory = '/work') {
 beforeEach(() => {
   vi.mocked(listDir).mockReset().mockResolvedValue([])
   vi.mocked(getFileRaw).mockReset()
+  vi.mocked(triggerDownload).mockReset()
   const pane = useRightPane()
   pane.tab.value = 'context'
   pane.fileRequest.value = null
@@ -301,22 +310,13 @@ describe('FilesTab：目录浏览', () => {
       expect(dialog.attributes('data-path')).toBe('README.md')
     })
 
-    it('点击「下载」调用 getFileRaw 并以响应 Blob 触发下载（Content-Type 保真、无 atob）', async () => {
+    it('点击「下载」调用 getFileRaw 并经共享 fileDownload util 触发下载（Content-Type 保真、无 atob）', async () => {
       vi.mocked(listDir).mockResolvedValue([
         { name: 'data.txt', path: 'data.txt', absolute: '/work/data.txt', type: 'file', ignored: false },
       ])
       vi.mocked(getFileRaw).mockResolvedValue(
         new Response('hello world', { status: 200, headers: { 'Content-Type': 'text/plain' } }),
       )
-
-      const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock')
-      const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-      const anchorClicks: HTMLAnchorElement[] = []
-      const anchorClick = vi
-        .spyOn(HTMLAnchorElement.prototype, 'click')
-        .mockImplementation(function (this: HTMLAnchorElement) {
-          anchorClicks.push(this)
-        })
 
       const wrapper = mountFiles()
       await flushPromises()
@@ -327,29 +327,17 @@ describe('FilesTab：目录浏览', () => {
       await flushPromises()
 
       expect(getFileRaw).toHaveBeenCalledWith('/work', 'data.txt')
-      expect(createObjectURL).toHaveBeenCalledTimes(1)
-      // Blob type 由响应 Content-Type 派生（response.blob()），不再手工指定
-      const blob = createObjectURL.mock.calls[0]![0] as Blob
-      expect(blob.type).toBe('text/plain')
+      // hygiene B2：走共享 util（非组件内联副本），blob 由 response.blob() 派生
+      expect(triggerDownload).toHaveBeenCalledTimes(1)
+      const [blob, filename] = vi.mocked(triggerDownload).mock.calls[0]!
+      expect(blob).toBeInstanceOf(Blob)
+      expect(blob.type).toBe('text/plain') // Blob type 由响应 Content-Type 派生
+      expect(filename).toBe('data.txt') // 下载文件名 = 条目名
       // base64 手工解码链路已拆除（匹配调用形态 atob(，注释提及不算）
       expect(FilesTabSource).not.toMatch(/atob\s*\(/)
-
-      // 批次⑤ C.2（评审遗留）：下载导航形态 + Blob URL 生命周期
-      const anchor = anchorClicks[0]!
-      expect(anchor).toBeInstanceOf(HTMLAnchorElement)
-      expect(anchor.download).toBe('data.txt') // a[download] = 条目名
-      expect(anchor.href).toContain('blob:mock') // blob href（非 data:/外链）
-      expect(createObjectURL.mock.calls[0]![0]).toBe(blob) // 创建 URL 的正是下载 Blob
-      expect(revokeObjectURL).toHaveBeenCalledTimes(1)
-      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock') // revoke 的是创建出的同一 URL
-      // 顺序：revoke 必须发生在 anchor.click() 之后（否则导航尚未发生 URL 即被回收）
-      expect(anchorClick.mock.invocationCallOrder[0]!).toBeLessThan(
-        revokeObjectURL.mock.invocationCallOrder[0]!,
-      )
-
-      anchorClick.mockRestore()
-      createObjectURL.mockRestore()
-      revokeObjectURL.mockRestore()
+      // 内联 triggerDownload 副本已拆除（收敛到共享 util，单一实现）
+      expect(FilesTabSource).not.toMatch(/function triggerDownload/)
+      expect(FilesTabSource).toMatch(/from '\.\.\/\.\.\/utils\/fileDownload'/)
     })
 
     it('点击菜单外区域关闭菜单', async () => {
@@ -396,9 +384,6 @@ describe('FilesTab：目录浏览', () => {
           new Response('ok', { status: 200, headers: { 'Content-Type': 'text/plain' } }),
         )
 
-      const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock')
-      const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-
       const wrapper = mountFiles()
       await flushPromises()
 
@@ -408,6 +393,7 @@ describe('FilesTab：目录浏览', () => {
       await wrapper.get('[data-testid="files-menu-download"]').trigger('click')
       await flushPromises()
       expect(wrapper.find('[data-testid="files-download-error"]').exists()).toBe(true)
+      expect(triggerDownload).not.toHaveBeenCalled()
 
       // 再次下载成功
       await wrapper.get('[data-testid="files-entry-more"]').trigger('click')
@@ -415,9 +401,31 @@ describe('FilesTab：目录浏览', () => {
       await wrapper.get('[data-testid="files-menu-download"]').trigger('click')
       await flushPromises()
       expect(wrapper.find('[data-testid="files-download-error"]').exists()).toBe(false)
+      expect(triggerDownload).toHaveBeenCalledTimes(1) // 成功一次经共享 util 落地
+    })
 
-      createObjectURL.mockRestore()
-      revokeObjectURL.mockRestore()
+    it('hygiene B2：在途下载遇卸载不落地（disposed 竞态防护，FilePreview 同款语义）', async () => {
+      vi.mocked(listDir).mockResolvedValue([
+        { name: 'data.txt', path: 'data.txt', absolute: '/work/data.txt', type: 'file', ignored: false },
+      ])
+      let resolveFetch!: (response: Response) => void
+      vi.mocked(getFileRaw).mockImplementation(
+        () => new Promise<Response>((done) => { resolveFetch = done }),
+      )
+
+      const wrapper = mountFiles()
+      await flushPromises()
+
+      await wrapper.get('[data-testid="files-entry-more"]').trigger('click')
+      await nextTick()
+      await wrapper.get('[data-testid="files-menu-download"]').trigger('click')
+      await flushPromises() // getFileRaw 挂起中
+
+      wrapper.unmount() // 卸载作废在途任务
+      resolveFetch(new Response('late bytes', { status: 200, headers: { 'Content-Type': 'text/plain' } }))
+      await flushPromises()
+
+      expect(triggerDownload).not.toHaveBeenCalled() // 卸载后响应到达：不触发下载
     })
 
     it('下载错误可关闭', async () => {

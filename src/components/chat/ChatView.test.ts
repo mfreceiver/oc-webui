@@ -18,8 +18,8 @@ import type { AgentEntry, MessageSkeleton, Page, PromptAck, ProviderEntry, Provi
 import type { CompositeStatus } from '../../composables/useRecentSessions'
 
 
-// 终审 F2：mock 工厂改为 importOriginal 展开——parseFileContentHref（点击拦截
-// 反解）与 getFileRaw（FilePreview 真实拉取，/file/raw 裸字节通道）必须走真实实现，页面级用例方能
+// 终审 F2：mock 工厂改为 importOriginal 展开——getFileRaw（ChatView 文件入口
+// 下载 / FilePreview 真实拉取，/file/raw 裸字节通道）必须走真实实现，页面级用例方能
 // 断言「点击 → 规范 /slimapi/file/raw?path=&v=4&directory= 请求」全链路；其余
 // API 端点维持 vi.fn 覆盖（useMessages/catalogs 等不受网络影响）。
 vi.mock('../../api/endpoints', async (importOriginal) => ({

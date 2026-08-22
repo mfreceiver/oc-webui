@@ -252,7 +252,8 @@ export function fileLinksEnabled(): boolean {
  * - 家族内唯一放行路由是 `/slimapi/file/raw`（**大小写严格**：上游按区分
  *   大小写路由，大写变体 404）；
  * - 同源要求：绝对 / 协议相对形态须与当前 origin 一致（跨 origin 的家族形态
- *   fail-closed 拒绝——生产 href 由 fileUrl() 产出，仅相对形态）；
+ *   fail-closed 拒绝；终审 BLOCK① 后放行链接一律中和为 href="#" + data-file-path，
+ *   不再产出 raw href，本 gate 仅决定哪些链接升级为应用内文件入口）；
  * - 必须是 query 形态且同时携带 v=4 与非空 directory、path（缺 v 的 raw 链接
  *   直开导航无法命中服务端，不构成可放行形态）；
  * - path 参数值（URLSearchParams 已 decode 一层，覆盖 %2e%2e 编码变体）含
