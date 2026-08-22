@@ -49,7 +49,11 @@ import type {
   SessionSkeleton,
 } from '../api/protocol'
 import { useBreakpoint } from '../composables/useBreakpoint'
-import { useRailSpace } from '../composables/useRailSpace'
+import {
+  loadPaneWant,
+  savePaneWant,
+  usePaneSpace,
+} from '../composables/usePaneState'
 import {
   DRAWER_LEFT,
   DRAWER_LEFT_VW,
@@ -124,45 +128,46 @@ const ReadyShell = defineComponent({
 
     /**
      * 断点（§1.3）与抽屉态：宽屏偏好与当前开关分层。two 档右栏、one 档双侧
-     * 都是临时抽屉；three 档 rightOpen 则表示常驻右栏的可见性。进入 one 只收起
-     * 临时抽屉，回到宽屏按用户上次的折叠偏好恢复。
+     * 都是临时抽屉。进入 one 只收起临时抽屉，回到宽屏按用户偏好恢复。
      */
     const layout = useBreakpoint()
     const leftOpen = ref(false)
     const rightOpen = ref(false)
-    const leftCollapsedByUser = ref(false)
-    const rightHiddenByUser = ref(false)
 
     /**
-     * 中栏空间自适应（useRailSpace）：压力（中栏 < 720px）下先自动折叠右轨、
-     * 仍不足再折叠左轨，轨道空间让渡给中栏。auto 折叠不写用户偏好——被折叠的
-     * 侧栏点击开关时以临时浮窗（leftFloated/rightFloated）向内展开。
+     * B1 侧栏状态机（usePaneSpace）：每栏独立 DOCKED / HIDDEN / AUTO_HIDDEN /
+     * FLOATING（one 档为 DRAWER 抽屉，由 leftOpen/rightOpen + toggleDrawer 管理）。
+     * 哲学（用户签字）：折叠/隐藏即释放轨道——中栏在剩余工作区内扩张居中。
+     * want = 用户偏好（DOCKED 的意图源），localStorage 持久化（与未来拖拽宽度分开）；
+     * 压力卸载（AUTO_HIDDEN）不动 want，解除后自动回归 DOCKED（迟滞 720/800）。
      */
-    const wantLeftRail = computed(() => layout.value !== 'one' && !leftCollapsedByUser.value)
-    const wantRightRail = computed(() => layout.value === 'three' && !rightHiddenByUser.value)
-    const space = useRailSpace(layout, wantLeftRail, wantRightRail)
-    const leftRailVisible = computed(() => wantLeftRail.value && !space.value.leftAuto)
-    const rightRailVisible = computed(() => wantRightRail.value && !space.value.rightAuto)
-    const leftFloated = ref(false)
-    const rightFloated = ref(false)
-    // 压力解除（auto 标志清除）→ 对应浮窗自动关闭。
-    watch(space, (next) => {
-      if (!next.leftAuto) leftFloated.value = false
-      if (!next.rightAuto) rightFloated.value = false
-    })
+    const initialWant = loadPaneWant()
+    const wantLeft = ref(initialWant.left)
+    const wantRight = ref(initialWant.right)
+    // want 持久化：sync flush 保证写入即时可见（刷新/重挂载恢复确定性）。
+    watch(
+      [wantLeft, wantRight],
+      ([l, r]) => {
+        savePaneWant({ left: l, right: r })
+      },
+      { flush: 'sync' },
+    )
+    const panes = usePaneSpace(layout, wantLeft, wantRight)
+    const leftFloating = computed(() => panes.space.value.left.state === 'FLOATING')
+    const rightFloating = computed(() => panes.space.value.right.state === 'FLOATING')
 
+    // 断档迁移：one 档收起抽屉（浮窗由 usePaneSpace 的 tier watch 关闭，want 保留）；
+    // 回宽屏时抽屉态对齐当前轨道态（DOCKED 才视为开）。
     watch(
       layout,
       (next) => {
         if (next === 'one') {
           leftOpen.value = false
           rightOpen.value = false
-          leftFloated.value = false
-          rightFloated.value = false
           return
         }
-        leftOpen.value = !leftCollapsedByUser.value
-        rightOpen.value = next === 'three' && !rightHiddenByUser.value
+        leftOpen.value = panes.space.value.left.state === 'DOCKED'
+        rightOpen.value = next === 'three' && panes.space.value.right.state === 'DOCKED'
       },
       { immediate: true },
     )
@@ -725,7 +730,7 @@ const ReadyShell = defineComponent({
     }
 
     function toggleLeft(): void {
-      // one 档保留既有抽屉互斥行为。
+      // one 档保留既有抽屉互斥行为（MOBILE 状态机不适用）。
       if (layout.value === 'one') {
         const next = toggleDrawer(layout.value, 'left', {
           leftOpen: leftOpen.value,
@@ -735,33 +740,24 @@ const ReadyShell = defineComponent({
         rightOpen.value = next.rightOpen
         return
       }
-      // 空间压力自动折叠（leftAuto）：开关 = 浮窗开关，不改用户偏好。
-      if (space.value.leftAuto) {
-        leftFloated.value = !leftFloated.value
-        return
-      }
-      // three/two 档把左栏作为可收起的 grid 列（既有用户偏好翻转）。
-      leftCollapsedByUser.value = !leftCollapsedByUser.value
-      leftOpen.value = !leftCollapsedByUser.value
+      // DESKTOP 状态机（usePaneState）：DOCKED→HIDDEN（轨道释放）；
+      // HIDDEN→dockable?DOCKED:FLOATING（一次直达，修双击 bug）；
+      // AUTO_HIDDEN→FLOATING（不动 want）；FLOATING→回 origin。
+      panes.toggleLeft()
     }
 
     function toggleRight(): void {
-      if (layout.value === 'three') {
-        // 空间压力自动折叠（rightAuto）：开关 = 浮窗开关，不改用户偏好。
-        if (space.value.rightAuto) {
-          rightFloated.value = !rightFloated.value
-          return
-        }
-        rightHiddenByUser.value = !rightHiddenByUser.value
-        rightOpen.value = !rightHiddenByUser.value
+      // two 档右栏为抽屉（不在轨道内）。
+      if (layout.value !== 'three') {
+        const next = toggleDrawer(layout.value, 'right', {
+          leftOpen: leftOpen.value,
+          rightOpen: rightOpen.value,
+        })
+        leftOpen.value = next.leftOpen
+        rightOpen.value = next.rightOpen
         return
       }
-      const next = toggleDrawer(layout.value, 'right', {
-        leftOpen: leftOpen.value,
-        rightOpen: rightOpen.value,
-      })
-      leftOpen.value = next.leftOpen
-      rightOpen.value = next.rightOpen
+      panes.toggleRight()
     }
 
     async function requestSessionAction(payload: {
@@ -942,23 +938,26 @@ const ReadyShell = defineComponent({
     } as Record<string, string>
 
     return () => {
-      // 浮窗态（空间压力 auto 折叠后用户临时展开）：优先于 is-collapsed/aria-hidden。
-      const leftFloating = space.value.leftAuto && leftFloated.value
-      const rightFloating = space.value.rightAuto && rightFloated.value
-      const leftRailHidden = layout.value !== 'one' && !leftRailVisible.value
-      const rightRailHidden = layout.value === 'three' && !rightRailVisible.value
-      const floatScrimVisible = leftFloating || rightFloating
+      // B1 状态机读值：FLOATING 优先于 is-collapsed/aria-hidden（浮窗可见但不占轨）；
+      // HIDDEN/AUTO_HIDDEN/FLOATING 一律释放轨道（no-* 类覆写该轨宽为 0）。
+      const leftFloatingNow = leftFloating.value
+      const rightFloatingNow = rightFloating.value
+      const leftRailHidden = layout.value !== 'one' && panes.space.value.left.state !== 'DOCKED'
+      const rightRailHidden = layout.value !== 'one' && panes.space.value.right.state !== 'DOCKED'
+      const floatScrimVisible = leftFloatingNow || rightFloatingNow
+      // three 档右栏占轨（DOCKED），隐藏/卸载/浮窗态释放轨道；two/one 档为固定
+      // 抽屉（不占轨，shell--two-no-right 恒在场）；压力卸载下点击开关以浮窗展开。
+      // is-collapsed/aria-hidden 仅 three 档轨道语义（抽屉开合由 is-open 表达）。
+      const rightRailCollapsed = layout.value === 'three' && rightRailHidden && !rightFloatingNow
       return h('div', {
         style: SHELL_STYLE,
         class: [
           'shell',
           `shell--${layout.value}`,
+          // 折叠/隐藏即释放轨道：no-* 类把对应轨宽覆写为 0，中栏在剩余
+          // 工作区内扩张（ChatView measure 列 min(100%,--chat-measure) 自然居中）。
           leftRailHidden ? `shell--${layout.value}-no-left` : null,
-          // 可见性类保留给状态与过渡；网格轨道始终对称，聊天列不位移。
-          rightRailHidden ? 'shell--three-no-right' : null,
-          // 空间压力让渡：折叠侧栏的轨道交给中栏（release-* 联用 tier 类改列模板）。
-          space.value.releaseRight ? 'shell--release-right' : null,
-          space.value.releaseLeft ? 'shell--release-left' : null,
+          rightRailHidden ? `shell--${layout.value}-no-right` : null,
         ],
         'data-testid': 'shell',
       }, [
@@ -971,14 +970,13 @@ const ReadyShell = defineComponent({
               },
             })
           : null,
-        // 浮窗遮罩：点击关闭双浮窗（z 低于浮窗面、高于轨道内容）。
+        // 浮窗遮罩：点击关闭双浮窗，各回 origin 态（z 低于浮窗面、高于轨道内容）。
         floatScrimVisible
           ? h('div', {
               class: 'shell__float-scrim',
               'data-testid': 'shell-float-scrim',
               onClick: () => {
-                leftFloated.value = false
-                rightFloated.value = false
+                panes.closeFloats()
               },
             })
           : null,
@@ -989,18 +987,18 @@ const ReadyShell = defineComponent({
             class: [
               'shell__left',
               layout.value === 'one' ? 'shell__left--drawer' : null,
-              leftRailHidden && !leftFloating ? 'is-collapsed' : null,
+              leftRailHidden && !leftFloatingNow ? 'is-collapsed' : null,
               layout.value === 'one' && leftOpen.value ? 'is-open' : null,
-              leftFloating ? 'shell__left--float' : null,
+              leftFloatingNow ? 'shell__left--float' : null,
             ],
-            'aria-hidden': leftRailHidden && !leftFloating ? 'true' : undefined,
-            inert: leftRailHidden && !leftFloating ? '' : undefined,
+            'aria-hidden': leftRailHidden && !leftFloatingNow ? 'true' : undefined,
+            inert: leftRailHidden && !leftFloatingNow ? '' : undefined,
           },
           [
             h(LeftPane, {
               sse: sse.value,
               tokenDiagnostics: msgView.value?.diagnostics ?? null,
-              drawerOpen: layout.value !== 'one' || leftOpen.value || leftFloated.value,
+              drawerOpen: layout.value !== 'one' || leftOpen.value || leftFloatingNow,
               sessions: recent.sessions.value,
               // B2：项目展开数据源 = 完整已加载分组（不随全局 top-N 截断）；sessions（top-N）
               // 仍仅供 RecentSessionsSection 近期列表消费。
@@ -1209,20 +1207,21 @@ const ReadyShell = defineComponent({
                 ]),
               ],
         ]),
-        // three 档右栏保留在对称轨道内，收起时向右缘淡出；two/one 档仍为固定抽屉；
-        // 空间压力（rightAuto）下轨道让渡给中栏，点击开关以浮窗临时展开。
+        // three 档右栏占轨（DOCKED），隐藏/卸载/浮窗态释放轨道；two/one 档为固定
+        // 抽屉（不占轨，shell--two-no-right 恒在场）；压力卸载下点击开关以浮窗展开。
+        // is-collapsed/aria-hidden 仅 three 档轨道语义（抽屉开合由 is-open 表达）。
         h(
           'div',
           {
             class: [
               'shell__right',
               layout.value !== 'three' ? 'shell__right--drawer' : null,
-              rightRailHidden && !rightFloating ? 'is-collapsed' : null,
+              rightRailCollapsed ? 'is-collapsed' : null,
               layout.value !== 'three' && rightOpen.value ? 'is-open' : null,
-              rightFloating ? 'shell__right--float' : null,
+              rightFloatingNow ? 'shell__right--float' : null,
             ],
-            'aria-hidden': rightRailHidden && !rightFloating ? 'true' : undefined,
-            inert: rightRailHidden && !rightFloating ? '' : undefined,
+            'aria-hidden': rightRailCollapsed ? 'true' : undefined,
+            inert: rightRailCollapsed ? '' : undefined,
           },
           [
             h(RightPane, {
@@ -1629,7 +1628,7 @@ onMounted(() => {
   grid-column: 2;
 }
 
-/* 宽屏栏收起直接隐藏（不滑出视口，避免产生页面级滚动条）；轨道保留、中栏不动。 */
+/* 宽屏栏收起直接隐藏（不滑出视口，避免产生页面级滚动条）；轨道同时释放（见下）。 */
 :deep(.shell--three .shell__left.is-collapsed),
 :deep(.shell--two .shell__left.is-collapsed) {
   display: none;
@@ -1639,27 +1638,31 @@ onMounted(() => {
   display: none;
 }
 
-/* ---- 中栏空间自适应（useRailSpace）：压力下折叠侧栏的轨道让渡给中栏 ---- */
+/* ---- B1 状态机轨道释放：折叠/隐藏即释放（no-* 类覆写该轨宽为 0，中栏扩张）----
+ * 轨道列数保持 3（two 档基础模板同构），列位规则（grid-column:1/2/3）不变——
+ * 释放轨宽 0 + display:none 即完全让渡；中栏内容列 min(100%,--chat-measure)
+ * 在剩余工作区内自然居中（ChatView measure 语义）。
+ * 注：two 档右栏是抽屉（不在轨道内），shell--two-no-right 恒在场。 */
 
-/* 右轨释放：去掉第三轨（two 档第三轨本是空置的对称预留，恒可让渡）。 */
-:deep(.shell--three.shell--release-right) {
-  grid-template-columns: var(--shell-three-rail) minmax(0, 1fr);
+:deep(.shell--three.shell--three-no-right) {
+  grid-template-columns: var(--shell-three-rail) minmax(0, 1fr) 0;
 }
 
-:deep(.shell--two.shell--release-right) {
-  grid-template-columns: var(--shell-two-rail) minmax(0, 1fr);
+:deep(.shell--three.shell--three-no-left) {
+  grid-template-columns: 0 minmax(0, 1fr) var(--shell-three-rail);
 }
 
-/* 左轨也释放（蕴含 release-right 已生效）：单列网格。 */
-:deep(.shell--three.shell--release-left),
-:deep(.shell--two.shell--release-left) {
-  grid-template-columns: minmax(0, 1fr);
+/* 双侧释放：单有效列（复合选择器特异性高于单侧规则）。 */
+:deep(.shell--three.shell--three-no-left.shell--three-no-right) {
+  grid-template-columns: 0 minmax(0, 1fr) 0;
 }
 
-/* 左轨释放后中栏改占第 1 轨（tier×release 复合选择器特异性高于上方默认列位）。 */
-:deep(.shell--three.shell--release-left .shell__center),
-:deep(.shell--two.shell--release-left .shell__center) {
-  grid-column: 1;
+:deep(.shell--two.shell--two-no-right) {
+  grid-template-columns: var(--shell-two-rail) minmax(0, 1fr) 0;
+}
+
+:deep(.shell--two.shell--two-no-left.shell--two-no-right) {
+  grid-template-columns: 0 minmax(0, 1fr) 0;
 }
 
 /* 浮窗遮罩：浮窗面（--z-modal）之下、轨道内容之上。 */

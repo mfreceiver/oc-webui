@@ -984,8 +984,11 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
   }
 
   async function openRightViaTopBar(w: VueWrapper): Promise<void> {
-    // 顶栏右侧按钮：contextUsage 为空时 testid 为 -empty 变体。
-    const btn = w.find('[data-testid="chat-topbar-usage"], [data-testid="chat-topbar-usage-empty"]')
+    // 顶栏右侧按钮：contextUsage 为空时 testid 为 -empty 变体；无会话时为空态
+    // topbar 的 aria-label 兜底按钮。
+    const btn = w.find(
+      '[data-testid="chat-topbar-usage"], [data-testid="chat-topbar-usage-empty"], button[aria-label="打开右栏"]',
+    )
     if (!btn.exists()) throw new Error('未找到右栏切换按钮')
     await btn.trigger('click')
     await flushPromises()
@@ -1134,10 +1137,13 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
   })
 })
 
-describe('MainShell 中栏空间三级降级（useRailSpace 集成）', () => {
+describe('MainShell 中栏空间压力降级（usePaneState 集成）', () => {
   async function openRightViaTopBar(w: VueWrapper): Promise<void> {
-    // 顶栏右侧按钮：contextUsage 为空时 testid 为 -empty 变体。
-    const btn = w.find('[data-testid="chat-topbar-usage"], [data-testid="chat-topbar-usage-empty"]')
+    // 顶栏右侧按钮：contextUsage 为空时 testid 为 -empty 变体；无会话时为空态
+    // topbar 的 aria-label 兜底按钮。
+    const btn = w.find(
+      '[data-testid="chat-topbar-usage"], [data-testid="chat-topbar-usage-empty"], button[aria-label="打开右栏"]',
+    )
     if (!btn.exists()) throw new Error('未找到右栏切换按钮')
     await btn.trigger('click')
     await flushPromises()
@@ -1150,20 +1156,20 @@ describe('MainShell 中栏空间三级降级（useRailSpace 集成）', () => {
     await flushPromises()
   }
 
-  it('three@1300：右轨自动折叠并让渡（release-right + is-collapsed）；点击 → 右浮窗 + scrim；scrim 点击 → 关', async () => {
+  it('three@1300：压力卸载右轨（no-right + is-collapsed，轨道释放）；点击 → 右浮窗 + scrim；scrim 点击 → 回 AUTO_HIDDEN', async () => {
     breakpointRef.value = 'three'
     setViewportWidth(1300)
     const w = await mountShell()
     await selectFirstSession(w)
     const shell = w.get('[data-testid="shell"]')
-    // 中栏预留 1300-800=500 < 720 → 右轨 auto 折叠且轨道让渡；释放后 900 ≥ 720 左轨保留。
-    expect(shell.classes()).toContain('shell--release-right')
-    expect(shell.classes()).not.toContain('shell--release-left')
+    // 中栏预留 1300-800=500 < 720 → 右轨 AUTO_HIDDEN 且轨道释放（no-right 覨写轨宽 0）；
+    // 释放后 900 ≥ 720 左轨保留。
     expect(shell.classes()).toContain('shell--three-no-right')
+    expect(shell.classes()).not.toContain('shell--three-no-left')
     expect(w.get('.shell__right').classes()).toContain('is-collapsed')
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
 
-    await openRightViaTopBar(w) // 空间压力下点击 → 临时浮窗（不改用户偏好）
+    await openRightViaTopBar(w) // 压力下点击 → 浮窗（want 不动，偏好零污染）
     expect(w.get('.shell__right').classes()).toContain('shell__right--float')
     expect(w.get('.shell__right').classes()).not.toContain('is-collapsed')
     expect(w.get('.shell__right').attributes('aria-hidden')).toBeUndefined()
@@ -1176,16 +1182,16 @@ describe('MainShell 中栏空间三级降级（useRailSpace 集成）', () => {
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
   })
 
-  it('two@800：双轨让渡（release-right + release-left）左栏隐藏；点击 → 左浮窗', async () => {
+  it('two@800：左轨压力卸载（two-no-left）+ 右轨抽屉化恒释放（two-no-right）左栏隐藏；点击 → 左浮窗', async () => {
     breakpointRef.value = 'two'
     setViewportWidth(800)
     const w = await mountShell()
     await selectFirstSession(w)
     const shell = w.get('[data-testid="shell"]')
-    // 800：rail 280，右轨（空置对称轨）让渡后 520 < 720 → 左轨也 auto 折叠。
-    expect(shell.classes()).toContain('shell--release-right')
-    expect(shell.classes()).toContain('shell--release-left')
+    // 800：rail 280，V−r=520 < 720 → 左轨 AUTO_HIDDEN（two-no-left）；
+    // two 档右栏是抽屉不占轨 → shell--two-no-right 恒在场。
     expect(shell.classes()).toContain('shell--two-no-left')
+    expect(shell.classes()).toContain('shell--two-no-right')
     expect(w.get('.shell__left').classes()).toContain('is-collapsed')
     expect(w.get('.shell__left').classes()).not.toContain('shell__left--drawer')
 
@@ -1196,7 +1202,7 @@ describe('MainShell 中栏空间三级降级（useRailSpace 集成）', () => {
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(true)
   })
 
-  it('three 宽度恢复：压力解除 → release 类消失、轨道还原、浮窗自动关闭、偏好零污染', async () => {
+  it('three 宽度恢复（恢复阈值 800）：压力解除 → 轨道还原、浮窗自动关闭（FLOATING→DOCKED）、偏好零污染', async () => {
     breakpointRef.value = 'three'
     setViewportWidth(1300)
     const w = await mountShell()
@@ -1204,19 +1210,18 @@ describe('MainShell 中栏空间三级降级（useRailSpace 集成）', () => {
     await openRightViaTopBar(w)
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(true)
 
-    setViewportWidth(1600) // 1600-800=800 ≥ 720 → 右轨恢复常驻
+    setViewportWidth(1600) // 1600-800=800 ≥ 恢复阈值 → AUTO_HIDDEN/FLOATING 自动回 DOCKED
     await nextTick()
     await flushPromises()
     const shell = w.get('[data-testid="shell"]')
-    expect(shell.classes()).not.toContain('shell--release-right')
     expect(shell.classes()).not.toContain('shell--three-no-right')
     expect(w.get('.shell__right').classes()).not.toContain('is-collapsed')
     expect(w.get('.shell__right').classes()).not.toContain('shell__right--float')
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
-    expect(w.find('[data-testid="right-pane"]').exists()).toBe(true) // 无需点击即恢复（auto 未污染偏好）
+    expect(w.find('[data-testid="right-pane"]').exists()).toBe(true) // 无需点击即恢复（want 未污染）
   })
 
-  it('two 宽度恢复：左轨还原（release-left 消失）、左浮窗自动关闭；two 档 release-right 恒在场', async () => {
+  it('two 宽度恢复：左轨还原（two-no-left 消失）、左浮窗自动关闭；two 档右轨抽屉化恒释放（two-no-right 恒在场）', async () => {
     breakpointRef.value = 'two'
     setViewportWidth(800)
     const w = await mountShell()
@@ -1224,19 +1229,18 @@ describe('MainShell 中栏空间三级降级（useRailSpace 集成）', () => {
     await openLeftViaTopBar(w)
     expect(w.get('.shell__left').classes()).toContain('shell__left--float')
 
-    setViewportWidth(1200) // 1200-320=880 ≥ 720 → 左轨恢复常驻
+    setViewportWidth(1200) // 1200-320=880 ≥ 800 → 左轨恢复常驻
     await nextTick()
     await flushPromises()
     const shell = w.get('[data-testid="shell"]')
-    expect(shell.classes()).not.toContain('shell--release-left')
-    expect(shell.classes()).toContain('shell--release-right') // two 档第三轨本是空置对称预留，恒让渡
     expect(shell.classes()).not.toContain('shell--two-no-left')
+    expect(shell.classes()).toContain('shell--two-no-right') // two 档右栏抽屉化不占轨，恒释放
     expect(w.get('.shell__left').classes()).not.toContain('is-collapsed')
     expect(w.get('.shell__left').classes()).not.toContain('shell__left--float')
     expect(w.find('[data-testid="shell-float-scrim"]').exists()).toBe(false)
   })
 
-  it('three@1600 用户手动折右（空间充足）：无 release 类，轨道保留不变（既有哲学）', async () => {
+  it('B1① three@1600 点击开关 DOCKED→HIDDEN：轨道即释放（no-right 覨写 grid 模板该轨宽 0）', async () => {
     breakpointRef.value = 'three'
     setViewportWidth(1600)
     const w = await mountShell()
@@ -1244,19 +1248,57 @@ describe('MainShell 中栏空间三级降级（useRailSpace 集成）', () => {
     await openRightViaTopBar(w)
     const shell = w.get('[data-testid="shell"]')
     expect(shell.classes()).toContain('shell--three-no-right')
-    expect(shell.classes()).not.toContain('shell--release-right')
-    expect(shell.classes()).not.toContain('shell--release-left')
     expect(w.get('.shell__right').classes()).toContain('is-collapsed')
+    // 轨道释放的 CSS 契约：no-right 覨写三轨模板为 400 | 1fr | 0（中栏扩张，
+    // ChatView measure 列 min(100%,--chat-measure) 在剩余工作区内自然居中）。
+    const source = await readFile('src/views/MainShell.vue', 'utf8')
+    expect(source).toMatch(
+      /\.shell--three\.shell--three-no-right\)\s*\{[^}]*grid-template-columns:\s*var\(--shell-three-rail\)\s+minmax\(0,\s*1fr\)\s+0/,
+    )
+  })
+
+  it('B1⑥ want 刷新后恢复：localStorage 持久化跨挂载生效（隐藏偏好不丢）', async () => {
+    breakpointRef.value = 'three'
+    setViewportWidth(1600)
+    // 第一帧：手动隐藏右栏 → wantRight=false 已写 localStorage（sync flush）
+    const first = await mountShell()
+    await selectFirstSession(first)
+    await openRightViaTopBar(first)
+    expect(first.get('[data-testid="shell"]').classes()).toContain('shell--three-no-right')
+    expect(JSON.parse(window.localStorage.getItem('oc-webui:pane-want:v1') ?? '{}')).toEqual({
+      left: true,
+      right: false,
+    })
+    first.unmount()
+
+    // 第二帧：刷新语义（同视口重挂载）→ 偏好恢复，右栏仍 HIDDEN（轨道释放）
+    const second = await mountShell()
+    await flushPromises()
+    expect(second.get('[data-testid="shell"]').classes()).toContain('shell--three-no-right')
+    expect(second.get('.shell__right').classes()).toContain('is-collapsed')
+    // 反向恢复：再点开关 → want=true → 空间充足直接 DOCKED
+    await openRightViaTopBar(second)
+    expect(second.get('[data-testid="shell"]').classes()).not.toContain('shell--three-no-right')
+    expect(JSON.parse(window.localStorage.getItem('oc-webui:pane-want:v1') ?? '{}')).toEqual({
+      left: true,
+      right: true,
+    })
   })
 })
 
 describe('MainShell 聊天可用宽度', () => {
-  it('中栏位于两侧对称预留轨道之间，侧栏收起不改变聊天列水平中心', async () => {
+  it('B1 哲学：侧栏收起即释放轨道（no-* 覨写该轨宽 0），聊天列在剩余工作区居中', async () => {
     const source = await readFile('src/views/MainShell.vue', 'utf8')
+    // 基础模板仍为三轨（DOCKED 全开时几何不变）
     expect(source).toMatch(/\.shell--three\)\s*\{[\s\S]*?grid-template-columns:\s*var\(--shell-three-rail\)\s+minmax\(0,\s*1fr\)\s+var\(--shell-three-rail\)/)
     expect(source).toMatch(/\.shell--two\)\s*\{[\s\S]*?grid-template-columns:\s*var\(--shell-two-rail\)\s+minmax\(0,\s*1fr\)\s+var\(--shell-two-rail\)/)
-    expect(source).not.toMatch(/\.shell--three\.shell--three-no-(?:left|right)\)\s*\{[\s\S]*?grid-template-columns/)
-    expect(source).not.toMatch(/\.shell--two\.shell--two-no-left\)\s*\{[\s\S]*?grid-template-columns/)
+    // B1 签字改写：no-* 类必须覆写 grid-template-columns（该轨宽 0，中栏扩张；替代旧对称空轨哲学）
+    expect(source).toMatch(/\.shell--three\.shell--three-no-right\)\s*\{[\s\S]*?grid-template-columns:\s*var\(--shell-three-rail\)\s+minmax\(0,\s*1fr\)\s+0/)
+    expect(source).toMatch(/\.shell--three\.shell--three-no-left\)\s*\{[\s\S]*?grid-template-columns:\s*0\s+minmax\(0,\s*1fr\)\s+var\(--shell-three-rail\)/)
+    expect(source).toMatch(/\.shell--two\.shell--two-no-right\)\s*\{[\s\S]*?grid-template-columns:\s*var\(--shell-two-rail\)\s+minmax\(0,\s*1fr\)\s+0/)
+    expect(source).toMatch(/\.shell--two\.shell--two-no-left\.shell--two-no-right\)\s*\{[\s\S]*?grid-template-columns:\s*0\s+minmax\(0,\s*1fr\)\s+0/)
+    // 旧对称空轨机制（release-* 覨写）必须彻底移除
+    expect(source).not.toMatch(/shell--release-(?:left|right)/)
     expect(source).toMatch(/\.shell__center\)\s*\{[\s\S]*?min-width:\s*0[\s\S]*?overflow-x:\s*hidden/)
   })
 

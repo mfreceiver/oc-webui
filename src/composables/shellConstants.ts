@@ -3,7 +3,7 @@
  *
  * 所有轨道、抽屉、外壳最大宽、中栏压力阈值、聊天列宽度常量在此统一维护。
  * 修改轨道宽/抽屉宽/压力阈值等布局参数时，只需改动此文件——
- * useRailSpace、MainShell.vue 样式、style.css 中由 MainShell 独占消费的变量
+ * usePaneSpace、MainShell.vue 样式、style.css 中由 MainShell 独占消费的变量
  * 均由此驱动。
  *
  * 命名规约：全大写 + 下划线，语义前缀（RAIL_/TWO_/DRAWER_/SHELL_/CENTER_/CHAT_）。
@@ -34,10 +34,17 @@ export const SHELL_MAX_WIDTH = 1800
 // ======================== 中栏压力阈值 ========================
 
 /**
- * 中栏预留宽度低于此值（px）时触发侧栏轨道折叠让渡。
+ * 中栏预留宽度低于此值（px）时触发侧栏轨道压力卸载（DOCKED → AUTO_HIDDEN）。
  * CSS/JS 双侧同步的数值源。
  */
 export const CENTER_PRESSURE = 720
+
+/**
+ * 压力解除恢复阈值（px）：中栏预留 ≥ 此值时 AUTO_HIDDEN 自动回归 DOCKED。
+ * 与 CENTER_PRESSURE 构成迟滞带 [720, 800)（Δ80）——带内保持上一帧状态，
+ * 防止视口在阈值附近往复时侧栏闪烁装卸。B1 状态机批引入。
+ */
+export const CENTER_RESTORE = 800
 
 // ======================== 抽屉宽度 ========================
 
