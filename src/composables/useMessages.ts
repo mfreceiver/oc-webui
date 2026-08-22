@@ -20,7 +20,9 @@
  *    cold-starts"；:298 message.removed / message.part.removed **不产生 digest**——
  *    refresh-only 会永久保留已删深页消息与陈旧 full）。流程见 resyncRecovery；
  *  - 两者共用同一 ≤1/5s trailing 节流窗口（风暴合并；resync 升级覆盖 refresh，
- *    同 useDirectories/useRecentSessions 的 trailing 合并模式）；
+ *    同 useDirectories/useRecentSessions 的 trailing 合并模式）；Q3 起 resync
+ *    在退避窗外走**零延迟** queueMicrotask 级合并（同批帧合一，见 onResync），
+ *    仅退避窗内降级回 trailing 定时器；
  *  - digest 的首页刷新只替换首页数据：更深页的旧消息按「锚点合并」保留，
  *    已展开的 full 消息按 id 保留旧对象（**不回退**——digest 只表示增量追加，
  *    删除走 resync 重验证）；resync 则整体以权威数据为准（见 resyncRecovery）；
@@ -373,6 +375,14 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   let barrierChain = 0
   let barrierRetryTimer: ReturnType<typeof setTimeout> | null = null
   let barrierRetryCancel: (() => void) | null = null
+  /**
+   * Q3（question-sync）：可见会话 continuity resync 即时恢复的 queueMicrotask
+   * 级合并标志——同批帧合一为一次 resyncRecovery；跨批到达的帧各自启动恢复
+   * （bumpSeq 接管在途链为已接受代价，不新造队列）。
+   */
+  let resyncMicrotaskQueued = false
+  /** Q3：作用域终结后不再分发即时恢复（排队的 microtask 见此即弃）。 */
+  let scopeDisposed = false
   /**
    * rev-1 BLOCK1/BLOCK2 + rev-2 BLOCK1（question-sync）：带来源的权威证据。
    * 每次成功权威读落地列表（首页 merge / 更旧页前插 / 差分增量 / 冷启动整体
@@ -1645,7 +1655,37 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     // 即「连续性断裂 + 权威恢复」信号，先复位水位再调度（否则新进程从低位
     // 重新计数的 revision 会被 rev > lastSeenRevision 判回退吞掉 → 漏刷新）。
     lastSeenRevision = -1
-    scheduleRefresh('resync')
+    // Q3：可见会话 continuity resync 即时恢复——退避窗外**零延迟** coalesce
+    // 一次 resyncRecovery（queueMicrotask 级合并：同批帧合一）；退避窗内降级
+    // 回 scheduleRefresh('resync')（退避感知路径照旧，C3 落点）。
+    if (inAuxBackoff()) {
+      scheduleRefresh('resync')
+      return
+    }
+    // 先同步落 pendingAction='resync'（对同批后续 syncAfterBarrier 入口可见
+    // → barrier 立即挂起，不被恢复 bump 作废后在途空转）；microtask 分发时
+    // 吸收（恢复 ⊇ 刷新/恢复，与 fireDigestTimer 接管分支同规）。
+    pendingAction = 'resync'
+    pendingResyncGen = refreshSeq
+    if (resyncMicrotaskQueued) return // 同批合并：本帧归入已排队的恢复
+    resyncMicrotaskQueued = true
+    const queuedEpoch = epoch
+    queueMicrotask(() => {
+      resyncMicrotaskQueued = false
+      // 会话切换 / 作用域终结后排队的分发直接丢弃（新会话由 watcher 的
+      // loadInitial 覆盖；旧会话的恢复不再有意义）。
+      if (scopeDisposed || epoch !== queuedEpoch) return
+      // 吸收挂起的调度因果：本恢复发起晚于帧到达，覆盖其语义（与
+      // consumePending('resync') / fireDigestTimer 接管分支同一套字段），
+      // 并撤销共享定时器（其挂起因果已全部结算）。
+      pendingAction = null
+      pendingDigest = false
+      pendingRefreshGen = 0
+      cancelDigestTimer()
+      // 初始曾失败 → 帧驱动整页重试（fireDigestTimer 同规）；其余零延迟恢复。
+      if (!loaded) void loadInitial()
+      else void resyncRecovery()
+    })
   }
 
   function resetForNewSession(): void {
@@ -1700,6 +1740,8 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   onScopeDispose(() => {
     cancelDigestTimer()
     stopCatchUp() // T5：组件卸载 → 清兜底对账 interval
+    // Q3：排队的即时恢复分发弃用。
+    scopeDisposed = true
     // Q1：barrier 状态随作用域终结（在途链由 barrierChain/epoch 双校验终止）。
     cancelBarrierRetry()
     barrierChain += 1

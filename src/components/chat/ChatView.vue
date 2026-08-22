@@ -1154,6 +1154,8 @@ function frozenConfirmedBy(write: {
   )
 }
 watch(
+  // authorityWrite 也在依赖里：每次权威写入触发回合**判定**（下方证据分支），
+  // 但不会单独**重建**回合——重建仅由快照身份/freezeEpoch 变化驱动。
   () => [token.frozenLive.value, token.freezeEpoch.value, authorityWrite.value] as const,
   ([frozen, epoch]) => {
     if (frozen === null) {

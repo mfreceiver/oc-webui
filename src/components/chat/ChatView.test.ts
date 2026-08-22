@@ -1241,16 +1241,16 @@ describe('ChatView M2：发送与 token 流', () => {
       text: 'live 草稿',
     })
     await vi.advanceTimersByTimeAsync(0)
-    ;(wrapper.vm as unknown as { onResync: () => void }).onResync()
+    ;(wrapper.vm as unknown as { onResync: () => void }).onResync() // Q3：零延迟（microtask 合并，pendingAction 同步可见）
     stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
     await flushPromises()
     await vi.advanceTimersByTimeAsync(0)
-    expect(getMessages).toHaveBeenCalledTimes(1)
+    expect(getMessages).toHaveBeenCalledTimes(3) // Q3：loadInitial 即时补发 + onAuthoritySettled 后即时补 idle fresh read
 
     await vi.advanceTimersByTimeAsync(5_000)
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
-    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(getMessages).toHaveBeenCalledTimes(3) // 旧 5s trailing 窗全过 → 无双发
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-md"]').text()).toContain(
       'idle 后最终结果',
@@ -3685,6 +3685,11 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
 
     // 连续性断裂：live 行消失 → 冻结行以 live 形态保底（弱提示「正在恢复流…」）
+    // Q3：resync 帧零延迟启动恢复（microtask 合并）——恢复读用 held mock 观测在途窗口
+    let releaseRecovery!: (p: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages).mockImplementationOnce(
+      () => new Promise<Page<MessageSkeleton>>((resolve) => (releaseRecovery = resolve)),
+    )
     stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
@@ -3693,15 +3698,15 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     expect(frozen.text()).toContain('冻结前内容')
     expect(wrapper.get('[data-testid="message-frozen-hint"]').text()).toContain('正在恢复流…')
 
-    // 权威恢复（onResync → 5s 后 resyncRecovery 全量替换）含冻结消息 → 清冻、行消失
-    vi.mocked(getMessages).mockResolvedValue(
-      pageOf([textMsg('m1', '旧权威'), textMsg('lm1', '权威终稿')]),
-    )
+    // 权威恢复（resyncRecovery 全量替换）含冻结消息 → 清冻、行消失
     try {
-      await vi.advanceTimersByTimeAsync(5_000)
+      releaseRecovery(pageOf([textMsg('m1', '旧权威'), textMsg('lm1', '权威终稿')]))
       await flushPromises()
+      await vi.advanceTimersByTimeAsync(0)
       expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
       // 权威确认路径不产生观测告警
+      expect(warnSpy).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(5_000) // 无双发恢复
       expect(warnSpy).not.toHaveBeenCalled()
     } finally {
       warnSpy.mockRestore()
@@ -3823,6 +3828,11 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
 
     // continuity resync 冻结：旧列表含 lm1（陈旧成员关系）但冻结后尚无任何
     // 权威读 → 冻结快照必须保留，冻结行显示最新文本（非骨架文本）
+    // Q3：resync 帧零延迟启动恢复（microtask 合并）——恢复读用 held mock 观测在途窗口
+    let releaseRecovery!: (p: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages).mockImplementationOnce(
+      () => new Promise<Page<MessageSkeleton>>((resolve) => (releaseRecovery = resolve)),
+    )
     stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
@@ -3830,10 +3840,10 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     expect(frozen.exists()).toBe(true)
     expect(frozen.text()).toContain('骨架文本，继续生成中')
 
-    // 冻结后权威读（resync 5s 冷启动）含 lm1 终稿 → 证据到位 + 成员确认 → 清冻
-    vi.mocked(getMessages).mockImplementation(async () => pageOf([textMsg('lm1', '权威终稿')]))
-    await vi.advanceTimersByTimeAsync(5_000)
+    // 冻结后权威读（resyncRecovery 全量替换）含 lm1 终稿 → 证据到位 + 成员确认 → 清冻
+    releaseRecovery(pageOf([textMsg('lm1', '权威终稿')]))
     await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('权威终稿')
     wrapper.unmount()
@@ -4067,21 +4077,26 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
 
     // 冻结前发起权威读 A（question barrier，held 不返回）
+    // Q3：resync 帧零延迟启动恢复 R——R 同样 held，A/R 双在途可分别观测
     let resolveA!: (page: Page<MessageSkeleton>) => void
+    let resolveR!: (page: Page<MessageSkeleton>) => void
     vi.mocked(getMessages)
       .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((res) => { resolveA = res }))
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((res) => { resolveR = res }))
       .mockImplementation(async () => pageOf([textMsg('lm1', '终稿正文'), textMsg('m0', '旧消息')]))
     ;(wrapper.vm as unknown as { onQuestionAsked: (qid: string) => void }).onQuestionAsked('q-hold')
     await flushPromises()
     expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(2) // #2 = A（在途）
 
-    // 冻结建立（continuity resync）：此刻水位 = A 的发起代次
+    // 冻结建立（continuity resync）：Q3 零延迟恢复 R 立即发起（post-freeze 水位，
+    // R 的 bump 同时作废 A 的代次）
     stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
+    expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(3) // #3 = R（在途）
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
 
     // A 落地：响应内容为断流前 skeleton，freshIds 含 lm1——发起 ≤ 冻结水位
-    // → 不构成 post-freeze 证据，不得清冻（陈旧行含同 MID 是假阳性源）
+    // 且代次已被 R 作废 → 不构成 post-freeze 证据，不得清冻（陈旧行含同 MID 是假阳性源）
     resolveA(pageOf([textMsg('lm1', '断流前骨架'), textMsg('m0', '旧消息')]))
     await flushPromises()
     const frozen = wrapper.find('[data-testid="message-frozen"]')
@@ -4089,9 +4104,10 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     expect(frozen.text()).toContain('流式推进') // 冻结行保留最新流式文本
 
     try {
-      // post-freeze 发起的新读（5s resyncRecovery 冷启动）含冻结 MID → 才清冻
-      await vi.advanceTimersByTimeAsync(5_000)
+      // post-freeze 发起的新读（R）含冻结 MID → 才清冻
+      resolveR(pageOf([textMsg('lm1', '终稿正文'), textMsg('m0', '旧消息')]))
       await flushPromises()
+      await vi.advanceTimersByTimeAsync(0)
       expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
       expect(wrapper.text()).toContain('终稿正文')
       // 全程无缺席告警（A 陈旧响应不构成证据；恢复读已确认）
@@ -4118,23 +4134,25 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p1', text: '，流式推进' })
     await flushPromises()
 
-    // F1：continuity resync → 冻结 + 调度 5s resyncRecovery（R1）
+    // F1：continuity resync → 冻结 + Q3 零延迟恢复 R1 立即发起（held 在途，
+    // bump 已推进发起水位）
+    let resolveR1!: (page: Page<MessageSkeleton>) => void
+    let resolveR2!: (page: Page<MessageSkeleton>) => void
+    vi.mocked(getMessages)
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((res) => { resolveR1 = res }))
+      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((res) => { resolveR2 = res }))
+      .mockImplementation(async () => pageOf([textMsg('lm1', '终稿正文'), textMsg('m0', '旧消息')]))
     stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
     expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(true)
-
-    // R1（F1 调度的恢复读）：发起后 held 在途（bump 已推进发起水位）
-    let resolveR1!: (page: Page<MessageSkeleton>) => void
-    vi.mocked(getMessages)
-      .mockImplementationOnce(() => new Promise<Page<MessageSkeleton>>((res) => { resolveR1 = res }))
-      .mockImplementation(async () => pageOf([textMsg('lm1', '终稿正文'), textMsg('m0', '旧消息')]))
-    await vi.advanceTimersByTimeAsync(5_000)
     expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(2) // #2 = R1（在途）
 
     // F2：连续断流——live 已被 F1 清空 → freezeLive no-op、快照对象身份不变，
-    // 但 freezeEpoch 翻代 → 回合整体重建，基线水位已含 R1 的发起代次。
+    // 但 freezeEpoch 翻代 → 回合整体重建，基线水位已含 R1 的发起代次；
+    // Q3 零延迟恢复 R2 立即发起（post-F2 水位，held）。
     stream.push('resync', { sessionID: SID, reason: 'reconnect_no_replay' })
     await flushPromises()
+    expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(3) // #3 = R2（在途）
 
     // R1 落地：freshIds 含 lm1 但请求发起于 F2 之前 → 不构成 post-F2 证据，
     // 不清冻（陈旧行含同 MID 正是假阳性源）；亦不构成缺席证据 → 零告警。
@@ -4146,9 +4164,10 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     expect(warnSpy).not.toHaveBeenCalled()
 
     try {
-      // R2（F2 调度的恢复读，post-F2 发起）含 lm1 终稿 → 才清冻
-      await vi.advanceTimersByTimeAsync(5_000)
+      // R2（F2 零延迟恢复读，post-F2 发起）含 lm1 终稿 → 才清冻
+      resolveR2(pageOf([textMsg('lm1', '终稿正文'), textMsg('m0', '旧消息')]))
       await flushPromises()
+      await vi.advanceTimersByTimeAsync(0)
       expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(3)
       expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
       expect(wrapper.text()).toContain('终稿正文')

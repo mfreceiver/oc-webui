@@ -1040,7 +1040,7 @@ describe('useTokenStream Q2（question-sync：断流冻结 live 快照）', () =
     expect(bundle.stream.frozenLive.value).toBeNull()
   })
 
-  it('close（组件销毁路径）→ 清冻', async () => {
+  it('close（组件销毁路径）→ 清冻 + freezeEpoch 归零（复位路径有直接测试证据）', async () => {
     bundle = setup()
     const h = await openFirst(bundle)
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式' }))
@@ -1048,8 +1048,10 @@ describe('useTokenStream Q2（question-sync：断流冻结 live 快照）', () =
     h.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.frozenLive.value).not.toBeNull()
+    expect(bundle.stream.freezeEpoch.value).toBe(1) // 冻结建立时已翻代
     bundle.stream.close()
     expect(bundle.stream.frozenLive.value).toBeNull()
+    expect(bundle.stream.freezeEpoch.value).toBe(0) // 复位路径归零（与 session-switch 同规）
   })
 
   it('clearFrozenLive 按 messageID 定点清冻：异 ID no-op 返回 false', async () => {
