@@ -1262,7 +1262,8 @@ describe('MainShell 聊天可用宽度', () => {
 
   it('three 档左右栏等宽（固定 400px 轨道）填满各自轨道，紧贴中栏', async () => {
     const source = await readFile('src/views/MainShell.vue', 'utf8')
-    expect(source).toMatch(/--shell-three-rail:\s*400px/)
+    // --shell-three-rail 由 shellConstants RAIL_THREE 通过 inline style 注入
+    expect(source).toContain('RAIL_THREE}px')
     expect(source).not.toMatch(/--shell-three-left-pane/)
     expect(source).toMatch(/\.shell--three \.shell__left\)\s*\{[^}]*width:\s*var\(--shell-three-rail\)/)
     expect(source).toMatch(/\.shell--three \.shell__right\)\s*\{[^}]*width:\s*var\(--shell-three-rail\)/)

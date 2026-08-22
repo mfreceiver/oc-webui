@@ -11,6 +11,8 @@ import {
   TWO_RAIL_MAX,
   TWO_RAIL_MIN,
   railTwoWidth,
+} from './shellConstants'
+import {
   solveRailSpace,
   useRailSpace,
   type RailSpaceState,
@@ -237,9 +239,13 @@ describe('useRailSpace 响应式封装', () => {
  * ------------------------------------------------------------------------- */
 
 describe('MainShell CSS 镜像同步契约', () => {
-  it('轨道宽常量与 useRailSpace 常量一致（--shell-three-rail / --shell-two-rail）', () => {
-    expect(mainShellSource).toContain(`--shell-three-rail: ${RAIL_THREE}px`)
-    expect(mainShellSource).toContain('clamp(280px, 30vw, 320px)')
+  it('轨道宽常量由 shellConstants 驱动 inline style（--shell-three-rail / --shell-two-rail）', () => {
+    // inline style 模板字面量：`${RAIL_THREE}px` → "400px"
+    expect(mainShellSource).toContain(`RAIL_THREE}px`)
+    // clamp 由模板拼装：`clamp(${TWO_RAIL_MIN}px, ${TWO_RAIL_VW * 100}vw, ${TWO_RAIL_MAX}px)`
+    expect(mainShellSource).toContain(`TWO_RAIL_MIN}px`)
+    expect(mainShellSource).toContain(`TWO_RAIL_VW * 100}vw`)
+    expect(mainShellSource).toContain(`TWO_RAIL_MAX}px`)
     // clamp 字面量数值与 JS 常量锁定（RAIL/CLAMP 双源防漂移）。
     expect([TWO_RAIL_MIN, TWO_RAIL_MAX]).toEqual([280, 320])
   })

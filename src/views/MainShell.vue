@@ -50,6 +50,17 @@ import type {
 } from '../api/protocol'
 import { useBreakpoint } from '../composables/useBreakpoint'
 import { useRailSpace } from '../composables/useRailSpace'
+import {
+  DRAWER_LEFT,
+  DRAWER_LEFT_VW,
+  DRAWER_RIGHT,
+  DRAWER_RIGHT_VW,
+  RAIL_THREE,
+  SHELL_MAX_WIDTH,
+  TWO_RAIL_MAX,
+  TWO_RAIL_MIN,
+  TWO_RAIL_VW,
+} from '../composables/shellConstants'
 import { toggleDrawer } from '../composables/useDrawerState'
 import { usePendingCards } from '../composables/usePendingCards'
 import { useProjectFavorites } from '../composables/useProjectFavorites'
@@ -921,6 +932,15 @@ const ReadyShell = defineComponent({
       }
     }
 
+    /** 轨道/抽屉/外壳宽度 CSS 变量——由 shellConstants.ts 单一来源驱动。 */
+    const SHELL_STYLE = {
+      '--shell-three-rail': `${RAIL_THREE}px`,
+      '--shell-two-rail': `clamp(${TWO_RAIL_MIN}px, ${TWO_RAIL_VW * 100}vw, ${TWO_RAIL_MAX}px)`,
+      '--shell-max-width': `${SHELL_MAX_WIDTH}px`,
+      '--drawer-left-width': `min(${DRAWER_LEFT}px, ${DRAWER_LEFT_VW * 100}vw)`,
+      '--drawer-right-width': `min(${DRAWER_RIGHT}px, ${DRAWER_RIGHT_VW * 100}vw)`,
+    } as Record<string, string>
+
     return () => {
       // 浮窗态（空间压力 auto 折叠后用户临时展开）：优先于 is-collapsed/aria-hidden。
       const leftFloating = space.value.leftAuto && leftFloated.value
@@ -929,6 +949,7 @@ const ReadyShell = defineComponent({
       const rightRailHidden = layout.value === 'three' && !rightRailVisible.value
       const floatScrimVisible = leftFloating || rightFloating
       return h('div', {
+        style: SHELL_STYLE,
         class: [
           'shell',
           `shell--${layout.value}`,
@@ -1543,14 +1564,13 @@ onMounted(() => {
 
 /* ---- 三栏外壳（§1.3） ---- */
 :deep(.shell) {
-  /* 对称轨道锁定中栏中心；three 档左右栏等宽固定 400px，紧贴中栏。 */
-  --shell-three-rail: 400px;
-  --shell-two-rail: clamp(280px, 30vw, 320px);
+  /* 轨道宽/抽屉宽/外壳最大宽度由 shellConstants.ts 单一来源驱动，
+     通过 inline style 注入（见 ReadyShell SHELL_STYLE）。此处不硬编码。 */
   display: grid;
   height: 100dvh;
   background: var(--bg);
-  /* 需求③：整体最大宽度 1800px，超出部分左右留空（body 背景同为 var(--bg)）。 */
-  width: min(100%, 1800px);
+  /* 整体最大宽度由 --shell-max-width 驱动（shellConstants.SHELL_MAX_WIDTH）。 */
+  width: min(100%, var(--shell-max-width));
   margin-inline: auto;
   /* 浮窗侧栏与浮窗遮罩（shell__left--float 等）以 shell 为定位锚。 */
   position: relative;
@@ -1705,13 +1725,15 @@ onMounted(() => {
 
 :deep(.shell__left--drawer) {
   left: 0;
-  width: min(320px, 85vw);
+  /* 宽度由 --drawer-left-width 驱动（shellConstants DRAWER_LEFT/DRAWER_LEFT_VW）。 */
+  width: var(--drawer-left-width);
   transform: translateX(-100%);
 }
 
 :deep(.shell__right--drawer) {
   right: 0;
-  width: min(400px, 90vw);
+  /* 宽度由 --drawer-right-width 驱动（shellConstants DRAWER_RIGHT/DRAWER_RIGHT_VW）。 */
+  width: var(--drawer-right-width);
   transform: translateX(100%);
 }
 

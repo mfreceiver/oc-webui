@@ -1,33 +1,20 @@
 import { computed, onScopeDispose, ref, type ComputedRef, type Ref } from 'vue'
+import {
+  CENTER_PRESSURE,
+  RAIL_THREE,
+  SHELL_MAX_WIDTH,
+  railTwoWidth,
+} from './shellConstants'
 
 /**
  * 中栏空间自适应（useRailSpace）：视口压力下按「右轨 → 左轨」顺序折叠侧栏轨道，
  * 把释放的空间让渡给中栏聊天列。
  *
- * 语义（与 MainShell CSS 镜像，改轨道宽须双侧同步）：
- *   - three 档左右轨恒 400px（--shell-three-rail）；two 档左轨 clamp(280px,30vw,320px)
- *     （--shell-two-rail），右轨是 fixed 抽屉但网格第三轨恒空置保留（对称）。
- *   - shell 整体 width: min(100%, 1800px)——solve 以 shellW = min(vw, 1800) 计。
- *   - centerReserved（双侧轨道保留时的中栏宽）< CENTER_PRESSURE 即触发右轨释放；
- *     释放后仍不足则左轨同样让渡（release-left ⇒ release-right，见 solve 推导）。
- *   - 因空间不足被自动折叠（auto）的侧栏不写用户偏好，用户点击展开时由
- *     MainShell 以临时浮窗（shell__left--float / shell__right--float）提供。
+ * 轨道宽常量已集中至 shellConstants.ts（单一来源），修改请改该文件。
+ * 此处仅 import 消费，不再重复定义。
  */
-export const CENTER_PRESSURE = 720
-export const RAIL_THREE = 400
-export const TWO_RAIL_MIN = 280
-export const TWO_RAIL_MAX = 320
-export const TWO_RAIL_VW = 0.3
-
-/** MainShell `:deep(.shell)` 的 width: min(100%, 1800px)。 */
-const SHELL_MAX_WIDTH = 1800
 
 export type RailTier = 'three' | 'two' | 'one'
-
-/** two 档左轨宽：镜像 CSS clamp(280px, 30vw, 320px)。 */
-export function railTwoWidth(vw: number): number {
-  return Math.min(TWO_RAIL_MAX, Math.max(TWO_RAIL_MIN, vw * TWO_RAIL_VW))
-}
 
 export interface RailSpaceState {
   /** 左轨被空间压力自动折叠（浮窗可临时展开；非用户偏好）。 */
