@@ -2963,3 +2963,76 @@ describe('useMessages Q1 rev-1 评审修复（BLOCK 1/2 + 建议）', () => {
     expect(getMessages).toHaveBeenCalledTimes(3)
   })
 })
+
+describe('useMessages Q1 复审修复（退避等待循环重读 + 转存不立即补发）', () => {
+  it('BLOCK：等待中 Retry-After 被显式操作延长 → 旧截止点零请求，按最新截止才发首次请求', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '一')], 't1')) // #1 init
+      .mockRejectedValueOnce(
+        new ApiError({
+          code: 'auxiliary_unavailable',
+          message: 'aux 不可用',
+          httpStatus: 503,
+          retryAfterSeconds: 2,
+        }), // #2 refresh 失败 → 建立 2s 退避窗
+      )
+      .mockRejectedValueOnce(
+        new ApiError({
+          code: 'auxiliary_unavailable',
+          message: 'aux 仍不可用',
+          httpStatus: 503,
+          retryAfterSeconds: 5,
+        }), // #3 t=1s 显式 refresh（用户操作不受退避限）→ 延长窗口至 t=6s
+      )
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '一'), textMsg('live-1', '答')], 't2')) // #4 barrier 首读（t=6s 到期后）
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    await list.refresh() // #2 → auxBackoffUntil = t+2s
+    list.syncAfterBarrier('question', 'live-1', 'q1') // attempt 0 等待旧截止 t=2s
+    await vi.advanceTimersByTimeAsync(1_000) // t=1s
+    await list.refresh() // #3 显式操作 → noteAuxBackoff(RA=5s) → 截止延长到 t=6s
+    await vi.advanceTimersByTimeAsync(1_000) // t=2s：旧截止唤醒 → 循环重读 → 续等 4s
+    expect(getMessages).toHaveBeenCalledTimes(3) // 关键：旧截止点零 barrier 请求
+    await vi.advanceTimersByTimeAsync(3_999) // t=5.999s
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1) // t=6s：最新截止到 → 首次全量请求
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    expect(getMessages).toHaveBeenLastCalledWith('sess-1', { limit: 50, directory: '/work' })
+    expect(ids(list)).toEqual(['m1', 'live-1'])
+  })
+
+  it('建议：recovering=true 时释放被接管的 barrier → 只转存 pendingBarrier 不立即请求；resync 结算后恰好补发一次', async () => {
+    let releaseBarrier!: (p: MessagesPage) => void
+    let releaseResync!: (p: MessagesPage) => void
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '一')], 't1')) // #1 init
+      .mockImplementationOnce(
+        () => new Promise<MessagesPage>((resolve) => (releaseBarrier = resolve)), // #2 barrier 在途（被 #3 作废）
+      )
+      .mockImplementationOnce(
+        () => new Promise<MessagesPage>((resolve) => (releaseResync = resolve)), // #3 resync 恢复在途（held）
+      )
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '新'), textMsg('live-1', '答')], 't2')) // #4 结算点补发（恰好一次）
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    list.syncAfterBarrier('question', 'live-1', 'q1') // 链 A：#2 在途
+    list.onResync() // 挂起 resync
+    await vi.advanceTimersByTimeAsync(5_000) // fireDigestTimer 见 refreshing 在途 → takeover resyncRecovery → #3（recovering=true）
+    expect(list.recovering.value).toBe(true)
+    releaseBarrier(fullPage([textMsg('m1', '一')], 'tX')) // A 返回：seq 失配（因 resync）
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3) // 只转存，零立即请求（#4 未提前）
+    expect(list.recovering.value).toBe(true) // 恢复仍在途（未被 barrier 反向作废）
+    releaseResync(fullPage([textMsg('m1', '恢复'), textMsg('live-1', '答')], 't3')) // 恢复成功 → 结算点补发 #4
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(4) // 恰好补发一次
+    expect(vi.mocked(getMessages).mock.calls[3]?.[1]).not.toHaveProperty('since') // 补发恒全量
+    await vi.advanceTimersByTimeAsync(2_500) // 重试梯全过点：hint 已落地 → 不再多发
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    expect(ids(list)).toEqual(['m1', 'live-1'])
+    expect(list.recovering.value).toBe(false)
+    expect(list.recoveryError.value).toBeNull()
+  })
+})

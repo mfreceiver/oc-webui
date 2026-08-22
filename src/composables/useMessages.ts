@@ -889,9 +889,11 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
    * 链式代次（barrierChain）：新 barrier 接管旧链（同 refreshImmediate 互
    * 作废语义）；每步 await 后校验，被取代即静默终止零副作用。
    *
-   * rev-1 BLOCK 1：**每次尝试（含首次）前**统一等待 P6 auxiliary
+   * rev-1 BLOCK 1 + 复审 BLOCK：**每次尝试（含首次）前**等待 P6 auxiliary
    * Retry-After 窗口（首次无基础延迟，纯退避窗口）——asked 到达前已建立的
-   * 退避窗不再被首次请求绕过（C3）。
+   * 退避窗不再被首次请求绕过（C3）。等待为**循环**：每次醒来重读
+   * auxBackoffUntil——等待中窗口被显式操作延长（refresh 等收到更长
+   * Retry-After）则按最新截止续等，不按旧截止提前请求。
    *
    * rev-1 BLOCK 2：每个网络 await 与重试 sleep await 后执行统一哨点，按
    * 失配来源分派：
@@ -921,22 +923,27 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     const chain = ++barrierChain
     const maxAttempts = hintMessageID !== undefined ? 1 + BARRIER_RETRY_DELAYS_MS.length : 1
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      // BLOCK 1：每次尝试（含 attempt 0）前等待 aux Retry-After 窗口；重试
-      // 梯基础延迟与窗口取较大值，首次无基础延迟（纯退避窗口）。
+      // 复审 BLOCK：重试梯基础截止按 attempt 起点固定锚定；等待**循环**化——
+      // 每次醒来重读 auxBackoffUntil（显式操作 refresh 等在等待中收到更长
+      // Retry-After 会经 noteAuxBackoff 延长窗口），按最新截止续等，不再按
+      // 旧窗口提前请求（对齐 scheduleRefresh 醒来复查语义）。attempt 0 无
+      // 基础延迟（纯退避窗口）。
       const base =
         attempt === 0
           ? 0
           : (BARRIER_RETRY_DELAYS_MS[attempt - 1] ??
             BARRIER_RETRY_DELAYS_MS[BARRIER_RETRY_DELAYS_MS.length - 1])
-      const wait = Math.max(base, auxBackoffUntil - Date.now())
-      if (wait > 0) {
+      const baseDeadline = Date.now() + base
+      for (;;) {
+        const remaining = Math.max(baseDeadline, auxBackoffUntil) - Date.now()
+        if (remaining <= 0) break
         await new Promise<void>((resolve) => {
           barrierRetryCancel = resolve
           barrierRetryTimer = setTimeout(() => {
             barrierRetryTimer = null
             barrierRetryCancel = null
             resolve()
-          }, wait)
+          }, remaining)
         })
         // BLOCK 2 哨点（sleep 醒来）：新链/会话切换接管 → 让位；resync 在途/
         // 挂起 → 转存让位（不 bumpSeq 反向作废恢复）。
@@ -945,6 +952,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
           transferOrReissueBarrier(kind, hintMessageID)
           return
         }
+        // 醒来后回到循环顶重算：窗口被延长 → 续等；最新截止已过 → break 发请求。
       }
       const gen = epoch
       const seq = bumpSeq() // 代次切换：作废 barrier 前在途请求（含差分/翻页）
