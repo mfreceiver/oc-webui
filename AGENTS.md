@@ -19,4 +19,4 @@ pnpm build    # vue-tsc -b + vite build → dist/
 - UI 一致性：工具卡统一使用 `src/components/chat/ToolCardShell.vue`；图标尺寸/间距/圆角用 `src/style.css` 的 design tokens（`--icon-*`、`--sp-*`、`--r-*`）。
 - 目录 hash 色统一用 `src/composables/useDirectoryColor.ts` 的 `directoryColor()`（16 色 djb2），不引入第二套色板。
 - API 客户端 v4-only（src/api/protocol.ts `CLIENT_SUPPORTED_WIRE`），协议变更需同步 oc-slimapi 仓库。
-- Git：远端 vectory（唯一 remote）；release commit 打 `v<major.minor.patch>` tag（与 package.json 一致）。
+- Git：remote 名为 `origin`（托管于 vectory：git.vectory.cn，唯一 remote）；release commit 打 `v<major.minor.patch>` tag（与 package.json 一致）。
