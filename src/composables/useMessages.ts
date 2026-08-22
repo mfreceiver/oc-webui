@@ -759,6 +759,21 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     deltaFailCount = 0
   }
 
+  /** 首屏整页读（INITITAL_LIMIT）；serverMerge 一次性回退（loadInitial 与
+   * unloaded 恢复路径共用——回退仅在这两处的首屏请求失败时发生，复用同一
+   * (gen, seq)，且后续调用仍按 serverMerge=true 乐观重试）。 */
+  async function fetchInitialPage(dir: string, gen: number, seq: number): Promise<MessagesPage> {
+    try {
+      return await getMessages(sessionId.value, { ...messagesQuery(dir), limit: INITIAL_LIMIT })
+    } catch (err) {
+      if (opts?.serverMerge !== true || gen !== epoch || seq !== refreshSeq) throw err
+      return await getMessages(
+        sessionId.value,
+        { ...messagesQuery(dir, undefined, false), limit: INITIAL_LIMIT },
+      )
+    }
+  }
+
   async function loadInitial(): Promise<void> {
     if (loading.value) return // 防重入（当前代次的 loadInitial 在途）
     const dir = dirOrFail('loadInitial')
@@ -772,21 +787,8 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     refreshing.value = true // 首页在途：阻断翻页（游标未定）
     error.value = null
     lastFetchAt = Date.now()
-    // 首开分页：首屏 = INITIAL_LIMIT=100；loadMore 仍按 PAGE_LIMIT 预算向旧翻页。
-    const q: MessagesQuery = { ...messagesQuery(dir), limit: INITIAL_LIMIT }
     try {
-      let page: MessagesPage
-      try {
-        page = await getMessages(sessionId.value, q)
-      } catch (err) {
-        // serverMerge 仅在首屏 loadInitial 的这一次请求失败时回退；
-        // 复用同一 (gen, seq)，且后续调用仍按 serverMerge=true 乐观重试。
-        if (opts?.serverMerge !== true || gen !== epoch || seq !== refreshSeq) throw err
-        page = await getMessages(
-          sessionId.value,
-          { ...messagesQuery(dir, undefined, false), limit: INITIAL_LIMIT },
-        )
-      }
+      const page = await fetchInitialPage(dir, gen, seq)
       if (gen !== epoch || seq !== refreshSeq) return
       publishAuthorityWrite(page.items, seq) // rev-2+rev-3：冷启动整体替换，requestSeq=本请求发起代次
       messages.value = page.items
@@ -1314,22 +1316,38 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     }
     const gen = epoch
     const seq = bumpSeq()
+    // rev-1 BLOCK1（Q3 补全）：unloaded 恢复路径——初始加载在途/曾失败时，
+    // resync 统一走本恢复而非退回 loadInitial（其防重入守卫会吞掉分发，且
+    // 结算只走 list 语义/失败不消费——pendingBarrier 永久饥饿）。此处
+    // bumpSeq 已作废在途初始请求（晚到响应按代次丢弃）；首读与 loadInitial
+    // 同规（fetchInitialPage：INITIAL_LIMIT + serverMerge 一次性回退），
+    // 闸门补齐 loading/refreshing（骨架 UI + 防翻页），结算走 resync 语义
+    //（成功/失败均 consumePending('resync') → barrier 补发）。
+    const unloaded = !loaded
     const prevExpanded = new Set(expanded.value)
     const anchor = pendingRecoveryCtx?.anchor ?? midOf(messages.value[0]) // drain 覆盖目标
     // 之前页深 = 预算上限（loadInitial 的 100 条首屏已折算为 2 页，drain 不截断）
     const pageCap = pendingRecoveryCtx?.pageCap ?? Math.max(1, pagesLoaded)
     pendingRecoveryCtx = { anchor, pageCap } // 失败后保留供重试复用
     recovering.value = true
+    if (unloaded) {
+      loading.value = true // loadInitial 同规闸门（首次成功加载前占住防重入）
+      refreshing.value = true
+    }
     recoveryError.value = null
     lastFetchAt = Date.now()
     try {
-      const first = await getMessages(sessionId.value, messagesQuery(dir))
+      const first = unloaded
+        ? await fetchInitialPage(dir, gen, seq)
+        : await getMessages(sessionId.value, messagesQuery(dir))
       if (gen !== epoch || seq !== refreshSeq) return
       publishAuthorityWrite(first.items, seq) // rev-2+rev-3：恢复首页整体替换，requestSeq=本恢复发起代次
       messages.value = first.items // 权威首页整体替换（无锚点合并）
       nextCursor = first.nextCursor
       hasMore.value = first.nextCursor !== null
-      pagesLoaded = 1
+      // unloaded：与 loadInitial 同规折算首屏页深（100 条 → 2 页预算）；
+      // 已加载：恢复首页整体替换 → 1 页起算。
+      pagesLoaded = unloaded ? Math.max(1, Math.ceil(first.items.length / PAGE_LIMIT)) : 1
       adoptTokenFromFullPage(dir, first) // P1：全量页落 token（有则 SYNCED）
       let covered = anchor !== undefined && first.items.some((m) => midOf(m) === anchor)
       while (!covered && pagesLoaded < pageCap && nextCursor !== null) {
@@ -1341,6 +1359,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       pagedDeep = pagesLoaded > 1
       loaded = true
       error.value = null
+      if (unloaded) startCatchUp() // T5：首次成功加载后启动兜底对账（loadInitial 同规）
       // expanded 重验证：以权威列表成员为准。
       const authoritative = new Set<string>()
       for (const m of messages.value) {
@@ -1374,10 +1393,14 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       // finally 不得误清接管者的标志——其闸已在接管者的 bumpSeq 归还）。
       if (gen === epoch && seq === refreshSeq) {
         recovering.value = false
+        if (unloaded) {
+          loading.value = false
+          refreshing.value = false
+        }
         // F1（rev 第九轮）：按 gen 判定挂起的 resync 帧——帧先于本恢复启动
         //（gen < seq）→ 吸收（本恢复已覆盖）；帧在启动后/同代次到达（>=）→
         // **必须** trailing 恢复（新权威事件；成功与失败同规——失败恢复没满足
-        // 任何事件）。
+        // 任何事件）。成功/失败均经此结算 → pendingBarrier 同规补发（Q1）。
         consumePending('resync', seq)
         opts?.onAuthoritySettled?.()
       }
@@ -1508,6 +1531,19 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       pendingDelta = true
       return
     }
+    // rev-1 BLOCK2（方案 A）：权威全量/恢复在途（loading/refreshing/
+    // recovering——覆盖 loadInitial/refresh/refreshImmediate/barrier 读/
+    // resyncRecovery）→ digest **不直启 delta**：并发差分先落地会推进 token，
+    // 晚归的在途全量再整体替换并经 adoptTokenFromFullPage 把 token 回退到
+    // 旧页 → digest 数据永久丢失（delta 分支无 trailing 补偿）。降级走
+    // scheduleRefresh('refresh') 留因果痕：pendingRefreshGen 快照 ≥ 在途
+    // 结算 gen → consumePending('resync') 在恢复结算点补偿一次全量；
+    // 'list' 结算（loadInitial/refresh/barrier）由共享定时器窗口补偿。
+    // 全量/恢复 ⊇ 差分，无信息损失。
+    if (loading.value || refreshing.value || recovering.value) {
+      scheduleRefresh('refresh')
+      return
+    }
     // P6：auxiliary 退避期内不做差分——降级走 scheduleRefresh 的退避感知定时器
     //（保留 F1 因果留痕，到期后一次全量刷新重建同步）。
     if (inAuxBackoff()) {
@@ -1583,8 +1619,11 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       }
       const act = pendingAction
       pendingAction = null
-      if (!loaded) void loadInitial() // 初始曾失败 → 帧驱动整页重试
-      else if (act === 'resync') void resyncRecovery()
+      // resync（含 !loaded——unloaded 恢复路径）统一走 resyncRecovery：结算
+      // 含 consumePending('resync') → pendingBarrier 补发（rev-1 BLOCK1；
+      // 旧「!loaded → loadInitial」分支会把 resync 结算吞成 list 语义）。
+      if (act === 'resync') void resyncRecovery()
+      else if (!loaded) void loadInitial() // 初始曾失败 → 帧驱动整页重试
       else void refresh()
     }
   }
@@ -1670,11 +1709,14 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     if (resyncMicrotaskQueued) return // 同批合并：本帧归入已排队的恢复
     resyncMicrotaskQueued = true
     const queuedEpoch = epoch
+    const queuedSid = sessionId.value // rev-1 建议①：session watcher 默认异步
+    // flush——epoch 递增晚于 sessionId 变更。同时捕获排队时会话，分发时比对，
+    // 避免切换窗口向新 SID 发旧因果请求。
     queueMicrotask(() => {
       resyncMicrotaskQueued = false
       // 会话切换 / 作用域终结后排队的分发直接丢弃（新会话由 watcher 的
       // loadInitial 覆盖；旧会话的恢复不再有意义）。
-      if (scopeDisposed || epoch !== queuedEpoch) return
+      if (scopeDisposed || epoch !== queuedEpoch || sessionId.value !== queuedSid) return
       // 吸收挂起的调度因果：本恢复发起晚于帧到达，覆盖其语义（与
       // consumePending('resync') / fireDigestTimer 接管分支同一套字段），
       // 并撤销共享定时器（其挂起因果已全部结算）。
@@ -1682,9 +1724,10 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       pendingDigest = false
       pendingRefreshGen = 0
       cancelDigestTimer()
-      // 初始曾失败 → 帧驱动整页重试（fireDigestTimer 同规）；其余零延迟恢复。
-      if (!loaded) void loadInitial()
-      else void resyncRecovery()
+      // rev-1 BLOCK1：统一入口 resyncRecovery（含 !loaded 分支——作废在途
+      // 初始请求 + resync 结算语义），不再经 loadInitial（防重入守卫吞分发、
+      // 结算不含 pendingBarrier 补发）。
+      void resyncRecovery()
     })
   }
 
