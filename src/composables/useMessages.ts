@@ -20,7 +20,9 @@
  *    cold-starts"；:298 message.removed / message.part.removed **不产生 digest**——
  *    refresh-only 会永久保留已删深页消息与陈旧 full）。流程见 resyncRecovery；
  *  - 两者共用同一 ≤1/5s trailing 节流窗口（风暴合并；resync 升级覆盖 refresh，
- *    同 useDirectories/useRecentSessions 的 trailing 合并模式）；
+ *    同 useDirectories/useRecentSessions 的 trailing 合并模式）；Q3 起 resync
+ *    在退避窗外走**零延迟** queueMicrotask 级合并（同批帧合一，见 onResync），
+ *    仅退避窗内降级回 trailing 定时器；
  *  - digest 的首页刷新只替换首页数据：更深页的旧消息按「锚点合并」保留，
  *    已展开的 full 消息按 id 保留旧对象（**不回退**——digest 只表示增量追加，
  *    删除走 resync 重验证）；resync 则整体以权威数据为准（见 resyncRecovery）；
@@ -58,6 +60,21 @@
  *  - 运行时防线：缺失/空串 → loadInitial/loadMore/refresh/resyncRecovery/
  *    expandMessage 全部零请求 + 错误文案（编程错误绝不静默降级到 sidecar
  *    默认目录——会打到错会话，契约 §6.1 资源目录绑定）。
+ *
+ * Q1（question-sync）barrier 同步（docs/specs/QUESTION-SYNC-PLAN.md §2）：
+ *  - question.asked 等帧要求「此刻就能读到权威列表」→ syncAfterBarrier →
+ *    runBarrierRead（与 refreshImmediate 同构的即时全量首页读，但绝不走
+ *    delta——part 更新不推进 since token，差分空转）；barrier 前在途请求
+ *    被 bumpSeq 作废（含在途 loadMore：可重翻，已接受行为）。
+ *  - 完整性判据 hint（token.liveMessageID）：fresh 首页含 hint → 满足；
+ *    缺席 → 500ms/2s 退避重试（尊重 P6 auxiliary Retry-After）；耗尽 →
+ *    barrierPending=true，fallbackTick 全量 refresh 兜底（delta 不构成
+ *    兜底），仅 post-barrier 全量读成功清除。
+ *  - resync 挂起/在途（C3 优先）→ pendingBarrier 挂起，consumePending
+ *    ('resync') 结算点补发（成功失败同规）。
+ *  - 去重 (sessionID, questionID)：终态帧 replied/rejected 逐键删
+ *    （onQuestionSettled）+ 切会话/卸载清空；kind reconnect/memory-limit
+ *    为 Q4/Q2 预留（不进此登记）。
  */
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import { ApiError } from '../api/client'
@@ -75,6 +92,9 @@ const REFRESH_THROTTLE_MS = 5_000
 const CATCH_UP_INTERVAL_MS = 60_000
 /** P1 差分连续网络失败上限：≥3 → DEGRADED（等兜底 tick 全量自愈，成功归零）。 */
 const DELTA_FAIL_LIMIT = 3
+/** Q1（question-sync）barrier hint 缺席重试延迟梯（500ms / 2s；实际等待取
+ *  基础延迟与 P6 auxiliary Retry-After 窗口的较大值）。 */
+const BARRIER_RETRY_DELAYS_MS: readonly number[] = [500, 2_000]
 const DIR_MISSING_LIST_MSG = '缺少会话目录，无法加载消息'
 const DIR_MISSING_FULL_MSG = '缺少会话目录，无法加载全文'
 
@@ -91,6 +111,23 @@ export type ImmediateRefreshResult =
   | { status: 'refreshed'; freshIds: Set<string> }
   | { status: 'skipped-pending-resync' }
   | { status: 'failed' }
+
+/** Q1（question-sync）barrier 种类：question = 本批；reconnect / memory-limit
+ *  为 Q4/Q2 预留（kind 参数就位，去重/节流维度分立——reconnect 用独立时间戳，
+ *  不进 (sid,qid) 去重登记）。 */
+export type SyncBarrierKind = 'question' | 'reconnect' | 'memory-limit'
+
+/** rev-2 BLOCK1 + rev-3 BLOCK1：带来源的权威证据。freshIds = 本次权威响应的
+ * 原始 MID 集（merge 前提取）——「冻结 MID 是否出现在冻结后的权威响应中」的
+ * 唯一判据；requestSeq = **请求发起时**的代次快照（refreshSeq，bump 点捕获）。
+ * rev-3 BLOCK1：冻结证据按「请求发起于冻结屏障之后」判定，而非「响应落地
+ * 时间」——冻结前已发起的在途请求（内容是断流前 skeleton）落地不构成
+ * post-freeze 证据，不得清冻。 */
+export interface AuthorityWrite {
+  generation: number
+  freshIds: ReadonlySet<string>
+  requestSeq: number
+}
 
 export interface UseMessagesReturn {
   /** 升序消息列表（旧→新）。 */
@@ -116,6 +153,16 @@ export interface UseMessagesReturn {
   expanding: Ref<Set<string>>
   /** mid → 展开失败错误信息（该消息独立错误态 + 重试，R4）。 */
   expandErrors: Ref<Record<string, string>>
+  /** rev-1 BLOCK1/BLOCK2 + rev-2 BLOCK1：带来源的权威证据——每次成功权威读
+   *  落地列表时发布；freshIds 直接来自**本次响应原始 items**（merge 前提取），
+   *  绝不能用 merge 后列表 membership 代替（锚点合并会保留断流前旧骨架行 →
+   *  假阳性清冻）。generation 单调递增，冻结回合快照其值作证据基线；reset
+   *  清列表 / 单消息 full 替换不发布（不构成列表级证据）。 */
+  authorityWrite: Ref<AuthorityWrite | null>
+  /** rev-3 BLOCK1：请求发起水位（bumpSeq 推进）——冻结回合在冻结时刻快照此值
+   *  作基线；证据需 requestSeq > 基线才构成 post-freeze（冻结前发起的在途
+   *  请求落地不清冻、不触发缺席告警）。 */
+  authorityRequestSeq: Ref<number>
   /** 全量重置并重拉最新一页（初始 / 重试 / 会话切换后自动触发）。 */
   loadInitial(): Promise<void>
   /** 用 before 游标向旧翻页，前插列表。 */
@@ -131,6 +178,18 @@ export interface UseMessagesReturn {
   onDigest(payload: DigestPayload): void
   /** SSE server.connected / resync 帧入口：节流后的权威冷启动恢复。 */
   onResync(): void
+  /** Q1（question-sync）：权威同步 barrier——question.asked 等帧要求「此刻就
+   *  能读到权威列表」→ 即时全量首页读（与 refreshImmediate 同构，但绝不走
+   *  delta——part 更新不推进 since token）。questionID 供 (sid,qid) 去重
+   *  （仅 kind='question' 登记；终态帧经 onQuestionSettled 逐键删）。 */
+  syncAfterBarrier(kind: SyncBarrierKind, hintMessageID?: string, questionID?: string): void
+  /** Q1：question 终态帧（question.replied / question.rejected）→ 逐键删
+   *  barrier 去重登记（同 qid 再 asked 可重新触发）。 */
+  onQuestionSettled(sessionID: string, questionID: string): void
+  /** rev-2 BLOCK2：按 MID 终结 barrier 完整性 requirement 的继承源（frozen
+   *  被 removed / 异 mid snapshot / 会话切换 / close 清除时调用）——过期 MID
+   *  不得泄漏给未来无 hint barrier（错误触发重试梯 + barrierPending）。 */
+  retireBarrierHint(messageID: string): void
   /** 恢复失败后的重试（F2）：复用失败前的 drain 上下文重跑完整 resyncRecovery。 */
   retryRecovery(): Promise<void>
 }
@@ -297,6 +356,108 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   /** applyIncremental 的非响应式 mid→index 索引（每批结束 O(n) 重建）。 */
   let midIndex: Map<string, number> | null = null
 
+  /* ---- Q1（question-sync）barrier 同步状态 ---- */
+  /** question 去重登记（`\u0000` 复合键 (sessionID, questionID)）；仅
+   *  kind:'question' 进入（reconnect 用独立时间戳，Q4；不设容量上限）。
+   *  生命周期：终态帧逐键删（onQuestionSettled）+ resetForNewSession /
+   *  onScopeDispose 清空。 */
+  const questionBarrierKeys = new Set<string>()
+  /** resync 挂起/在途时暂存的 barrier（入口挂起 + rev-1 BLOCK 2 接管转存，
+   *  两路同汇）；恢复结算点 consumePending('resync') 补发（成功失败同规——
+   *  失败恢复没满足任何事件，不补发即饿死）。 */
+  let pendingBarrier: { kind: SyncBarrierKind; hintMessageID?: string } | null = null
+  /** hint 重试耗尽后的兜底标志：fallbackTick 见此即发全量 refresh（delta 对
+   *  barrier 场景空转——part 更新不推进 since token）；仅 post-barrier 全量
+   *  读成功（adoptTokenFromFullPage）清除。 */
+  let barrierPending = false
+  /** barrier 链代次：新 barrier / 会话切换 / 卸载自增——旧链每步 await 后
+   *  校验即静默终止（零副作用）。 */
+  let barrierChain = 0
+  let barrierRetryTimer: ReturnType<typeof setTimeout> | null = null
+  let barrierRetryCancel: (() => void) | null = null
+  /**
+   * Q3（question-sync）：可见会话 continuity resync 即时恢复的 queueMicrotask
+   * 级合并标志——同批帧合一为一次 resyncRecovery；跨批到达的帧各自启动恢复
+   * （bumpSeq 接管在途链为已接受代价，不新造队列）。
+   */
+  let resyncMicrotaskQueued = false
+  /** Q3：作用域终结后不再分发即时恢复（排队的 microtask 见此即弃）。 */
+  let scopeDisposed = false
+  /**
+   * rev-1 BLOCK1/BLOCK2 + rev-2 BLOCK1（question-sync）：带来源的权威证据。
+   * 每次成功权威读落地列表（首页 merge / 更旧页前插 / 差分增量 / 冷启动整体
+   * 替换）发布新对象：generation 单调递增，freshIds = **本次响应原始 items**
+   * 的 MID 集（merge 前提取）。冻结回合（useTokenStream.frozenLive）以快照
+   * generation 为证据基线；清冻/缺席告警的唯一判据是「post-freeze 响应的
+   * 原始 freshIds 是否含冻结 MID」——**绝不能用 merge 后列表 membership
+   * 代替**：锚点合并会保留断流前旧骨架行（冻结前列表已含同 MID 是
+   * liveInList 的正常场景），membership 假阳性会把旧骨架误当新权威证据清冻。
+   * reset 清空与 fetchAndSwapFull 单消息替换不发布（非列表级权威证据；
+   * 会话切换不构成「权威确认」）。
+   */
+  let authorityWriteSeq = 0
+  const authorityWrite = ref<AuthorityWrite | null>(null)
+  /** rev-3 BLOCK1：请求发起水位（每次 bumpSeq 同步推进；差分不 bump）。冻结
+   *  回合在**冻结时刻**快照此值作 requestSeq 基线——发起 ≤ 水位的在途请求
+   *  （冻结前发出）落地不构成 post-freeze 证据。差分派生证据携带的
+   *  requestSeq = 差分发起时的 refreshSeq（≤ 当时水位），保守不判 post-freeze
+   *  （由后续 bump 的权威读收敛，安全方向的偏差）。 */
+  const authorityRequestSeq = ref(0)
+  /** 发布带来源的权威证据（五个列表级写点各自在 merge 前调用；requestSeq =
+   *  该响应所属请求**发起时**捕获的代次，非落地时代次）。 */
+  function publishAuthorityWrite(items: MessageSkeleton[], requestSeq: number): void {
+    const freshIds = new Set<string>()
+    for (const m of items) {
+      const id = midOf(m)
+      if (id !== undefined) freshIds.add(id)
+    }
+    authorityWriteSeq += 1
+    authorityWrite.value = { generation: authorityWriteSeq, freshIds, requestSeq }
+  }
+  /**
+   * rev-1 BLOCK3 + rev-2 BLOCK2：当前在途/挂起 barrier 链携带的完整性 hint。
+   * 新 barrier 无 hint（典型：memory-limit 断流清空 live 后到达的
+   * question.asked）而当前 requirement 仍携带 hint 时继承之——两 SSE 通道
+   * （token 流 / 控制流）无顺序保证，竞态真实；继承保留最强完整性条件
+   * （重试梯 + barrierPending 兜底），否则替代链降级为无 hint 单读。hint
+   * 语义仍是「期望终稿落库的 messageID」，与 kind / (sid,qid) 去重 Map 无关。
+   *
+   * rev-2 BLOCK2 生命周期收敛（不再无限期「最近 hint」）：requirement 结算/
+   * 失效即终结——(a) hint 在 barrier 页落地确认；(b) barrierPending 兜底被
+   * post-barrier 全量读成功结算（adoptTokenFromFullPage 配对清理，仅当
+   * activeBarrierHint 仍 === 设置 flag 时的 barrierPendingHint——在途新链
+   * 持有的 hint 不误清）；(c) retireBarrierHint(messageID)——frozen 被
+   * removed / 异 mid snapshot / 会话切换 / close 清除（该 MID 永不再落地）；
+   * (d) 会话切换 / 卸载随 barrier 状态一并清空。重试梯耗尽 → barrierPending
+   * 期间保留（完整性仍未确认，后续无 hint barrier 继续验证该 MID）。
+   *
+   * rev-3 BLOCK2（所有权 ownerGen）：MID 相等不能证明 pending owner 与当前
+   * active owner 是同一 barrier 代次。竞态：A 验证 X 耗尽留 pending{X} →
+   * 无 hint B 继承 X（ownerGen 更新为 B）→ B 首读缺 X 时**旧 pending 结算**
+   * 按 MID 相等误清 B 正在用的 activeHint → B 休眠期间 C 到达已无法继承 X，
+   * 完整性 requirement 丢失。修复：hint 携带所有权代次（ownerGen = 建立该
+   * 所有权的链的 barrierChain 值）；兜底结算 **ownerGen+MID 双配对**才清；
+   * 新链继承时 ownerGen 更新为自己（接管所有权），旧链残留 pending 只能结算
+   * 旧 owner。
+   */
+  let activeBarrierHint: { messageID: string; ownerGen: number } | undefined
+  /** rev-2 BLOCK2 + rev-3 BLOCK2：设置 barrierPending 的 requirement（MID +
+   *  设置者所有权代次）——兜底成功结算时与 activeBarrierHint 双配对判定，
+   * 防止误清在途新链的继承源。 */
+  let barrierPendingHint: { messageID: string; ownerGen: number } | undefined
+
+  /** 作废 barrier 重试定时器并唤醒挂起等待的旧链（chain 校验使其立即终止，
+   *  防悬挂 promise 泄漏）。 */
+  function cancelBarrierRetry(): void {
+    if (barrierRetryTimer !== null) {
+      clearTimeout(barrierRetryTimer)
+      barrierRetryTimer = null
+    }
+    const cancel = barrierRetryCancel
+    barrierRetryCancel = null
+    if (cancel !== null) cancel()
+  }
+
   /**
    * 代次切换原子点（统一策略）：自增 refreshSeq 作废一切在途旧请求，并同步
    * **归还全部旧代次闸门**——loading / loadingMore / refreshing / expanding /
@@ -309,6 +470,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
    */
   function bumpSeq(): number {
     const seq = ++refreshSeq
+    authorityRequestSeq.value = seq // rev-3 BLOCK1：发起水位随代次切换同步推进
     loading.value = false
     loadingMore.value = false
     refreshing.value = false
@@ -393,6 +555,12 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     if (document.visibilityState === 'hidden') return
     if (inAuxBackoff()) return // P6：Retry-After 退避期内不自动重发（下个 tick 再看）
     if (loading.value || refreshing.value || recovering.value) return
+    // Q1：barrier 未满足 → 全量 refresh 兜底（优先于差分分支——delta 不构成
+    // barrier 兜底，part 更新不推进 since token）。refresh 自身闸门防重入。
+    if (barrierPending) {
+      void refresh()
+      return
+    }
     if (syncState === 'DELTA_IN_FLIGHT') return
     if (syncState === 'SYNCED') void fetchDelta()
     else if (syncState === 'DEGRADED') void refresh()
@@ -404,7 +572,12 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
    * fresh skeleton（digest = 增量追加语义，已展开内容不回退；删除走 resync）。
    * 无重叠（如一次性涌入 >50 条新消息）→ 全量保留旧列表在前（旧消息更旧）。
    */
-  function mergeFirstPage(fresh: MessageSkeleton[], replaceExpandedID?: string): MessageSkeleton[] {
+  function mergeFirstPage(
+    fresh: MessageSkeleton[],
+    replaceExpandedID: string | undefined,
+    requestSeq: number,
+  ): MessageSkeleton[] {
+    publishAuthorityWrite(fresh, requestSeq) // rev-2+rev-3：权威首页落地，freshIds/requestSeq 以本次响应及其发起为准
     const old = messages.value
     if (old.length === 0) return fresh
     const oldById = new Map<string, MessageSkeleton>()
@@ -449,7 +622,8 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   }
 
   /** 翻页数据前插（去重边界重叠）并推进游标（loadMore 与 resync drain 共用）。 */
-  function applyOlderPage(page: Page<MessageSkeleton>): void {
+  function applyOlderPage(page: Page<MessageSkeleton>, requestSeq: number): void {
+    publishAuthorityWrite(page.items, requestSeq) // rev-2+rev-3：权威更旧页落地，freshIds/requestSeq 以本页为准
     const seen = new Set<string>()
     for (const m of messages.value) {
       const id = midOf(m)
@@ -486,7 +660,8 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
    *    （token 后产生的消息天然在全序尾部，稳态精确；瞬态偏差由下次权威
    *    全量收敛；不做二分插入）。
    */
-  function applyIncremental(items: MessageSkeleton[], removed: string[]): void {
+  function applyIncremental(items: MessageSkeleton[], removed: string[], requestSeq: number): void {
+    publishAuthorityWrite(items, requestSeq) // rev-2+rev-3：差分增量落地（成功 since 读 = 权威结算，空批亦然）
     // 不变量（派生缓存单点闭合）：midIndex 严格是「当前 messages.value 的派生
     // 缓存」。结构性写入（loadMore 前插 / 全量 mergeFirstPage / resync 整体
     // 替换 / reset 全量形状分支等）**不在此处记忆失效**——本函数开头无条件
@@ -560,11 +735,43 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
    */
   function adoptTokenFromFullPage(dir: string, page: MessagesPage): void {
     clearAuxBackoff() // P6：全量页成功 → auxiliary 退避清零
+    if (barrierPending) {
+      barrierPending = false // Q1：post-barrier 全量读成功 → barrier 兜底解除
+      // rev-2 BLOCK2 + rev-3 BLOCK2：兜底成功结算的是设置 flag 的 requirement →
+      // 其继承源终结。**MID 相等不足以判定同一 requirement**（A 耗尽留
+      // pending{X,ownerA} → B 继承后 activeHint 已是 {X,ownerB}）——必须
+      // ownerGen + MID 双配对才清：B 正在验证的 activeHint 不被 A 的旧 pending
+      // 结算误清（否则 B 休眠期间 C 到达已无法继承，requirement 丢失）。
+      if (
+        barrierPendingHint !== undefined &&
+        activeBarrierHint !== undefined &&
+        barrierPendingHint.messageID === activeBarrierHint.messageID &&
+        barrierPendingHint.ownerGen === activeBarrierHint.ownerGen
+      ) {
+        activeBarrierHint = undefined
+      }
+      barrierPendingHint = undefined
+    }
     if (page.nextSince === undefined) return
     setToken(dir, sessionId.value, page.nextSince)
     if (!deltaInFlight) syncState = 'SYNCED'
     sinceBlocked = false
     deltaFailCount = 0
+  }
+
+  /** 首屏整页读（INITITAL_LIMIT）；serverMerge 一次性回退（loadInitial 与
+   * unloaded 恢复路径共用——回退仅在这两处的首屏请求失败时发生，复用同一
+   * (gen, seq)，且后续调用仍按 serverMerge=true 乐观重试）。 */
+  async function fetchInitialPage(dir: string, gen: number, seq: number): Promise<MessagesPage> {
+    try {
+      return await getMessages(sessionId.value, { ...messagesQuery(dir), limit: INITIAL_LIMIT })
+    } catch (err) {
+      if (opts?.serverMerge !== true || gen !== epoch || seq !== refreshSeq) throw err
+      return await getMessages(
+        sessionId.value,
+        { ...messagesQuery(dir, undefined, false), limit: INITIAL_LIMIT },
+      )
+    }
   }
 
   async function loadInitial(): Promise<void> {
@@ -580,22 +787,10 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     refreshing.value = true // 首页在途：阻断翻页（游标未定）
     error.value = null
     lastFetchAt = Date.now()
-    // 首开分页：首屏 = INITIAL_LIMIT=100；loadMore 仍按 PAGE_LIMIT 预算向旧翻页。
-    const q: MessagesQuery = { ...messagesQuery(dir), limit: INITIAL_LIMIT }
     try {
-      let page: MessagesPage
-      try {
-        page = await getMessages(sessionId.value, q)
-      } catch (err) {
-        // serverMerge 仅在首屏 loadInitial 的这一次请求失败时回退；
-        // 复用同一 (gen, seq)，且后续调用仍按 serverMerge=true 乐观重试。
-        if (opts?.serverMerge !== true || gen !== epoch || seq !== refreshSeq) throw err
-        page = await getMessages(
-          sessionId.value,
-          { ...messagesQuery(dir, undefined, false), limit: INITIAL_LIMIT },
-        )
-      }
+      const page = await fetchInitialPage(dir, gen, seq)
       if (gen !== epoch || seq !== refreshSeq) return
+      publishAuthorityWrite(page.items, seq) // rev-2+rev-3：冷启动整体替换，requestSeq=本请求发起代次
       messages.value = page.items
       nextCursor = page.nextCursor
       hasMore.value = page.nextCursor !== null
@@ -650,7 +845,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     try {
       const page = await getMessages(sessionId.value, q)
       if (gen !== epoch || seq !== refreshSeq) return // 权威恢复已落地 → 丢弃旧翻页
-      applyOlderPage(page)
+      applyOlderPage(page, seq)
       pagedDeep = true
     } catch (err) {
       if (gen !== epoch || seq !== refreshSeq) return
@@ -680,7 +875,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     try {
       const page = await getMessages(sessionId.value, q)
       if (gen !== epoch || seq !== refreshSeq) return
-      messages.value = mergeFirstPage(page.items)
+      messages.value = mergeFirstPage(page.items, undefined, seq)
       if (!pagedDeep) {
         // 从未深翻页：首页游标随最新快照更新；已深翻页则保留深层游标。
         nextCursor = page.nextCursor
@@ -745,7 +940,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
         const id = midOf(item)
         if (id !== undefined) freshIds.add(id)
       }
-      messages.value = mergeFirstPage(page.items, replaceExpandedID)
+      messages.value = mergeFirstPage(page.items, replaceExpandedID, seq)
       if (!pagedDeep) {
         nextCursor = page.nextCursor
         hasMore.value = page.nextCursor !== null
@@ -776,11 +971,250 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   }
 
   /**
+   * Q1（question-sync）barrier 入口：question.asked 等帧事件要求「此刻就能
+   * 读到权威列表」（live generation 被 question 工具打断，终稿行此刻已落库，
+   * 但 part 级增量不推进 since token——差分空转，见 docs/specs/
+   * QUESTION-SYNC-PLAN.md §2）。
+   *
+   * 去重：kind='question' 以 (sessionID, questionID) 登记，in-flight 单次；
+   * 生命周期 = 终态帧逐键删（onQuestionSettled）+ 切会话/卸载清空。
+   * resync 挂起/在途（C3：连续性断裂优先）→ 记 pendingBarrier 挂起，恢复
+   * 结算点 consumePending('resync') 补发（成功失败同规）。
+   */
+  function syncAfterBarrier(
+    kind: SyncBarrierKind,
+    hintMessageID?: string,
+    questionID?: string,
+  ): void {
+    if (kind === 'question' && questionID !== undefined && questionID !== '') {
+      const key = `${sessionId.value}\u0000${questionID}`
+      if (questionBarrierKeys.has(key)) return // 去重：同 (sid,qid) 已触发
+      questionBarrierKeys.add(key)
+    }
+    // rev-1 BLOCK3：无 hint 入口继承在途/挂起链的 hint（保留最强完整性条件——
+    // 重试梯 + barrierPending 兜底；典型：memory-limit 清空 live 后到达的
+    // question.asked，若不继承则替代链降级为无 hint 单读）。
+    const effectiveHint = hintMessageID ?? activeBarrierHint?.messageID
+    if (recovering.value || pendingAction === 'resync') {
+      pendingBarrier = { kind, hintMessageID: effectiveHint } // 挂起（新 barrier 覆盖旧挂起，hint 取较强者）
+      return
+    }
+    void runBarrierRead(kind, effectiveHint)
+  }
+
+  /**
+   * Q1：barrier 读——与 refreshImmediate() 同构的即时权威首页读：自身
+   * bumpSeq() 作废 barrier 前一切在途请求（含在途差分/翻页，(gen,seq)
+   * 双闸既有模式）→ 全量首页读（**绝不走 delta**）→ mergeFirstPage →
+   * adoptTokenFromFullPage。barrier 作废在途 loadMore 属已接受行为（可重翻）。
+   *
+   * 完整性判据（hint = token.liveMessageID，question 打断的 live generation
+   * 终稿行）：fresh 首页含 hint ID → barrier 满足；缺席 → 退避重试 2 次
+   * （500ms/2s，与 P6 auxiliary Retry-After 窗口取较大值）；读失败同按梯
+   * 重试（失败 = 完整性未确认）。耗尽 → barrierPending=true，兜底移交
+   * fallbackTick（全量 refresh；delta 不构成兜底），仅 post-barrier 全量读
+   * 成功清除。无 hint（跨端提问等无 live）→ 无判据：单次读取不重试。
+   *
+   * 链式代次（barrierChain）：新 barrier 接管旧链（同 refreshImmediate 互
+   * 作废语义）；每步 await 后校验，被取代即静默终止零副作用。
+   *
+   * rev-1 BLOCK 1 + 复审 BLOCK：**每次尝试（含首次）前**等待 P6 auxiliary
+   * Retry-After 窗口（首次无基础延迟，纯退避窗口）——asked 到达前已建立的
+   * 退避窗不再被首次请求绕过（C3）。等待为**循环**：每次醒来重读
+   * auxBackoffUntil——等待中窗口被显式操作延长（refresh 等收到更长
+   * Retry-After）则按最新截止续等，不按旧截止提前请求。
+   *
+   * rev-1 BLOCK 2：每个网络 await 与重试 sleep await 后执行统一哨点，按
+   * 失配来源分派：
+   *  - chain/epoch 失配 → 新 barrier 链（或会话切换/卸载，reset 同步推进
+   *    chain）接管 → 让位静默退出，**不转存**（新链自带 barrier 语义）；
+   *  - 网络响应 seq 失配（chain/epoch 完好）→ 非 barrier 的权威读接管了
+   *    代次 → transferOrReissueBarrier 转存/补发（典型：resync）；
+   *  - 重试 sleep 醒来发现 resync 在途/挂起（recovering /
+   *    pendingAction==='resync'）→ 转存让位，**绝不再 bumpSeq 反向作废
+   *    高优先级恢复**（C3；此时尚无本尝试的 (gen,seq)，只查链与 resync 态）。
+   */
+  async function runBarrierRead(kind: SyncBarrierKind, hintMessageID?: string): Promise<void> {
+    const dir = dirOrFail('syncAfterBarrier')
+    if (dir === null) {
+      error.value = DIR_MISSING_LIST_MSG // F3：零请求 fail-closed（同 refreshImmediate）
+      return
+    }
+    // F10 同构：已排队普通 digest 让位——barrier 读即权威读，覆盖其语义；
+    // 挂起的 resync 保留（C3 连续性断裂优先，由 syncAfterBarrier 挂起补发）。
+    if (pendingAction === 'refresh') {
+      cancelDigestTimer()
+      pendingAction = null
+      pendingDigest = false
+      pendingRefreshGen = 0
+    }
+    cancelBarrierRetry() // 旧链的重试定时器作废（新链接管）
+    const chain = ++barrierChain
+    if (hintMessageID !== undefined) {
+      // rev-3 BLOCK2：本链接管 hint 所有权（ownerGen=本链代次）。继承链
+      //（effectiveHint 来自 activeBarrierHint）在此更新所有权；自带 hint 的
+      // 链则建立新所有权（覆盖旧记录——旧 MID 的 frozen 已由 token 层清除 +
+      // retire 走查，见 rev-3 注释）。
+      activeBarrierHint = { messageID: hintMessageID, ownerGen: chain }
+    }
+    const maxAttempts = hintMessageID !== undefined ? 1 + BARRIER_RETRY_DELAYS_MS.length : 1
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      // 复审 BLOCK：重试梯基础截止按 attempt 起点固定锚定；等待**循环**化——
+      // 每次醒来重读 auxBackoffUntil（显式操作 refresh 等在等待中收到更长
+      // Retry-After 会经 noteAuxBackoff 延长窗口），按最新截止续等，不再按
+      // 旧窗口提前请求（对齐 scheduleRefresh 醒来复查语义）。attempt 0 无
+      // 基础延迟（纯退避窗口）。
+      const base =
+        attempt === 0
+          ? 0
+          : (BARRIER_RETRY_DELAYS_MS[attempt - 1] ??
+            BARRIER_RETRY_DELAYS_MS[BARRIER_RETRY_DELAYS_MS.length - 1])
+      const baseDeadline = Date.now() + base
+      for (;;) {
+        const remaining = Math.max(baseDeadline, auxBackoffUntil) - Date.now()
+        if (remaining <= 0) break
+        await new Promise<void>((resolve) => {
+          barrierRetryCancel = resolve
+          barrierRetryTimer = setTimeout(() => {
+            barrierRetryTimer = null
+            barrierRetryCancel = null
+            resolve()
+          }, remaining)
+        })
+        // BLOCK 2 哨点（sleep 醒来）：新链/会话切换接管 → 让位；resync 在途/
+        // 挂起 → 转存让位（不 bumpSeq 反向作废恢复）。
+        if (chain !== barrierChain) return
+        if (recovering.value || pendingAction === 'resync') {
+          transferOrReissueBarrier(kind, hintMessageID)
+          return
+        }
+        // 醒来后回到循环顶重算：窗口被延长 → 续等；最新截止已过 → break 发请求。
+      }
+      const gen = epoch
+      const seq = bumpSeq() // 代次切换：作废 barrier 前在途请求（含差分/翻页）
+      refreshing.value = true
+      lastFetchAt = Date.now()
+      try {
+        const page = await getMessages(sessionId.value, messagesQuery(dir))
+        // BLOCK 2 哨点（网络响应）：chain/epoch 失配 → 新 barrier 链让位
+        //（不转存）；seq 失配 → 非 barrier 权威读接管 → 转存/补发。
+        if (chain !== barrierChain || gen !== epoch) return
+        if (seq !== refreshSeq) {
+          transferOrReissueBarrier(kind, hintMessageID)
+          return
+        }
+        messages.value = mergeFirstPage(page.items, undefined, seq) // requestSeq=barrier 读发起代次
+        if (!pagedDeep) {
+          nextCursor = page.nextCursor
+          hasMore.value = page.nextCursor !== null
+        }
+        const firstSuccessfulPage = !loaded || pagesLoaded === 0
+        loaded = true
+        if (firstSuccessfulPage) {
+          pagesLoaded = 1
+          pagedDeep = false
+        }
+        error.value = null
+        adoptTokenFromFullPage(dir, page) // P1：全量页落 token（有则 SYNCED）
+        if (hintMessageID === undefined) return // 无完整性判据：单次即止
+        if (page.items.some((m) => midOf(m) === hintMessageID)) {
+          // rev-3 BLOCK2：仅清本链所有的 hint（ownerGen 配对）——他链残留的
+          // 同 MID requirement 记录不被本链误清。
+          if (activeBarrierHint !== undefined && activeBarrierHint.ownerGen === chain) {
+            activeBarrierHint = undefined // hint 落地确认 → 继承源终结
+          }
+          return // hint 落地
+        }
+        continue // hint 缺席 → 退避重试
+      } catch (err) {
+        if (chain !== barrierChain || gen !== epoch) return
+        if (seq !== refreshSeq) {
+          transferOrReissueBarrier(kind, hintMessageID)
+          return
+        }
+        error.value = errMsg(err)
+        noteAuxBackoff(err) // P6：503 auxiliary / Retry-After → 重试延迟感知
+        if (hintMessageID === undefined) return
+        continue // 读失败 = 完整性未确认 → 按梯继续
+      } finally {
+        if (gen === epoch && seq === refreshSeq && chain === barrierChain) {
+          refreshing.value = false
+          consumePending()
+          opts?.onAuthoritySettled?.()
+        }
+      }
+    }
+    // 重试梯耗尽（仅存在 hint 判据时可达）：barrier 未满足 → 兜底全量（tick）
+    barrierPending = true
+    // rev-2 BLOCK2 + rev-3 BLOCK2：pending 携带设置者所有权（MID + ownerGen）
+    // ——兜底结算按双配对清理，不误清已被新链接管（ownerGen 更新）的同 MID
+    // requirement（新链休眠期间旧 pending 结算，仅 ownerGen 隔离可辨）。
+    barrierPendingHint =
+      hintMessageID !== undefined ? { messageID: hintMessageID, ownerGen: chain } : undefined
+  }
+
+  /**
+   * rev-1 BLOCK 2：被接管的 barrier 链的转存/补发分派（哨点检测到本链已
+   * 让位时调用）。
+   *  - resync 在途（recovering）或挂起（pendingAction==='resync'）→ 转存
+   *    pendingBarrier，由该 resync 的 consumePending('resync') 结算点成功
+   *    失败同规补发；
+   *  - resync 已结算（典型：恢复启动后即失败——此时哨点才看到 seq 失配，
+   *    结算点已过、无人再补发）→ **立即重启 barrier 链**，否则 asked
+   *    barrier 永久丢失。
+   * 转存语义与 syncAfterBarrier 入口一致：新 barrier 覆盖旧挂起。
+   */
+  function transferOrReissueBarrier(kind: SyncBarrierKind, hintMessageID?: string): void {
+    if (recovering.value || pendingAction === 'resync') {
+      pendingBarrier = { kind, hintMessageID }
+      return
+    }
+    void runBarrierRead(kind, hintMessageID)
+  }
+
+  /** Q1：question 终态帧（replied/rejected）→ 逐键删 barrier 去重登记。 */
+  function onQuestionSettled(sessionID: string, questionID: string): void {
+    questionBarrierKeys.delete(`${sessionID}\u0000${questionID}`)
+  }
+
+  /**
+   * rev-2 BLOCK2：按 MID 终结 barrier 完整性 requirement（frozen 被 removed /
+   * 异 mid snapshot / 会话切换 / close 清除——该 MID 永不再落地，完整性问题
+   * 已失效）。终结范围（MID 精确匹配，ownerGen 无关——requirement 死亡与
+   * 谁持有无关）：
+   *  - activeBarrierHint.messageID === messageID → 清（未来无 hint barrier
+   *    不再继承过期 MID → 不再错误触发重试梯 + barrierPending）；
+   *  - barrierPendingHint.messageID === messageID → 同灭（rev-3：requirement
+   *    已死，其 pending 配对记录一并清；barrierPending 标志保守保留——兜底
+   *    是普通全量读，下次成功自清，无 MID 归属可辨时不冒进）；
+   *  - 挂起的 pendingBarrier 同 MID → 剥离 hint 保留补发（resync 结算后的
+   *    单次权威读语义仍有效——question 终稿行仍需落地，只是不再为死 MID 爬梯）。
+   * 在途链不取消：其自带 hintMessageID 继续验证至多两次读，无害自终止。
+   */
+  function retireBarrierHint(messageID: string): void {
+    if (pendingBarrier !== null && pendingBarrier.hintMessageID === messageID) {
+      pendingBarrier = { kind: pendingBarrier.kind }
+    }
+    if (activeBarrierHint?.messageID === messageID) {
+      activeBarrierHint = undefined
+    }
+    if (barrierPendingHint?.messageID === messageID) {
+      barrierPendingHint = undefined
+    }
+  }
+
+  /**
    * full 拉取 + 原位替换（expandMessage 与 resync 重验证共用；无防重闸——闸在上游）。
    * F1（rev 第四轮）：入口捕获代次；await 返回后、**任何状态突变前**
    * （写 expanded / messages / expandErrors——含失败分支）校验代次未变，
    * 变则整包静默丢弃零副作用。恢复内部重验证在恢复 bumpSeq 之后发起，
    * 天然绑定恢复代次——并发 loadInitial 作废恢复时，其 full 响应晚到即被丢弃。
+   *
+   * rev-3 声明（保守立场）：单消息 full 原位替换**不发布权威证据**（非列表级
+   * 写）——即便替换的正是冻结 MID 也不构成「权威确认」。frozen 常驻至下一次
+   * 列表级权威读（refresh/barrier/resync/loadMore/delta）发布证据为止。代价：
+   * 确认延迟一次读；收益：full 替换无 freshIds 语义（单消息 ≠ 列表快照），
+   * 不引入第二套证据通道。
    */
   async function fetchAndSwapFull(mid: string, dir: string): Promise<void> {
     const gen = epoch
@@ -882,32 +1316,50 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     }
     const gen = epoch
     const seq = bumpSeq()
+    // rev-1 BLOCK1（Q3 补全）：unloaded 恢复路径——初始加载在途/曾失败时，
+    // resync 统一走本恢复而非退回 loadInitial（其防重入守卫会吞掉分发，且
+    // 结算只走 list 语义/失败不消费——pendingBarrier 永久饥饿）。此处
+    // bumpSeq 已作废在途初始请求（晚到响应按代次丢弃）；首读与 loadInitial
+    // 同规（fetchInitialPage：INITIAL_LIMIT + serverMerge 一次性回退），
+    // 闸门补齐 loading/refreshing（骨架 UI + 防翻页），结算走 resync 语义
+    //（成功/失败均 consumePending('resync') → barrier 补发）。
+    const unloaded = !loaded
     const prevExpanded = new Set(expanded.value)
     const anchor = pendingRecoveryCtx?.anchor ?? midOf(messages.value[0]) // drain 覆盖目标
     // 之前页深 = 预算上限（loadInitial 的 100 条首屏已折算为 2 页，drain 不截断）
     const pageCap = pendingRecoveryCtx?.pageCap ?? Math.max(1, pagesLoaded)
     pendingRecoveryCtx = { anchor, pageCap } // 失败后保留供重试复用
     recovering.value = true
+    if (unloaded) {
+      loading.value = true // loadInitial 同规闸门（首次成功加载前占住防重入）
+      refreshing.value = true
+    }
     recoveryError.value = null
     lastFetchAt = Date.now()
     try {
-      const first = await getMessages(sessionId.value, messagesQuery(dir))
+      const first = unloaded
+        ? await fetchInitialPage(dir, gen, seq)
+        : await getMessages(sessionId.value, messagesQuery(dir))
       if (gen !== epoch || seq !== refreshSeq) return
+      publishAuthorityWrite(first.items, seq) // rev-2+rev-3：恢复首页整体替换，requestSeq=本恢复发起代次
       messages.value = first.items // 权威首页整体替换（无锚点合并）
       nextCursor = first.nextCursor
       hasMore.value = first.nextCursor !== null
-      pagesLoaded = 1
+      // unloaded：与 loadInitial 同规折算首屏页深（100 条 → 2 页预算）；
+      // 已加载：恢复首页整体替换 → 1 页起算。
+      pagesLoaded = unloaded ? Math.max(1, Math.ceil(first.items.length / PAGE_LIMIT)) : 1
       adoptTokenFromFullPage(dir, first) // P1：全量页落 token（有则 SYNCED）
       let covered = anchor !== undefined && first.items.some((m) => midOf(m) === anchor)
       while (!covered && pagesLoaded < pageCap && nextCursor !== null) {
         const page = await getMessages(sessionId.value, messagesQuery(dir, nextCursor))
         if (gen !== epoch || seq !== refreshSeq) return
-        applyOlderPage(page)
+        applyOlderPage(page, seq)
         if (anchor !== undefined && page.items.some((m) => midOf(m) === anchor)) covered = true
       }
       pagedDeep = pagesLoaded > 1
       loaded = true
       error.value = null
+      if (unloaded) startCatchUp() // T5：首次成功加载后启动兜底对账（loadInitial 同规）
       // expanded 重验证：以权威列表成员为准。
       const authoritative = new Set<string>()
       for (const m of messages.value) {
@@ -941,10 +1393,14 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       // finally 不得误清接管者的标志——其闸已在接管者的 bumpSeq 归还）。
       if (gen === epoch && seq === refreshSeq) {
         recovering.value = false
+        if (unloaded) {
+          loading.value = false
+          refreshing.value = false
+        }
         // F1（rev 第九轮）：按 gen 判定挂起的 resync 帧——帧先于本恢复启动
         //（gen < seq）→ 吸收（本恢复已覆盖）；帧在启动后/同代次到达（>=）→
         // **必须** trailing 恢复（新权威事件；成功与失败同规——失败恢复没满足
-        // 任何事件）。
+        // 任何事件）。成功/失败均经此结算 → pendingBarrier 同规补发（Q1）。
         consumePending('resync', seq)
         opts?.onAuthoritySettled?.()
       }
@@ -994,7 +1450,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       const page = await getMessages(sid, { ...messagesQuery(dir), since: token })
       if (gen !== epoch || seq !== refreshSeq) return // 代次切换：整包丢弃
       if (Array.isArray(page.removed)) {
-        applyIncremental(page.items, page.removed)
+        applyIncremental(page.items, page.removed, seq)
         if (page.nextSince === undefined) {
           dropToken(dir, sid)
           syncState = 'DEGRADED'
@@ -1007,7 +1463,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
         }
       } else if (page.nextSince !== undefined) {
         // 服务端 reset 正常路径：全量形状替换（pagedDeep 时不动深层游标）
-        messages.value = mergeFirstPage(page.items)
+        messages.value = mergeFirstPage(page.items, undefined, seq) // requestSeq=差分发起时代次（不 bump，≤当时水位 → 保守不判 post-freeze）
         if (!pagedDeep) {
           nextCursor = page.nextCursor
           hasMore.value = page.nextCursor !== null
@@ -1073,6 +1529,19 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   function dispatchSyncTrigger(): void {
     if (deltaInFlight) {
       pendingDelta = true
+      return
+    }
+    // rev-1 BLOCK2（方案 A）：权威全量/恢复在途（loading/refreshing/
+    // recovering——覆盖 loadInitial/refresh/refreshImmediate/barrier 读/
+    // resyncRecovery）→ digest **不直启 delta**：并发差分先落地会推进 token，
+    // 晚归的在途全量再整体替换并经 adoptTokenFromFullPage 把 token 回退到
+    // 旧页 → digest 数据永久丢失（delta 分支无 trailing 补偿）。降级走
+    // scheduleRefresh('refresh') 留因果痕：pendingRefreshGen 快照 ≥ 在途
+    // 结算 gen → consumePending('resync') 在恢复结算点补偿一次全量；
+    // 'list' 结算（loadInitial/refresh/barrier）由共享定时器窗口补偿。
+    // 全量/恢复 ⊇ 差分，无信息损失。
+    if (loading.value || refreshing.value || recovering.value) {
+      scheduleRefresh('refresh')
       return
     }
     // P6：auxiliary 退避期内不做差分——降级走 scheduleRefresh 的退避感知定时器
@@ -1150,8 +1619,11 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       }
       const act = pendingAction
       pendingAction = null
-      if (!loaded) void loadInitial() // 初始曾失败 → 帧驱动整页重试
-      else if (act === 'resync') void resyncRecovery()
+      // resync（含 !loaded——unloaded 恢复路径）统一走 resyncRecovery：结算
+      // 含 consumePending('resync') → pendingBarrier 补发（rev-1 BLOCK1；
+      // 旧「!loaded → loadInitial」分支会把 resync 结算吞成 list 语义）。
+      if (act === 'resync') void resyncRecovery()
+      else if (!loaded) void loadInitial() // 初始曾失败 → 帧驱动整页重试
       else void refresh()
     }
   }
@@ -1180,6 +1652,15 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       pendingRefreshGen = 0 // 因果已判定，结算完毕（补偿分支经 scheduleRefresh 重快照）
       cancelDigestTimer() // 撤销共享定时器（其挂起因果已全部结算；trailing 分支重设）
       if (next !== null) scheduleRefresh(next)
+      // Q1（question-sync）：resync 结算（成功/失败同规——失败恢复没满足任何
+      // 事件，与上面 pendingResyncGen 快照判定同理）补发挂起的 barrier 读，
+      // 否则 barrier 场景饿死：原 bug 里消息层正好停在「resync 失败 → 页面
+      // 陈旧」状态，question 终稿行必须仍能落地。
+      if (pendingBarrier !== null) {
+        const barrier = pendingBarrier
+        pendingBarrier = null
+        void runBarrierRead(barrier.kind, barrier.hintMessageID)
+      }
       return
     }
     if (!pendingDigest) return
@@ -1213,7 +1694,41 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     // 即「连续性断裂 + 权威恢复」信号，先复位水位再调度（否则新进程从低位
     // 重新计数的 revision 会被 rev > lastSeenRevision 判回退吞掉 → 漏刷新）。
     lastSeenRevision = -1
-    scheduleRefresh('resync')
+    // Q3：可见会话 continuity resync 即时恢复——退避窗外**零延迟** coalesce
+    // 一次 resyncRecovery（queueMicrotask 级合并：同批帧合一）；退避窗内降级
+    // 回 scheduleRefresh('resync')（退避感知路径照旧，C3 落点）。
+    if (inAuxBackoff()) {
+      scheduleRefresh('resync')
+      return
+    }
+    // 先同步落 pendingAction='resync'（对同批后续 syncAfterBarrier 入口可见
+    // → barrier 立即挂起，不被恢复 bump 作废后在途空转）；microtask 分发时
+    // 吸收（恢复 ⊇ 刷新/恢复，与 fireDigestTimer 接管分支同规）。
+    pendingAction = 'resync'
+    pendingResyncGen = refreshSeq
+    if (resyncMicrotaskQueued) return // 同批合并：本帧归入已排队的恢复
+    resyncMicrotaskQueued = true
+    const queuedEpoch = epoch
+    const queuedSid = sessionId.value // rev-1 建议①：session watcher 默认异步
+    // flush——epoch 递增晚于 sessionId 变更。同时捕获排队时会话，分发时比对，
+    // 避免切换窗口向新 SID 发旧因果请求。
+    queueMicrotask(() => {
+      resyncMicrotaskQueued = false
+      // 会话切换 / 作用域终结后排队的分发直接丢弃（新会话由 watcher 的
+      // loadInitial 覆盖；旧会话的恢复不再有意义）。
+      if (scopeDisposed || epoch !== queuedEpoch || sessionId.value !== queuedSid) return
+      // 吸收挂起的调度因果：本恢复发起晚于帧到达，覆盖其语义（与
+      // consumePending('resync') / fireDigestTimer 接管分支同一套字段），
+      // 并撤销共享定时器（其挂起因果已全部结算）。
+      pendingAction = null
+      pendingDigest = false
+      pendingRefreshGen = 0
+      cancelDigestTimer()
+      // rev-1 BLOCK1：统一入口 resyncRecovery（含 !loaded 分支——作废在途
+      // 初始请求 + resync 结算语义），不再经 loadInitial（防重入守卫吞分发、
+      // 结算不含 pendingBarrier 补发）。
+      void resyncRecovery()
+    })
   }
 
   function resetForNewSession(): void {
@@ -1224,6 +1739,14 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     pendingAction = null
     pendingResyncGen = 0
     pendingRefreshGen = 0
+    // Q1：barrier 状态随会话终结（在途链由 barrierChain/epoch 双校验终止）。
+    cancelBarrierRetry()
+    barrierChain += 1
+    pendingBarrier = null
+    barrierPending = false
+    activeBarrierHint = undefined // BLOCK3/rev-2：继承源随会话域终结
+    barrierPendingHint = undefined // rev-2 BLOCK2：requirement 记录随会话域终结
+    questionBarrierKeys.clear()
     lastSeenRevision = -1 // 新会话从零观察 revision（进程级单调不跨会话延续）
     // P1：新会话差分状态从零（token Map 不清——key 自带域隔离，切回可续）。
     syncState = 'NO_TOKEN'
@@ -1260,6 +1783,16 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   onScopeDispose(() => {
     cancelDigestTimer()
     stopCatchUp() // T5：组件卸载 → 清兜底对账 interval
+    // Q3：排队的即时恢复分发弃用。
+    scopeDisposed = true
+    // Q1：barrier 状态随作用域终结（在途链由 barrierChain/epoch 双校验终止）。
+    cancelBarrierRetry()
+    barrierChain += 1
+    pendingBarrier = null
+    barrierPending = false
+    activeBarrierHint = undefined // BLOCK3/rev-2：继承源随作用域终结
+    barrierPendingHint = undefined // rev-2 BLOCK2：requirement 记录随作用域终结
+    questionBarrierKeys.clear()
   })
 
   // 创建即冷启动拉取（与 useDirectories 同款；ready 门控由集成层负责）。
@@ -1277,6 +1810,8 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     expanded,
     expanding,
     expandErrors,
+    authorityWrite,
+    authorityRequestSeq,
     loadInitial,
     loadMore,
     refresh,
@@ -1284,6 +1819,9 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     expandMessage,
     onDigest,
     onResync,
+    syncAfterBarrier,
+    onQuestionSettled,
+    retireBarrierHint,
     retryRecovery,
   }
 }

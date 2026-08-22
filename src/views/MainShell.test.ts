@@ -2708,3 +2708,238 @@ describe('T10（ux-batch-d #13）：fork-created 编排与 canFork 下发', () =
     w.unmount()
   })
 })
+
+describe('MainShell Q1 question barrier 接线（question-sync 批次 Q1）', () => {
+  it('question.asked（当前会话 + directory 双判命中）→ 消息层即时全量读（非差分）', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    expect(getMessages).toHaveBeenCalledTimes(1) // 冷启动
+    pushMessageFrame(QUESTION_FRAME) // sess-1 + /p/alpha（当前选中）
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(getMessages).mock.lastCall?.[0]).toBe('sess-1')
+    // 全量首页读：无 since（差分）也无 before（翻页）
+    expect(vi.mocked(getMessages).mock.lastCall?.[1]).toEqual({ limit: 50, directory: '/p/alpha' })
+  })
+
+  it('他会话 / 他目录 asked → 不触发消息层读取', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    const base = vi.mocked(getMessages).mock.calls.length
+    pushMessageFrame(
+      JSON.stringify({
+        directory: '/p/beta',
+        type: 'question.asked',
+        properties: { id: 'q-other', sessionID: 'sess-other', questions: [{ question: 'x' }] },
+      }),
+    )
+    await flushPromises()
+    pushMessageFrame(
+      JSON.stringify({
+        directory: '/p/other',
+        type: 'question.asked',
+        properties: { id: 'q-dir', sessionID: 'sess-1', questions: [{ question: 'y' }] },
+      }),
+    )
+    await flushPromises()
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base) // 双判（sid+dir）任一不中 → 零触发
+  })
+
+  it('question.replied 终态帧 → 去重登记删除：同 qid 再 asked 重新触发 barrier', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    pushMessageFrame(QUESTION_FRAME)
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    pushMessageFrame(QUESTION_FRAME) // 重复 asked → (sid,qid) 去重
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    pushMessageFrame(
+      JSON.stringify({
+        directory: '/p/alpha',
+        type: 'question.replied',
+        properties: { sessionID: 'sess-1', requestID: 'q-1', reply: [] },
+      }),
+    )
+    await flushPromises()
+    pushMessageFrame(QUESTION_FRAME) // 终态已删键 → 重新触发
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('MainShell Q1 rev-1 帧类型归一化收紧', () => {
+  it('question.v2.* 合法中缀触发 barrier；question.v2.v2.* 重复中缀不触发', async () => {
+    const w = await mountShell()
+    await selectFirstSession(w)
+    expect(getMessages).toHaveBeenCalledTimes(1)
+    pushMessageFrame(
+      JSON.stringify({
+        directory: '/p/alpha',
+        type: 'question.v2.asked',
+        properties: { id: 'q-v2', sessionID: 'sess-1', questions: [{ question: 'x' }] },
+      }),
+    )
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(2) // 合法 v2 中缀 → 规范化后触发
+    pushMessageFrame(
+      JSON.stringify({
+        directory: '/p/alpha',
+        type: 'question.v2.v2.asked',
+        properties: { id: 'q-v2v2', sessionID: 'sess-1', questions: [{ question: 'x' }] },
+      }),
+    )
+    await flushPromises()
+    expect(getMessages).toHaveBeenCalledTimes(2) // 非法重复中缀不触发（新 qid 也零请求）
+  })
+})
+
+describe('MainShell Q4 控制面同 epoch 重连节流对账（question-sync 批次 Q4 rev-1）', () => {
+  const E1 = '0123456789abcdef'
+  const E2 = 'fedcba9876543210'
+  const metaFrame = (epoch: string) =>
+    JSON.stringify({ capabilities: { sseReplay: true }, epoch, seqBase: 0 })
+  // rev-1 建议：以协议实际存在的 slimapi.meta / resync / 分 chunk 时序建模
+  //（生产判断主要由 meta 驱动），不再依赖 server.connected 混入。
+
+  async function mountV4(): Promise<VueWrapper> {
+    vi.useFakeTimers()
+    vi.mocked(detectApiMode).mockReset().mockResolvedValue({ selectedWireVersion: 4 })
+    return await mountShellFake()
+  }
+
+  it('rev-1 场景①：同 epoch 重连超窗 → meta 先达（独立 chunk flush）→ 此点零 Q4 请求 → resync 后达 → grace 取消 → 全程仅既有恢复请求，Q4 barrier 从未发出', async () => {
+    const w = await mountV4()
+    await selectFirstSession(w)
+    pushFrame('slimapi.meta', metaFrame(E1)) // 初次连接：建基线（窗口锚定）
+    await vi.advanceTimersByTimeAsync(0)
+    const base = vi.mocked(getMessages).mock.calls.length
+    expect(base).toBeGreaterThan(0) // loadInitial 已覆盖初次
+
+    await vi.advanceTimersByTimeAsync(30_000) // 出初次 30s 窗
+    pushFrame('slimapi.meta', metaFrame(E1)) // 重连首个 chunk：meta 先达
+    await vi.advanceTimersByTimeAsync(0) // 决策微任务独立 flush（chunk 边界建模）
+    // grace 候选在窗：此点零 Q4 请求（旧 bug 在此即误发 barrier）
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base)
+    await vi.advanceTimersByTimeAsync(300) // 窗口中段仍不发
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base)
+
+    pushFrame('resync', '{}') // 后续 chunk：resync{replay_gap} 才达 → 取消候选
+    await vi.advanceTimersByTimeAsync(0) // resync 决策 → full recovery → onResync
+    await vi.advanceTimersByTimeAsync(0) // Q3 即时恢复微任务 + 网络
+    // 全程仅既有 resync recovery 恰一次；Q4 barrier 从未发出（若曾发出则为
+    // 「提前 barrier + recovery + 补发」≥2 次）
+    const calls = vi.mocked(getMessages).mock.calls.slice(base)
+    expect(calls.length).toBe(1)
+    expect(calls[0][0]).toBe('sess-1')
+
+    await vi.advanceTimersByTimeAsync(1_000) // grace timer 已取消：到期点不再触发
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base + 1)
+    await vi.advanceTimersByTimeAsync(10_000) // 恢复结算后无补发 barrier
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base + 1)
+  })
+
+  it('rev-1 场景②：同 epoch 重连超窗 → meta 先达 → grace 750ms 到期无 resync → 恰一次 Q4 对账（无 since/无 before/单读不重试）', async () => {
+    const w = await mountV4()
+    await selectFirstSession(w)
+    pushFrame('slimapi.meta', metaFrame(E1))
+    await vi.advanceTimersByTimeAsync(0)
+    const base = vi.mocked(getMessages).mock.calls.length
+
+    await vi.advanceTimersByTimeAsync(30_000) // 出初次窗口
+    pushFrame('slimapi.meta', metaFrame(E1)) // 重连 meta（无后续 resync chunk）
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base) // grace 内零请求
+    await vi.advanceTimersByTimeAsync(300) // 窗口中段仍零
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base)
+
+    await vi.advanceTimersByTimeAsync(450) // 累计 750ms：grace 到期 → 真正对账
+    const calls = vi.mocked(getMessages).mock.calls.slice(base)
+    expect(calls.length).toBe(1) // 恰一次
+    expect(calls[0][0]).toBe('sess-1') // 当前可见会话
+    expect(calls[0][1]).not.toHaveProperty('since') // barrier 全量读（非差分）
+    expect(calls[0][1]).not.toHaveProperty('before') // 首页读（非翻页）
+    await vi.advanceTimersByTimeAsync(10_000) // 无 hint → 单读不重试（Q1 语义）
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base + 1)
+  })
+
+  it('rev-1 场景③：epoch 变化拆分调度轮次——meta 先 flush、epoch 恢复链跑完后，无额外 Q4 调用', async () => {
+    const w = await mountV4()
+    await selectFirstSession(w)
+    pushFrame('slimapi.meta', metaFrame(E1))
+    await vi.advanceTimersByTimeAsync(0)
+    const base = vi.mocked(getMessages).mock.calls.length
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    pushFrame('slimapi.meta', metaFrame(E2)) // epoch 变化：独立 chunk，先 flush
+    await vi.advanceTimersByTimeAsync(0) // epoch 恢复链跑完（onResync → Q3 即时恢复）
+    await vi.advanceTimersByTimeAsync(0)
+    const calls = vi.mocked(getMessages).mock.calls.slice(base)
+    expect(calls.length).toBe(1) // 恰一次恢复（epoch 恢复链），非 Q4 对账
+    expect(calls[0][0]).toBe('sess-1')
+
+    // epoch-change 分支从未建候选：grace 到期点无任何额外调用
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base + 1)
+    await vi.advanceTimersByTimeAsync(10_000) // 稳定无叠加
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base + 1)
+  })
+
+  it('30s 内多次重连 → 时间戳节流合并（grace 到期 × 节流窗判定，仅首次真发）', async () => {
+    const w = await mountV4()
+    await selectFirstSession(w)
+    pushFrame('slimapi.meta', metaFrame(E1))
+    await vi.advanceTimersByTimeAsync(0)
+    const base = vi.mocked(getMessages).mock.calls.length
+
+    await vi.advanceTimersByTimeAsync(30_000) // 出初次窗口
+    pushFrame('slimapi.meta', metaFrame(E1)) // 重连 #1
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(750) // grace 到期 → 对账 #1
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base + 1)
+
+    await vi.advanceTimersByTimeAsync(10_000) // 距 #1 10s：节流窗内
+    pushFrame('slimapi.meta', metaFrame(E1)) // 重连 #2
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(750) // grace 到期 → 30s 节流吞
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base + 1)
+
+    await vi.advanceTimersByTimeAsync(15_000) // 距 #1 累计 25s：仍窗内
+    pushFrame('slimapi.meta', metaFrame(E1)) // 重连 #3
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(750) // grace 到期 → 仍吞
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base + 1)
+
+    await vi.advanceTimersByTimeAsync(20_000) // 距 #1 累计 45s ≥ 30s：新窗
+    pushFrame('slimapi.meta', metaFrame(E1)) // 重连 #4
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(750) // grace 到期 → 对账 #2
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base + 2)
+  })
+
+  it('初次连接（首个 meta 建基线）→ 不额外对账（loadInitial 已覆盖；无候选入窗）', async () => {
+    const w = await mountV4()
+    await selectFirstSession(w)
+    const base = vi.mocked(getMessages).mock.calls.length
+    expect(base).toBeGreaterThan(0) // 冷启动 loadInitial
+
+    pushFrame('slimapi.meta', metaFrame(E1)) // 首个 meta：建基线分支
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(1_000) // 即使有候选也已到期——基线分支不建候选
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(base) // 零对账
+  })
+
+  it('未选会话（无当前可见会话）→ 同 epoch 重连 grace 到期也不产生对账请求', async () => {
+    await mountV4() // 不 selectFirstSession：中栏空态，msgView 为 null
+    pushFrame('slimapi.meta', metaFrame(E1))
+    await vi.advanceTimersByTimeAsync(0)
+    const base = vi.mocked(getMessages).mock.calls.length
+    expect(base).toBe(0) // 无 ChatView 冷启动
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    pushFrame('slimapi.meta', metaFrame(E1)) // 同 epoch 重连
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(750) // grace 到期 → selected=null → 零请求
+    expect(vi.mocked(getMessages).mock.calls.length).toBe(0)
+  })
+})

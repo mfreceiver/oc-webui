@@ -64,6 +64,13 @@ export interface UseTokenStreamOptions {
   onResync?: () => void
   /** 正常 generation 完成（session_idle）——与连续性 resync 分开接线。 */
   onSessionIdle?: () => void
+  /**
+   * Q2（question-sync）：token_memory_limit 冻结 live 后的独立回调（接
+   * useMessages.syncAfterBarrier('memory-limit')）。不复用 onResync——
+   * memory-limit 是 token 域弃流，控制面重放已覆盖权威恢复，误触发
+   * resyncRecovery 冷启动（oracle 裁定 b）。
+   */
+  onMemoryLimit?: () => void
   /** 测试注入（退避 sleep 走真实 setTimeout，默认）。 */
   urlOverride?: string
 }
@@ -132,6 +139,27 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
   const liveTruncated = ref(false)
 
   /**
+   * Q2（question-sync）：断流冻结快照——continuity resync / token_memory_limit
+   * 清空 live 前的展示保底（messageID + 拼接文本）。以 ref 暴露供渲染侧持续
+   * 消费（frozen 常驻可接受，见规格 §3）。清除时机：权威 fresh read 确认同
+   * messageID（clearFrozenLive，消息层结算后按 ID 定点清）/ 新 snapshot 重建
+   * live（含 memory-limit 后同 mid 权威基线重放与 generation 翻页异 mid）/
+   * message.removed 确认 / 会话切换 / close。frozen 跨 session/message
+   * generation 不可复用。
+   */
+  const frozenLive = ref<{ messageID: string; text: string } | null>(null)
+
+  /**
+   * Q2 rev-4：显式冻结回合 epoch（单调递增）——连续 resync/memory-limit 下
+   * freezeLive() 可能 no-op（live 已被前次事件清空），frozen 快照对象身份
+   * 不变，消费侧无法凭身份推断回合边界（前次恢复在途读会被误判 post-freeze
+   * 证据）。每次实际冻结事件（建立了新快照，或事件时已有冻结快照存续）都
+   * +1 翻代；无 live 且无冻结的事件不推进（无可保护内容）。会话切换/close
+   * 归零（回合生命周期随 frozen）。
+   */
+  const freezeEpoch = ref(0)
+
+  /**
    * F5（rev-2）：open() 表达「意图常开」——sid 未到位也记住意图，watch 只跟随
    * sessionId（null→关闭、null→sid 且意图在 → 自动开流）。
    */
@@ -164,6 +192,20 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     truncatedParts.clear()
     liveTruncated.value = false
     liveDone.value = false
+  }
+
+  /** Q2：冻结当前 live 快照（断流清 live 前调用；无追踪消息则 no-op）。 */
+  function freezeLive(): void {
+    const mid = liveMessageID.value
+    if (mid === null) return
+    frozenLive.value = { messageID: mid, text: liveText.value }
+  }
+
+  /** Q2：权威确认冻结消息已落地 → 按 ID 定点清除（ID 不匹配则不动）。 */
+  function clearFrozenLive(messageID: string): boolean {
+    if (frozenLive.value?.messageID !== messageID) return false
+    frozenLive.value = null
+    return true
   }
 
   /** F3（rev-3）：liveText = 各 part 按 Map 迭代序（首次到达序）拼接。 */
@@ -227,6 +269,9 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
             // 新消息开始（messageID 变化）→ 重置追踪。
             liveMessageID.value = mid
             resetForNewMessage()
+            // Q2：snapshot 重建 live（memory-limit 后同 mid 权威基线重放、
+            // generation 翻页异 mid）→ 冻结快照使命终结，立即清冻。
+            frozenLive.value = null
           }
           // N1（rev-4，hub.py:1339-1345/1427-1450）：truncated:true（done 真假
           // 同规）→ 清该 part 累积 + disabled；服务端 oversized 路径保留
@@ -268,6 +313,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
           if (!frameSessionMatches(payload)) return // F3
           const mid = str(payload.messageID)
           if (mid !== null && mid === liveMessageID.value) clearLive()
+          // Q2：removed 确认的是冻结消息（权威 tombstone）→ 清冻。
+          if (mid !== null && frozenLive.value?.messageID === mid) frozenLive.value = null
           return
         }
         case 'resync': {
@@ -289,11 +336,20 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
           // 接纳（故不标记 truncatedParts）；不上抛 onResync——恢复由重连后
           // 的权威重放承担。
           if (str(payload.reason) === 'token_memory_limit') {
+            // Q2：清 live 前冻结展示快照；onMemoryLimit 独立上抛（恢复接
+            // useMessages.syncAfterBarrier('memory-limit')，hint = 冻结消息
+            // ID——此时 liveMessageID 已清空，快照是唯一来源）。
+            freezeLive()
+            // Q2 rev-4：冻结事件翻代（含连续事件下 freezeLive no-op——已有
+            // 冻结快照存续即构成新回合；必须先于 onMemoryLimit 回调推进，
+            // 消费侧回合重建以本代次为边界）。
+            if (frozenLive.value !== null) freezeEpoch.value += 1
             clearLive()
             lastEventId = ''
             conn.parser?.clearLastEventId()
             stopConnection()
             startConnection()
+            opts.onMemoryLimit?.()
             return
           }
           // 连续性断裂（v4 冻结值域 reconnect_no_replay/replay_gap/
@@ -310,6 +366,12 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
           // 外层会被同一次 push 的回写撤销。conn.parser 由 run() 在
           // createSseParser 后立即回填（makeFrameHandler 创建先于 parser，闭包
           // 直引 run() 局部变量在创建时序上必为 undefined——oracle 陷阱 3）。
+          // Q2：清 live 前冻结展示快照；权威恢复由 onResync 既有链路覆盖。
+          freezeLive()
+          // Q2 rev-4：冻结事件翻代（连续 continuity break 下 freezeLive
+          // no-op——已有冻结快照存续即构成新回合；前次恢复在途读不得再算
+          // post-freeze 证据。先于 onResync 回调推进）。
+          if (frozenLive.value !== null) freezeEpoch.value += 1
           clearLive()
           lastEventId = ''
           conn.parser?.clearLastEventId()
@@ -449,6 +511,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     lastEventId = ''
     replayDedup.reset() // B5b-2：序号世界随会话终结
     clearLive()
+    frozenLive.value = null // Q2：冻结快照不跨生命周期
+    freezeEpoch.value = 0 // Q2 rev-4：回合代次随快照终结归零
     frames.value = []
     heartbeatCount.value = 0
     lastEventAt.value = null
@@ -461,6 +525,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
   function onSessionChange(): void {
     stopConnection()
     clearLive()
+    frozenLive.value = null // Q2：冻结快照不跨会话
+    freezeEpoch.value = 0 // Q2 rev-4：回合代次随快照终结归零
     lastEventId = ''
     replayDedup.reset() // B5b-2：跨会话序号世界不迁移
     if (sessionId.value !== null && intent) startConnection()
@@ -493,11 +559,14 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     liveMessageID,
     liveDone,
     liveTruncated,
+    frozenLive, // Q2：断流冻结快照（渲染保底）
+    freezeEpoch, // Q2 rev-4：冻结回合代次（连续断流翻代，消费侧回合边界）
     heartbeatCount,
     lastEventAt,
     lastError,
     frames,
     clearLive,
+    clearFrozenLive, // Q2：权威确认后按 messageID 定点清冻
     open,
     close,
   }

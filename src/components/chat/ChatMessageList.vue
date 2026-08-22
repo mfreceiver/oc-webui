@@ -144,11 +144,18 @@ const props = withDefaults(defineProps<{
   /** generation 已进入 session_idle 终态，StreamingText 才切换 Markdown。 */
   liveDone: boolean
   liveTruncated: boolean
+  /** Q2（question-sync）：断流冻结区块可见（live 空、frozen 快照在、权威
+   *  列表未含冻结消息——复用 live 行形态保底展示）。 */
+  showFrozen?: boolean
+  /** Q2：冻结快照文本（静态展示，StreamingText 以 done 态渲染）。 */
+  frozenText?: string
   /** T10（ux-batch-d #13）：busy/流式门——撤回/分支钮禁用（缺省 false）。 */
   actionsDisabled?: boolean
   /** T10（ux-batch-d #13）：分支许可（subagent 会话 false；缺省 true）。 */
   canFork?: boolean
 }>(), {
+  showFrozen: false,
+  frozenText: '',
   actionsDisabled: false,
   canFork: true,
 })
@@ -460,6 +467,20 @@ watch(
       <p v-if="liveTruncated" class="chat-list__truncated" data-testid="message-live-truncated">
         实时预览已截断，最终内容将在权威消息落地后显示。
       </p>
+    </div>
+    <!-- Q2（question-sync）：断流冻结保底区块——live 已清（resync/memory-limit
+         冻结快照）且权威列表未含冻结消息时，复用 live 行形态展示冻结文本，
+         弱提示「正在恢复流…」；权威落地/流重建后由父层清冻自然消失。 -->
+    <div
+      v-if="showFrozen"
+      class="chat-list__live chat-list__live--frozen"
+      data-testid="message-frozen"
+    >
+      <div class="chat-list__live-hint" data-testid="message-frozen-hint">
+        <span class="spinner" aria-hidden="true"></span>
+        正在恢复流…
+      </div>
+      <StreamingText :text="frozenText" :done="true" />
     </div>
     <!-- 跳底 FAB：64×64 圆角等边矩形，水平居中；滚动中出现，停止 1s 后渐隐 300ms。 -->
     <button
