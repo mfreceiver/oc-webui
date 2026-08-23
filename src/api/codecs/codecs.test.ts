@@ -1,0 +1,180 @@
+import { describe, expect, it } from 'vitest'
+import {
+  decodeActionCatalog,
+  decodeActionResult,
+  decodeAgents,
+  decodeDirectories,
+  decodeFileEntries,
+  decodeGlobalHealth,
+  decodePermissions,
+  decodeProviders,
+  decodeSessionSkeletonV4,
+  decodeSidecarDiagnostics,
+  decodeVersionsV4,
+  EXPAND_CATEGORIES,
+  messagesDecoder,
+  READINESS_FEATURE_IDS,
+} from './index'
+import { ApiError, type EndpointContext } from '../transport'
+
+const endpoint: EndpointContext = {
+  method: 'GET',
+  path: '/slimapi/golden',
+  url: '/slimapi/golden?v=4',
+}
+
+function expectDecodeFailure(run: () => unknown): void {
+  expect(run).toThrowError(ApiError)
+  try {
+    run()
+  } catch (error) {
+    expect(error).toMatchObject({ kind: 'decode', endpoint })
+  }
+}
+
+function versionsGolden(): Record<string, unknown> {
+  return {
+    current: 4,
+    available: [4],
+    capabilities: {
+      '4': {
+        globalSessions: true,
+        auxiliaryFilters: true,
+        sseReplay: true,
+        qpImmediateFull: true,
+        messagesSince: true,
+        fileRaw: true,
+        tokenFrameSeq: true,
+        readiness: { ready: true, required: [...READINESS_FEATURE_IDS], satisfied: [...READINESS_FEATURE_IDS] },
+        expand: { categories: [...EXPAND_CATEGORIES], fragmentMaxBytes: 8388608 },
+      },
+    },
+  }
+}
+
+function sessionGolden(): Record<string, unknown> {
+  return {
+    id: 'ses_1',
+    directory: '/repo',
+    parentID: null,
+    projectID: 'prj_1',
+    project: { id: 'prj_1', name: 'repo', worktree: '/repo' },
+    title: 'Golden session',
+    agent: 'build',
+    model: { id: 'gpt-5', providerID: 'openai', variant: 'high' },
+    time: { created: 1, updated: 2, archived: null },
+    summary: { additions: 3, deletions: 1, files: 2 },
+    tokens_input: 10,
+    tokens_output: 20,
+    tokens_reasoning: 5,
+    tokens_cache_read: 4,
+    tokens_cache_write: 3,
+    revert: { messageID: 'msg_0', partID: 'prt_0' },
+    partial: false,
+    degraded: false,
+  }
+}
+
+function messageGolden(): Record<string, unknown> {
+  return {
+    info: { id: 'msg_1', sessionID: 'ses_1', role: 'assistant', time: { created: 10, completed: 11 } },
+    parts: [{
+      id: 'prt_1',
+      sessionID: 'ses_1',
+      messageID: 'msg_1',
+      type: 'patch',
+      files: [{ path: 'src/a.ts', additions: 2, deletions: 1, status: 'modified' }],
+      filesTotal: 1,
+      state: { status: 'completed', nested: { ok: true } },
+    }],
+    contentFingerprint: 'fp_1',
+  }
+}
+
+describe('current-v4 golden codecs', () => {
+  it('decodes discovery and rejects a malformed readiness payload', () => {
+    expect(decodeVersionsV4(versionsGolden(), endpoint).current).toBe(4)
+    const malformed = versionsGolden()
+    const capabilities = malformed['capabilities'] as Record<string, Record<string, unknown>>
+    capabilities['4']!['readiness'] = { ready: true, required: [], satisfied: [] }
+    expectDecodeFailure(() => decodeVersionsV4(malformed, endpoint))
+  })
+
+  it('decodes canonical sessions and rejects historical string time fields', () => {
+    expect(decodeSessionSkeletonV4(sessionGolden(), endpoint)).toMatchObject({ id: 'ses_1', tokens_cache_write: 3 })
+    expectDecodeFailure(() => decodeSessionSkeletonV4({ ...sessionGolden(), time: { created: '1', updated: 2, archived: null } }, endpoint))
+    expectDecodeFailure(() => decodeSessionSkeletonV4({ ...sessionGolden(), time: { created: -1, updated: 2, archived: null } }, endpoint))
+  })
+
+  it('decodes full and delta messages and rejects historical string[] patch files', () => {
+    expect(messagesDecoder({ query: {} })({ items: [messageGolden()], nextCursor: null, nextSince: 's2' }, endpoint))
+      .toMatchObject({ kind: 'full', nextSince: 's2' })
+    expect(messagesDecoder({ query: { since: 's1' } })({ items: [], nextCursor: null, removed: ['msg_0'], nextSince: 's2' }, endpoint))
+      .toEqual({ kind: 'delta', items: [], removed: ['msg_0'], nextSince: 's2' })
+    const malformed = messageGolden()
+    malformed['parts'] = [{ id: 'prt_1', sessionID: 'ses_1', messageID: 'msg_1', type: 'patch', files: ['src/a.ts'] }]
+    expectDecodeFailure(() => messagesDecoder({ query: {} })({ items: [malformed], nextCursor: null }, endpoint))
+  })
+
+  it('decodes file and directory golden envelopes and rejects unknown file types', () => {
+    expect(decodeFileEntries([{ name: 'src', path: 'src', absolute: '/repo/src', type: 'directory', ignored: false }], endpoint)[0]?.type)
+      .toBe('directory')
+    expect(decodeDirectories({ items: [{ directory: '/repo', title: 'repo', rootSessionCount: 2 }], discoveryComplete: true }, endpoint))
+      .toMatchObject({ discoveryComplete: true, items: [{ directory: '/repo' }] })
+    expectDecodeFailure(() => decodeFileEntries([{ name: 'x', path: 'x', absolute: '/x', type: 'link', ignored: false }], endpoint))
+  })
+
+  it('decodes catalog golden samples including v4.4 model fields and rejects bad cross references', () => {
+    expect(decodeAgents([{ name: 'build', description: 'Build agent', mode: 'primary', hidden: null, native: false }], endpoint)[0])
+      .toMatchObject({ hidden: null, native: false })
+    const golden = {
+      providers: [{
+        id: 'openai',
+        name: 'OpenAI',
+        source: 'env',
+        models: [{ id: 'gpt-5', name: 'GPT-5', providerID: 'openai', status: 'active', variants: ['high'], limit: { context: 200000, output: 32000 } }],
+      }],
+      default: { openai: 'gpt-5' },
+    }
+    expect(decodeProviders(golden, endpoint).providers[0]?.models[0]).toMatchObject({ providerID: 'openai', status: 'active' })
+    expectDecodeFailure(() => decodeProviders({ ...golden, default: { openai: 'missing' } }, endpoint))
+    expectDecodeFailure(() => decodeProviders({
+      providers: [
+        { id: 'zeta', name: 'Zeta', models: [] },
+        { id: 'alpha', name: 'Alpha', models: [] },
+      ],
+      default: {},
+    }, endpoint))
+  })
+
+  it('decodes pending permission envelopes and rejects contradictory authoritative metadata', () => {
+    const permission = {
+      id: 'perm_1', sessionID: 'ses_1', directory: '/repo', permission: 'bash', patterns: ['git *'],
+      metadata: { command: 'git status', nested: { safe: true } }, always: [],
+    }
+    expect(decodePermissions({ items: [permission], errors: [], authoritativeDirectories: null, discoveryComplete: true }, endpoint).items[0]?.sessionID)
+      .toBe('ses_1')
+    expectDecodeFailure(() => decodePermissions({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true, truncated: true }, endpoint))
+  })
+
+  it('decodes action catalogs and rejects unknown action kinds', () => {
+    expect(decodeActionCatalog({ enabled: true, actions: [{ name: 'doctor', kind: 'query', description: 'Health', requireConfirm: false }] }, endpoint))
+      .toMatchObject({ enabled: true, actions: [{ kind: 'query' }] })
+    expect(decodeActionResult({ kind: 'query', ok: true, markdown: '# Healthy', exit_code: 0, duration_ms: 12, truncated: false, message: null }, endpoint))
+      .toMatchObject({ kind: 'query', ok: true, exit_code: 0, duration_ms: 12 })
+    expectDecodeFailure(() => decodeActionCatalog({ enabled: true, actions: [{ name: 'x', kind: 'write', description: '', requireConfirm: false }] }, endpoint))
+    expectDecodeFailure(() => decodeActionResult({ kind: 'exec', ok: true, exit_code: null, duration_ms: -1, message: null }, endpoint))
+  })
+
+  it('decodes sidecar/global diagnostics and rejects a non-v4 schema', () => {
+    const sidecar = {
+      sidecar: { ok: true, version: '4.12.2' },
+      server: { api_version: 4 },
+      schema: { version: 4, degraded: false },
+      auxiliary: { available: true, mode: 'db' },
+    }
+    expect(decodeSidecarDiagnostics(sidecar, endpoint).server.api_version).toBe(4)
+    expect(decodeGlobalHealth({ healthy: true, version: '1.2.3' }, endpoint)).toEqual({ healthy: true, version: '1.2.3' })
+    expectDecodeFailure(() => decodeSidecarDiagnostics({ ...sidecar, schema: { version: 3, degraded: false } }, endpoint))
+  })
+})
