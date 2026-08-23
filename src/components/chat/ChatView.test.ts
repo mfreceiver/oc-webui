@@ -14,7 +14,7 @@ import ChatComposer from './ChatComposer.vue'
 import type { MessageRow, MessageTokenUsage } from './ChatMessageList.vue'
 import { abortSession, executeCommand, forkSession, getAgents, getChildren, getCommands, getExpand, getMessageFull, getMessages, getProviders, revertSession, sendPrompt } from '../../api/endpoints'
 import { clearCacheForTests } from '../../markdown/renderCache'
-import type { AgentEntry, MessageSkeleton, Page, PromptAck, ProviderEntry, ProviderErrorShape, SessionSkeleton } from '../../api/protocol'
+import type { AgentEntry, MessagePartSkeleton, MessageSkeleton, MessagesPage, Page, PromptAck, ProviderEntry, ProviderErrorShape, SessionSkeleton } from '../../api/protocol'
 import type { CompositeStatus } from '../../composables/useRecentSessions'
 
 
@@ -4649,6 +4649,145 @@ describe('ChatView β 二轮门控修复（BLOCK-A/建议）', () => {
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
     expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(3) // init + 对账 + 交接读
     expect(vi.mocked(getMessageFull)).not.toHaveBeenCalled()
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+})
+
+// IC-002（4.12.0 修订六 · 恢复协议 v2 集成回归）：advisory memory-limit 驱逐的
+// 「客户端零专用恢复动作」全链——resync{token_memory_limit} 在 token 层 NO-OP
+// （流不终止、不清 live、零恢复读）→ 服务端补偿 part.updated → messagesRevision
+// bump → digest 走 since 差分对账（非全量重载）→ 被驱逐 part 的迟到尾部 delta
+// 由 restOwned 账本防御性丢弃（终稿不被污染、未驱逐 part 照常续流）→ /full
+// time.end 终态收口（REST 终稿覆盖流式文本）→ liveHandover 交接拿回终稿。
+describe('ChatView IC-002（4.12.0 修订六：advisory memory-limit 驱逐恢复链）', () => {
+  const SID = 'sess-abcdef123456'
+
+  /** 全量形状（slimapi 4.11.0：全量响应恒有 nextSince → 客户端落 token 进 SYNCED）。 */
+  function fullPage(items: MessageSkeleton[], nextSince: string): MessagesPage {
+    return { items, nextCursor: null, complete: true, nextSince }
+  }
+
+  /** 增量形状（removed 键在即差分——哪怕空数组；nextCursor 差分恒缺席）。 */
+  function deltaPage(items: MessageSkeleton[], removed: string[], nextSince: string): MessagesPage {
+    return { items, nextCursor: null, complete: true, removed, nextSince }
+  }
+
+  /** 文本 part（ended=true 携带非空 time.end——/full 终态判据）。 */
+  function textPart(id: string, text: string, ended: boolean): MessagePartSkeleton {
+    return ended
+      ? { id, type: 'text', text, time: { start: isoAgo(5 * 60_000), end: isoAgo(2 * 60_000) } }
+      : { id, type: 'text', text }
+  }
+
+  /** live 消息 lm1（p1/p2 双 part；差分骨架/对账/终态共用）。 */
+  function liveMsg(p1Text: string, p1End: boolean, p2Text: string, p2End: boolean): MessageSkeleton {
+    return {
+      info: { id: 'lm1', role: 'assistant', time: { created: isoAgo(4 * 60_000), updated: isoAgo(60_000) } },
+      parts: [textPart('p1', p1Text, p1End), textPart('p2', p2Text, p2End)],
+    }
+  }
+
+  /** 4.11.0 帧形 digest：messagesRevision（差分去重键）——区别于旧 revision 字段。 */
+  function revisionDigest(wrapper: ReturnType<typeof mountView>, rev: number): void {
+    ;(wrapper.vm as unknown as { onDigest: (p: { sessionID: string; messagesRevision: number }) => void }).onDigest({
+      sessionID: SID,
+      messagesRevision: rev,
+    })
+  }
+
+  it('IC-002 全链：advisory 零恢复动作 → revision digest 走 since 差分 → 迟到 restOwned delta 静默丢弃 → /full 终稿交接', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    const deltaSkel = liveMsg('REST 骨架投影一', false, 'REST 骨架投影二', false) // skeleton 结构性无 part time
+    const evictedFull = liveMsg('REST 终稿第一段', true, '第二段流式中', false) // 轮1 /full：仅被驱逐 p1 收口
+    const finalMsg = liveMsg('REST 终稿第一段', true, 'REST 终稿第二段', true) // 轮2 /full + 交接列表终态
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(fullPage([textMsg('m1', '旧权威')], 'since-0')) // ① init（nextSince → token + SYNCED）
+      .mockResolvedValueOnce(deltaPage([deltaSkel], [], 'since-1')) // ② rev2 → since 差分
+      .mockResolvedValueOnce(deltaPage([deltaSkel], [], 'since-2')) // ③ rev3 → since 差分（token 已滚动）
+      .mockResolvedValue(fullPage([textMsg('m1', '旧权威'), finalMsg], 'since-3')) // ④ 全收口后交接权威读（refreshImmediate 全量）
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockResolvedValueOnce(evictedFull)
+      .mockResolvedValue(finalMsg)
+    const wrapper = mountView()
+    await flushPromises()
+
+    // a. live 流建立（p1 首 part 认领）
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p1', text: '第一段流式' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // b. advisory 驱逐通报 → 客户端零专用恢复动作（resync 分支识别分档后直接 return）
+    stream.push('resync', { sessionID: SID, reason: 'token_memory_limit' })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(5_000) // 跨 trailing 节流窗——advisory 不得调度任何恢复
+    await flushPromises()
+    expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(1) // 无消息列表全量重载
+    expect(vi.mocked(getMessageFull)).not.toHaveBeenCalled() // 无 /full
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true) // 流不终止
+    expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false) // 无冻结快照
+    expect(wrapper.find('[data-testid="message-live"]').text()).toContain('第一段流式') // live 文本原样
+
+    // 未驱逐 part 照常续流（恢复协议 v2：其余 part 增量先 flush 再发 resync）
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p2', text: '，第二段流式' })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(150) // delta 追加的 pacer 窗
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-live"]').text()).toContain('第一段流式，第二段流式')
+
+    // c. 服务端补偿：part.updated → messagesRevision bump → digest → since 差分（非全量）
+    revisionDigest(wrapper, 2)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+    expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(2)
+    const deltaCall = vi.mocked(getMessages).mock.calls[1]?.[1]
+    expect(deltaCall?.since).toBe('since-0') // 携带差分续接 token——非裸全量列表
+    expect(deltaCall?.before).toBeUndefined() // 亦非翻页全量
+    // 差分落地（applyIncremental）→ onAuthorityItems → 轮1 /full：仅被驱逐 p1 带
+    // time.end → 终稿覆盖、p2 仍在流（部分收口不交接）
+    expect(vi.mocked(getMessageFull)).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true) // liveDone=false：p2 未收口
+    await vi.advanceTimersByTimeAsync(150) // REST 覆盖后的 pacer 窗 drain
+    await flushPromises()
+    const liveRow = wrapper.find('[data-testid="message-live"]').text()
+    expect(liveRow).toContain('REST 终稿第一段') // /full 终稿已覆盖被驱逐 p1（拿回终稿）
+    expect(liveRow).not.toContain('第一段流式') // 截断流式文本被覆盖
+    expect(liveRow).toContain('，第二段流式') // 未收口 p2 维持流式累积
+
+    // d. 被驱逐 part 的迟到尾部 delta → restOwned 账本防御性丢弃；未驱逐 part 续流不受影响
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p1', text: '【迟到尾部】' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p2', text: '，仍在生成' })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(150)
+    await flushPromises()
+    const liveRowLate = wrapper.find('[data-testid="message-live"]').text()
+    expect(liveRowLate).not.toContain('迟到尾部') // 静默丢弃——终稿未被迟到帧污染
+    expect(liveRowLate).toContain('REST 终稿第一段，第二段流式，仍在生成') // p1 终稿保持 + p2 照常续流
+
+    // e/f. 二次 revision 对账 → /full 全 part time.end → 终态收口 → liveHandover 交接拿回终稿
+    revisionDigest(wrapper, 3)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+    expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(4) // ②③差分 + ④交接读
+    const deltaCall2 = vi.mocked(getMessages).mock.calls[2]?.[1]
+    expect(deltaCall2?.since).toBe('since-1') // token 滚动后续走差分
+    expect(vi.mocked(getMessages).mock.calls[3]?.[1]?.since).toBeUndefined() // 交接读是唯一全量读
+    expect(vi.mocked(getMessageFull)).toHaveBeenCalledTimes(2) // 无多余 /full
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false) // live 行消失（交接完成）
+    expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('REST 终稿第一段') // f. 终稿 = /full 文本
+    expect(wrapper.text()).toContain('REST 终稿第二段')
+    expect(wrapper.text()).not.toContain('第一段流式') // 非截断流式文本
+    expect(wrapper.text()).not.toContain('第二段流式')
+    expect(wrapper.text()).not.toContain('仍在生成') // 流式中间态不残留
+    expect(wrapper.text()).not.toContain('迟到尾部') // 迟到帧从未进入任何渲染面
     wrapper.unmount()
     vi.useRealTimers()
   })
