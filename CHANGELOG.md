@@ -2,6 +2,17 @@
 
 本文件记录面向用户的版本变更。版本号遵循语义化版本（SemVer）。
 
+## 4.16.0（2026-08-24）
+
+**v5 全量重写**：仅面向 v4 服务（slimapi ≥4.12.2 契约），Edge 151 为唯一客户端基线，彻底抛弃旧版兼容层。保留/移除/新增逐项清单见 `docs/REWRITE-PARITY.md`，执行记录见 `docs/REWRITE-NOTES.md`。
+
+- 新增：API 分层栈——transport（判别式 ApiError）/bootstrap（assertV4Service 单次启动检查，替代原三层 670 行探测链）/contracts（v4 canonical 判别联合）/codecs（边界 decoder）/resources（分域端点）；SSE 栈重写——parser fail-closed、cursor 单一所有权（replay/resync 幂等）、心跳看门狗、Content-Type 校验、q/p 控制面 10 事件名全覆盖。
+- 新增：权威状态层——DomainEvent 单向流（normalizer 唯一 wire→域边界）→ 纯函数 reducer → SessionMessageStore（复合键 registry/effectScope/shallowRef 整体替换）+ WorkflowStore 乐观卡 + messageSync 权威分页（readAuthorityPage→commitAuthoritySnapshot，每操作独立 AbortController，Retry-After 熔断）；竞态规格测试全覆盖（分页去重/删除不复活/resync/replay dedupe/跨 session fencing 等 22 条）。
+- 新增：UI 原语库 `src/ui`（Dialog/Popover/Menu/Toast/ActionCard 等 14 组件）与 CSS @layer 分层（tokens/themes/base/primitives）；视图层 features/controllers + layouts + 五路由 hash 模式；Q/P 交互卡、composer agent/model/command 选择器（目录级持久化）、settled 消息 Markdown 渲染、provider error banner。
+- 优化：Shiki grammar 按语言懒加载（原首代码块一次性加载 721KB raw）；markdown 管线模块化（renderer/plugins/sanitizer/highlighter 分离，DOMPurify 唯一终检）；ETag CAS 保留并更名 cache。
+- 移除：v2/v3 协议协商与降级叙事、旧 sidecar/thin-route 三层启动检查、手写 UUID fallback、WebKit CSS 回退、ExecClipboard execCommand 回退、旧 renderer/composable/card 栈——合计退役 92 文件 36,072 行。
+- 工程：TS strict + exactOptionalPropertyTypes + noUncheckedIndexedAccess 全开，vue-tsc 0 诊断；测试重写为 680 条契约级（fake v4 transport，网络外联清零）；版本号单源化至 package.json；Vite target chrome150。
+
 ## 4.15.4（2026-08-23）
 
 - 修复：CQ-001 v4 live 流式初始化断链——v4 wire 结构性不发布 snapshot 族而 delta 分支要求 mid 已匹配，导致自 v4-only 切换起 token 流式动画全灭；改为 delta 三态认领（空态首认领/同 mid 续写/异 mid 拒绝防迟到帧回退），partID 校验前置防「active 无 part」假 live。
