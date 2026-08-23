@@ -13,8 +13,6 @@
  *    再 server.connected——重连必须走权威恢复（本 composable 将 resync 帧
  *    上抛 opts.onResync，由 useMessages 执行冷启动恢复）。
  *  - 帧形态（frames.py 逐字段核实）：
- *      message.part.snapshot {sessionID,messageID,partID,done,text?}——有 text
- *        为完整快照（重置 liveText；truncated 变体无 text，仅截断标记）；
  *      message.part.delta {sessionID,messageID,partID,text}——增量追加；
  *      message.removed {sessionID,messageID}——消息 tombstone → 清 live 态；
  *      resync {reason,sessionID}——仅 continuity 值域（reconnect_no_replay/
@@ -33,11 +31,9 @@
  *    （(epoch,seq) 连接域）之外的乱序第二防线。CQ-001：v4 wire 结构性不发布
  *    snapshot 族（fanout _deliver_v3_only），live 追踪由首 delta 在空态认领
  *    建立（三态：null→认领 / 同 mid→追加 / 异 mid→拒绝，mid 换代只经
- *    clearLive 换代边界）；snapshot 分支保留为 v3 legacy 防御路径。
+ *    clearLive 换代边界）。
  *
- * 终态判据（rev-4 F2）：snapshot{done:true} 是 **part 级** 终态（hub.py:24-31
- * 的顺序/终态不变量限定单个 (sid,mid,pid)）——p1 done 后新 part p2 仍可开始，
- * 不能作 message/generation 终态。真正的 generation 终态 = resync
+ * 终态判据（rev-4 F2）：真正的 generation 终态 = resync
  * {reason:'session_idle'}（hub.py:957-988：upstream idle → 清退 session 全部
  * live parts 并 fanout 该帧）。本层暴露 liveDone（session_idle 置真、新内容
  * 到达回落）；MessageView 另以该帧触发立即权威刷新，刷新成功并且列表含该消息
@@ -170,21 +166,21 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
   const liveMessageID = ref<string | null>(null)
   /**
    * 累积文本（F3 rev-3：按 part 维护）。liveParts: partID → 该 part 的累积
-   * 文本；Map 迭代序 = 首次到达序（同消息多 part 按首次 snapshot 到达顺序拼接，
-   * snapshot 重置该 part、delta 追加该 part）。liveText 为拼接结果的 ref 镜像。
+   * 文本；Map 迭代序 = 首次到达序（同消息多 part 按首次 delta 到达顺序拼接，
+   * delta 追加该 part）。liveText 为拼接结果的 ref 镜像。
    */
   const liveText = ref('')
   const liveParts = new Map<string, string>()
   /**
    * F2（rev-4）generation 终态：resync{reason:'session_idle'} 置真；任何新
-   * 内容（snapshot 有 text / delta）到达回落 false。不参与文本累积。
+   * 内容（delta）到达回落 false。不参与文本累积。
    */
   const liveDone = ref(false)
   /**
-   * N1（rev-4）截断状态：truncated:true 的 part 清累积并 disabled（后续帧
-   * 全部丢弃）；liveTruncated 供 UI 显示截断标记。
+   * N1（rev-4）截断标记（UI 契约保留）：v4 wire 不发布 v3 snapshot 族的
+   * truncated 变体，本 ref 在 v4-only 客户端恒 false——保留导出与复位路径
+   * 供消费侧（ChatView/ChatMessageList）类型契约不破（SNAPSHOT-CLEANUP-A1）。
    */
-  const truncatedParts = new Set<string>()
   const liveTruncated = ref(false)
   /**
    * β（4.12.0 修订六终态收口）：/full time.end 已收口的 part 集（REST-owned
@@ -200,8 +196,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
    * 展示保底（messageID + 拼接文本）。以 ref 暴露供渲染侧持续消费（frozen
    * 常驻可接受，见规格 §3）。（4.12.0 修订六：token_memory_limit 已降级
    * advisory 零动作，不再产生冻结。）清除时机：权威 fresh read 确认同
-   * messageID（clearFrozenLive，消息层结算后按 ID 定点清）/ 新 snapshot 重建
-   * live（generation 翻页异 mid）/ message.removed 确认 / 会话切换 / close。
+   * messageID（clearFrozenLive，消息层结算后按 ID 定点清）/ 换代边界后首 delta
+   * 重新认领 live / message.removed 确认 / 会话切换 / close。
    * frozen 跨 session/message generation 不可复用。
    */
   const frozenLive = ref<{ messageID: string; text: string } | null>(null)
@@ -245,12 +241,10 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
   const partRevisions = createPartRevisionLedger()
 
   // β 门控 BLOCK-1（修订六终态收口）：**streamOwned 所有权账本**（独立于
-  // liveParts——不以保留文本的 Map 兼任所有权）。凡当前 live 消息的
-  // snapshot/delta 业务帧（含 truncated:true 的 1MiB drop part——文本被清、
-  // 流帧禁写，但**所有权不解除**）即登记；解除仅三条路径：匹配的 /full
+  // liveParts——不以保留文本的 Map 兼任所有权）。凡当前 live 消息的 v4
+  // delta 业务帧即登记；解除仅三条路径：匹配的 /full
   // time.end 收口（adoptFinalParts）、新消息 resetForNewMessage、clearLive。
-  // hasUnfinishedStreamParts 以本账本为准——被 drop 的唯一 part 仍是未完成
-  // streamOwned，revision 对账照发 /full，终态可收口。
+  // hasUnfinishedStreamParts 以本账本为准——终态可收口。
   const streamOwnedParts = new Set<string>()
 
   /**
@@ -262,7 +256,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
    */
   const streamLedgerVersion = ref(0)
 
-  /** 所有权登记（snapshot/delta 业务帧即开流；已登记幂等 no-op）。 */
+  /** 所有权登记（v4 delta 业务帧即开流；已登记幂等 no-op）。 */
   function registerStreamOwned(pid: string): void {
     if (streamOwnedParts.has(pid)) return
     streamOwnedParts.add(pid)
@@ -293,7 +287,6 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     liveMessageID.value = null
     liveText.value = ''
     liveParts.clear()
-    truncatedParts.clear()
     clearOwnershipLedgers() // streamOwned/restOwned（CQ-003：版本随实际清空翻动）
     partRevisions.clear() // CQ-004：账本随 live 终结全清（换代边界）
     liveTruncated.value = false
@@ -316,8 +309,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
 
   /**
    * β（4.12.0 修订六终态收口五步）：live 消息是否仍有未完成 streamOwned
-   * part——**查 streamOwnedParts 所有权账本**（BLOCK-1：truncated/drop part
-   * 文本虽被清，所有权仍在账本 → 仍属未完成，/full 收口对账照触发）。
+   * part——**查 streamOwnedParts 所有权账本**（delta 登记的 part 在 /full
+   * time.end 收口前一律算未完成，对账照触发 /full）。
    * 全部收口（restOwned）→ false；新 part 开流即重新满足。非响应式
    * （普通 Set；调用方在对账回调内即时读取当前值）。
    */
@@ -400,14 +393,13 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     liveText.value = joined
   }
 
-  /** 新消息开始（messageID 变化）→ parts/截断/所有权/终态/REST-owned 一并作废。
+  /** 新消息开始（messageID 变化）→ parts/所有权/终态/REST-owned 一并作废。
    * CQ-004：必须在 liveMessageID 认领新值**之前**调用——内部捕获换出 mid 清
    * revision 账本（若晚于认领调用会漏清旧 mid，账本无界滞留）。 */
   function resetForNewMessage(): void {
     const outgoing = liveMessageID.value
     if (outgoing !== null) partRevisions.forgetMessage(outgoing)
     liveParts.clear()
-    truncatedParts.clear()
     clearOwnershipLedgers() // CQ-003：版本随实际清空翻动
     liveTruncated.value = false
     liveDone.value = false
@@ -448,57 +440,6 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
       const payload = asRecord(frame.data)
       if (payload === null) return // 非 JSON 帧只进活性统计
       switch (frame.event) {
-        case 'message.part.snapshot': {
-          // v3-only legacy：v4 wire 结构性不发布 snapshot 族（fanout
-          // _deliver_v3_only）——分支保留为防御路径（后续 cleanup 批次可删）。
-          if (!frameSessionMatches(payload)) return // F3
-          const mid = str(payload.messageID)
-          if (mid === null) return
-          // F3（rev-3）：缺 partID（非字符串）→ fail-closed 整帧丢弃。
-          const pid = str(payload.partID)
-          if (pid === null) return
-          if (mid !== liveMessageID.value) {
-            // 新消息开始（messageID 变化）→ 重置追踪。CQ-004：reset 先于认领
-            // 执行——内部捕获换出 mid 清 revision 账本。
-            resetForNewMessage()
-            liveMessageID.value = mid
-            // Q2：snapshot 重建 live（generation 翻页异 mid）→ 冻结快照
-            // 使命终结，立即清冻。
-            frozenLive.value = null
-          }
-          // β 二轮 BLOCK-B1：REST-owned（/full time.end 已收口）守卫前置——
-          // 迟到 truncated snapshot 也不得删 REST 终稿/置截断态（收口不可被
-          // 流帧逆转），也不重新建立所有权。
-          if (restOwnedParts.has(pid)) return
-          // CQ-004：snapshot 分支同过 revision 门（两层防线一致；v3 帧多不
-          // 携带 partEventRevision → fail-open 照常放行）。
-          if (!partRevisions.check(mid, pid, payload.partEventRevision)) return
-          // N1（rev-4，hub.py:1339-1345/1427-1450）：truncated:true（done 真假
-          // 同规）→ 清该 part 累积 + disabled；服务端 oversized 路径保留
-          // LivePart 会继续发 orphan delta——disabled 后全部丢弃。
-          // β BLOCK-1：truncated **只清文本、禁后续流帧写该 part**——所有权
-          // 不解除（1MiB drop part 仍是未完成 streamOwned，终态经 /full 收口）。
-          // 二轮 BLOCK-B2：新登记的 streamOwned part 统一令 liveDone 回落
-          // false（不依赖 text——未完成集合增长时不得停留终态）。
-          if (payload.truncated === true) {
-            registerStreamOwned(pid)
-            truncatedParts.add(pid)
-            liveTruncated.value = true
-            liveParts.delete(pid)
-            syncLiveText()
-            return
-          }
-          if (truncatedParts.has(pid)) return // disabled part：后续快照不再累计
-          registerStreamOwned(pid)
-          // 有 text = 完整快照（重置该 part 文本）；无 text 的 done 标记
-          // （lever 1）是 part 级终态，不作 generation 判据（F2 rev-4）。
-          if (typeof payload.text === 'string') {
-            liveParts.set(pid, payload.text)
-            liveDone.value = false // 新内容开始 → generation 终态回落
-          }
-          syncLiveText()
-          return
-        }
         case 'message.part.delta': {
           if (!frameSessionMatches(payload)) return // F3
           const mid = str(payload.messageID)
@@ -511,19 +452,18 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
           if (pid === null) return
           // CQ-001（v4 live 初始化断链修复）：delta 三态认领——v4 wire 结构性
           // 不发布 snapshot 族，live 追踪只能由首 delta 在**空态**建立：
-          //   null → 认领（写死附属动作，对齐 snapshot 认领路径）；
+          //   null → 认领（写死附属动作：清 message-local 态 + 清冻）；
           //   同 mid → 追加；
           //   异 mid → 拒绝且不推进 revision 账本（迟到旧消息帧；mid 换代
           //   只能经 clearLive 换代边界后由 null 态重新认领，禁止换代）。
           if (liveMessageID.value === null) {
-            resetForNewMessage() // 清 message-local 态（parts/双 ownership/截断/done）
+            resetForNewMessage() // 清 message-local 态（parts/双 ownership/done）
             liveMessageID.value = mid // 首认领（仅空态）
-            frozenLive.value = null // 对齐 snapshot 认领路径的清冻
+            frozenLive.value = null // 首认领重建 live → 冻结快照使命终结
             syncLiveText() // 派生缓存与已清空的 liveParts 重算同步（= ''）
           } else if (mid !== liveMessageID.value) {
             return // 异 mid 拒绝：不切换、不重置、不推进账本
           }
-          if (truncatedParts.has(pid)) return // N1：orphan delta 丢弃
           // β：REST-owned part（/full time.end 已收口）——流帧防御性丢弃，
           // 也不重新建立所有权（收口不可被流帧逆转）。
           if (restOwnedParts.has(pid)) return

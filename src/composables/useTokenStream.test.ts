@@ -10,8 +10,8 @@
  *  - slimapi.meta 首帧协商无 id:；heartbeat/connected 无 id:；
  *  - continuity resync（reconnect_no_replay/replay_gap/replay_expired/
  *    epoch_changed）与 session_idle 无业务 seq；
- *  - snapshot 族为 v3-only legacy（v4 wire 结构性不发布）——仅存在于文末
- *    明确标注的 legacy 防御 describe（及 β BLOCK-1 truncated 用例）。
+ *  - snapshot 族为 v3-only legacy（v4 wire 结构性不发布）——客户端不消费
+ *    （SNAPSHOT-CLEANUP-A1 已删除 legacy handler 与其防御用例）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, ref, type Ref } from 'vue'
@@ -71,21 +71,9 @@ function resyncFrame(sid: string, reason: string): string {
 }
 
 /**
- * legacy v3 snapshot（无 id:）——v4 wire 不发布，仅用于明确标注的
- * 「legacy v3 snapshot path (defensive, not on v4 wire)」用例。
+ * legacy v3 snapshot helper 已随 SNAPSHOT-CLEANUP-A1 删除：v4 wire 结构性
+ * 不发布 message.part.snapshot，客户端不再消费该事件。
  */
-function legacySnapshot(
-  sid: string,
-  mid: string,
-  pid: string,
-  opts: { text?: string; done?: boolean; truncated?: boolean } = {},
-): string {
-  const payload: Record<string, unknown> = { sessionID: sid, messageID: mid, partID: pid }
-  if (opts.text !== undefined) payload.text = opts.text
-  if (opts.done !== undefined) payload.done = opts.done
-  if (opts.truncated !== undefined) payload.truncated = opts.truncated
-  return `event: message.part.snapshot\ndata: ${JSON.stringify(payload)}\n\n`
-}
 
 interface StreamHandle {
   /** 推入 wire 文本。 */
@@ -1562,39 +1550,9 @@ describe('useTokenStream β（终态收口：adoptFinalParts / streamOwned 解�
     expect(bundle.stream.liveMessageID.value).toBe('m1')
   })
 
-  // β 门控 BLOCK-1：truncated（1MiB drop）只清文本、禁后续流帧——**所有权
-  // 不解除**（独立 streamOwnedParts 账本，不以保留文本的 liveParts 兼任）。
-  // 注：truncated 标记仅经 snapshot 族发布——v3 legacy 防御路径（不在 v4 wire），
-  // 本用例为该防御路径的唯一保留锚点。
-  it('BLOCK-1：唯一 part truncated → 所有权保留（hasUnfinishedStreamParts=true）→ /full 收口恢复终稿', async () => {
-    bundle = setup()
-    const h = await openFirst(bundle)
-    h.push(v4Delta('sess-1', 1, 'm1', 'p1', '超长流式'))
-    await vi.advanceTimersByTimeAsync(0)
-    h.push(legacySnapshot('sess-1', 'm1', 'p1', { truncated: true }))
-    await vi.advanceTimersByTimeAsync(0)
-
-    // 文本被清，但所有权在账本——仍是未完成 streamOwned
-    expect(bundle.stream.liveText.value).toBe('')
-    expect(bundle.stream.liveMessageID.value).toBe('m1')
-    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
-
-    // orphan delta 丢弃（disabled），所有权不受影响
-    h.push(v4Delta('sess-1', 2, 'm1', 'p1', '（迟到）'))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveText.value).toBe('')
-    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
-
-    // /full time.end 终态收口：终稿恢复 + 全收口
-    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: 'REST 终稿' }])).toBe(true)
-    expect(bundle.stream.liveText.value).toBe('REST 终稿')
-    expect(bundle.stream.liveDone.value).toBe(true)
-    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
-  })
-
   // β 门控 BLOCK-2：终态采用与当前 outstanding streamOwned ID 求交集——
   // 历史/REST-only part（对账响应中同消息的旧 part）忽略，不进 live 行。
-  it('BLOCK-2：adoptFinalParts 按流所有权交集过滤——未知 part 忽略、不污染 live 文本；收口后迟到 truncated 不逆转（二轮 BLOCK-B1）', async () => {
+  it('BLOCK-2：adoptFinalParts 按流所有权交集过滤——未知 part 忽略、不污染 live 文本；收口后迟到 delta 不逆转（二轮 BLOCK-B1）', async () => {
     bundle = setup()
     const h = await openFirst(bundle)
     h.push(v4Delta('sess-1', 1, 'm1', 'p1', '流式中'))
@@ -1610,22 +1568,20 @@ describe('useTokenStream β（终态收口：adoptFinalParts / streamOwned 解�
     expect(bundle.stream.liveText.value).toBe('终稿')
     expect(bundle.stream.liveDone.value).toBe(true)
 
-    // 二轮 BLOCK-B1（HEAD 基线回归恢复，合法 wire 移植）：REST-owned 收口后
-    // 迟到 truncated snapshot 整帧丢弃——不删 REST 终稿、不置截断态、不重建
-    // 所有权、不回落 liveDone（收口不可被流帧逆转；truncated 标记仅经
-    // snapshot 族发布 → legacySnapshot 防御路径）。
-    h.push(legacySnapshot('sess-1', 'm1', 'p1', { truncated: true }))
+    // 二轮 BLOCK-B1（v4 wire）：REST-owned 收口后迟到 delta 整帧丢弃——
+    // 不在 REST 终稿后追加、不重建所有权、不回落 liveDone（收口不可被流帧
+    // 逆转）。
+    h.push(v4Delta('sess-1', 2, 'm1', 'p1', '【迟到增量】'))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.liveText.value).toBe('终稿')
     expect(bundle.stream.liveDone.value).toBe(true)
     expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
-    expect(bundle.stream.liveTruncated.value).toBe(false) // 截断态未置
   })
 
-  // β 二轮 BLOCK-B2：新 streamOwned part 登记（空文本 delta / 首帧 truncated）
-  // 统一令 liveDone 回落 false——未完成集合增长时不得停留终态（否则 ChatView
+  // β 二轮 BLOCK-B2：新 streamOwned part 登记（空文本 delta）统一令
+  // liveDone 回落 false——未完成集合增长时不得停留终态（否则 ChatView
   // 收口检查被 liveDone=true 短路，可能提前 handover）。
-  it('二轮 BLOCK-B2：全收口后新增空文本 delta / 首帧 truncated part → liveDone=false 且 outstanding=true', async () => {
+  it('二轮 BLOCK-B2：全收口后新增空文本 delta part → liveDone=false 且 outstanding=true', async () => {
     bundle = setup()
     const h = await openFirst(bundle)
     h.push(v4Delta('sess-1', 1, 'm1', 'p1', '第一段'))
@@ -1652,77 +1608,6 @@ describe('useTokenStream β（终态收口：adoptFinalParts / streamOwned 解�
     expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p3', text: null }])).toBe(true)
     expect(bundle.stream.liveDone.value).toBe(true)
     expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
-
-    // 首帧即 truncated 的新 part（HEAD 基线回归恢复，合法 wire 移植；truncated
-    // 标记仅经 snapshot 族发布 → legacySnapshot 防御路径）：1MiB drop 前置收口
-    // 防御——同样登记 streamOwned + liveDone 回落 + outstanding 恢复。
-    h.push(legacySnapshot('sess-1', 'm1', 'p4', { truncated: true }))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveDone.value).toBe(false)
-    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
-    expect(bundle.stream.liveText.value).toBe('第一段终稿第二段终稿') // p4 无文本不置空
-
-    // 补齐收口 p4 → 回到全收口终态
-    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p4', text: null }])).toBe(true)
-    expect(bundle.stream.liveDone.value).toBe(true)
-    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
-  })
-})
-
-/* =========================================================================
- * legacy v3 snapshot path (defensive, not on v4 wire)
- * ——v4 wire 结构性不发布 snapshot 族（fanout _deliver_v3_only），以下仅
- * 锚定防御路径语义；v4 行为全部由上方 delta 用例覆盖。
- * ======================================================================= */
-
-describe('useTokenStream legacy v3 snapshot path（defensive，不在 v4 wire 发布）', () => {
-  it('snapshot 认领 live、重置 part 文本、异 mid 切换整体重置；迟到旧 mid delta 忽略', async () => {
-    bundle = setup()
-    const h = await openFirst(bundle)
-    h.push(legacySnapshot('sess-1', 'm1', 'p1', { text: 'A' }))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveMessageID.value).toBe('m1')
-    // delta 追加当前追踪消息
-    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '+B' }))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveText.value).toBe('A+B')
-    // 有 text 的 snapshot = 完整快照：重置该 part
-    h.push(legacySnapshot('sess-1', 'm1', 'p1', { text: '重置' }))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveText.value).toBe('重置')
-    // 异 mid snapshot → v3 翻页切换追踪并重置；旧消息迟到 delta 忽略
-    h.push(legacySnapshot('sess-1', 'm2', 'p1', { text: '新消息' }))
-    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '旧消息迟到' }))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveMessageID.value).toBe('m2')
-    expect(bundle.stream.liveText.value).toBe('新消息')
-  })
-
-  it('N1：truncated 清空并禁用该 part；done 真假同规，不影响其它 part', async () => {
-    bundle = setup()
-    const h = await openFirst(bundle)
-    h.push(legacySnapshot('sess-1', 'm1', 'p1', { text: '文本' }))
-    await vi.advanceTimersByTimeAsync(0)
-    h.push(legacySnapshot('sess-1', 'm1', 'p1', { done: false, truncated: true }))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveText.value).toBe('')
-    expect(bundle.stream.liveTruncated.value).toBe(true)
-    expect(bundle.stream.liveDone.value).toBe(false)
-
-    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '迟到增量' }))
-    h.push(legacySnapshot('sess-1', 'm1', 'p1', { done: true, text: '迟到终稿' }))
-    h.push(legacySnapshot('sess-1', 'm1', 'p2', { text: '其它 part' }))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveText.value).toBe('其它 part')
-    expect(bundle.stream.liveDone.value).toBe(false)
-
-    // done:true 形式同样是截断标记；已 disabled 的 p1 继续丢弃。
-    h.push(legacySnapshot('sess-1', 'm1', 'p2', { done: true, truncated: true }))
-    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', text: 'p2 迟到' }))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveText.value).toBe('')
-    expect(bundle.stream.liveTruncated.value).toBe(true)
-    expect(bundle.stream.active.value).toBe(true)
   })
 })
 
@@ -1792,16 +1677,21 @@ describe('useTokenStream CQ-003（响应式 ownership 镜像 + 重复 final 去�
     expect(bundle.stream.unfinishedStreamParts.value).toBe(false)
   })
 
-  it('resetForNewMessage（mid 换代）清空旧账本：旧 part 所有权不滞留', async () => {
+  it('message.removed 换代边界清空旧账本：旧 part 所有权不滞留（新 mid 首 delta 重新认领）', async () => {
     bundle = setup()
     const h = await openFirst(bundle)
     h.push(v4Delta('sess-1', 1, 'm1', 'p1', '旧回合', { rev: 0 }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.unfinishedStreamParts.value).toBe(true)
 
-    // snapshot 认领路径的 mid 换代（v4 delta 路径结构性禁止换代）触发
-    // resetForNewMessage → 旧 m1-p1 所有权清空
-    h.push(legacySnapshot('sess-1', 'm2', 'p1', { text: '新回合' }))
+    // v4 delta 路径结构性禁止异 mid 换代——换代只经 clearLive 边界。真实
+    // wire 路径之一是 message.removed（tombstone，照常消耗 seq）→ clearLive
+    // 清 ownership 账本；下一 mid 首 delta 空态认领时 resetForNewMessage
+    // 防御性复跑（幂等）。
+    h.push(v4Removed('sess-1', 2, 'm1'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveMessageID.value).toBe(null)
+    h.push(v4Delta('sess-1', 3, 'm2', 'p1', '新回合', { rev: 0 }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.liveMessageID.value).toBe('m2')
     expect(bundle.stream.adoptFinalParts('m2', [{ partID: 'p1', text: '新终稿' }])).toBe(true)

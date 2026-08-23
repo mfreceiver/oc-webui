@@ -149,6 +149,44 @@ function terminalFullSupply(
   }
 }
 
+/**
+ * CQ-003 多 MID 版供给器：单次 mockReset 下按 messageID 分流，各 MID 独立
+ * armed（v4 换代边界后连续两个 turn 各自需要终态 /full；terminalFullSupply
+ * 的第二次调用会 mockReset 覆盖前一次，无法共存放量 MID）。
+ */
+function multiTerminalFullSupply(
+  entries: Array<[mid: string, finals: Array<[partID: string, text: string]>]>,
+): { arm: (mid: string) => void } {
+  const armed = new Set<string>()
+  const table = new Map(
+    entries.map(([mid, finals]) => {
+      const terminal: MessageSkeleton = {
+        info: { id: mid, role: 'assistant', time: { created: isoAgo(60_000), updated: isoAgo(1_000) } },
+        parts: finals.map(([partID, text]) => ({
+          id: partID,
+          type: 'text' as const,
+          text,
+          time: { start: isoAgo(60_000), end: isoAgo(1_000) },
+        })),
+      }
+      const joined = finals.map(([, text]) => text).join('')
+      return [mid, { terminal, joined }] as const
+    }),
+  )
+  vi.mocked(getMessageFull)
+    .mockReset()
+    .mockImplementation((_sessionID: string, messageID: string) => {
+      const entry = table.get(messageID)
+      if (entry) return Promise.resolve(armed.has(messageID) ? entry.terminal : textMsg(messageID, entry.joined, 'assistant'))
+      return Promise.resolve(textMsg('m1', '全文'))
+    })
+  return {
+    arm: (mid: string) => {
+      armed.add(mid)
+    },
+  }
+}
+
 function mountView(props: {
   sessionId?: string
   directory?: string
@@ -773,11 +811,10 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(fetch).toHaveBeenCalledTimes(1) // 只开 token 流一条连接，不带 directory query
     expect(stream.url()).not.toContain('directory')
 
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: '正在生成 **重点**',
     })
     stream.push('message.part.delta', {
@@ -829,7 +866,7 @@ describe('ChatView M2：发送与 token 流', () => {
     const stream = stubTokenStream()
     const wrapper = mountView()
     await flushPromises()
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456', messageID: 'lm1', partID: 'p0', text: '生成中',
     })
     await flushPromises()
@@ -1007,7 +1044,7 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(wrapper.get('[data-testid="message-abort-error"]').text()).toContain('1/3')
   })
 
-  it('F2：p1 done→中途 digest→p2→session_idle 立即重取终稿后才交接', async () => {
+  it('F2：中途 digest→p2→session_idle 立即重取终稿后才交接', async () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
     const wrapper = mountView()
@@ -1018,11 +1055,10 @@ describe('ChatView M2：发送与 token 流', () => {
     ])
     await vi.advanceTimersByTimeAsync(0) // 创建即 loadInitial（getMessages #1）
 
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: '流式回答',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1030,15 +1066,8 @@ describe('ChatView M2：发送与 token 流', () => {
     // F1/F2：流式形态下发送框处于 abort；权威+终态接管后必须恢复发送形态。
     expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(true)
 
-    // p1 的 done 只是 part 终态，不能交接。
-    stream.push('message.part.snapshot', {
-      sessionID: 'sess-abcdef123456',
-      messageID: 'lm1',
-      partID: 'p0',
-      done: true,
-    })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    // （v3 snapshot{done:true} part 级终态帧已随 SNAPSHOT-CLEANUP-A1 移除：
+    // v4 wire 只有 delta / resync{session_idle}，part 级终态不再是交接判据。）
 
     // 权威首页落地 lm1 的 full 形态（digest → 5s 窗口 → refresh）。
     vi.mocked(getMessages).mockResolvedValue(
@@ -1054,11 +1083,10 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
 
     // p2 在 digest 之后才到，仍须保留 live/abort。
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p1',
-      done: false,
       text: '第二 part',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1086,17 +1114,20 @@ describe('ChatView M2：发送与 token 流', () => {
     )
   })
 
-  it('F2：session_idle 先到或 digest 先到均可交接；新 turn 首个 snapshot 重置终态', async () => {
+  it('F2：session_idle 先到或 digest 先到均可交接；换代边界后新 turn 首 delta 重新认领', async () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
+    const fullSupply = multiTerminalFullSupply([
+      ['lm1', [['p0', '生成中 尾巴 终稿']]],
+      ['lm2', [['p0', '新 turn 终稿']]],
+    ])
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0) // #1 loadInitial
 
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: '生成中',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1127,12 +1158,23 @@ describe('ChatView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.get('[data-testid="message-live-body"]').text()).toContain('生成中 尾巴')
 
-    // 新 turn 开始时 snapshot 会把旧 generation 终态拉回 false。
-    stream.push('message.part.snapshot', {
+    // lm1 收尾（digest 证据已在）：idle 直通刷新 + 终态 /full 全收口 → 交接 →
+    // clearLive 换代边界（v4 中 mid 换代只经 clearLive，delta 不做异 mid 切换）。
+    vi.mocked(getMessages).mockResolvedValue(
+      pageOf([textMsg('m1', '你好，世界'), textMsg('lm1', '生成中 尾巴 终稿', 'assistant')]),
+    )
+    fullSupply.arm('lm1')
+    stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3) // lm1 的 session_idle 直通刷新
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+
+    // 新 turn 首 delta 在空态重新认领（无 snapshot 换代帧）。
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm2',
       partID: 'p0',
-      done: false,
       text: '新 turn',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1142,12 +1184,11 @@ describe('ChatView M2：发送与 token 流', () => {
     vi.mocked(getMessages).mockResolvedValue(
       pageOf([textMsg('m1', '你好，世界'), textMsg('lm2', '新 turn 终稿', 'assistant')]),
     )
-    const fullSupply = terminalFullSupply('lm2', [['p0', '新 turn 终稿']]) // CQ-003
-    fullSupply.arm()
+    fullSupply.arm('lm2') // CQ-003
     stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
-    expect(getMessages).toHaveBeenCalledTimes(3) // 新 turn 的 session_idle 直通刷新
+    expect(getMessages).toHaveBeenCalledTimes(4) // 新 turn 的 session_idle 直通刷新
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-md"]').text()).toContain(
       '新 turn 终稿',
@@ -1168,11 +1209,10 @@ describe('ChatView M2：发送与 token 流', () => {
       .mockResolvedValue(pageOf([textMsg('m1', '你好，世界'), textMsg('lm1', '重试后的终稿', 'assistant')]))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: '最新 live',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1205,12 +1245,11 @@ describe('ChatView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(0)
     stream.pushBatch([
       {
-        event: 'message.part.snapshot',
+        event: 'message.part.delta',
         data: {
           sessionID: 'sess-abcdef123456',
           messageID: 'lm1',
           partID: 'p0',
-          done: false,
           text: 'live 草稿',
         },
       },
@@ -1244,11 +1283,10 @@ describe('ChatView M2：发送与 token 流', () => {
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
 
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: 'live 草稿',
     })
     await flushPromises()
@@ -1291,11 +1329,10 @@ describe('ChatView M2：发送与 token 流', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="message-error"]').exists()).toBe(true)
 
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: 'live 草稿',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1324,11 +1361,10 @@ describe('ChatView M2：发送与 token 流', () => {
       .mockResolvedValueOnce(pageOf([textMsg('other', '其他消息')]))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'live',
       partID: 'p0',
-      done: false,
       text: 'live 内容',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1355,11 +1391,10 @@ describe('ChatView M2：发送与 token 流', () => {
       .mockImplementationOnce(() => new Promise((resolve) => (releaseSecond = resolve)))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: 'live',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1398,22 +1433,24 @@ describe('ChatView M2：发送与 token 流', () => {
       .mockImplementationOnce(() => new Promise((resolve) => (releaseNew = resolve)))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: '旧 turn',
     })
     await vi.advanceTimersByTimeAsync(0)
     stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
     await vi.advanceTimersByTimeAsync(0)
 
-    stream.push('message.part.snapshot', {
+    // v4 换代边界：旧 turn 的 idle read 在途时新 turn 开流必须先经
+    // message.removed（tombstone）→ clearLive，新 mid 首 delta 才能空态认领。
+    stream.push('message.removed', { sessionID: 'sess-abcdef123456', messageID: 'lm1' })
+    await vi.advanceTimersByTimeAsync(0)
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm2',
       partID: 'p0',
-      done: false,
       text: '新 turn',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1454,11 +1491,10 @@ describe('ChatView M2：发送与 token 流', () => {
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
 
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: 'F16 live',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1512,11 +1548,10 @@ describe('ChatView M2：发送与 token 流', () => {
       .mockResolvedValueOnce(pageOf([textMsg('lm1', 'F16 终稿', 'assistant')]))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: 'F16 live',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1558,11 +1593,10 @@ describe('ChatView M2：发送与 token 流', () => {
       .mockResolvedValueOnce(pageOf([textMsg('lm1', 'F17 终稿', 'assistant')]))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: 'F17 live',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1602,11 +1636,10 @@ describe('ChatView M2：发送与 token 流', () => {
       .mockRejectedValueOnce(new Error('卸载前 idle 读失败'))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: 'F17 live',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1636,11 +1669,10 @@ describe('ChatView M2：发送与 token 流', () => {
       .mockResolvedValueOnce(pageOf([textMsg('lm1', 'F18 终稿', 'assistant')]))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: 'F18 live',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1690,11 +1722,10 @@ describe('ChatView M2：发送与 token 流', () => {
       .mockResolvedValueOnce(pageOf([textMsg('lm1', 'F18 唯一补发终稿', 'assistant')]))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: 'F18 live',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -1728,27 +1759,8 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(wrapper.get('[data-testid="message-md"]').text()).toContain('F18 唯一补发终稿')
   })
 
-  it('N1：truncated live part 显示非破坏性提示并保持 live 区块可见', async () => {
-    const stream = stubTokenStream()
-    const wrapper = mountView()
-    await flushPromises()
-    stream.push('message.part.snapshot', {
-      sessionID: 'sess-abcdef123456',
-      messageID: 'lm1',
-      partID: 'p0',
-      text: '过长内容',
-    })
-    stream.push('message.part.snapshot', {
-      sessionID: 'sess-abcdef123456',
-      messageID: 'lm1',
-      partID: 'p0',
-      truncated: true,
-      done: false,
-    })
-    await flushPromises()
-    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="message-live-truncated"]').text()).toContain('实时预览已截断')
-  })
+  // N1 truncated 用例已随 SNAPSHOT-CLEANUP-A1 删除：truncated 标记仅经 v3
+  // snapshot 族发布（v4 wire 不发布），liveTruncated 在 v4-only 客户端不可达。
 
   it('N3：abort 失败显示错误与重试；成功/重试成功清除提示', async () => {
     const stream = stubTokenStream()
@@ -1758,14 +1770,13 @@ describe('ChatView M2：发送与 token 流', () => {
       .mockResolvedValueOnce(undefined)
     const wrapper = mountView()
     await flushPromises()
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
       text: '生成中',
     })
     await flushPromises()
-    // §3.7：Stop 确认对话框（Teleport 到 body）——经组件 emit 确认后 abort。
     // §3.7：Stop 确认对话框（Teleport 到 body）——经组件 emit 确认后 abort。
     await wrapper.get('[data-testid="message-input-abort"]').trigger('click')
     wrapper.findComponent({ name: 'StopConfirmDialog' }).vm.$emit('confirm')
@@ -1804,7 +1815,7 @@ describe('ChatView M2：发送与 token 流', () => {
     vi.mocked(abortSession).mockReset().mockRejectedValueOnce(new Error('HTTP 503'))
     const wrapper = mountView()
     await flushPromises()
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
@@ -1817,7 +1828,11 @@ describe('ChatView M2：发送与 token 流', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="message-abort-error"]').exists()).toBe(true)
 
-    stream.push('message.part.snapshot', {
+    // v4 换代边界：新 turn 须经 message.removed（tombstone）→ clearLive——
+    // watch(liveMessageID) 换代分支清除旧 abortError；新 mid 首 delta 认领。
+    stream.push('message.removed', { sessionID: 'sess-abcdef123456', messageID: 'lm1' })
+    await flushPromises()
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm2',
       partID: 'p0',
@@ -1857,11 +1872,10 @@ describe('ChatView M2：发送与 token 流', () => {
     await vi.advanceTimersByTimeAsync(0) // #1 loadInitial
 
     // 当前对话出现新消息（token 流）→ live 渲染；用户正focus在输入框打字。
-    stream.push('message.part.snapshot', {
+    stream.push('message.part.delta', {
       sessionID: 'sess-abcdef123456',
       messageID: 'lm1',
       partID: 'p0',
-      done: false,
       text: '流式回答',
     })
     await vi.advanceTimersByTimeAsync(0)
@@ -3754,7 +3768,7 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结前内容' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结前内容' })
     await flushPromises()
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
 
@@ -3799,7 +3813,7 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     await flushPromises()
     expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(1) // 仅 init
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '内存受限前' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '内存受限前' })
     await flushPromises()
     stream.push('resync', { sessionID: SID, reason: 'token_memory_limit' })
     await flushPromises()
@@ -3830,7 +3844,7 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '将被丢弃' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '将被丢弃' })
     await flushPromises()
     stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
@@ -3867,14 +3881,18 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结中' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结中' })
     await flushPromises()
     stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
     expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(true)
 
-    // 新 generation snapshot（异 mid）→ live 重建，冻结行让位
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm2', partID: 'q0', text: '新代流式' })
+    // 换代边界（v4）：message.removed 确认冻结消息（权威 tombstone）→ 清冻；
+    // 新 mid 首 delta 空态认领 → live 重建，冻结行让位。
+    stream.push('message.removed', { sessionID: SID, messageID: 'lm1' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm2', partID: 'q0', text: '新代流式' })
     await flushPromises()
     expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
@@ -3894,7 +3912,7 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     await flushPromises()
 
     // 流式推进：snapshot 建流 + delta 增量（最新文本超出骨架）
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '骨架文本' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '骨架文本' })
     await flushPromises()
     stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p1', text: '，继续生成中' })
     await flushPromises()
@@ -3937,7 +3955,7 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结前' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结前' })
     await flushPromises()
     stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
@@ -3980,7 +3998,7 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     await flushPromises()
     const calls = () => vi.mocked(getMessages).mock.calls.length
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结前' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结前' })
     await flushPromises()
     stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
@@ -4038,7 +4056,7 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式增量文本' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式增量文本' })
     await flushPromises()
     stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
@@ -4081,7 +4099,7 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     await flushPromises()
     const calls = () => vi.mocked(getMessages).mock.calls.length
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结前文本' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结前文本' })
     await flushPromises()
     stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
@@ -4127,7 +4145,7 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     await flushPromises()
 
     // 建立 live 并流式推进（最新文本超出骨架）
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '骨架文本' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '骨架文本' })
     await flushPromises()
     stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p1', text: '，流式推进' })
     await flushPromises()
@@ -4186,7 +4204,7 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     await flushPromises()
 
     // 建立 live 并流式推进（冻结快照文本超出骨架）
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '骨架文本' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '骨架文本' })
     await flushPromises()
     stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p1', text: '，流式推进' })
     await flushPromises()
@@ -4273,7 +4291,7 @@ describe('ChatView β（4.12.0 修订六：终态收口五步）', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
     await flushPromises()
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
     expect(vi.mocked(getMessageFull)).not.toHaveBeenCalled()
@@ -4311,7 +4329,7 @@ describe('ChatView β（4.12.0 修订六：终态收口五步）', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
     await flushPromises()
     digestOf(wrapper, 2)
     await vi.advanceTimersByTimeAsync(5_000)
@@ -4338,7 +4356,7 @@ describe('ChatView β（4.12.0 修订六：终态收口五步）', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
     await flushPromises()
     digestOf(wrapper, 2)
     await vi.advanceTimersByTimeAsync(5_000)
@@ -4373,7 +4391,7 @@ describe('ChatView β（4.12.0 修订六：终态收口五步）', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
     await flushPromises()
     digestOf(wrapper, 2) // message.updated → revision bump → 对账
     await vi.advanceTimersByTimeAsync(5_000)
@@ -4433,9 +4451,11 @@ describe('ChatView β 门控修复（BLOCK-1/2/3）', () => {
     })
   }
 
-  // BLOCK-1：唯一 live part 被 1MiB drop（truncated）→ 所有权仍在账本 →
-  // revision 对账照发 /full → time.end 终稿收口 → liveHandover 交接。
-  it('BLOCK-1：唯一 part truncated → revision → /full → time.end → handover 全链', async () => {
+  // BLOCK-1（v4 重述）：唯一 live part 以空文本 delta 开流——liveParts 无文本、
+  // 但所有权在账本 → revision 对账照发 /full → time.end 终稿收口 → handover
+  // 交接。（原 v3 truncated 1MiB drop 场景已随 SNAPSHOT-CLEANUP-A1 移除，
+  // 「不以保留文本的 liveParts 兼任所有权」契约由空文本 delta 承载。）
+  it('BLOCK-1：空文本 delta 开流（liveParts 空、所有权在账本）→ revision → /full → time.end → handover 全链', async () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
     const liveFinal = finalTextMsg('lm1', 'REST 终稿全文', 'p0')
@@ -4448,10 +4468,8 @@ describe('ChatView β 门控修复（BLOCK-1/2/3）', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '超长流式' })
-    await flushPromises()
-    // 1MiB drop：尾部 delta 丢弃（truncated）——文本清空，所有权保留
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', truncated: true })
+    // v4 开流：空文本 delta——registerStreamOwned 登记，liveParts 仍为空。
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '' })
     await flushPromises()
 
     digestOf(wrapper, 2)
@@ -4493,7 +4511,7 @@ describe('ChatView β 门控修复（BLOCK-1/2/3）', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'pLive', text: '流式中' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'pLive', text: '流式中' })
     await flushPromises()
     digestOf(wrapper, 2)
     await vi.advanceTimersByTimeAsync(5_000)
@@ -4543,8 +4561,8 @@ describe('ChatView β 门控修复（BLOCK-1/2/3）', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'pLive1', text: '甲' })
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'pLive2', text: '乙' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'pLive1', text: '甲' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'pLive2', text: '乙' })
     await flushPromises()
     digestOf(wrapper, 2)
     await vi.advanceTimersByTimeAsync(5_000)
@@ -4588,7 +4606,7 @@ describe('ChatView β 门控修复（BLOCK-1/2/3）', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
     await flushPromises()
 
     // R1：digest2 → /full 挂起（无终态可读）
@@ -4659,16 +4677,18 @@ describe('ChatView β 二轮门控修复（BLOCK-A/建议）', () => {
     await flushPromises()
 
     // M1 开流 → digest2 → /full M1 挂起（无终态可读）
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: 'M1 流式' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: 'M1 流式' })
     await flushPromises()
     digestOf(wrapper, 2)
     await vi.advanceTimersByTimeAsync(5_000)
     await flushPromises()
     expect(vi.mocked(getMessageFull)).toHaveBeenCalledTimes(1)
 
-    // live 翻代到 M2 → digest3 → M2 触发：不同 key → 立即取代旧 owner 发新读
+    // live 翻代到 M2（v4 换代边界：removed → clearLive，M2 首 delta 认领）
+    // → digest3 → M2 触发：不同 key → 立即取代旧 owner 发新读
     //（M1 仍未结算——若共用单一 trailing 槽，M2 的唯一 /full 将被压死永不发出）
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm2', partID: 'p0', text: 'M2 流式' })
+    stream.push('message.removed', { sessionID: SID, messageID: 'lm1' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm2', partID: 'p0', text: 'M2 流式' })
     await flushPromises()
     digestOf(wrapper, 3)
     await vi.advanceTimersByTimeAsync(5_000)
@@ -4709,7 +4729,7 @@ describe('ChatView β 二轮门控修复（BLOCK-A/建议）', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
     await flushPromises()
     digestOf(wrapper, 2)
     await vi.advanceTimersByTimeAsync(5_000)
@@ -4777,7 +4797,7 @@ describe('ChatView IC-003（跨消息 closure flight 取代：迟到整包丢弃
     await vi.advanceTimersByTimeAsync(0)
 
     // M1 开流（非 post-idle：liveDone=false，无 session_idle、无逃逸期限）。
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'm1', partID: 'p0', done: false, text: 'M1 流式正文' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'm1', partID: 'p0', text: 'M1 流式正文' })
     await vi.advanceTimersByTimeAsync(0)
 
     // 显式权威事件 #1（真实 digest，revision 前进）→ since 差分 → 权威 items →
@@ -4794,11 +4814,12 @@ describe('ChatView IC-003（跨消息 closure flight 取代：迟到整包丢弃
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="message-live"]').text()).toContain('M1 流式正文')
 
-    // M2 开流：snapshot 异 messageID → resetForNewMessage（M1 账本清空）+
-    // ChatView watch(liveMessageID) → resetClosureEscape（回合代次 +1）。
-    // （live 文本经 useStreamPacer 150ms 节流窗——M2 是窗口内第二 chunk，
-    // 需推进一个窗口才 flush 到渲染面。）
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'm2', partID: 'q0', done: false, text: 'M2 流式正文' })
+    // M2 开流（v4 换代边界）：message.removed(m1)（真实 wire tombstone）→
+    // clearLive → ChatView watch(liveMessageID)/(liveDone 回落) 双路
+    // resetClosureEscape（回合代次 +1）；m2 首 delta 空态认领重建 live。
+    // （live 文本经 useStreamPacer 150ms 节流窗——推进一个窗口才 flush。）
+    stream.push('message.removed', { sessionID: SID, messageID: 'm1' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'm2', partID: 'q0', text: 'M2 流式正文' })
     await vi.advanceTimersByTimeAsync(200)
     expect(wrapper.get('[data-testid="message-live"]').text()).toContain('M2 流式正文')
 
@@ -4910,7 +4931,7 @@ describe('ChatView IC-002（4.12.0 修订六：advisory memory-limit 驱逐恢�
     await flushPromises()
 
     // a. live 流建立（p1 首 part 认领）
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p1', text: '第一段流式' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p1', text: '第一段流式' })
     await flushPromises()
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
 
@@ -5003,13 +5024,13 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
     }
   }
 
-  function liveSnapshot(
+  function liveDelta(
     stream: { push: (event: string, data: unknown) => void },
     partID: string,
     text: string,
     messageID = 'lm1',
   ): void {
-    stream.push('message.part.snapshot', { sessionID: SID, messageID, partID, done: false, text })
+    stream.push('message.part.delta', { sessionID: SID, messageID, partID, text })
   }
 
   function pushSessionIdle(stream: { push: (event: string, data: unknown) => void }): void {
@@ -5033,7 +5054,7 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       .mockResolvedValue(pageOf([textMsg('lm1', '薄骨架投影', 'assistant')])) // idle gate 读
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '流式正文')
+    liveDelta(stream, 'p0', '流式正文')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream)
     await vi.advanceTimersByTimeAsync(0)
@@ -5087,8 +5108,8 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       }) // digest 差分（since 读）
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '第一段')
-    liveSnapshot(stream, 'p1', '第二段')
+    liveDelta(stream, 'p0', '第一段')
+    liveDelta(stream, 'p1', '第二段')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream)
     await vi.advanceTimersByTimeAsync(0)
@@ -5143,7 +5164,7 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       .mockResolvedValue(pageOf([textMsg('lm1', '中途投影', 'assistant')]))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '流式正文')
+    liveDelta(stream, 'p0', '流式正文')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream)
     await vi.advanceTimersByTimeAsync(0)
@@ -5179,7 +5200,7 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       .mockResolvedValue(pageOf([textMsg('lm1', '交接时投影', 'assistant')]))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '流式正文')
+    liveDelta(stream, 'p0', '流式正文')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream)
     await vi.advanceTimersByTimeAsync(0)
@@ -5192,7 +5213,7 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
     expect(wrapper.get('[data-testid="message-md"]').text()).toContain('交接时投影')
 
     // 新 turn 开流：live 追踪切到 lm2。
-    liveSnapshot(stream, 'q0', '新流正文', 'lm2')
+    liveDelta(stream, 'q0', '新流正文', 'lm2')
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
 
@@ -5222,7 +5243,7 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       .mockResolvedValue(pageOf([textMsg('lm1', '中途投影', 'assistant')]))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '流式正文')
+    liveDelta(stream, 'p0', '流式正文')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream) // 首个 closure 回合：/full #1 起算 deadline（t0+5s）
     await vi.advanceTimersByTimeAsync(0)
@@ -5282,8 +5303,8 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       .mockResolvedValue({ ...pageOf([updatedRow]), removed: [], nextSince: 'tok-3' }) // digest 差分
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '第一段')
-    liveSnapshot(stream, 'p1', '第二段')
+    liveDelta(stream, 'p0', '第一段')
+    liveDelta(stream, 'p1', '第二段')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream)
     await vi.advanceTimersByTimeAsync(0)
@@ -5350,8 +5371,8 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       .mockResolvedValue({ ...pageOf([finalRow]), removed: [], nextSince: 'tok-3' }) // digest 差分
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '第一段')
-    liveSnapshot(stream, 'p1', '第二段')
+    liveDelta(stream, 'p0', '第一段')
+    liveDelta(stream, 'p1', '第二段')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream)
     await vi.advanceTimersByTimeAsync(0)
@@ -5394,7 +5415,7 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       .mockResolvedValue(pageOf([textMsg('lm1', '中途投影', 'assistant')]))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '第一段')
+    liveDelta(stream, 'p0', '第一段')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream) // /full #1 非终态 → deadline t0+5s
     await vi.advanceTimersByTimeAsync(0)
@@ -5403,7 +5424,7 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
 
     // t0+2s：新 part 开流 → liveDone 回落 → resetClosureEscape 取消旧 deadline。
     await vi.advanceTimersByTimeAsync(2_000)
-    liveSnapshot(stream, 'p1', '第二段')
+    liveDelta(stream, 'p1', '第二段')
     await vi.advanceTimersByTimeAsync(0)
 
     // 越过原 deadline：不得逃逸交接。
@@ -5435,7 +5456,7 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       .mockResolvedValue(pageOf([placeholderMsg('lm1')])) // idle gate 读（无 renderable part）
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '流式正文')
+    liveDelta(stream, 'p0', '流式正文')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream)
     await vi.advanceTimersByTimeAsync(0)
@@ -5460,7 +5481,7 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       .mockResolvedValue(pageOf([textMsg('m1', '旧内容'), textMsg('lm1', 'digest 后投影', 'assistant')])) // 收口后 re-gate 读
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '流式正文')
+    liveDelta(stream, 'p0', '流式正文')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream)
     await vi.advanceTimersByTimeAsync(0)
@@ -5485,7 +5506,7 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
     expect(wrapper.get('[data-testid="message-item"]:last-child').text()).toContain('后续 digest 终稿')
   })
 
-  it('A2-P2：deadline 前新 MID 接管：旧逃逸期限取消，不误伤新回合', async () => {
+  it('A2-P2：escape 交接后新 MID 开流：旧回合期限已清理，不误伤新回合', async () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
     vi.mocked(getMessageFull)
@@ -5499,20 +5520,25 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       .mockResolvedValue(pageOf([textMsg('lm1', '中途投影', 'assistant')])) // idle gate 读
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '流式正文')
+    liveDelta(stream, 'p0', '流式正文')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream)
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
     expect(getMessageFull).toHaveBeenCalledTimes(1) // 逃逸期限已自首次 /full 起算
 
-    // deadline 前新 MID 开流：watch(liveMessageID) 异 MID 分支 + liveDone 回落
-    // 双路 resetClosureEscape——旧期限取消。
-    liveSnapshot(stream, 'q0', '新回合流式', 'lm2')
+    // 逃逸期限到期 → closureEscaped → lm1 交接（gate 读证据已在）→
+    // clearLive；旧回合 timer 随交接路径清理（resetClosureEscape）。
+    await vi.advanceTimersByTimeAsync(LIVE_CLOSURE_ESCAPE_MS)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+
+    // 新 MID 开流（v4 换代边界后空态首认领）。
+    liveDelta(stream, 'q0', '新回合流式', 'lm2')
     await vi.advanceTimersByTimeAsync(0)
 
-    // 越过旧 deadline：已取消的回调不得复活（若泄漏，closureEscaped 会试图
-    // 放行旧回合交接/触发补偿读）。
+    // 再越一个完整周期：已清理的旧回调不得复活（若泄漏，closureEscaped 会
+    // 试图对 lm2 放行交接/触发补偿读）。
     await vi.advanceTimersByTimeAsync(LIVE_CLOSURE_ESCAPE_MS + 1_000)
     await vi.advanceTimersByTimeAsync(0)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true) // lm2 仍在流
@@ -5538,7 +5564,7 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       .mockResolvedValue(pageOf([textMsg('lm1', '中途投影', 'assistant')])) // idle gate 读 + 新会话冷启动
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '流式正文')
+    liveDelta(stream, 'p0', '流式正文')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream)
     await vi.advanceTimersByTimeAsync(0)
@@ -5578,7 +5604,7 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
       .mockResolvedValue(pageOf([textMsg('lm1', '中途投影', 'assistant')])) // idle gate 读
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
-    liveSnapshot(stream, 'p0', '流式正文')
+    liveDelta(stream, 'p0', '流式正文')
     await vi.advanceTimersByTimeAsync(0)
     pushSessionIdle(stream)
     await vi.advanceTimersByTimeAsync(0)
@@ -5647,7 +5673,7 @@ describe('ChatView IC-001（T5 60s fallbackTick 驱动 closure /full 兜底）',
     await vi.advanceTimersByTimeAsync(0)
 
     // 非 post-idle 开流：liveDone=false，不 push session_idle、不挂逃逸期限。
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', done: false, text: '流式正文' })
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式正文' })
     await vi.advanceTimersByTimeAsync(0)
 
     // 真实 digest（revision 前进）→ since 差分（SYNCED + token 在位，直发
