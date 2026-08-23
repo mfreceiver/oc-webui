@@ -1,0 +1,853 @@
+import { effectScope } from 'vue'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type {
+  MessageSkeleton,
+  MessagesResult,
+  PendingResult,
+  PermissionEntry,
+  QuestionEntry,
+} from '../api/contracts'
+import type { ControlEvent } from '../sse2'
+import {
+  MessageSyncCoordinator,
+  SessionMessageStore,
+  SessionMessageStoreRegistry,
+  WorkflowStore,
+  buildBlocks,
+  createDomainEventNormalizer,
+  createMessageRecovery,
+  normalizeAuthorityMessage,
+  normalizeMessagesResult,
+  workflowKey,
+} from './index'
+
+function message(
+  id: string,
+  text: string,
+  options: { completed?: boolean; partID?: string; role?: 'user' | 'assistant' } = {},
+): MessageSkeleton {
+  const time: MessageSkeleton['info']['time'] = { created: 1 }
+  if (options.completed === true) time.completed = 2
+  return {
+    info: {
+      id,
+      sessionID: 's1',
+      role: options.role ?? 'assistant',
+      time,
+    },
+    parts: [{
+      id: options.partID ?? `p-${id}`,
+      sessionID: 's1',
+      messageID: id,
+      type: 'text',
+      text,
+    }],
+  }
+}
+
+function full(
+  items: MessageSkeleton[],
+  nextCursor: string | null = null,
+  nextSince = 'since-1',
+): MessagesResult {
+  return { kind: 'full', items, nextCursor, nextSince }
+}
+
+function authority(
+  result: MessagesResult,
+  requestClock: number,
+  policy: 'replace' | 'merge-latest' | 'prepend' | 'resync' = 'replace',
+) {
+  return normalizeMessagesResult(result, {
+    directory: '/work',
+    sessionID: 's1',
+    operation: 'refresh',
+    requestClock,
+    policy,
+  })
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('message reducer and single live/settled model', () => {
+  it('deduplicates pagination overlap while preserving old-to-new order', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('m2', 'two'), message('m3', 'three')], 'c1'), 0))
+    store.dispatch(authority(full([message('m1', 'one'), message('m2', 'two')]), store.clock, 'prepend'))
+
+    expect(store.snapshot.value.order).toEqual(['m1', 'm2', 'm3'])
+  })
+
+  it('keeps a removal tombstone from being resurrected by an older authority response', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('m1', 'old')]), 0))
+    const staleRequestClock = store.clock
+    store.dispatch({
+      type: 'message.removed',
+      directory: '/work',
+      sessionID: 's1',
+      messageID: 'm1',
+      source: 'sse',
+    })
+    store.dispatch(authority(full([message('m1', 'stale response')]), staleRequestClock))
+
+    expect(store.snapshot.value.order).toEqual([])
+    expect(store.snapshot.value.tombstones['m1']).toBeDefined()
+  })
+
+  it('rejects late deltas after a tombstone', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch({
+      type: 'message.removed',
+      directory: '/work',
+      sessionID: 's1',
+      messageID: 'm1',
+      source: 'sse',
+    })
+    store.dispatch({
+      type: 'stream.delta',
+      directory: '/work',
+      sessionID: 's1',
+      messageID: 'm1',
+      partID: 'p1',
+      text: 'late',
+      partEventRevision: 1,
+    })
+
+    expect(store.snapshot.value.entities['m1']).toBeUndefined()
+    expect(store.snapshot.value.generation).toBeNull()
+  })
+
+  it('applies partEventRevision only when it is strictly greater', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    const delta = (text: string, partEventRevision: number) => store.dispatch({
+      type: 'stream.delta' as const,
+      directory: '/work',
+      sessionID: 's1',
+      messageID: 'm1',
+      partID: 'p1',
+      text,
+      partEventRevision,
+    })
+    delta('A', 2)
+    delta('old', 1)
+    delta('same', 2)
+    delta('B', 3)
+
+    expect(store.snapshot.value.entities['m1']?.parts['p1']?.text).toBe('AB')
+  })
+
+  it('fences events from another directory or session', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch({
+      type: 'stream.delta',
+      directory: '/other',
+      sessionID: 's1',
+      messageID: 'bad-dir',
+      partID: 'p1',
+      text: 'x',
+      partEventRevision: 1,
+    })
+    store.dispatch({
+      type: 'stream.delta',
+      directory: '/work',
+      sessionID: 's2',
+      messageID: 'bad-session',
+      partID: 'p1',
+      text: 'x',
+      partEventRevision: 1,
+    })
+
+    expect(store.snapshot.value.order).toEqual([])
+  })
+
+  it('rejects a full-message authority payload for another session', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    const foreign = message('m1', 'foreign')
+    foreign.info = { ...foreign.info, sessionID: 's2' }
+    const event = normalizeAuthorityMessage(foreign, {
+      directory: '/work', sessionID: 's1', requestClock: 0,
+    })
+
+    expect(store.dispatch(event)).toBe(false)
+    expect(store.snapshot.value.order).toEqual([])
+  })
+
+  it('hands stream ownership to terminal REST and rejects a late stream delta', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch({
+      type: 'stream.delta',
+      directory: '/work',
+      sessionID: 's1',
+      messageID: 'm1',
+      partID: 'p1',
+      text: 'draft',
+      partEventRevision: 4,
+    })
+    store.dispatch(authority(full([message('m1', 'final', { completed: true, partID: 'p1' })]), store.clock))
+    store.dispatch({
+      type: 'stream.delta',
+      directory: '/work',
+      sessionID: 's1',
+      messageID: 'm1',
+      partID: 'p1',
+      text: 'late',
+      partEventRevision: 5,
+    })
+
+    const part = store.snapshot.value.entities['m1']?.parts['p1']
+    expect(part?.text).toBe('final')
+    expect(part?.ownership).toBe('rest')
+    expect(store.snapshot.value.generation).toBeNull()
+  })
+
+  it('preserves stream-owned text when a non-terminal REST skeleton arrives', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch({
+      type: 'stream.delta',
+      directory: '/work',
+      sessionID: 's1',
+      messageID: 'm1',
+      partID: 'p1',
+      text: 'live',
+      partEventRevision: 1,
+    })
+    store.dispatch(authority(full([message('m1', 'older REST', { partID: 'p1' })]), store.clock))
+
+    expect(store.snapshot.value.entities['m1']?.parts['p1']?.text).toBe('live')
+    expect(store.snapshot.value.entities['m1']?.parts['p1']?.ownership).toBe('stream')
+  })
+
+  it('lets streaming continue when the non-terminal REST skeleton arrives first', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('m1', 'older', { partID: 'p1' })]), 0))
+    store.dispatch({
+      type: 'stream.delta',
+      directory: '/work',
+      sessionID: 's1',
+      messageID: 'm1',
+      partID: 'p1',
+      text: ' tail',
+      partEventRevision: 1,
+    })
+
+    expect(store.snapshot.value.entities['m1']?.parts['p1']?.text).toBe('older tail')
+    expect(store.snapshot.value.entities['m1']?.parts['p1']?.ownership).toBe('stream')
+  })
+
+  it('rejects late stream parts omitted by a terminal REST message', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch({
+      type: 'stream.delta',
+      directory: '/work',
+      sessionID: 's1',
+      messageID: 'm1',
+      partID: 'draft',
+      text: 'draft',
+      partEventRevision: 1,
+    })
+    store.dispatch(authority(full([message('m1', 'final', { completed: true, partID: 'final' })]), store.clock))
+    store.dispatch({
+      type: 'stream.delta',
+      directory: '/work',
+      sessionID: 's1',
+      messageID: 'm1',
+      partID: 'draft',
+      text: 'late',
+      partEventRevision: 2,
+    })
+
+    expect(store.snapshot.value.entities['m1']?.partOrder).toEqual(['final'])
+    expect(store.snapshot.value.entities['m1']?.parts['draft']).toBeUndefined()
+  })
+
+  it('does not let an active stream snapshot clear REST-owned final text', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('m1', 'final', { completed: true, partID: 'p1' })]), 0))
+    store.dispatch({
+      type: 'stream.snapshot',
+      directory: '/work',
+      sessionID: 's1',
+      messageID: 'm1',
+      partID: 'p1',
+      phase: 'active',
+      text: 'stale snapshot',
+    })
+
+    expect(store.snapshot.value.entities['m1']?.parts['p1']?.text).toBe('final')
+  })
+
+  it('preserves the loaded page budget across deltas and latest-page merges', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('m2', 'two')], 'c1'), 0))
+    store.dispatch(authority(full([message('m1', 'one')]), store.clock, 'prepend'))
+    expect(store.snapshot.value.loadedPages).toBe(2)
+
+    store.dispatch(authority({ kind: 'delta', items: [message('m3', 'three')], removed: [], nextSince: 's2' }, store.clock, 'merge-latest'))
+    store.dispatch(authority(full([message('m4', 'four')]), store.clock, 'merge-latest'))
+
+    expect(store.snapshot.value.loadedPages).toBe(2)
+  })
+
+  it('marks a delta without a continuation token for authoritative resync', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority({ kind: 'delta', items: [], removed: [] }, 0, 'merge-latest'))
+
+    expect(store.snapshot.value.needsResync).toBe(true)
+  })
+
+  it('treats reset and full responses to a delta intent as authoritative rebuilds', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('stale', 'old')]), 0))
+    store.dispatch(normalizeMessagesResult({
+      kind: 'reset',
+      items: [message('fresh', 'new')],
+      nextCursor: null,
+      nextSince: 'since-reset',
+    }, {
+      directory: '/work', sessionID: 's1', operation: 'delta', requestClock: store.clock,
+      policy: 'merge-latest',
+    }))
+    expect(store.snapshot.value.order).toEqual(['fresh'])
+
+    store.dispatch(normalizeMessagesResult(full([message('newest', 'newest')]), {
+      directory: '/work', sessionID: 's1', operation: 'delta', requestClock: store.clock,
+      policy: 'merge-latest',
+    }))
+    expect(store.snapshot.value.order).toEqual(['newest'])
+  })
+})
+
+describe('normalizer', () => {
+  it('deduplicates replayed token seq before producing a DomainEvent', () => {
+    const normalizer = createDomainEventNormalizer()
+    const event: ControlEvent = {
+      type: 'token.delta',
+      sessionID: 's1',
+      messageID: 'm1',
+      partID: 'p1',
+      text: 'x',
+      seq: 8,
+      partEventRevision: 2,
+    }
+
+    expect(normalizer.normalizeSse(event, '/work')?.type).toBe('stream.delta')
+    expect(normalizer.normalizeSse(event, '/work')).toBeNull()
+  })
+
+  it('keeps replay sequence ledgers isolated by directory and session', () => {
+    const normalizer = createDomainEventNormalizer()
+    const event: ControlEvent = {
+      type: 'token.delta',
+      sessionID: 'same',
+      messageID: 'm1',
+      partID: 'p1',
+      text: 'x',
+      seq: 8,
+    }
+
+    expect(normalizer.normalizeSse(event, '/a')?.type).toBe('stream.delta')
+    expect(normalizer.normalizeSse(event, '/b')?.type).toBe('stream.delta')
+  })
+
+  it('normalizes every control family without leaking wire-shape narrowing downstream', () => {
+    const normalizer = createDomainEventNormalizer()
+    const cases: ControlEvent[] = [
+      { type: 'heartbeat' },
+      { type: 'resync', reason: 'epoch_changed' },
+      {
+        type: 'session.digest',
+        sessionID: 's1',
+        directory: '/work',
+        messagesRevision: 4,
+      },
+      {
+        type: 'qp',
+        kind: 'question.resolved',
+        eventType: 'question.replied',
+        resolution: 'replied',
+        directory: '/work',
+        properties: { id: 'q1', sessionID: 's1' },
+      },
+    ]
+
+    expect(cases.map((event) => normalizer.normalizeSse(event, '/work')?.type)).toEqual([
+      'transport.heartbeat',
+      'session.resync',
+      'session.digest',
+      'workflow.resolved',
+    ])
+  })
+
+  it('records session digest revision on the matching session snapshot', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    const normalizer = createDomainEventNormalizer()
+    const event = normalizer.normalizeSse({
+      type: 'session.digest',
+      sessionID: 's1',
+      directory: '/work',
+      messagesRevision: 9,
+    }, '/work')
+    if (event === null) throw new Error('digest unexpectedly dropped')
+
+    store.dispatch(event)
+
+    expect(store.snapshot.value.messagesRevision).toBe(9)
+  })
+
+  it('preserves the complete transport meta contract', () => {
+    const normalizer = createDomainEventNormalizer()
+
+    expect(normalizer.normalizeSse({
+      type: 'meta',
+      meta: {
+        subscriberId: 'subscriber-1',
+        tokens: true,
+        capabilities: { sseReplay: true, tokenFrameSeq: true },
+        epoch: 'epoch-1',
+        seqBase: 17,
+      },
+    }, '/work')).toEqual({
+      type: 'transport.meta',
+      subscriberID: 'subscriber-1',
+      tokens: true,
+      capabilities: { sseReplay: true, tokenFrameSeq: true },
+      epoch: 'epoch-1',
+      seqBase: 17,
+    })
+  })
+
+  it('resets token replay admission when the transport epoch changes', () => {
+    const normalizer = createDomainEventNormalizer()
+    const meta = (epoch: string): ControlEvent => ({
+      type: 'meta',
+      meta: { subscriberId: 'sub', tokens: true, capabilities: { sseReplay: true }, epoch, seqBase: 0 },
+    })
+    const delta = (seq: number): ControlEvent => ({
+      type: 'token.delta', sessionID: 's1', messageID: 'm1', partID: 'p1', text: 'x', seq,
+    })
+
+    normalizer.normalizeSse(meta('epoch-1'), '/work')
+    expect(normalizer.normalizeSse(delta(8), '/work')?.type).toBe('stream.delta')
+    expect(normalizer.normalizeSse(delta(8), '/work')).toBeNull()
+    normalizer.normalizeSse(meta('epoch-2'), '/work')
+
+    expect(normalizer.normalizeSse(delta(1), '/work')?.type).toBe('stream.delta')
+  })
+
+  it('represents an absent digest revision as unknown instead of revision zero', () => {
+    const normalizer = createDomainEventNormalizer()
+
+    expect(normalizer.normalizeSse({
+      type: 'session.digest', sessionID: 's1', directory: '/work',
+    }, '/work')).toMatchObject({ type: 'session.digest', messagesRevision: null })
+  })
+})
+
+describe('SessionMessageStore lifecycle and compound identity', () => {
+  it('reuses only an exact directory+sessionID key and replaces the shallow snapshot', () => {
+    const scope = effectScope()
+    scope.run(() => {
+      const registry = new SessionMessageStoreRegistry()
+      const a = registry.get('/a', 's1')
+      const same = registry.get('/a', 's1')
+      const otherDirectory = registry.get('/b', 's1')
+      const before = a.snapshot.value
+      a.dispatch(normalizeMessagesResult(full([message('m1', 'x')]), {
+        directory: '/a',
+        sessionID: 's1',
+        operation: 'refresh',
+        requestClock: 0,
+        policy: 'replace',
+      }))
+
+      expect(a).toBe(same)
+      expect(a).not.toBe(otherDirectory)
+      expect(a.snapshot.value).not.toBe(before)
+      registry.dispose()
+    })
+    scope.stop()
+  })
+
+  it('does not replace the shallow snapshot for a fenced foreign event', () => {
+    const store = new SessionMessageStore('/a', 's1')
+    const before = store.snapshot.value
+
+    expect(store.dispatch(authority(full([message('m1', 'x')]), 0))).toBe(false)
+    expect(store.snapshot.value).toBe(before)
+  })
+})
+
+describe('MessageSyncCoordinator', () => {
+  it('keeps AbortController ownership isolated per operation', async () => {
+    const signals: AbortSignal[] = []
+    const pending: Array<(value: MessagesResult) => void> = []
+    const read = vi.fn((_sid: string, _query: object, options: { signal?: AbortSignal }) => {
+      if (options.signal !== undefined) signals.push(options.signal)
+      return new Promise<MessagesResult>((resolve) => pending.push(resolve))
+    })
+    const store = new SessionMessageStore('/work', 's1')
+    const sync = new MessageSyncCoordinator(store, { read })
+
+    const refresh1 = sync.readAuthorityPage({ operation: 'refresh', query: { limit: 50 } })
+    const page = sync.readAuthorityPage({ operation: 'page', query: { before: 'c1', limit: 50 } })
+    const refresh2 = sync.readAuthorityPage({ operation: 'refresh', query: { limit: 50 } })
+
+    expect(signals[0]?.aborted).toBe(true)
+    expect(signals[1]?.aborted).toBe(false)
+    expect(signals[2]?.aborted).toBe(false)
+    pending[1]?.(full([]))
+    pending[2]?.(full([]))
+    await Promise.all([page, refresh2])
+    await expect(refresh1).rejects.toMatchObject({ name: 'AbortError' })
+    sync.dispose()
+  })
+
+  it('does not turn an intentionally superseded read into a trailing retry', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const sync = new MessageSyncCoordinator(new SessionMessageStore('/work', 's1'), {
+      trailingMs: 10,
+      read: async (_sessionID, _query, { signal }) => {
+        calls += 1
+        if (calls === 1) {
+          return await new Promise<MessagesResult>((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+          })
+        }
+        return full([message(`m${calls}`, 'ok')])
+      },
+    })
+
+    const superseded = sync.sync({ operation: 'refresh' }, 'replace')
+    const winner = sync.sync({ operation: 'refresh' }, 'replace')
+    await Promise.all([superseded, winner])
+    await vi.advanceTimersByTimeAsync(20)
+
+    expect(calls).toBe(2)
+    sync.dispose()
+  })
+
+  it('honors Retry-After circuit and trailing-merges automatic refreshes', async () => {
+    vi.useFakeTimers()
+    const busy = Object.assign(new Error('busy'), { status: 503, retryAfterSeconds: 3 })
+    const read = vi.fn()
+      .mockRejectedValueOnce(busy)
+      .mockResolvedValue(full([message('m1', 'ok')]))
+    const store = new SessionMessageStore('/work', 's1')
+    const sync = new MessageSyncCoordinator(store, { read, trailingMs: 100 })
+
+    await expect(sync.sync({ operation: 'refresh', query: { limit: 50 } }, 'merge-latest'))
+      .resolves.toMatchObject({ status: 'failed' })
+    sync.schedule({ operation: 'refresh', query: { limit: 50 } }, 'merge-latest')
+    sync.schedule({ operation: 'refresh', query: { limit: 50 } }, 'merge-latest')
+    await vi.advanceTimersByTimeAsync(2_999)
+    expect(read).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(101)
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(store.snapshot.value.order).toEqual(['m1'])
+    sync.dispose()
+  })
+
+  it('reschedules trailing work when another operation extends the open circuit', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const rejectors: Array<(error: unknown) => void> = []
+    const read = vi.fn(() => {
+      calls += 1
+      if (calls <= 2) {
+        return new Promise<MessagesResult>((_resolve, reject) => rejectors.push(reject))
+      }
+      return Promise.resolve(full([message(`m${calls}`, 'ok')]))
+    })
+    const sync = new MessageSyncCoordinator(new SessionMessageStore('/work', 's1'), { read })
+
+    const refresh = sync.sync({ operation: 'refresh' })
+    const page = sync.sync({ operation: 'page', query: { before: 'cursor' } })
+    rejectors[0]?.(Object.assign(new Error('short outage'), { status: 503, retryAfterSeconds: 0.01 }))
+    await refresh
+    rejectors[1]?.(Object.assign(new Error('long outage'), { status: 503, retryAfterSeconds: 0.05 }))
+    await page
+    await vi.advanceTimersByTimeAsync(20)
+    expect(calls).toBe(2)
+
+    await vi.advanceTimersByTimeAsync(40)
+    expect(calls).toBe(4)
+    sync.dispose()
+  })
+
+  it('uses the full-message authority lane for terminal ownership handoff', async () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch({
+      type: 'stream.delta', directory: '/work', sessionID: 's1', messageID: 'm1', partID: 'p1',
+      text: 'draft', partEventRevision: 1,
+    })
+    const readFull = vi.fn().mockResolvedValue(message('m1', 'final', { completed: true, partID: 'p1' }))
+    const sync = new MessageSyncCoordinator(store, { readFull })
+
+    await sync.syncAuthorityMessage('m1')
+
+    expect(readFull).toHaveBeenCalledWith('s1', 'm1', expect.objectContaining({ directory: '/work' }))
+    expect(store.snapshot.value.entities['m1']?.parts['p1']?.text).toBe('final')
+    expect(store.snapshot.value.generation).toBeNull()
+    sync.dispose()
+  })
+
+  it('trailing-retries a failed full-message authority handoff', async () => {
+    vi.useFakeTimers()
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch({
+      type: 'stream.delta', directory: '/work', sessionID: 's1', messageID: 'm1', partID: 'p1',
+      text: 'draft', partEventRevision: 1,
+    })
+    let calls = 0
+    const sync = new MessageSyncCoordinator(store, {
+      trailingMs: 1,
+      readFull: async () => {
+        calls += 1
+        if (calls === 1) {
+          throw Object.assign(new Error('unavailable'), { status: 503, retryAfterSeconds: 0.01 })
+        }
+        return message('m1', 'final', { completed: true, partID: 'p1' })
+      },
+    })
+
+    expect((await sync.syncAuthorityMessage('m1')).status).toBe('failed')
+    await vi.advanceTimersByTimeAsync(20)
+
+    expect(calls).toBe(2)
+    expect(store.snapshot.value.entities['m1']?.parts['p1']?.text).toBe('final')
+    sync.dispose()
+  })
+})
+
+describe('message recovery', () => {
+  it('rebuilds from the newest page and boundedly drains until the old anchor is covered', async () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('old-new', 'old-new')]), 0))
+    store.dispatch(normalizeMessagesResult(full([message('old-anchor', 'old')]), {
+      directory: '/work', sessionID: 's1', operation: 'page', requestClock: store.clock,
+      policy: 'prepend',
+    }))
+    const read = vi.fn()
+      .mockResolvedValueOnce(full([message('new-2', 'new2'), message('new-3', 'new3')], 'c1', 's2'))
+      .mockResolvedValueOnce(full([message('old-anchor', 'fresh old'), message('new-1', 'new1')], null, 's2'))
+    const sync = new MessageSyncCoordinator(store, { read })
+    const recovery = createMessageRecovery(store, sync)
+
+    await recovery.resync()
+
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(store.snapshot.value.order).toEqual(['old-anchor', 'new-1', 'new-2', 'new-3'])
+    expect(store.snapshot.value.entities['old-new']).toBeUndefined()
+    sync.dispose()
+  })
+
+  it('uses the previous loaded-page count as the exact recovery drain budget', async () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('old-anchor', 'old')]), 0))
+    const read = vi.fn().mockResolvedValue(full([message('new-1', 'new')], 'c1'))
+    const sync = new MessageSyncCoordinator(store, { read })
+
+    const result = await createMessageRecovery(store, sync).resync()
+
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({ restoredAnchor: false, pagesRead: 1, stoppedBy: 'page-budget' })
+    sync.dispose()
+  })
+
+  it('retains the original anchor and page budget when a failed recovery is retried', async () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('old-new', 'old-new')]), 0))
+    store.dispatch(normalizeMessagesResult(full([message('old-anchor', 'old')]), {
+      directory: '/work', sessionID: 's1', operation: 'page', requestClock: store.clock,
+      policy: 'prepend',
+    }))
+    const read = vi.fn()
+      .mockResolvedValueOnce(full([message('new-2', 'new2')], 'c1'))
+      .mockRejectedValueOnce(new Error('older page failed'))
+      .mockResolvedValueOnce(full([message('new-2', 'new2')], 'c1'))
+      .mockResolvedValueOnce(full([message('old-anchor', 'fresh old')], null))
+    const sync = new MessageSyncCoordinator(store, { read })
+    const recovery = createMessageRecovery(store, sync)
+
+    await expect(recovery.resync()).rejects.toThrow('older page failed')
+    await expect(recovery.resync()).resolves.toMatchObject({ restoredAnchor: true, pagesRead: 2 })
+
+    expect(read).toHaveBeenCalledTimes(4)
+    expect(store.snapshot.value.order).toEqual(['old-anchor', 'new-2'])
+    sync.dispose()
+  })
+
+  it('revalidates retained expanded messages and reports dropped expanded identities', async () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('m1', 'skeleton')]), 0))
+    const read = vi.fn().mockResolvedValue(full([message('m1', 'fresh skeleton')]))
+    const readFull = vi.fn().mockResolvedValue(message('m1', 'full body', { completed: true }))
+    const sync = new MessageSyncCoordinator(store, { read, readFull })
+
+    const result = await createMessageRecovery(store, sync).resync({
+      revalidateMessageIDs: ['m1', 'deleted'],
+    })
+
+    expect(readFull).toHaveBeenCalledTimes(1)
+    expect(store.snapshot.value.entities['m1']?.parts['p-m1']?.text).toBe('full body')
+    expect(result.revalidatedMessageIDs).toEqual(['m1'])
+    expect(result.droppedMessageIDs).toEqual(['deleted'])
+    sync.dispose()
+  })
+
+  it('does not backfill older pages when there was no previous anchor', async () => {
+    const store = new SessionMessageStore('/work', 's1')
+    const read = vi.fn().mockResolvedValue(full([message('new-1', 'new')], 'c1'))
+    const sync = new MessageSyncCoordinator(store, { read })
+
+    const result = await createMessageRecovery(store, sync).resync()
+
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(result.restoredAnchor).toBe(true)
+    sync.dispose()
+  })
+})
+
+function question(id: string, directory = '/work'): QuestionEntry {
+  return {
+    id,
+    sessionID: 's1',
+    directory,
+    questions: [{ question: 'Continue?', options: [] }],
+  }
+}
+
+function emptyPermissions(): PendingResult<PermissionEntry> {
+  return {
+    items: [],
+    errors: [],
+    authoritativeDirectories: null,
+    discoveryComplete: true,
+  }
+}
+
+describe('WorkflowStore', () => {
+  it('does not let an in-flight old asked authority response revive an optimistic resolution', async () => {
+    let release!: (value: PendingResult<QuestionEntry>) => void
+    const questions = new Promise<PendingResult<QuestionEntry>>((resolve) => { release = resolve })
+    const store = new WorkflowStore({
+      getQuestions: () => questions,
+      getPermissions: async () => emptyPermissions(),
+      replyQuestion: async () => undefined,
+      rejectQuestion: async () => undefined,
+      replyPermission: async () => undefined,
+    })
+    const normalizer = createDomainEventNormalizer()
+    const asked = normalizer.normalizeSse({
+      type: 'qp',
+      kind: 'question.asked',
+      eventType: 'question.asked',
+      directory: '/work',
+      properties: {
+        id: 'q1',
+        sessionID: 's1',
+        questions: [{ question: 'Continue?', options: [] }],
+      },
+    }, '/work')
+    if (asked === null) throw new Error('asked event unexpectedly deduplicated')
+    store.applyEvent(asked)
+    const refresh = store.refresh()
+    await store.replyQuestion('/work', 'q1', [['yes']])
+    release({
+      items: [question('q1')],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+    })
+    await refresh
+
+    const key = workflowKey('question', '/work', 'q1')
+    expect(store.snapshot.value.requests[key]?.status).toBe('resolved')
+    expect(store.snapshot.value.visibleKeys).not.toContain(key)
+    store.dispose()
+  })
+
+  it('applies partial authority only to declared directories', async () => {
+    const store = new WorkflowStore({
+      getQuestions: async () => ({
+        items: [question('a', '/a')],
+        errors: [],
+        authoritativeDirectories: ['/a'],
+        discoveryComplete: true,
+      }),
+      getPermissions: async () => emptyPermissions(),
+      replyQuestion: async () => undefined,
+      rejectQuestion: async () => undefined,
+      replyPermission: async () => undefined,
+    })
+    store.adoptQuestions({
+      items: [question('b', '/b')],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+    })
+    await store.refresh()
+
+    expect(store.snapshot.value.visibleKeys).toEqual([
+      workflowKey('question', '/b', 'b'),
+      workflowKey('question', '/a', 'a'),
+    ])
+    store.dispose()
+  })
+
+  it('retains both question and permission directory errors from one refresh', async () => {
+    const store = new WorkflowStore({
+      getQuestions: async () => ({
+        items: [],
+        errors: [{ directory: '/q', code: 'question_failed' }],
+        authoritativeDirectories: [],
+        discoveryComplete: false,
+      }),
+      getPermissions: async () => ({
+        items: [],
+        errors: [{ directory: '/p', code: 'permission_failed' }],
+        authoritativeDirectories: [],
+        discoveryComplete: false,
+      }),
+      replyQuestion: async () => undefined,
+      rejectQuestion: async () => undefined,
+      replyPermission: async () => undefined,
+    })
+
+    await store.refresh()
+
+    expect(store.snapshot.value.errors.map((error) => error.code)).toEqual([
+      'question_failed',
+      'permission_failed',
+    ])
+    store.dispose()
+  })
+
+  it('uses collision-free stable keys for directory and request identity', () => {
+    expect(workflowKey('question', '/a:b', 'c'))
+      .not.toBe(workflowKey('question', '/a', 'b:c'))
+  })
+})
+
+describe('buildBlocks pure semantic projection', () => {
+  it('retains question and unknown parts instead of silently hiding them', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    const wire: MessageSkeleton = {
+      info: { id: 'm1', sessionID: 's1', role: 'assistant', time: { created: 1 } },
+      parts: [
+        { id: 'q', sessionID: 's1', messageID: 'm1', type: 'question', state: {} },
+        { id: 'future', sessionID: 's1', messageID: 'm1', type: 'future-part' },
+      ],
+    }
+    store.dispatch(authority(full([wire]), 0))
+    const entity = store.snapshot.value.entities['m1']
+    if (entity === undefined) throw new Error('message missing')
+
+    expect(buildBlocks(entity.partOrder.map((id) => entity.parts[id]!), 'settled').map((b) => b.kind))
+      .toEqual(['question', 'unknown'])
+  })
+})
