@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// M4B（m4-plan §3）：工具卡片统一外壳——icon + title + 状态徽标 + chevron +
+// M4B（docs/archive/m4-plan.md §3）：工具卡片统一外壳——icon + title + 状态徽标 + chevron +
 // 折叠 preview / 展开 detail 双区。
 // Lane F1：升级为唯一卡片基座：
 //   - status 四态字面量 'success'|'error'|'running'|'pending'

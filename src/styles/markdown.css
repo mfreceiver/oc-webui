@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * 共享 Markdown 容器（design-audit §四.4 批次 B-1）。
+ * 共享 Markdown 容器（docs/archive/design-audit.md §四.4 批次 B-1）。
  * 被 AssistantMessageRow / StreamingText / FrameworkNoticeCard 通过
  * .markdown-content class 引入。深/浅主题通过 token 引用自适应。
  * 组件级差异（font-size / line-height）由各组件 scoped 样式覆盖。

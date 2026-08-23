@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// M4B（m4-plan §3）：单 part 摘要卡片——按类别渲染 READS/EDITS/SHELL/THINKING/
+// M4B（docs/archive/m4-plan.md §3）：单 part 摘要卡片——按类别渲染 READS/EDITS/SHELL/THINKING/
 // CONTROL/OTHER 摘要（文件名 / ±行数 / $cmd 首行 / 思考摘要 / 待办计数等），
 // 外壳统一 ToolCardShell。纯展示组件：数据源是 sidecar thin skeleton 投影的
 // 安全字段（tool part 工具名在顶层 `tool`；输入在 `state.input` 白名单

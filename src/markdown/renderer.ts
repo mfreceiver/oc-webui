@@ -1,6 +1,6 @@
 // src/markdown/renderer.ts
 //
-// R8/R10 安全 markdown 渲染器（docs/mvp-plan.md §7，D9/D8 技术栈）。
+// R8/R10 安全 markdown 渲染器（docs/archive/mvp-plan.md §7，D9/D8 技术栈）。
 // renderMarkdown(src) 纯函数：markdown 文本 -> 安全 HTML 字符串。
 //
 // 分层防御（外 -> 内依次生效，R8 要求 DOMPurify 在全部自定义 renderer 之后终检）：
@@ -213,7 +213,7 @@ md.renderer.rules.image = (tokens, idx) => escapeHtml(tokens[idx].content)
 
 // L3：URL scheme 白名单（R8「链接仅 http/https」）
 // 无 scheme 的相对 URL：拒绝以 /file 开头（D9——/file mount 已屏蔽，UI 任何 /file 流量
-// 都视为异常（mvp-plan §9），可点击链接不得打开被屏蔽端点）；其余相对路径与协议相对
+// 都视为异常（docs/archive/mvp-plan.md §9），可点击链接不得打开被屏蔽端点）；其余相对路径与协议相对
 // //host（network-path reference，host 由当前 origin 提供）放行。
 // 判定对原始串与 dot-segment 规范化后的串同时进行：`/docs/../file/x` 字面不以 /file
 // 开头，但浏览器导航时按 URL 规则解析为 /file/x（rev-sgpt 复审 F7）。

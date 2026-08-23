@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!-- F-030b（审计整改 B6）：纵深防御 CSP 预设。已过 google-chrome 无头浏览器级
          冒烟（页面加载+API+SSE token 流+动态 shiki chunk+零 CSP violation，见
-         docs/audit/REMEDIATION-LOG.md B6 节）。各指令依据：
+         docs/archive/audit/REMEDIATION-LOG.md B6 节）。各指令依据：
            - script-src 'self'：Vite 产物全部为同源 module 脚本，无内联脚本
            - style-src 'self'：SFC 样式全部抽离为同源 CSS 文件
            - style-src-attr 'unsafe-inline'：Vue :style 绑定与 Shiki 双主题输出的

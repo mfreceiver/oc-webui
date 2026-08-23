@@ -1,6 +1,6 @@
 // src/markdown/renderer.test.ts
 //
-// R8/R10 恶意样本矩阵逐项落测（docs/mvp-plan.md §7）。
+// R8/R10 恶意样本矩阵逐项落测（docs/archive/mvp-plan.md §7）。
 // 结构性断言走 happy-dom 解析输出（querySelector/attribute），不依赖字符串巧合。
 //
 // 决定记录（任务要求记录的项）：

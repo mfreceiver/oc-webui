@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use ocmar-subagent-driven-development (recommended) or ocmar-executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 消除 2026-08-22 设计体系审计（`docs/design-audit-2026-08-22.md`）确认的全部 12 项问题（①-⑫，其中 ⑫ 渐进收敛项部分豁免），按 6 个批次落地。
+**Goal:** 消除 2026-08-22 设计体系审计（`docs/archive/design-audit-2026-08-22.md`）确认的全部 12 项问题（①-⑫，其中 ⑫ 渐进收敛项部分豁免），按 6 个批次落地。
 
 **Architecture:** 纯 CSS 令牌层修补（R1）→ 主题切换器激活既有三块令牌架构（R2）→ 目录色板浅色前景变体 + composer 可及性（R3）→ 问询卡族令牌化与共享层（R4）→ locale 统一 zh-CN（R5）→ 全局工具类与散装收敛（R6）。不引入任何运行时依赖，不动 v4 协议层。
 

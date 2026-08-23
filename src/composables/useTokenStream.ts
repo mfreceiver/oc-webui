@@ -1,5 +1,5 @@
 /**
- * Token-stream SSE 消费 composable（M2 Wave2-T1，mvp-plan §8 M2 出口）。
+ * Token-stream SSE 消费 composable（M2 Wave2-T1，docs/archive/mvp-plan.md §8 M2 出口）。
  *
  * 独立连接：GET /slimapi/sessions/{sid}/stream（token 流 ≠ 控制面 /slimapi/events，
  * 连接层独立实现；SSE **解析**复用 src/sse/parse.ts 纯解析器）。
@@ -533,7 +533,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
   }
 
   /**
-   * F4（rev-2，mvp-plan §3.1「切后台即断开」）：hidden → 停当前流（保留意图/
+   * F4（rev-2，docs/archive/mvp-plan.md §3.1「切后台即断开」）：hidden → 停当前流（保留意图/
    * live/Last-Event-ID——断开是暂停，重连是继续）；visible → 按 sessionId 非
    * null 受控重开。与 sid 切换竞态由同一 generation 机制隔离（迟到回调全失效）。
    */

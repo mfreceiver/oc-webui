@@ -2,6 +2,69 @@
 
 本文件记录面向用户的版本变更。版本号遵循语义化版本（SemVer）。
 
+## 4.15.2（2026-08-23）
+
+- 修复：Q4 重连对账 grace 窗口上限设定与取消路径直接测试；resync held-delta 用例补充。
+- 清理：移除 `fileUrl` 死代码链路；FilesTab 接入共享 `fileDownload` 工具函数。
+- 文档：参照路径随 opencode-src 迁移更新（ocdroid/opencode-src → oc-slimapi src-ref/）。
+
+## 4.15.1（2026-08-23）
+
+- 新增：question 挂起期消息同步根修（Q1-Q4）——question.asked 即时权威同步 barrier；resync/memory-limit 冻结 live 与权威恢复通知；可见会话 continuity resync 即时恢复；控制面同 epoch 重连节流对账。
+- 修复：Q1 评审——barrier 首请求尊重退避、resync 接管竞态闭合；Q2 冻结证据竞态三修复；Q3 resync 接管在途初始请求与 digest 补偿；Q4 重连对账 grace 窗口防跨 chunk 竞态。
+- 优化：显式 freeze epoch 回合边界；证据携带请求发起代次与 hint 所有权 ownerGen 隔离。
+
+## 4.15.0（2026-08-23）
+
+- 新增：三栏宽度体系重构——侧栏状态机（DOCKED/HIDDEN/AUTO_HIDDEN/FLOATING 归一 + 折叠释放轨道 + 迟滞）；流体轨几何（吃余量分配 + K 单调 + tier 合并 + 右栏 pin）；侧栏动画全表（@property 轨道过渡 + 进出场编排 + reduced-motion）；侧栏拖拽调宽 + 超宽屏外壳边界；列内分级（prose 880 舒适上限 + 移动端气泡 92%）。
+- 重构：布局宽度常量单一来源——`shellConstants.ts` 驱动 CSS 变量。
+- 优化：关联项目弹窗增强——浏览目录入口迁入弹窗、计数对齐活跃口径。
+- 修复：ActionsMenu 浏览结果弹窗误关闭 + 连接诊断卡紧凑化；拖拽锁死/one 档 a11y/关闭链/ARIA/度量单源。
+
+## 4.14.0（2026-08-22）
+
+- 新增：对齐 slimapi 4.11.0 新能力全批迁移——差分刷新（messages `?since=` 状态机，SyncState 四态）；digest messagesRevision 水位驱动差分；file/raw 三消费端迁移（FilesTab/FilePreview/FileBrowseDialog）+ 共享 `fileContentType` 分流模块；thin ETag（children/diff 接入 If-None-Match→304 缓存回放）；readiness `sessions.details.v4` 同步；health 降级 banner + auxiliary_unavailable 退避。
+- 优化：左栏紧凑化——关联项目紧凑单行会话行（--fs-small/共享 34px 动作列/标题截断）；浏览＋迁近期会话；解除关联对齐；垂直滚动条隐藏消抖。
+- 文档：更正 AGENTS.md 远端名——remote 实为 origin（托管于 vectory）。
+
+## 4.13.0（2026-08-22）
+
+- 新增：FileBrowseDialog 中央大窗文件浏览（Tab trap/焦点恢复/stale 目录守卫/CSS.escape）；FilesTab 行菜单（浏览/下载）；SyncedSpinner 挂载时采样（相位同步+修复逐渲染 seek 冻结）；`useNowTick` 定时刷新 composable（sec·min·hr·day 格式）。
+- 优化：侧栏两区 item 同基座——SessionRow 目录模式/LinkedProjects 复用+composite/busy 接通/无会话不渲染时间/子会话同款菜单链；工具卡移除文件尺寸与第二行副标题（READS 摘要并入单行）/EDITS 文件数右对齐/移除「运行中·已完成」文字（statusText opt-out）；聊天发送强制置底（forceScrollToBottom）/textarea 滚动条隐藏/选择器选中后不提供「默认」项；60s 可见轮询 + hidden digest trailing 守卫。
+
+## 4.12.0（2026-08-22）
+
+- 优化：设计体系整改 R1-R6 全批落地——Shiki 双主题解析 CSS（修复代码高亮整体失效）；pending/面包屑 outline→on-surface-variant；行内 code 统一 fs-code；删除 6 个死令牌；html 级抗锯齿移除。
+- 新增：主题切换器——`useTheme` 三态（auto/light/dark）+ localStorage 持久化 + LeftPane 头部按钮（图标随偏好轮换）；色板可及性分档（文字 4.6/图标 3.05）；问询卡族 rem 清零 + qa-\* 共享层 `action-cards.css` + `--control-height` 令牌；locale 统一 zh-CN（紧凑时间格式/Intl zh-CN/dt 提供商）。
+- 优化：`banner-error`/`btn-mini`/`truncate-single` 全局类；duration 令牌三档（quick/mid/slow）；spinner 复用；细横幅三胞胎合并；disabled opacity/36px/30px/10px 全量令牌化。
+
+## 4.11.1（2026-08-22）
+
+- 优化：API 端点使用优化——details 批量窗口替代逐会话点查、digest 驱动精拉（favEpoch 所有权/coveredGen 覆盖判定/串行 coalesce）、首开消息 limit=100、503 fail-closed 指数退避、missing 剔除缓存、degraded UI 标记。
+- 修复：发送按钮对齐与图标恒白——竖直居中、左右留白对称、纸飞机朝上且三套主题下前景恒 `#ffffff`；发送图标 rotate(-45deg)。
+
+## 4.11.0（2026-08-22）
+
+- 新增：设计体系 B1-B4——颜色基础（P0 发送按钮对比度、49 令牌归并、别名清理、暗色表面渐变）；排版收敛（lh/fw/ls 令牌统一、等宽 CJK 回退、watermark `--wm-size` 模型）；质感层（motion/shadow/z 令牌、全局滚动条 + reduced-motion、bare-px 清理、入场动画）；别名清理（border-color 移除、scrim 纳入主题块、icon 死层删除、empty-state 打磨）。
+
+## 4.10.0（2026-08-22）
+
+- 新增：中间栏自适应空间——`useRailSpace` composable（`solveRailSpace` 纯函数镜像 CSS rail 常量、resize 驱动响应式）；MainShell 三级降级（center <720px → 自动折叠右栏，再折叠左栏；用户折叠的栏释放空间给中间栏；自动折叠的栏以临时向内浮动浮层重新打开 + scrim）。
+- 修复：已关联项目计数徽标改为「· N ses」并与项目名点号分隔；左栏行对齐收敛——近期会话三角间距收紧、两分区文字左缘对齐；已关联项目标题去「的」，N session(s) 徽标上移标题行；LinkProjectDialog watch 加 `immediate` 兜底 open=true 直接挂载的首拉。
+
+## 4.9.0（2026-08-22）
+
+- 新增：对齐 oc-slimapi 4.9.0——PartCards 支持 `filesTotal`/`outputBytes`/status badges；EDITS 折叠态文件披露（`state.metadata.files`，骨架展示无展开）；协议类型 `PartSkeletonFilesItem` + `files`/`filesTotal`；新增 4 个测试套件（`useBreakpoint`/`useElapsedTimer`/`useRightPane`/`LinkProjectDialog`）。
+- 优化：样式令牌收敛——移除重复 `--fs-16`/`--fs-20`，添加 `--composer-on-accent`，22 处字号 px→令牌，29 处圆角字面量→令牌，drawer scrim 对齐 `--scrim`。
+- 清理：移除 7 个死图标导出、陈旧 `RunningPill` 注释、测试 `mode:'v3'` 遗留。
+
+## 4.8.0（2026-08-22）
+
+- 新增：结构化提供商错误链——`ProviderErrorCard` 含重试倒计时、生命周期作用域全局错误（MainShell）；子树中止——collect-before-send 生成门控、部分失败通知、中止所有权序列（重叠中止）、中止期间发送门控；跨终端 question 决议——`question.replied`/`rejected`（含 .v2）乐观移除；会话目录颜色系统（djb2 16 色调色板 `useDirectoryColor`）；ContextTab 目录+ID 复合缓存键。
+- 优化：聊天区 1080 列宽、全宽顶栏色带、三级高度；工具卡统一外壳、50% 透明背景、懒展开内容；用户消息悬停显示回复/分叉按钮；会话行哈希色选中、忙碌 spinner 着色、紧凑 s/m/h/d 时间；子会话忙碌时保留 Agent 名；聊天水印哈希色 basename + 长度自适应字号；左栏单轨滚动、4 态折叠布局、强调分区标题；ActionsMenu 请求 epoch 失效、`closeResult` 重置 `invokePending`；会话菜单移除强制中止/删除项的省略号。
+- 修复：`StatusSlot` 字符串 `lastError` 修复。
+- 文档：DEPLOYMENT.md 安全符号链接重建步骤（rm 后 ln）；双入口统一消费 `dist/`——`/var/www/oc-webui` 改符号链接集，废弃 rsync 发布步。
+
 ## 4.7.1（2026-08-21）
 
 - 新增：客户端实例标识 `X-Client-Id`——每个浏览器首次访问时生成并持久化 UUID，所有 /slimapi/ 请求（含 SSE 流）自动携带，服务端可区分不同浏览器的访问流量（观测性归因，非鉴权；清除站点数据后重置）。

@@ -4,7 +4,7 @@
  * MainShell.vue:445）。useRecentSessions 的 digest changed 定向刷新已改走
  * §18 批量端点 postSessionDetails（useSessionList 消费方此前已随 F-016 退役）。
  *
- * 动机（docs/changed-refinement-plan.md §3，历史背景）：wire=4 下 digest 帧
+ * 动机（changed-refinement-plan 已清理，见 git history §3，历史背景）：wire=4 下 digest 帧
  * 恒带 changed（契约 §7.2），两个 store 对同一帧的重复单查必须合并为一次
  * 网络请求；digest 风暴下同 sid 连续帧在短 TTL 窗口内不重复打网。
  *

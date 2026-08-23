@@ -1,5 +1,5 @@
 /**
- * digest watermark（mvp-plan R5/§3.1）：幂等判定工具。
+ * digest watermark（docs/archive/mvp-plan.md R5/§3.1）：幂等判定工具。
  * 规则：watermark = (updatedAt, messageID) 二元组字典序比较；
  *  - updatedAt 严格递增 → 前进；
  *  - updatedAt 相等 → messageID 字典序 tie-break（双方均存在且更新才前进）；

@@ -11,7 +11,7 @@ import {
   type EtagSnapshot,
 } from './etagCache'
 
-/* Task 1（v3-traffic-plan T1-C1）：模块单例 ETag 缓存纯逻辑。
+/* Task 1（v3-traffic-plan 已清理，见 git history T1-C1）：模块单例 ETag 缓存纯逻辑。
  * 语义要点：
  * - cacheKey = path + 规范化排序 query（含 wire selector ?v=）+ directory 维度；
  * - lookup 返回 structuredClone 快照，绝不交出内部可变引用；
@@ -146,7 +146,7 @@ describe('EtagSnapshot 形状', () => {
   })
 })
 
-/* Task 2（v4-adoption-plan / 审阅 B2）：epoch 全局代次——切换前在途请求不能回填。 */
+/* Task 2（v4-adoption-plan 已清理，见 git history / 审阅 B2）：epoch 全局代次——切换前在途请求不能回填。 */
 
 describe('etagCache T2 epoch 代次', () => {
   afterEach(() => clear())

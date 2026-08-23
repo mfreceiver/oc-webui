@@ -1,5 +1,5 @@
 /**
- * useTurnEdges 测试（v3-traffic-plan.md T4）。
+ * useTurnEdges 测试（v3-traffic-plan 已清理，见 git history T4）。
  *
  * T4-C1：状态机单测——重复 busy 不重置 start；迟到旧 busy 丢弃；idle 匹配当前 turn 才关；
  * idle 重放（无 open turn）忽略；非有限/负耗时丢弃；跨 sid 隔离；reset 清 open 留 closed。

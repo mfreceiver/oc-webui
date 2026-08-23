@@ -1,5 +1,5 @@
 /**
- * 「近期任务」聚合（m4-plan §2 M4A + **B5b-1 v4 全局列表 + consumer 状态机**）：
+ * 「近期任务」聚合（docs/archive/m4-plan.md §2 M4A + **B5b-1 v4 全局列表 + consumer 状态机**）：
  *
  * v4-only（协商层 detectApiMode 门闿保证 globalSessions）：单次全局
  * `getSessions({parent:'none', limit:500})` 起步 + cursor 续页；客户端按

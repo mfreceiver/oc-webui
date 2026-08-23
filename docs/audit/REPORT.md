@@ -1,6 +1,6 @@
 # oc-webui v4 全面审计报告（REPORT.md）
 
-> 审计时点：2026-08-20 21:46–23:5x（无人值守，方案 AUDIT-PLAN v1.4 唯一依据）
+> 审计时点：2026-08-20 21:46–23:5x（无人值守，方案 docs/archive/audit/AUDIT-PLAN.md v1.4 唯一依据）
 > 冻结基线：**<webui-HEAD>=3089980**（v4.5.1 工作区，冻结指纹 97b950a3…，183 文件）；**<contract-HEAD>=0b836e78（tag v4.4.0）**；隔离副本四项验证 PASS。
 
 ## ⚠️ 执行异常（两起，须人工知悉）
@@ -80,7 +80,7 @@
 
 ## 整改执行摘要（2026-08-21 追加；正文审计内容不变）
 
-本节为审计后整改执行的收尾记录，依据 `docs/audit/REMEDIATION-PLAN.md`（v1.2 门控终版）执行完毕。审计正文（上文各节）为 2026-08-17 冻结快照，保持原样；本节仅追加。
+本节为审计后整改执行的收尾记录，依据 `docs/archive/audit/REMEDIATION-PLAN.md`（v1.2 门控终版）执行完毕。审计正文（上文各节）为 2026-08-17 冻结快照，保持原样；本节仅追加。
 
 ### 总数更正说明
 
@@ -110,4 +110,4 @@
 
 - F-040 效果：主分块 1178.07→466.50 kB（-60.4%），shiki 拆 10 个按需异步 chunk，普通文本会话零加载。
 - F-030b：google-chrome 无头浏览器级冒烟五项全过（页面加载/API/SSE token 流/动态 chunk/零 CSP violation）后落地 CSP meta。
-- 全程零新依赖（package.json/package-lock 零改动）；执行细则与验收数值见 `docs/audit/REMEDIATION-LOG.md`。
+- 全程零新依赖（package.json/package-lock 零改动）；执行细则与验收数值见 `docs/archive/audit/REMEDIATION-LOG.md`。

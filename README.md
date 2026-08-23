@@ -55,5 +55,5 @@ src/
 |---|---|
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 部署与运维（serve 配置、发布流程、验收清单、故障排查） |
 | [docs/HANDOFF.md](docs/HANDOFF.md) | 开发交接（决策记录 D1–D12、源码级事实、M0–M4 执行与评审记录；历史快照） |
-| [docs/v4-pending.md](docs/v4-pending.md) | v4 契约消费台账（修订跟踪/基址探测/退役项销账） |
-| [docs/mvp-plan.md](docs/mvp-plan.md) | MVP 方案（架构 E3、风险表 R1–R10；历史文档） |
+| [docs/archive/v4-pending.md](docs/archive/v4-pending.md) | v4 契约消费台账（修订跟踪/基址探测/退役项销账） |
+| [docs/archive/mvp-plan.md](docs/archive/mvp-plan.md) | MVP 方案（架构 E3、风险表 R1–R10；历史文档） |

@@ -1,5 +1,5 @@
 /**
- * 目录路径工具（m4-plan §2 M4A，D10）：
+ * 目录路径工具（docs/archive/m4-plan.md §2 M4A，D10）：
  * - dirBasename：显示名 = 最后非空段（ocdroid WorkdirPaths.kt:116 workdirBasename 模式）；
  * - disambiguateByParent：重名消歧——仅 basename 重复的目录附加父路径段。
  */

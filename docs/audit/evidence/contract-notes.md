@@ -1,5 +1,7 @@
 # 契约精读笔记（evidence/contract-notes.md）
 
+> **契约版本基线**：本文基于 v4-contract@4.4.0 精读；未来升级 5.x 时作对比基准。
+
 > **契约冻结版本标识**：v4-contract.md @ <contract-HEAD>=0b836e78c5de62d0c73b8593bf62c6650043dedf（tag v4.4.0），sha256=592fec37223d05b0247f5851c7f5a8f860785766ebd6c4849a56b034645ae3e3，713 行；v3-contract.md 同仓冻结，sha256=0c7eb4b23d2e70fe61acbe5d5824e75f4e1ed6ddb3cbd71f8913a0cbf669b33d，288 行；INTERFACE_MAP.md sha256=e0a9b4dd…；CLIENT_CHANGES.md sha256=70074c62…。全部引文以该冻结副本为准。
 > 编号规则：C-nnn = v4 契约规范性语句（B4 矩阵行源）；V3-nnn = v3 能力清单条目（B3 矩阵行源）。摘录为节选，判定时以冻结副本原文为准。
 

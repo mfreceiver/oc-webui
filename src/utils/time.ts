@@ -1,5 +1,5 @@
 /**
- * 相对时间格式化（m4-plan §2 M4A）：递增粒度——
+ * 相对时间格式化（docs/archive/m4-plan.md §2 M4A）：递增粒度——
  * 刚刚 / N 分钟前 / N 小时前 / 昨天 / M-D（≤7 天）/ YYYY-M-D（>7 天绝对）。
  * 纯函数（now 可注入），60s 粒度刷新由调用方驱动（Sidebar nowTick）。
  */

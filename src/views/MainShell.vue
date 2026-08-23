@@ -981,7 +981,7 @@ const ReadyShell = defineComponent({
           ) {
             cards.onEvent(qp)
           }
-          // Q1（question-sync，docs/specs/QUESTION-SYNC-PLAN.md §2）：
+          // Q1（question-sync，docs/archive/specs/QUESTION-SYNC-PLAN.md §2）：
           //  - question.asked → 当前会话（sessionID + directory 双判，对齐上方
           //    digest 帧判据）即时权威同步 barrier——消息层全量首页读，保证
           //    live generation 被 question 打断后的终稿行「此刻就能读到」；

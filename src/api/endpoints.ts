@@ -1223,13 +1223,13 @@ function assertExpandFragment(
 /* ---------------------------------------------------------------------------
  * M2 写路径（v4 §10.b 收编路由）。
  *
- * 契约事实（v3-contract.md rev11 §2/§8/§10.b [冻结] + opencode-src v1.18.16
+ * 契约事实（oc-slimapi 仓库 v3-contract.md rev11 §2/§8/§10.b [冻结] + opencode-src v1.18.16
  * + proxy.py:107-165 + versioning.py:32-57）：
  * - 写路径 = §10.b 收编路由（legacy 路径 + `/slimapi` 前缀），`?v=4` +
  *   `?directory=` query（12 写端点 directory 全消费），零 X-Slimapi-Version /
  *   X-Opencode-Directory 头（X-Client-* 照发）。「不存在 catch-all 形态」。
  * - **q/p 应答同带 directory query**：上游 /question、/permission 均
- *   per-Location 路由——directory 取卡片条目携带值（mvp-plan §6.1 红线），
+ *   per-Location 路由——directory 取卡片条目携带值（docs/archive/mvp-plan.md §6.1 红线），
  *   不带会打到 sidecar 默认目录实例 → 404。
  * - 错误两级制（§10）：2xx/4xx 状态码+body 逐字透传（ApiError 正常解析平坦
  *   code）；上游 5xx/网络 → 503 upstream_unavailable；413 response_too_large；

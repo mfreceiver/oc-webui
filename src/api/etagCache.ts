@@ -1,5 +1,5 @@
 /**
- * ETag 条件请求缓存（v3-traffic-plan Task 1）——模块级单例，纯逻辑。
+ * ETag 条件请求缓存（v3-traffic-plan 已清理，见 git history Task 1）——模块级单例，纯逻辑。
  *
  * 设计要点（T1 设计 §1）：
  * - cacheKey = 请求 path + 规范化排序 query（含 wire selector ?v=）+ directory 维度，
@@ -10,7 +10,7 @@
  *   乱序迟到的旧 200 会被直接丢弃，禁止覆盖新缓存；
  * - invalidate 与淘汰都会推进代次，防止被淘汰/失效后的迟到写复活旧条目；
  * - MAX_ENTRIES=64，按插入序淘汰最旧；
- * - epoch 维度（v4-adoption-plan Task 2 / 审阅 B2）：模块级 globalGeneration，
+ * - epoch 维度（v4-adoption-plan 已清理，见 git history Task 2 / 审阅 B2）：模块级 globalGeneration，
  *   epochBump() 递增全局代次并清空全部条目；store 双 CAS（key 代次 + 全局代次
  *   都匹配才写）→ epoch 切换前发出的在途请求（无论 miss 还是命中）一律不能回填。
  */

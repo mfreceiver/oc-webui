@@ -1,5 +1,5 @@
 /**
- * usePendingCards（mvp-plan §8 M2 q/p 卡片数据层）：
+ * usePendingCards（docs/archive/mvp-plan.md §8 M2 q/p 卡片数据层）：
  * 冷启动并行拉取两聚合端点（Promise.allSettled——一个失败不拖另一个）；
  * onEvent 消费 /slimapi/events 控制流 IMMEDIATE 帧（hub_types.py:71-76 六帧名
  * verbatim 直推 `{directory, type, properties}`）：

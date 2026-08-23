@@ -1,5 +1,5 @@
 /**
- * project 收藏（m4-plan §2 M4A，D11；ocdroid WorkdirPrefs.kt 模式）：
+ * project 收藏（docs/archive/m4-plan.md §2 M4A，D11；ocdroid WorkdirPrefs.kt 模式）：
  * - localStorage `oc-webui:project-favorites`，存储**原始路径**数组（API 扇出与
  *   显示需要原始形态）；
  * - MRU 语义：toggle 已收藏 → 移除；toggle 未收藏 → 头插为最近使用；

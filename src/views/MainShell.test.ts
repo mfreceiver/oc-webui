@@ -2000,7 +2000,7 @@ describe('MainShell SF2 取消关联集成测试（修复叶子组件测试缺�
 
 
 /* ------------------------------------------------------------------------- *
- * T2（v4-adoption-plan Task 2 / 审阅 R1）：SSE epoch 恢复策略——单一所有权
+ * T2（v4-adoption-plan 已清理，见 git history Task 2 / 审阅 R1）：SSE epoch 恢复策略——单一所有权
  * （解析在 replay 层→SseState.epoch），MainShell 只消费。v4 恢复决策：
  * 首个 meta 建基线 / 同 epoch 零全量 / epoch 变化恰一次全量 + epochBump /
  * meta 缺失畸形→现状全量 / connected+meta 同批不双恢复。

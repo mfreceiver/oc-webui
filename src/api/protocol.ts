@@ -1,7 +1,7 @@
 /**
  * wire 常量层（v4-only）——契约字段名全部隔离于此。
  * 服务端 design-v4 评审微调字段名/机制时，只改本文件。
- * 依据：oc-slimapi docs/specs/v4-contract.md（v2/v3 车道已全部移除）。
+ * 依据：oc-slimapi 仓库 docs/specs/v4-contract.md（v2/v3 车道已全部移除）。
  */
 
 /** 端点路径（v2/v3 共用同一路径族，无版本段）。 */
@@ -220,7 +220,7 @@ export const WIRE_VERSION = 4
  * B5a-1 版本协商常量（micro-PR，工单 §1.4/§2.1 B5a-1；单一改动点）：
  * ------------------------------------------------------------------------- */
 
-/** 客户端生产线支持的 wire 主版本为 **[4]**（v4-only 终态，v4-adoption-plan）；
+/** 客户端生产线支持的 wire 主版本为 **[4]**（v4-only 终态，v4-adoption-plan 已清理，见 git history）；
  *  选 4 的启动门闩（协商层一次性校验）：available 含 4 **且**
  *  capabilities["4"].globalSessions === true——不满足即 fail-closed ApiError
  *  （unsupported_version；旧 sidecar 放弃，不降级）。 */
@@ -349,7 +349,7 @@ export interface BatchDetailsResponse {
 }
 
 /** skeleton_session 投影（SESSION_KEYS + time/summary/revert 白名单，skeleton.py:548-563）。 */
-/** T1 tokens 列运行时解析（v4-adoption-plan Task 1，B3 前置）：
+/** T1 tokens 列运行时解析（B3 前置，v4-adoption-plan 已清理，见 git history）：
  *  v4 sessions 条目五平铺列 tokens_{input,output,reasoning,cache_read,cache_write}
  *  的客户端投影。协议语义（v4-contract §4.1）：
  *  - `null` = 显式归零（「已统计、未使用」→ 0，与缺失语义不同）；
@@ -365,7 +365,7 @@ export interface SessionTokenColumns {
 
 export interface SessionSkeleton {
   id: string
-  /** 工作目录（必填非空——v3 契约 SESSION_KEYS 投影每条目必带 directory；mvp-plan §6.1
+  /** 工作目录（必填非空——v3 契约 SESSION_KEYS 投影每条目必带 directory；docs/archive/mvp-plan.md §6.1
    *  资源目录绑定不变量的锚点字段，缺失/空 = 畸形响应 fail-closed）。 */
   directory: string
   parentID?: string

@@ -1,5 +1,5 @@
 /**
- * turn 边沿状态机（v3-traffic-plan.md T4）。
+ * turn 边沿状态机（v3-traffic-plan 已清理，见 git history T4）。
  *
  * 模块单例。从 digest 帧提取 turnIncarnation/turn/messageID，构造 open→idle 耗时。
  *

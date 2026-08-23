@@ -1,5 +1,5 @@
 /**
- * src/chat/blocks.ts —— M4B（m4-plan §3）卡片分组器。
+ * src/chat/blocks.ts —— M4B（docs/archive/m4-plan.md §3）卡片分组器。
  *
  * 纯函数 buildRenderBlocks(parts, opts)：把一条消息的 parts 拍平为渲染块序列：
  *   - Conversation：text part（占位/直渲 markdown/纯文本，行为与既有渲染段一致）

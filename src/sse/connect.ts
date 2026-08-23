@@ -3,7 +3,7 @@
  *
  * Connects to `/slimapi/events?v=4` (oc-slimapi sidecar, wire=4) via `fetch` +
  * `ReadableStream` — NOT `EventSource`, which cannot set request headers
- * (docs/mvp-plan.md §5).
+ * (docs/archive/mvp-plan.md §5).
  *
  * Heartbeat frame shape (verified in sidecar source, NOT a `: ping` comment):
  *   oc-slimapi/src/oc_slimapi/sse/global_hub.py:425-432 — heartbeat_loop()

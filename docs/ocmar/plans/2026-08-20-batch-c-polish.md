@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use ocmar-subagent-driven-development (recommended) or ocmar-executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 完成 `docs/design-audit.md` 批次 C（#13、#16–24），在不改变三栏信息架构的前提下统一语义色、字号、toast、代码块工具栏、数字排版、动效与会话行密度。
+**Goal:** 完成 `docs/archive/design-audit.md` 批次 C（#13、#16–24），在不改变三栏信息架构的前提下统一语义色、字号、toast、代码块工具栏、数字排版、动效与会话行密度。
 
 **Architecture:** 将改动拆为四个独立写域：基础视觉 token/语义消费、MainShell toast 状态机、Markdown 代码块渲染与事件委托、动效与会话密度。代码块保持 `renderMarkdown()` 的“纯 HTML 字符串 + DOMPurify”安全边界，不引入 Vue 动态组件或内联脚本；三个 Markdown 容器只增加统一点击委托。
 
@@ -580,7 +580,7 @@ git diff --stat -- src/components/chat/RunningPill.vue src/components/chat/ChatC
 - [ ] Run `grep -rlP '\x00' src/`; expected empty output.
 - [ ] Run `grep -R "execCommand.*copy" src/markdown src/components/chat`; expected no code-block fallback.
 - [ ] Visually inspect light, explicit dark, and OS prefers-dark themes; 3/2/1-column layouts; code blocks with long lines, unknown language, empty language, Clipboard success/failure; toast info/success/warning/error; SessionRow root/child focus/hover.
-- [ ] Reuse `rev-sgpt` only after all writer lanes reconcile; review against this plan and `docs/design-audit.md` #13/#16–24.
+- [ ] Reuse `rev-sgpt` only after all writer lanes reconcile; review against this plan and `docs/archive/design-audit.md` #13/#16–24.
 
 ## Criterion Ownership Matrix
 

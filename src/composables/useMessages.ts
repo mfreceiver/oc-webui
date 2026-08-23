@@ -1,5 +1,5 @@
 /**
- * 消息主视图 composable（M1，mvp-plan §4 屏 2 + §8 M1 出口）。
+ * 消息主视图 composable（M1，docs/archive/mvp-plan.md §4 屏 2 + §8 M1 出口）。
  *
  * 持有：升序消息骨架列表（旧→新，新在底）、首页游标分页（loadMore 向旧翻页）、
  * placeholder 展开（full 替换 + expanded 防重 + 独立错误/重试，R4）、
@@ -61,7 +61,7 @@
  *    expandMessage 全部零请求 + 错误文案（编程错误绝不静默降级到 sidecar
  *    默认目录——会打到错会话，契约 §6.1 资源目录绑定）。
  *
- * Q1（question-sync）barrier 同步（docs/specs/QUESTION-SYNC-PLAN.md §2）：
+ * Q1（question-sync）barrier 同步（docs/archive/specs/QUESTION-SYNC-PLAN.md §2）：
  *  - question.asked 等帧要求「此刻就能读到权威列表」→ syncAfterBarrier →
  *    runBarrierRead（与 refreshImmediate 同构的即时全量首页读，但绝不走
  *    delta——part 更新不推进 since token，差分空转）；barrier 前在途请求
@@ -974,7 +974,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
    * Q1（question-sync）barrier 入口：question.asked 等帧事件要求「此刻就能
    * 读到权威列表」（live generation 被 question 工具打断，终稿行此刻已落库，
    * 但 part 级增量不推进 since token——差分空转，见 docs/specs/
-   * QUESTION-SYNC-PLAN.md §2）。
+   * docs/archive/specs/QUESTION-SYNC-PLAN.md §2）。
    *
    * 去重：kind='question' 以 (sessionID, questionID) 登记，in-flight 单次；
    * 生命周期 = 终态帧逐键删（onQuestionSettled）+ 切会话/卸载清空。

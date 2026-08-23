@@ -4,7 +4,7 @@
  *
  * 批次 A2（2026-08-20）：custom 选项化行为改造——独立 customSelected 状态模型、
  * 单选互斥、输入即选中、trim 全场、同名去重、disabled 全控件传播。
- * 规格见 docs/design-audit.md §五「追加需求」。
+ * 规格见 docs/archive/design-audit.md §五「追加需求」。
  */
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'

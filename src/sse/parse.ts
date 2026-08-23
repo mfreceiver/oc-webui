@@ -1,7 +1,7 @@
 /**
  * Streaming SSE (`text/event-stream`) parser.
  *
- * Spec: docs/mvp-plan.md §5 / R2 + WHATWG SSE.
+ * Spec: docs/archive/mvp-plan.md §5 / R2 + WHATWG SSE.
  *  - streaming `TextDecoder` (`decode(chunk, { stream: true })` — the `stream`
  *    flag lives on `decode()`, NOT the constructor) so UTF-8 multi-byte chars
  *    split across chunk boundaries are reassembled;
