@@ -13,6 +13,7 @@ import ChatMessageList from './ChatMessageList.vue'
 import ChatComposer from './ChatComposer.vue'
 import type { MessageRow, MessageTokenUsage } from './ChatMessageList.vue'
 import { abortSession, executeCommand, forkSession, getAgents, getChildren, getCommands, getExpand, getMessageFull, getMessages, getProviders, revertSession, sendPrompt } from '../../api/endpoints'
+import { ensureHighlighter } from '../../markdown/renderer'
 import { clearCacheForTests } from '../../markdown/renderCache'
 import type { AgentEntry, MessagePartSkeleton, MessageSkeleton, MessagesPage, Page, PromptAck, ProviderEntry, ProviderErrorShape, SessionSkeleton } from '../../api/protocol'
 import type { CompositeStatus } from '../../composables/useRecentSessions'
@@ -1961,6 +1962,11 @@ describe('ChatView M2：assistant markdown（需求①：卡片级展开）', ()
     )
 
     const wrapper = mountView()
+    await flushPromises()
+
+    // 首次 settled render 只保证已请求 python grammar；等待 grammar 级 barrier。
+    // 随后的 DOM 更新必须来自既有 onHighlighterReady → epoch/rows 通知链。
+    expect(await ensureHighlighter()).toBe(true)
     await flushPromises()
 
     expect(wrapper.get('[data-testid="message-md"]').html()).toContain('class="shiki')

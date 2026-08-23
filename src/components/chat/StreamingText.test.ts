@@ -22,11 +22,9 @@ describe('StreamingText', () => {
   })
 
   it('T3-C4/C5: done-state markdown still delegates copy via same host without rebinding', async () => {
-    // F-040：shiki 改动态加载后，就绪翻转会失效 html computed 重渲染（feedback
-    // DOM 节点被替换）。本用例聚焦复制交互不测加载时序，前置等就绪消除翻转抖动；
-    // 加载/降级/重渲染时序由 renderer.lazy.test.ts 专测。
+    // F-040：core 就绪不代表当前 grammar 已加载。完成态首次渲染先触发 ts grammar，
+    // 再等待 grammar 级 barrier；就绪通知会替换 v-html 内容，但委托宿主不能重绑。
     const { ensureHighlighter } = await import('../../markdown/renderer')
-    await ensureHighlighter()
 
     const bodyClick = vi.fn()
     const writeText = vi.fn().mockResolvedValue(undefined)
@@ -39,9 +37,15 @@ describe('StreamingText', () => {
 
     expect(wrapper.find('[data-code-copy]').exists()).toBe(false)
 
+    const delegatedHost = wrapper.get('[data-testid="message-live-body"]').element
     await wrapper.setProps({ done: true })
+    expect(wrapper.find('[data-code-copy]').exists()).toBe(true)
+
+    expect(await ensureHighlighter()).toBe(true)
     await flushPromises()
 
+    expect(wrapper.get('[data-testid="message-live-body"]').element).toBe(delegatedHost)
+    expect(wrapper.get('[data-testid="message-live-body"]').html()).toContain('class="shiki')
     const copyBtn = wrapper.find('[data-code-copy]')
     expect(copyBtn.exists()).toBe(true)
 
