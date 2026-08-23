@@ -1,5 +1,5 @@
 import { watch, type WatchStopHandle } from 'vue'
-import type { ControlEvent, SseAdapter } from '../../sse'
+import type { ControlEvent, SseAdapter, StructuredError } from '../../sse'
 import { createDomainEventNormalizer, type MessageRecovery, type SessionMessageStore } from '../../state'
 import type { MessageSyncCoordinator, WorkflowStore } from '../../state'
 
@@ -8,6 +8,7 @@ export interface BridgeSessionTarget {
   sync: Pick<MessageSyncCoordinator, 'schedule'>
   recovery: MessageRecovery
   expandedMessageIDs: ReadonlySet<string>
+  setProviderError?: (error: StructuredError | null) => void
 }
 export interface WorkspaceEventDispatcherDependencies {
   fallbackDirectory(): string
@@ -37,7 +38,12 @@ export function createWorkspaceEventDispatcher(dependencies: WorkspaceEventDispa
   }
   const dispatch = ((event: ControlEvent) => {
     if (disposed) return
-    if (event.type === 'session.digest') dependencies.onDigest?.(event)
+    if (event.type === 'session.digest') {
+      dependencies.onDigest?.(event)
+      if (event.lastError !== undefined) {
+        dependencies.resolveSession(event.directory, event.sessionID)?.setProviderError?.(event.lastError)
+      }
+    }
     if (event.type === 'resync') dependencies.onResync?.()
     const domain = normalizer.normalizeSse(event, dependencies.fallbackDirectory())
     if (domain === null || domain.type === 'transport.heartbeat' || domain.type === 'transport.meta') return

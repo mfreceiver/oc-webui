@@ -56,13 +56,14 @@
 - **UI/CSS 分层**：`src/ui` primitives、`src/layouts`、`src/styles` 与统一 design tokens
   取代散落的壳层和浏览器 fallback。
 
-## 未对等 / 不确定
+## 对等状态 / 仍待协议确认
 
 | 项目 | 当前结论 | 后续验收方式 |
 |---|---|---|
-| question/permission 交互应答 | **未对等**。资源方法与 `WorkflowStore` 仍在，但当前 chat part 只显示通用 question 卡片；未发现 UI 调用 `answerQuestion`、`rejectQuestion`、`answerPermission`。 | 若产品仍要求，需新增 feature controller 到交互卡片的完整路径与测试。 |
-| agent/model/command 选择器与 `/command` 补全 | **未对等**。catalog resources/query 存在，但当前 composer 只有 textarea、发送与中止，未接入 selector。 | 由产品确认是有意缩减还是 Wave 5 待恢复。 |
-| 聊天消息 Markdown + Shiki | **未对等**。安全 renderer 仅确认用于动作结果；新 `PartRenderer` 的聊天 text/reasoning 当前按纯文本输出。 | 需要明确聊天区是否应重新接入 sanitizer/高亮。 |
+| question/permission 交互应答 | **已对等**。`src/features/chat/workflow/QuestionCardView.vue` 与 `PermissionCardView.vue` 通过 `WORKSPACE_CONTROLLERS` 消费 `WorkflowStore`，支持回答、拒绝、允许与乐观消失。 | `src/features/chat/workflow/*.test.ts` 与 `ChatSessionView.test.ts` 覆盖当前会话过滤、提交和消失。 |
+| agent/model/command 选择器与 `/command` 补全 | **已对等**。`src/features/chat/composer/ChatComposer.vue` 使用菜单原语提供 agent/model 选择和命令补全；`useComposerPreferences.ts` 按目录持久化选择，controller 将选择写入 prompt。 | `ChatComposer.test.ts` 与 `useChatSessionController.test.ts` 覆盖交互、恢复和发送载荷。 |
+| 聊天消息 Markdown + Shiki | **已对等**。`src/features/chat/parts/PartRenderer.vue` 对 live text/reasoning 保持纯文本，对 settled 内容通过 `src/markdown/renderer.ts` 的 sanitizer facade 渲染 Markdown；高亮器就绪时重新渲染 settled 内容。 | `PartRenderer.test.ts` 覆盖 live 纯文本与 settled 安全 Markdown，`PartRenderer.highlighter.test.ts` 锁定高亮器就绪刷新链。 |
+| provider error 展示与重试 | **已对等（受事件契约限制）**。`ProviderErrorBanner.vue` 展示 `session.digest.lastError` 的 provider/model/message/retry 信息；`useWorkspaceEventBridge.ts` 将当前会话错误送入 chat controller，重试触发 recovery resync。 | `useWorkspaceEventBridge.test.ts`、`ChatSessionView.test.ts` 覆盖错误接线、banner 与重试入口；无 sessionID 的全局 `session.error` 不能安全归属单会话。 |
 | question/permission 事件名 `.v2` 别名 | **保留但需协议方确认**。这是当前新 SSE adapter 的公共语义，Wave 4 未修改。 | 与 oc-slimapi 确认别名退役日期后再删，不能在前端单边猜测。 |
 | normalizer 的历史 frame 形状容忍 | **保留但需协议方确认**。属于新 state 的防御性输入适配，受“公共行为语义不变”约束。 | 以 v4 服务端 golden frame 证明不再需要后另开变更。 |
 

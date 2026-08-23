@@ -78,4 +78,29 @@ describe('createWorkspaceEventDispatcher', () => {
 
     expect(recovery.resync).not.toHaveBeenCalled()
   })
+
+  it('routes digest structured lastError to the matching chat controller adapter', () => {
+    const store = new SessionMessageStore('/repo', 's1')
+    const setProviderError = vi.fn()
+    const dispatch = createWorkspaceEventDispatcher({
+      fallbackDirectory: () => '/repo',
+      resolveSession: () => ({
+        store,
+        sync: { schedule: vi.fn() },
+        recovery: { resync: vi.fn() },
+        expandedMessageIDs: new Set(),
+        setProviderError,
+      }),
+      workflow: { applyEvent: vi.fn() },
+    })
+    const lastError = {
+      name: 'ProviderError', message: 'Quota exhausted', at: 1,
+      code: 'provider_quota_exceeded' as const, provider: 'openai', retryAfter: 30,
+    }
+
+    dispatch({ type: 'session.digest', directory: '/repo', sessionID: 's1', lastError })
+    expect(setProviderError).toHaveBeenCalledWith(lastError)
+    dispatch({ type: 'session.digest', directory: '/repo', sessionID: 's1', lastError: null })
+    expect(setProviderError).toHaveBeenLastCalledWith(null)
+  })
 })

@@ -1,6 +1,7 @@
 import { computed, effectScope, readonly, ref, watch, type ComputedRef, type InjectionKey, type Ref, type ShallowRef } from 'vue'
 import { sendPrompt as sendPromptResource } from '../../../api/resources/messages'
-import type { MessageSkeleton } from '../../../api/contracts'
+import type { MessageSkeleton, PromptInput } from '../../../api/contracts'
+import type { StructuredError } from '../../../sse'
 import type { SessionSnapshot } from '../../../state/domain'
 import { createMessageRecovery, type MessageRecovery } from '../../../state/messageRecovery'
 import { MessageSyncCoordinator } from '../../../state/messageSync'
@@ -8,6 +9,7 @@ import { SessionMessageStore } from '../../../state/SessionMessageStore'
 import { createSessionCommands, type SessionCommands } from '../../sessions/useSessionCommands'
 import type { BridgeSessionTarget } from '../../workspace/useWorkspaceEventBridge'
 import { sessionDrafts, type SessionDrafts } from '../useSessionDrafts'
+import { useComposerPreferences, type ComposerModelSelection } from '../composer/useComposerPreferences'
 
 export type ChatMutation = 'idle' | 'sending' | 'reverting' | 'forking' | 'aborting'
 type TimerHandle = ReturnType<typeof setTimeout>
@@ -21,12 +23,18 @@ export interface ChatSessionController {
   readonly loading: Ref<boolean>
   readonly error: Ref<string | null>
   readonly mutation: Ref<ChatMutation>
+  readonly selectedAgent: Ref<string | null>
+  readonly selectedModel: Ref<ComposerModelSelection | null>
+  readonly providerError: Ref<StructuredError | null>
   readonly expandedMessageIDs: ComputedRef<readonly string[]>
   readonly authorityMessages: ComputedRef<MessageSkeleton[]>
   readonly eventTarget: BridgeSessionTarget
   loadInitial(): Promise<void>
   loadMore(): Promise<void>
   send(): Promise<boolean>
+  selectAgent(agent: string | null): void
+  selectModel(model: ComposerModelSelection | null): void
+  retryProviderError(): Promise<void>
   revert(messageID: string): Promise<boolean>
   fork(messageID?: string): Promise<boolean>
   abort(): Promise<boolean>
@@ -64,8 +72,10 @@ export function createChatSessionController(options: ChatSessionControllerOption
   const cancelSchedule = options.cancelSchedule ?? ((handle) => clearTimeout(handle))
   const scope = effectScope(true)
   const draft = ref(drafts.restore(options.directory, options.sessionID))
+  const preferences = useComposerPreferences(options.directory)
   const loading = ref(false)
   const error = ref<string | null>(null)
+  const providerError = ref<StructuredError | null>(null)
   const mutation = ref<ChatMutation>('idle')
   const expanded = ref(new Set<string>())
   const catchups = new Map<string, TimerHandle>()
@@ -126,7 +136,10 @@ export function createChatSessionController(options: ChatSessionControllerOption
     if (text === '' || mutation.value !== 'idle') return false
     mutation.value = 'sending'; error.value = null
     try {
-      await sendPrompt(options.sessionID, { parts: [{ type: 'text', text }] }, { directory: options.directory })
+      const input: PromptInput = { parts: [{ type: 'text', text }] }
+      if (preferences.selectedAgent.value !== null) input.agent = preferences.selectedAgent.value
+      if (preferences.selectedModel.value !== null) input.model = { ...preferences.selectedModel.value }
+      await sendPrompt(options.sessionID, input, { directory: options.directory })
       draft.value = ''
       return true
     } catch (cause) {
@@ -148,6 +161,7 @@ export function createChatSessionController(options: ChatSessionControllerOption
     sync,
     recovery,
     get expandedMessageIDs() { return expanded.value },
+    setProviderError(value) { providerError.value = value },
   }
   return {
     directory: options.directory,
@@ -157,12 +171,23 @@ export function createChatSessionController(options: ChatSessionControllerOption
     loading: readonly(loading) as Ref<boolean>,
     error: readonly(error) as Ref<string | null>,
     mutation: readonly(mutation) as Ref<ChatMutation>,
+    selectedAgent: preferences.selectedAgent,
+    selectedModel: preferences.selectedModel,
+    providerError: readonly(providerError) as Ref<StructuredError | null>,
     expandedMessageIDs: computed(() => [...expanded.value]),
     authorityMessages,
     eventTarget,
     loadInitial,
     loadMore,
     send,
+    selectAgent: preferences.selectAgent,
+    selectModel: preferences.selectModel,
+    async retryProviderError() {
+      try {
+        await recovery.resync({ revalidateMessageIDs: [...expanded.value] })
+        providerError.value = null
+      } catch (cause) { error.value = message(cause) }
+    },
     revert: (messageID) => runCommand('reverting', () => commands.revert(options.sessionID, options.directory, messageID)),
     fork: (messageID) => runCommand('forking', () => commands.fork(options.sessionID, options.directory, messageID)),
     abort: () => runCommand('aborting', () => commands.abort(options.sessionID, options.directory)),

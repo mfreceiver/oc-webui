@@ -74,4 +74,25 @@ describe('createChatSessionController', () => {
     }])
     controller.dispose()
   })
+
+  it('persists directory-scoped agent/model choices and sends them with the prompt', async () => {
+    localStorage.clear()
+    const sendPrompt = vi.fn().mockResolvedValue(undefined)
+    const first = createChatSessionController({ directory: '/repo', sessionID: 's1', sendPrompt })
+    first.selectAgent('build')
+    first.selectModel({ providerID: 'openai', modelID: 'gpt-5' })
+    first.dispose()
+
+    const restored = createChatSessionController({ directory: '/repo', sessionID: 's2', sendPrompt })
+    expect(restored.selectedAgent.value).toBe('build')
+    expect(restored.selectedModel.value).toEqual({ providerID: 'openai', modelID: 'gpt-5' })
+    restored.draft.value = 'hello'
+    await expect(restored.send()).resolves.toBe(true)
+    expect(sendPrompt).toHaveBeenCalledWith('s2', {
+      parts: [{ type: 'text', text: 'hello' }],
+      agent: 'build',
+      model: { providerID: 'openai', modelID: 'gpt-5' },
+    }, { directory: '/repo' })
+    restored.dispose()
+  })
 })
