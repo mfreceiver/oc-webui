@@ -226,7 +226,10 @@ export const WIRE_VERSION = 4
  *  （unsupported_version；旧 sidecar 放弃，不降级）。 */
 export const CLIENT_SUPPORTED_WIRE: readonly number[] = [4]
 
-/** v4 capabilities["4"] 能力键全集（v4-contract §3.1 四键；对齐工单 B5a-1 实现要点①）。
+/** v4 capabilities["4"] 客户端协商消费的能力键子集（v4-contract §3.1 契约键全集
+ *  为**七键**：本数组四键 + messagesSince/fileRaw/tokenFrameSeq——后三键由
+ *  since 差分/原始文件读/SSE 帧序号等消费端按需直读，不经协商数组校验；
+ *  对齐工单 B5a-1 实现要点①）。
  *  缺键 = 该功能 fail-closed（禁用 + UI 提示，绝不发 v3 请求——[4] 无 v3 通道）。
  *
  *  F-021（2026-08 审计整改）三静态键容忍缺失注释化：4.0.0 旧 sidecar 无这些

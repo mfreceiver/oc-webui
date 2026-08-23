@@ -4728,6 +4728,126 @@ describe('ChatView β 二轮门控修复（BLOCK-A/建议）', () => {
   })
 })
 
+// IC-003（SMALL-BATCH-A1 · 跨消息 closure flight 取代）：M1 的 /full 收口读
+// 在途时新消息 M2 开流并经显式权威事件（digest revision 前进 → since 差分）
+// 触发 M2 收口——useMessages.fetchFullForLiveClosure 不同 key（epoch+messageID）
+// 立即取代旧 owner，M2 的 /full 即刻发出、不被 M1 压死；M1 的迟到 terminal
+// full 整包丢弃（useMessages identity token 零触碰 + ChatView 侧 liveClosureGen
+// 回合代次/MID/closure-read serial 三闸），不污染 M2 的 token/live/静态列表。
+describe('ChatView IC-003（跨消息 closure flight 取代：迟到整包丢弃）', () => {
+  const SID = 'sess-abcdef123456'
+
+  /** 终态 /full 骨架（单 part 带 time.end）。 */
+  function terminalMsg(mid: string, partID: string, text: string): MessageSkeleton {
+    return {
+      info: { id: mid, role: 'assistant', time: { created: isoAgo(60_000), updated: isoAgo(1_000) } },
+      parts: [{ id: partID, type: 'text', text, time: { start: isoAgo(60_000), end: isoAgo(1_000) } }],
+    }
+  }
+
+  it('M1 /full 挂起时 M2 取代 flight：M2 立即发出、M1 迟到终稿整包丢弃、仅 M2 交接', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    const deferreds = new Map<string, (m: MessageSkeleton) => void>()
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementation(
+        (_sessionID: string, messageID: string) =>
+          new Promise<MessageSkeleton>((resolve) => {
+            deferreds.set(messageID, resolve)
+          }),
+      )
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce({ ...pageOf([]), nextSince: 'tok-1' }) // #1 loadInitial（落 token → SYNCED）
+      .mockResolvedValueOnce({
+        ...pageOf([textMsg('m1', 'M1 权威投影', 'assistant')]),
+        removed: [],
+        nextSince: 'tok-2',
+      }) // digest rev1 差分
+      .mockResolvedValueOnce({
+        ...pageOf([textMsg('m1', 'M1 权威投影', 'assistant'), textMsg('m2', 'M2 权威投影', 'assistant')]),
+        removed: [],
+        nextSince: 'tok-3',
+      }) // digest rev2 差分
+      .mockResolvedValue(
+        pageOf([textMsg('m1', 'M1 权威投影', 'assistant'), textMsg('m2', 'M2 权威投影', 'assistant')]),
+      ) // M2 收口后 gate 读
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+
+    // M1 开流（非 post-idle：liveDone=false，无 session_idle、无逃逸期限）。
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'm1', partID: 'p0', done: false, text: 'M1 流式正文' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 显式权威事件 #1（真实 digest，revision 前进）→ since 差分 → 权威 items →
+    // runLiveClosureCheck：M1 p0 未收口 → /full(m1) 发起后挂起。
+    ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string; messagesRevision: number }): void }).onDigest({
+      sessionID: SID,
+      messagesRevision: 1,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2) // loadInitial + 差分
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+    expect(getMessageFull).toHaveBeenLastCalledWith(SID, 'm1', '/work')
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="message-live"]').text()).toContain('M1 流式正文')
+
+    // M2 开流：snapshot 异 messageID → resetForNewMessage（M1 账本清空）+
+    // ChatView watch(liveMessageID) → resetClosureEscape（回合代次 +1）。
+    // （live 文本经 useStreamPacer 150ms 节流窗——M2 是窗口内第二 chunk，
+    // 需推进一个窗口才 flush 到渲染面。）
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'm2', partID: 'q0', done: false, text: 'M2 流式正文' })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(wrapper.get('[data-testid="message-live"]').text()).toContain('M2 流式正文')
+
+    // 显式权威事件 #2 → 差分 items 含 m2 → /full(m2) **立即**发出——不同 key
+    // 立即取代在途 M1 owner，不被挂起的 M1 压死（IC-003 核心断言）。
+    ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string; messagesRevision: number }): void }).onDigest({
+      sessionID: SID,
+      messagesRevision: 2,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+    expect(getMessageFull).toHaveBeenLastCalledWith(SID, 'm2', '/work')
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true) // 双 deferred 挂起中
+
+    // M1 迟到返回 terminal full：回合代次/MID/serial 三闸整包丢弃——不出现在
+    // 任何渲染面，不改当前 live MID/文本，不终止 M2。
+    deferreds.get('m1')!(terminalMsg('m1', 'p0', 'M1 迟到终稿'))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.text()).not.toContain('M1 迟到终稿')
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="message-live"]').text()).toContain('M2 流式正文')
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+
+    // M2 terminal full 返回：正常收口（liveDone 由 adoptFinalParts 置位）→
+    // gate 补证 → 交接；静态行仅持 M2 终稿。
+    deferreds.get('m2')!(terminalMsg('m2', 'q0', 'M2 终稿'))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    const staticRow = wrapper.get('[data-testid="message-item"]:last-child')
+    expect(staticRow.text()).toContain('M2 终稿')
+    expect(staticRow.text()).not.toContain('M1 迟到终稿')
+    expect(getMessages).toHaveBeenCalledTimes(4) // + gate 读
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+
+    // 交接后无忙循环：推进一个完整逃逸周期，读数冻结。
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+})
+
 // IC-002（4.12.0 修订六 · 恢复协议 v2 集成回归）：advisory memory-limit 驱逐的
 // 「客户端零专用恢复动作」全链——resync{token_memory_limit} 在 token 层 NO-OP
 // （流不终止、不清 live、零恢复读）→ 服务端补偿 part.updated → messagesRevision
@@ -5473,6 +5593,105 @@ describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交
     await vi.advanceTimersByTimeAsync(LIVE_CLOSURE_ESCAPE_MS * 2)
     expect(getMessageFull).toHaveBeenCalledTimes(1)
     expect(getMessages).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
+  })
+})
+
+// IC-001（SMALL-BATCH-A1 · T5 60s fallbackTick 兜底实证）：**非 post-idle**
+// 场景（liveDone=false，全程无 session_idle）closure /full 失败且之后无
+// revision 事件——唯一再驱动是 T5 60s catch-up interval 的 fallbackTick：
+// SYNCED + token 在位 → 精确走 fetchDelta（since 差分）→ 权威 items →
+// runLiveClosureCheck → 第二次 /full。5s 处无任何动作（CQ-003 逃逸仅在
+// post-idle 挂起；失败亦无 5s 自动重试——/full 失败静默等下轮权威事件）。
+describe('ChatView IC-001（T5 60s fallbackTick 驱动 closure /full 兜底）', () => {
+  const SID = 'sess-abcdef123456'
+  const CATCH_UP_INTERVAL_MS = 60_000
+
+  /** 终态 /full 骨架（单 part 带 time.end）。 */
+  function terminalMsg(mid: string, partID: string, text: string): MessageSkeleton {
+    return {
+      info: { id: mid, role: 'assistant', time: { created: isoAgo(60_000), updated: isoAgo(1_000) } },
+      parts: [{ id: partID, type: 'text', text, time: { start: isoAgo(60_000), end: isoAgo(1_000) } }],
+    }
+  }
+
+  it('closure /full 失败后无 revision 事件：5s 静默，60s T5 差分再驱动第二次 /full 并收口交接', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    let fullCalls = 0
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementation(async (_sessionID: string, messageID: string) => {
+        if (messageID !== 'lm1') return textMsg('m1', '全文')
+        fullCalls += 1
+        // 第一次失败（网络 reject → fetchFullForLiveClosure 静默 null）；第二次
+        // 返回 terminal full（T5 兜底驱动后的成功收口）。
+        if (fullCalls === 1) throw new Error('/full 瞬时失败')
+        return terminalMsg('lm1', 'p0', 'T5 兜底终稿')
+      })
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce({ ...pageOf([]), nextSince: 'tok-1' }) // #1 loadInitial（落 token → SYNCED）
+      .mockResolvedValueOnce({
+        ...pageOf([textMsg('lm1', '权威投影', 'assistant')]),
+        removed: [],
+        nextSince: 'tok-2',
+      }) // digest rev1 差分（首次权威读）
+      .mockResolvedValueOnce({
+        ...pageOf([textMsg('lm1', '权威投影', 'assistant')]),
+        removed: [],
+        nextSince: 'tok-3',
+      }) // T5 fallbackTick 差分
+      .mockResolvedValue(pageOf([textMsg('lm1', '权威投影', 'assistant')])) // 收口后 gate 读
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 非 post-idle 开流：liveDone=false，不 push session_idle、不挂逃逸期限。
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', done: false, text: '流式正文' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 真实 digest（revision 前进）→ since 差分（SYNCED + token 在位，直发
+    // fetchDelta）→ 权威 items → runLiveClosureCheck → /full #1 失败。
+    ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string; messagesRevision: number }): void }).onDigest({
+      sessionID: SID,
+      messagesRevision: 1,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2) // loadInitial + digest 差分
+    expect(vi.mocked(getMessages)).toHaveBeenLastCalledWith(SID, expect.objectContaining({ since: 'tok-1' }))
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // t=5s：非 post-idle 无逃逸期限、/full 失败无自动重试——完全静默。
+    // （CQ-003 5s escape 仅在 liveDone=true 的 closure 回合挂起。）
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+
+    // t=60s（+55s 精确补足）：T5 catch-up interval → fallbackTick → SYNCED +
+    // token 在位 → fetchDelta（since 权威差分）→ items → 第二次 /full terminal
+    // 全收口 → gate 补证 → 交接——整链在同一 flush 内闭合。
+    await vi.advanceTimersByTimeAsync(CATCH_UP_INTERVAL_MS - 5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    // 读数：loadInitial + digest 差分 + T5 差分 + 收口后 gate 读 = 4；第三次
+    // 调用（calls[2]）即 T5 差分——since=tok-2（token 已被 digest 差分滚动，
+    // 证明走的是 since 增量而非全量）。
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    const t5Call = vi.mocked(getMessages).mock.calls[2]
+    expect(t5Call[0]).toBe(SID)
+    expect(t5Call[1]).toMatchObject({ since: 'tok-2' })
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false) // 收口交接完成
+    expect(wrapper.get('[data-testid="message-item"]:last-child').text()).toContain('T5 兜底终稿')
+
+    // 交接后读数稳定；推进 59_999（下一个 T5 tick 前）无忙循环。
+    await vi.advanceTimersByTimeAsync(CATCH_UP_INTERVAL_MS - 1)
+    expect(getMessages).toHaveBeenCalledTimes(4)
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
     vi.useRealTimers()
   })
 })
