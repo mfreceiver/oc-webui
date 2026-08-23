@@ -1756,17 +1756,15 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
       <span class="chat-view__directory-watermark-text truncate-single">{{ directoryWatermark.name }}</span>
     </div>
     <div class="chat-view__topbar-band">
-      <div class="chat-view__measure">
-        <ChatTopBar
-          :title="topbarTitle"
-          :full-title="topbarTitleFull"
-          :show-left-toggle="showLeftToggle"
-          :show-right-toggle="showRightToggle"
-          :context-usage="contextUsage"
-          @toggle-left="emit('toggleLeft')"
-          @toggle-right="emit('toggleRight')"
-        />
-      </div>
+      <ChatTopBar
+        :title="topbarTitle"
+        :full-title="topbarTitleFull"
+        :show-left-toggle="showLeftToggle"
+        :show-right-toggle="showRightToggle"
+        :context-usage="contextUsage"
+        @toggle-left="emit('toggleLeft')"
+        @toggle-right="emit('toggleRight')"
+      />
     </div>
 
     <div class="chat-view__content">
@@ -1952,12 +1950,23 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
   background: var(--surface-band);
 }
 
-.chat-view__measure,
+/* 宽屏顶栏与消息列共用 1080px measure；窄屏则延展到中轨边缘，让右侧
+ * UsageRing 固定在视口一侧而不是漂在收束列的右缘。 */
+.chat-view__topbar-band > :deep(.chat-topbar) {
+  width: min(100%, var(--chat-measure, 1080px));
+}
+
+@media (max-width: 767px) {
+  .chat-view__topbar-band > :deep(.chat-topbar) {
+    width: 100%;
+  }
+}
+
 .chat-view__content {
   position: relative;
   z-index: var(--z-raised);
   width: min(100%, var(--chat-measure, 1080px));
-  align-self: center;
+  margin-inline: auto;
 }
 
 .chat-view__content {
@@ -1967,7 +1976,7 @@ function onPermissionReply(card: PermissionEntry, value: PermissionReplyValue, m
   min-height: 0;
 }
 
-/* 标题带横跨中轨；其余内容仍收束在 --chat-measure 中。 */
+/* 其余内容仍收束在 --chat-measure 中。 */
 .chat-view__content > :deep(.chat-view__state),
 .chat-view__content > :deep(.chat-view__banner),
 .chat-view__content > :deep(.chat-view__pending-revert),

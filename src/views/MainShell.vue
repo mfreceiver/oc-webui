@@ -21,7 +21,19 @@
 //
 // 断点（B2 合并）：desktop ≥768 / one <768；one 档双侧抽屉（遮罩
 // var(--scrim)，200ms ease-out）。
-import { computed, defineComponent, h, onMounted, onScopeDispose, onUnmounted, reactive, ref, watch, nextTick } from 'vue'
+import {
+  Teleport,
+  computed,
+  defineComponent,
+  h,
+  nextTick,
+  onMounted,
+  onScopeDispose,
+  onUnmounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue'
 import { ApiError } from '../api/client'
 import { errorCopy } from '../api/errorCopy'
 import { checkVersionGate, getHealth, probeEndpoints, versionGateFromApiError } from '../api/health'
@@ -1601,6 +1613,9 @@ const ReadyShell = defineComponent({
         // 由 is-open 表达）。B2：pin 控件透传（浮窗态「固定」/dock 态「取消固定」，
         // AUTO_HIDDEN/HIDDEN 无按钮）。
         h(
+          Teleport,
+          { to: 'body', disabled: layout.value !== 'one' },
+          [h(
           'div',
           {
             id: 'shell-pane-right', // 🟠3 手柄 aria-controls 锚点
@@ -1646,6 +1661,7 @@ const ReadyShell = defineComponent({
             // B4：右栏左缘拖拽手柄（desktop DOCKED 时渲染）。
             makeRailHandle('right'),
           ],
+        )],
         ),
         toast.value !== null
           ? h('div', {
@@ -2192,9 +2208,8 @@ onMounted(() => {
   overflow-x: hidden;
 }
 
-/* 抽屉（one 档双侧）：200ms ease-out，遮罩 var(--scrim)。 */
-:deep(.shell__left--drawer),
-:deep(.shell__right--drawer) {
+/* 左抽屉（one 档）：200ms ease-out，遮罩 var(--scrim)。 */
+:deep(.shell__left--drawer) {
   position: fixed;
   top: 0;
   bottom: 0;
@@ -2211,15 +2226,7 @@ onMounted(() => {
   transform: translateX(-100%);
 }
 
-:deep(.shell__right--drawer) {
-  right: 0;
-  /* 宽度由 --drawer-right-width 驱动（shellConstants DRAWER_RIGHT/DRAWER_RIGHT_VW）。 */
-  width: var(--drawer-right-width);
-  transform: translateX(100%);
-}
-
-:deep(.shell__left--drawer.is-open),
-:deep(.shell__right--drawer.is-open) {
+:deep(.shell__left--drawer.is-open) {
   transform: translateX(0);
 }
 

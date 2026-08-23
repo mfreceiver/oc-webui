@@ -361,6 +361,7 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = null
+  document.body.querySelectorAll('.shell__right--drawer').forEach((node) => node.remove())
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -997,11 +998,17 @@ async function settleShellTransition(w: VueWrapper, side: 'left' | 'right'): Pro
 }
 
 describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右抽屉 / 断档迁移）', () => {
+  function bodyRightDrawer(): HTMLElement {
+    const drawer = document.body.querySelector<HTMLElement>('.shell__right--drawer')
+    if (drawer === null) throw new Error('未找到 teleported right drawer')
+    return drawer
+  }
+
   /** 抽屉开合断言：one 档左抽屉、two/one 档右抽屉的 is-open class。 */
   function drawerStates(w: VueWrapper): { left: boolean; right: boolean } {
     return {
       left: w.find('.shell__left--drawer.is-open').exists(),
-      right: w.find('.shell__right--drawer.is-open').exists(),
+      right: document.body.querySelector('.shell__right--drawer.is-open') !== null,
     }
   }
 
@@ -1022,6 +1029,31 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     await btn.trigger('click')
     await flushPromises()
   }
+
+  it('one 档右栏 Teleport 到 body：打开后面板与三个 tab 可见，desktop 仍留在 shell', async () => {
+    breakpointRef.value = 'one'
+    const w = await mountShell()
+    await selectFirstSession(w)
+    await openRightViaTopBar(w)
+
+    const shell = w.get('[data-testid="shell"]').element
+    const drawer = bodyRightDrawer()
+    expect(shell.contains(drawer)).toBe(false)
+    expect(drawer.classList.contains('is-open')).toBe(true)
+    expect(drawer.querySelector('[data-testid="right-pane"]')).not.toBeNull()
+    expect(Array.from(drawer.querySelectorAll('[role="tab"]')).map((tab) => tab.textContent)).toEqual([
+      '会话信息',
+      '文件',
+      'Diff',
+    ])
+
+    w.unmount()
+    breakpointRef.value = 'desktop'
+    const desktop = await mountShell()
+    await selectFirstSession(desktop)
+    expect(desktop.get('[data-testid="shell"]').element.contains(desktop.get('.shell__right').element)).toBe(true)
+    expect(desktop.find('.shell__right--drawer').exists()).toBe(false)
+  })
 
   it('one 档：开左抽屉后再开右 → 左关右开（互斥）；再开左 → 右关左开', async () => {
     breakpointRef.value = 'one'
@@ -1076,16 +1108,17 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     // 初始双收：均 inert + aria-hidden
     expect(w.get('.shell__left--drawer').attributes('aria-hidden')).toBe('true')
     expect(w.get('.shell__left--drawer').attributes('inert')).toBeDefined()
-    expect(w.get('.shell__right--drawer').attributes('aria-hidden')).toBe('true')
-    expect(w.get('.shell__right--drawer').attributes('inert')).toBeDefined()
+    expect(bodyRightDrawer().getAttribute('aria-hidden')).toBe('true')
+    expect(bodyRightDrawer().hasAttribute('inert')).toBe(true)
     await openLeftViaTopBar(w)
     expect(w.get('.shell__left--drawer').attributes('aria-hidden')).toBeUndefined()
     expect(w.get('.shell__left--drawer').attributes('inert')).toBeUndefined()
-    expect(w.get('.shell__right--drawer').attributes('aria-hidden')).toBe('true') // 对侧仍关
+    expect(bodyRightDrawer().getAttribute('aria-hidden')).toBe('true') // 对侧仍关
     await openRightViaTopBar(w) // 互斥：左关（inert 回归）右开
     expect(w.get('.shell__left--drawer').attributes('aria-hidden')).toBe('true')
     expect(w.get('.shell__left--drawer').attributes('inert')).toBeDefined()
-    expect(w.get('.shell__right--drawer').attributes('aria-hidden')).toBeUndefined()
+    expect(bodyRightDrawer().hasAttribute('aria-hidden')).toBe(false)
+    expect(bodyRightDrawer().hasAttribute('inert')).toBe(false)
   })
 
   it('🟠2 desktop 左浮窗内选会话 → closeFloats（对齐 one 档抽屉链）+ 焦点转移到顶栏左开关', async () => {
@@ -1116,14 +1149,38 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
     const w = await mountShell()
     await selectFirstSession(w)
     await openRightViaTopBar(w)
-    expect(w.find('.shell__right--drawer.is-open').exists()).toBe(true)
+    expect(bodyRightDrawer().classList.contains('is-open')).toBe(true)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await nextTick()
     await flushPromises()
-    expect(w.find('.shell__right--drawer.is-open').exists()).toBe(false)
+    expect(bodyRightDrawer().classList.contains('is-open')).toBe(false)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) // 无开抽屉 → no-op
     await nextTick()
     expect(w.find('.shell__left--drawer.is-open').exists()).toBe(false)
+  })
+
+  it('teleported 右栏内 Escape 关闭后，焦点归还到上下文触发器', async () => {
+    breakpointRef.value = 'one'
+    const w = await mountShell()
+    document.body.appendChild(w.element)
+    try {
+      await selectFirstSession(w)
+      await openRightViaTopBar(w)
+      const drawer = bodyRightDrawer()
+      expect(w.get('[data-testid="shell"]').element.contains(drawer)).toBe(false)
+      const tab = drawer.querySelector<HTMLElement>('[role="tab"]')
+      tab?.focus()
+      expect(document.activeElement).toBe(tab)
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await nextTick()
+      await flushPromises()
+
+      expect(bodyRightDrawer().classList.contains('is-open')).toBe(false)
+      expect(document.activeElement?.getAttribute('data-testid')).toBe('chat-topbar-usage-empty')
+    } finally {
+      w.unmount()
+    }
   })
 
   it('🟠2 焦点转移：抽屉关闭（overlay 点击）时 activeElement 在抽屉子树内 → 聚焦对应顶栏开关', async () => {
@@ -1141,6 +1198,30 @@ describe('MainShell SF3 断点抽屉互斥状态机（one 档互斥 / two 档右
       await flushPromises()
       expect(w.find('.shell__left--drawer.is-open').exists()).toBe(false)
       expect(document.activeElement?.getAttribute('data-testid')).toBe('chat-topbar-left')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('teleported 右栏内按钮聚焦时点击 overlay：关闭右栏并归还上下文触发器焦点', async () => {
+    breakpointRef.value = 'one'
+    const w = await mountShell()
+    document.body.appendChild(w.element)
+    try {
+      await selectFirstSession(w)
+      await openRightViaTopBar(w)
+      const drawer = bodyRightDrawer()
+      expect(w.get('[data-testid="shell"]').element.contains(drawer)).toBe(false)
+      const button = drawer.querySelector<HTMLElement>('button')
+      button?.focus()
+      expect(document.activeElement).toBe(button)
+
+      await w.get('.shell__overlay').trigger('click')
+      await nextTick()
+      await flushPromises()
+
+      expect(bodyRightDrawer().classList.contains('is-open')).toBe(false)
+      expect(document.activeElement?.getAttribute('data-testid')).toBe('chat-topbar-usage-empty')
     } finally {
       w.unmount()
     }
@@ -1577,6 +1658,17 @@ describe('B3a 动画 CSS 契约（@property 轨道变量 + 过渡编排）', () 
     )
   })
 
+  it('reduced-motion 仅豁免 spinner：保持 0.8s linear infinite，其余动画仍压缩为单次', async () => {
+    const css = await readFile('src/style.css', 'utf8')
+    expect(css).toMatch(/\.spinner\s*\{[^}]*animation:\s*spin\s+0\.8s\s+linear\s+infinite/)
+    expect(css).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\*,[\s\S]*?animation-iteration-count:\s*1 !important/,
+    )
+    expect(css).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.spinner\s*\{[^}]*animation-duration:\s*0\.8s !important;[^}]*animation-iteration-count:\s*infinite !important;/,
+    )
+  })
+
   it('轨道变量过渡 200ms ease-out，声明在 .shell--desktop（变量持有者/transition 目标）', async () => {
     const source = await readFile('src/views/MainShell.vue', 'utf8')
     expect(source).toMatch(
@@ -1620,12 +1712,19 @@ describe('B3a 动画 CSS 契约（@property 轨道变量 + 过渡编排）', () 
     expect(source).toMatch(/:deep\(\.shell__float-scrim\.is-leaving\)\s*\{[^}]*opacity:\s*0/)
   })
 
-  it('抽屉 200ms transform 保留；提交链路用 rAF 兜底（禁 setTimeout 长定时器）', async () => {
+  it('抽屉 200ms transform 保留；teleported 右栏采用全局结构规则；提交链路用 rAF 兜底（禁 setTimeout 长定时器）', async () => {
     const source = await readFile('src/views/MainShell.vue', 'utf8')
+    const css = await readFile('src/style.css', 'utf8')
     expect(source).toMatch(
-      /\.shell__right--drawer\)\s*\{[^}]*transition:\s*transform\s+var\(--dur-base\)\s+ease-out/,
+      /requestAnimationFrame/,
     )
-    expect(source).toMatch(/requestAnimationFrame/)
+    expect(css).toMatch(
+      /\.shell__right--drawer\s*\{[^}]*transition:\s*transform\s+var\(--dur-base\)\s+ease-out/,
+    )
+    expect(css).toMatch(
+      /\.shell__right--drawer\s*\{[^}]*width:\s*var\(--drawer-right-width,\s*min\(400px,\s*90vw\)\)/,
+    )
+    expect(css).toMatch(/\.shell__right--drawer\s*\{[^}]*z-index:\s*var\(--z-drawer\)/)
     const arm = source.match(/const armRailExit[\s\S]*?\n    \}/)
     expect(arm).toBeTruthy()
     expect(arm![0]).not.toContain('setTimeout')

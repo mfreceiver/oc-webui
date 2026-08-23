@@ -447,6 +447,25 @@ describe('ChatView', () => {
     expect(wrapper.emitted('toggleRight')).toHaveLength(1)
   })
 
+  it('desktop 顶栏受 1080px measure 约束；<768px 顶栏满宽以让 UsageRing 贴近视口右侧', () => {
+    expect(chatViewSource).toMatch(
+      /<div class="chat-view__topbar-band">\s*<ChatTopBar/,
+    )
+    const desktopTopbarRule = chatViewSource.match(
+      /\.chat-view__topbar-band\s*>\s*:deep\(\.chat-topbar\)\s*\{([^}]*)\}/,
+    )?.[1]
+    expect(desktopTopbarRule).toMatch(
+      /width:\s*min\(100%,\s*var\(--chat-measure,\s*1080px\)\)/,
+    )
+    expect(desktopTopbarRule).not.toMatch(/margin-inline:\s*auto/)
+    expect(chatViewSource).toMatch(
+      /@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*?\.chat-view__topbar-band\s*>\s*:deep\(\.chat-topbar\)\s*\{[^}]*width:\s*100%/,
+    )
+    expect(chatViewSource).toMatch(
+      /\.chat-view__content\s*\{[^}]*width:\s*min\(100%,\s*var\(--chat-measure,\s*1080px\)\)[^}]*margin-inline:\s*auto/,
+    )
+  })
+
   it('shows the recovery indicator during an exposed onResync cold-start (F1)', async () => {
     vi.useFakeTimers()
     let release!: (p: Page<MessageSkeleton>) => void

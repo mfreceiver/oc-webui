@@ -31,6 +31,11 @@ describe('ChatTopBar：上下文 ring 作为右栏入口', () => {
     expect(wrapper.emitted('toggleLeft')).toBeUndefined()
   })
 
+  it('顶栏宽度交由 ChatView 的响应式 measure，UsageRing 保持右侧 40px 操作格', () => {
+    expect(source).not.toMatch(/\.chat-topbar\s*\{[^}]*width:\s*100%/)
+    expect(source).toMatch(/\.chat-topbar__right\s*\{[^}]*width:\s*40px/)
+  })
+
   it('没有 usage/limit 时显示可访问空态，不伪造百分比', () => {
     const wrapper = mount(ChatTopBar, {
       props: { title: '会话', showRightToggle: false, contextUsage: null },
