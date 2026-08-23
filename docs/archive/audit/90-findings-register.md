@@ -1,3 +1,4 @@
+> **[ARCHIVED @ 2026-08-23]** 发现台账（43 项全部关闭）。原路径 docs/audit/90-findings-register.md。
 # 90-findings-register.md — 发现台账（全程累积）
 
 > **[已全部关闭 @ 2026-08-21]** 43 项终态：39 implemented + 1 resolved-by-external + 3 intentional-close，零未竟项。2026-08-23 二轮抽查 F-001/F-016/F-030b/F-040/F-041 及 4 项 intentional-close 均与代码一致。

@@ -45,9 +45,7 @@ src/
   sse/         # SSE 解析器（parse.ts）+ 控制面/token 连接（connect.ts / replay.ts）
 ```
 
-### 分层规则（F-026 成文，2026-08-21）
-
-名义分层「views → composables → api」中，**组件允许按需直连 api 层的读端点**（如 ChatView/DiffTab/FilesTab/ExpandCard/FolderPickerDialog/RecentSessionsSection/FilePreview/LinkProjectDialog/ContextTab 直接 import `src/api/endpoints`）——这是**规范而非违规**：读端点本身已内聚 ETag/缓存/错误映射，为每次读取包一层 composable 只会增加无状态转发。约束边界：组件直连仅限**读**端点与纯函数工具；**写路径/带生命周期的状态**（目录数据、消息分页、token 流、catalog）仍必须经 composable。此规则经审计确认为有意决策（register F-026），不为此重构既有代码。
+分层约定见 [AGENTS.md](AGENTS.md)（F-026）。
 
 ## 文档
 

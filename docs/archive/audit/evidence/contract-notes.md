@@ -1,3 +1,4 @@
+> **[ARCHIVED @ 2026-08-23]** v4-contract 契约精读笔记。原路径 docs/audit/evidence/contract-notes.md。
 # 契约精读笔记（evidence/contract-notes.md）
 
 > **契约版本基线**：本文基于 v4-contract@4.4.0 精读；未来升级 5.x 时作对比基准。

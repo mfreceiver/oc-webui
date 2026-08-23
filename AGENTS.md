@@ -21,3 +21,4 @@ pnpm build    # vue-tsc -b + vite build → dist/
 - API 客户端 v4-only（src/api/protocol.ts `CLIENT_SUPPORTED_WIRE`），协议变更需同步 oc-slimapi 仓库。
 - 待办管理：未完成/未开始的任务必须记入 todo；完成后立即标记并清理，不得滞留已失效待办。
 - Git：remote 名为 `origin`（托管于 vectory：git.vectory.cn，唯一 remote）；release commit 打 `v<major.minor.patch>` tag（与 package.json 一致）。
+- 分层规则（F-026）：名义分层「views → composables → api」中，组件允许按需直连 api 层的读端点（如 ChatView/DiffTab/FilesTab 等直接 import `src/api/endpoints`）——这是规范而非违规。约束边界：组件直连仅限读端点与纯函数工具；写路径/带生命周期的状态（目录数据、消息分页、token 流、catalog）仍必须经 composable。此规则经审计确认为有意决策，不为此重构既有代码。

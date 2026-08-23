@@ -1,3 +1,4 @@
+> **[ARCHIVED @ 2026-08-23]** Batch C Polish 实施计划（已执行完毕）。原路径 docs/ocmar/plans/2026-08-20-batch-c-polish.md。
 # Batch C Polish Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use ocmar-subagent-driven-development (recommended) or ocmar-executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

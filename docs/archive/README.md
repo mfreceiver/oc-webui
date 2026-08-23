@@ -30,6 +30,15 @@
 - `docs/archive/audit/70-performance-traffic.md` — Phase E 性能与流量审计
 - `docs/archive/audit/80-free-exploration.md` — Phase H 自由探索
 - `docs/archive/audit/keyword-hits.md.gz` — 关键词命中台账
+- `docs/archive/audit/REPORT.md` — v4 全面审计报告（含整改执行摘要，43 项全部关闭）@ 2026-08-23
+- `docs/archive/audit/90-findings-register.md` — 发现台账（43 项全部关闭）@ 2026-08-23
+- `docs/archive/audit/evidence/contract-notes.md` — v4-contract 契约精读笔记 @ 2026-08-23
+
+## 执行计划
+
+- `docs/archive/plans/2026-08-20-batch-c-polish.md` — Batch C Polish 实施计划（已执行完毕）@ 2026-08-23
+- `docs/archive/plans/2026-08-21-ux-batch-d.md` — UX 批次 D 实施计划（13 需求已落地）@ 2026-08-23
+- `docs/archive/plans/2026-08-22-design-system-remediation.md` — 设计体系整改实施方案（6 批次已落地）@ 2026-08-23
 
 ## 设计审计
 

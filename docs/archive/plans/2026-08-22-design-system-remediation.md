@@ -1,3 +1,4 @@
+> **[ARCHIVED @ 2026-08-23]** 设计体系整改实施方案（6 批次已落地）。原路径 docs/ocmar/plans/2026-08-22-design-system-remediation.md。
 # 设计体系整改实施方案（Design System Remediation）
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use ocmar-subagent-driven-development (recommended) or ocmar-executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -895,6 +896,8 @@ const composerStyle = computed(() => {
 - `R5.1-C1`: `time.test.ts:18-41` 的 12 个紧凑值逐一变为 `59秒/1秒/1秒/1分/6分/59分/1时/9时/23时/1天/3天/6天`；无效值 `-` 与 `:46-47` 的两个绝对日期不变。
 - `R5.1-C2`: `formatCompactRelative` 的四个紧凑返回分支不再出现英文 `s/m/h/d` 单位；函数签名与 7 天后绝对日期分支不变。
 - `R5.1-C3`: `pnpm vitest run src/utils/time.test.ts && pnpm test && pnpm build` 通过。
+
+> 注：R5.1 中文紧凑时间单位曾实现（cbe0c95），后于 v4.13.0（commit 4324184）有意回退为英文 sec/min/hr/day（见 src/utils/time.ts），本文状态描述为归档时点记录。
 
 - [ ] **Step 1: 测试期望更新**（'59s'→'59秒'、'1s'→'1秒'（含未来时间 clamp '1秒'）、'1m'→'1分'、'6m'→'6分'、'59m'→'59分'、'1h'→'1时'、'9h'→'9时'、'23h'→'23时'、'1d'→'1天'、'3d'→'3天'、'6d'→'6天'；'-' 与绝对日期 '2026-8-9'/'2025-12-31' 不变）
 

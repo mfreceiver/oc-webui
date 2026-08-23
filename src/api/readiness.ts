@@ -1,7 +1,7 @@
 /**
  * readiness 分类器与 expand 能力门（F-007/F-008，2026-08 审计整改批 3）。
  *
- * 权威依据（冻结契约 contract-notes.md）：
+ * 权威依据（冻结契约 docs/archive/audit/evidence/contract-notes.md）：
  * - C-030：U 十一项全集（slimapi 4.11.0 起 readiness.required 由十项扩为
  *   十一项）= selector.v4 / session.list.global.v4 /
  *   session.single.projection.v4 / messages.expand.v4 / providers.redacted.v4 /
