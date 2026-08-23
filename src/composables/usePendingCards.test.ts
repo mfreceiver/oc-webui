@@ -389,7 +389,7 @@ describe('usePendingCards', () => {
     expect(getPermissions).toHaveBeenCalledTimes(1)
   })
 
-  it('resolved 乐观移除（F6 二元组）：permission.v2.resolved(directory=/w, requestID=p_1) → 立删 + 节流重拉兜底', async () => {
+  it('replied 乐观移除（F6 二元组）：permission.v2.replied(directory=/w, requestID=p_1) → 立删 + 节流重拉兜底', async () => {
     const cards = setup()
     await vi.advanceTimersByTimeAsync(0)
     expect(cards.permissions.value).toHaveLength(2)
@@ -397,7 +397,7 @@ describe('usePendingCards', () => {
     vi.mocked(getPermissions).mockClear()
     const frame: QpControlFrame = {
       directory: '/w',
-      type: 'permission.v2.resolved',
+      type: 'permission.v2.replied',
       properties: { sessionID: 'ses_1', requestID: 'p_1', reply: 'once' },
     }
     cards.onEvent(frame)
@@ -406,10 +406,25 @@ describe('usePendingCards', () => {
     expect(getPermissions).toHaveBeenCalledTimes(1) // 兜底重拉已发生
   })
 
-  it('resolved（v1 前缀）以 properties.id + directory 二元组移除', async () => {
+  // CQ-002：幽灵帧名（v3 遗留臆造名 permission.resolved/.v2.resolved——wire
+  // 结构性不发布）反向用例：既不删卡也不触发重拉（修复前曾以幽灵名误测通过）。
+  it('幽灵帧名 permission.resolved/.v2.resolved → 不删卡且不触发重拉（双断言）', async () => {
     const cards = setup()
     await vi.advanceTimersByTimeAsync(0)
-    cards.onEvent({ directory: '/other', type: 'permission.resolved', properties: { id: 'p_2' } })
+    expect(cards.permissions.value).toHaveLength(2)
+
+    vi.mocked(getPermissions).mockClear()
+    cards.onEvent({ directory: '/w', type: 'permission.resolved', properties: { requestID: 'p_1' } })
+    cards.onEvent({ directory: '/other', type: 'permission.v2.resolved', properties: { id: 'p_2' } })
+    expect(cards.permissions.value.map((p) => p.id)).toEqual(['p_1', 'p_2']) // 不删卡
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(getPermissions).not.toHaveBeenCalled() // 不触发重拉（非 RESOLVE_TYPES 帧，零副作用）
+  })
+
+  it('replied（v1 前缀）以 properties.id + directory 二元组移除', async () => {
+    const cards = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    cards.onEvent({ directory: '/other', type: 'permission.replied', properties: { id: 'p_2' } })
     expect(cards.permissions.value.map((p) => p.id)).toEqual(['p_1'])
   })
 
@@ -418,7 +433,7 @@ describe('usePendingCards', () => {
     await vi.advanceTimersByTimeAsync(0)
     cards.onEvent({
       directory: '/w',
-      type: 'permission.resolved',
+      type: 'permission.replied',
       properties: { requestID: 'p_1', id: 'p_1' },
     })
     expect(cards.permissions.value.map((p) => p.id)).toEqual(['p_2'])
@@ -428,7 +443,7 @@ describe('usePendingCards', () => {
     const cards = setup()
     await vi.advanceTimersByTimeAsync(0)
     vi.mocked(getPermissions).mockClear()
-    cards.onEvent({ directory: '/w', type: 'permission.resolved', properties: { id: 'p_2' } })
+    cards.onEvent({ directory: '/w', type: 'permission.replied', properties: { id: 'p_2' } })
     expect(cards.permissions.value.map((p) => p.id)).toEqual(['p_1', 'p_2'])
     await vi.advanceTimersByTimeAsync(2_000)
     expect(getPermissions).toHaveBeenCalledTimes(1)
@@ -440,7 +455,7 @@ describe('usePendingCards', () => {
     vi.mocked(getPermissions).mockClear()
     cards.onEvent({
       directory: '/w',
-      type: 'permission.resolved',
+      type: 'permission.replied',
       properties: { requestID: 'p_1', id: 'p_x' },
     })
     expect(cards.permissions.value.map((p) => p.id)).toEqual(['p_1', 'p_2'])
@@ -452,16 +467,16 @@ describe('usePendingCards', () => {
     const cards = setup()
     await vi.advanceTimersByTimeAsync(0)
     vi.mocked(getPermissions).mockClear()
-    cards.onEvent({ type: 'permission.resolved', properties: { id: 'p_1' } })
+    cards.onEvent({ type: 'permission.replied', properties: { id: 'p_1' } })
     expect(cards.permissions.value).toHaveLength(2)
     await vi.advanceTimersByTimeAsync(2_000)
     expect(getPermissions).toHaveBeenCalledTimes(1)
   })
 
-  it('resolved properties 无可用 id → 不动本地列表，仅调度重拉', async () => {
+  it('replied properties 无可用 id → 不动本地列表，仅调度重拉', async () => {
     const cards = setup()
     await vi.advanceTimersByTimeAsync(0)
-    cards.onEvent({ directory: '/w', type: 'permission.resolved', properties: { reply: 'reject' } })
+    cards.onEvent({ directory: '/w', type: 'permission.replied', properties: { reply: 'reject' } })
     expect(cards.permissions.value).toHaveLength(2)
     vi.mocked(getPermissions).mockClear()
     await vi.advanceTimersByTimeAsync(2_000)
@@ -623,7 +638,7 @@ describe('usePendingCards', () => {
     expect(getQuestions).toHaveBeenCalledTimes(1)
   })
 
-  it('R2 复审：resolved 乐观移除后，在途旧 envelope 不得复活同键 permission', async () => {
+  it('R2 复审：replied 乐观移除后，在途旧 envelope 不得复活同键 permission', async () => {
     const questionsRequest = deferred<ReturnType<typeof qEnvelope>>()
     const permissionsRequest = deferred<ReturnType<typeof pEnvelope>>()
     vi.mocked(getQuestions).mockReturnValueOnce(questionsRequest.promise)
@@ -632,7 +647,7 @@ describe('usePendingCards', () => {
 
     cards.onEvent({
       directory: '/race',
-      type: 'permission.resolved',
+      type: 'permission.replied',
       properties: { requestID: 'p_res' },
     })
     expect(cards.permissions.value.some((c) => c.id === 'p_res' && c.directory === '/race')).toBe(false)

@@ -5,7 +5,7 @@
  * verbatim 直推 `{directory, type, properties}`）：
  * - question.asked / question.v2.asked / permission.asked / permission.v2.asked
  *   → 规范化后直投卡片；目录未知或载荷低于最小集时才走 2s trailing 权威重拉；
- * - permission.resolved / permission.v2.resolved → 乐观移除本地对应卡片
+ * - permission.replied / permission.v2.replied → 乐观移除本地对应卡片
  *   （F6：按 (directory, canonicalId) 二元组匹配；frame.directory 缺失、无 id
  *   或 requestID/id/permissionID 多字段同现且值冲突 → 放弃乐观删除，仅安排
  *   重拉兜底）+ 节流重拉；
@@ -47,9 +47,11 @@ const ASKED_TYPES: ReadonlySet<string> = new Set([
   'question.asked',
   'permission.asked',
 ])
-/** resolved/replied/rejected 帧（归一化后）；lane 由帧名前缀判定。 */
+/** replied/rejected 帧（归一化后）；lane 由帧名前缀判定。
+ * CQ-002：真实 wire 帧名为 permission.replied（4.5.0 F-001 事实锚）——
+ * 此前集合内为幽灵名 permission.resolved（wire 不存在，永不命中）。 */
 const RESOLVE_TYPES: ReadonlySet<string> = new Set([
-  'permission.resolved',
+  'permission.replied',
   'question.replied',
   'question.rejected',
 ])

@@ -27,7 +27,13 @@
  *      未知事件（契约演进新增、当前未消费）→ 安全跳过；slimapi.meta 为 v4 首帧
  *        协商帧（C-061/C-062），由 sse/connect 层消费，不进本分派。
  *  - partEventRevision 供乱序参考；v4 帧序由 SSE id seq 保证（C-060 带_id 帧
- *    严格单调不减；C-069 tombstone 重放照常消耗 seq）。
+ *    严格单调不减；C-069 tombstone 重放照常消耗 seq）。CQ-004：本层按
+ *    (messageID,partID) 嵌套 Map 账本消费 partEventRevision——严格数值校验
+ *    （安全非负整数，否则 fail-open）+ strict> 才放行，作为 replayDedup
+ *    （(epoch,seq) 连接域）之外的乱序第二防线。CQ-001：v4 wire 结构性不发布
+ *    snapshot 族（fanout _deliver_v3_only），live 追踪由首 delta 在空态认领
+ *    建立（三态：null→认领 / 同 mid→追加 / 异 mid→拒绝，mid 换代只经
+ *    clearLive 换代边界）；snapshot 分支保留为 v3 legacy 防御路径。
  *
  * 终态判据（rev-4 F2）：snapshot{done:true} 是 **part 级** 终态（hub.py:24-31
  * 的顺序/终态不变量限定单个 (sid,mid,pid)）——p1 done 后新 part p2 仍可开始，
@@ -108,6 +114,48 @@ function asRecord(data: string): Loose | null {
 
 function str(v: unknown): string | null {
   return typeof v === 'string' && v !== '' ? v : null
+}
+
+/**
+ * CQ-004：partEventRevision (mid,pid) 域去重账本。嵌套 Map 作无碰撞复合键
+ * （拼串键会被含分隔符的 ID 撞键）；严格数值校验——仅安全非负整数参与，
+ * 缺失/非数/非整数/负数 fail-open 放行且不写账本。check = 原子「strict>
+ * 校验并更新」：rev ≤ 已见水位 → 丢弃（不推进）。与 replayDedup（(epoch,
+ * seq) 连接域）正交互补：后者先执行，本层兜住 seq 世界外的乱序回退。
+ * 清理生命周期精确对齐 live 追踪：clearLive→clear、resetForNewMessage→
+ * forgetMessage（换出 mid）、adoptFinalParts→逐 part forgetPart（部分收口
+ * 不丢同消息其它 part 水位）；普通网络重连 / visibility pause-resume /
+ * token_memory_limit 均不清账本（无换代语义）。
+ */
+function createPartRevisionLedger() {
+  const byMessage = new Map<string, Map<string, number>>()
+  return {
+    /** rev ≤ 该 (mid,pid) 已见水位 → false（整帧丢弃）；否则记账并放行。 */
+    check(mid: string, pid: string, rev: unknown): boolean {
+      if (typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 0) return true
+      let parts = byMessage.get(mid)
+      if (parts === undefined) {
+        parts = new Map<string, number>()
+        byMessage.set(mid, parts)
+      }
+      const last = parts.get(pid)
+      if (last !== undefined && rev <= last) return false
+      parts.set(pid, rev)
+      return true
+    },
+    /** /full 终态收口（adoptFinalParts）：仅清该 part 水位（禁整表 clear）。 */
+    forgetPart(mid: string, pid: string): void {
+      byMessage.get(mid)?.delete(pid)
+    },
+    /** 换出消息（resetForNewMessage）：清该 mid 全部 part 水位。 */
+    forgetMessage(mid: string): void {
+      byMessage.delete(mid)
+    },
+    /** live 终结（clearLive）：账本随 live 追踪全清。 */
+    clear(): void {
+      byMessage.clear()
+    },
+  }
 }
 
 export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStreamOptions = {}) {
@@ -191,6 +239,11 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
   // 域 ID 不参与去重（fail-safe，见 replay.ts）。
   const replayDedup = createSseReplayDedup('token', { expectedSid: () => sessionId.value })
 
+  // CQ-004：(mid,pid) 域 partEventRevision 账本——与 live 追踪同生命周期
+  //（清理点见 createPartRevisionLedger 注释；重连/visibility/memory-limit
+  // 不清——账本跨连接持续有效，mid 换代边界才作废）。
+  const partRevisions = createPartRevisionLedger()
+
   // β 门控 BLOCK-1（修订六终态收口）：**streamOwned 所有权账本**（独立于
   // liveParts——不以保留文本的 Map 兼任所有权）。凡当前 live 消息的
   // snapshot/delta 业务帧（含 truncated:true 的 1MiB drop part——文本被清、
@@ -210,6 +263,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     truncatedParts.clear()
     streamOwnedParts.clear()
     restOwnedParts.clear()
+    partRevisions.clear() // CQ-004：账本随 live 终结全清（换代边界）
     liveTruncated.value = false
     liveDone.value = false
   }
@@ -268,6 +322,9 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     for (const f of finals) {
       if (!streamOwnedParts.has(f.partID)) continue // BLOCK-2：非 streamOwned part 忽略
       restOwnedParts.add(f.partID)
+      // CQ-004：逐 part 清 revision 水位（禁整表 clear——多 part 部分收口
+      // 不得丢未收口 part 的去重水位）。
+      partRevisions.forgetPart(messageID, f.partID)
       if (f.text !== null) liveParts.set(f.partID, f.text)
       adopted = true
     }
@@ -283,8 +340,12 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     liveText.value = joined
   }
 
-  /** 新消息开始（messageID 变化）→ parts/截断/所有权/终态/REST-owned 一并作废。 */
+  /** 新消息开始（messageID 变化）→ parts/截断/所有权/终态/REST-owned 一并作废。
+   * CQ-004：必须在 liveMessageID 认领新值**之前**调用——内部捕获换出 mid 清
+   * revision 账本（若晚于认领调用会漏清旧 mid，账本无界滞留）。 */
   function resetForNewMessage(): void {
+    const outgoing = liveMessageID.value
+    if (outgoing !== null) partRevisions.forgetMessage(outgoing)
     liveParts.clear()
     truncatedParts.clear()
     streamOwnedParts.clear()
@@ -329,6 +390,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
       if (payload === null) return // 非 JSON 帧只进活性统计
       switch (frame.event) {
         case 'message.part.snapshot': {
+          // v3-only legacy：v4 wire 结构性不发布 snapshot 族（fanout
+          // _deliver_v3_only）——分支保留为防御路径（后续 cleanup 批次可删）。
           if (!frameSessionMatches(payload)) return // F3
           const mid = str(payload.messageID)
           if (mid === null) return
@@ -336,9 +399,10 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
           const pid = str(payload.partID)
           if (pid === null) return
           if (mid !== liveMessageID.value) {
-            // 新消息开始（messageID 变化）→ 重置追踪。
-            liveMessageID.value = mid
+            // 新消息开始（messageID 变化）→ 重置追踪。CQ-004：reset 先于认领
+            // 执行——内部捕获换出 mid 清 revision 账本。
             resetForNewMessage()
+            liveMessageID.value = mid
             // Q2：snapshot 重建 live（generation 翻页异 mid）→ 冻结快照
             // 使命终结，立即清冻。
             frozenLive.value = null
@@ -347,6 +411,9 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
           // 迟到 truncated snapshot 也不得删 REST 终稿/置截断态（收口不可被
           // 流帧逆转），也不重新建立所有权。
           if (restOwnedParts.has(pid)) return
+          // CQ-004：snapshot 分支同过 revision 门（两层防线一致；v3 帧多不
+          // 携带 partEventRevision → fail-open 照常放行）。
+          if (!partRevisions.check(mid, pid, payload.partEventRevision)) return
           // N1（rev-4，hub.py:1339-1345/1427-1450）：truncated:true（done 真假
           // 同规）→ 清该 part 累积 + disabled；服务端 oversized 路径保留
           // LivePart 会继续发 orphan delta——disabled 后全部丢弃。
@@ -380,16 +447,35 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
         }
         case 'message.part.delta': {
           if (!frameSessionMatches(payload)) return // F3
-          // 只追加当前追踪消息的增量（跨消息 delta 无重置语义，不可安全切换）。
           const mid = str(payload.messageID)
-          if (mid === null || mid !== liveMessageID.value) return
-          // F3（rev-3）：缺 partID → fail-closed 整帧丢弃；delta 只进自己的 part。
+          if (mid === null) return
+          // F3（rev-3 + CQ-001 返工）：缺/非法 partID → fail-closed 整帧丢弃。
+          // 校验必须**先于**三态认领门——否则首个非法 partID 的 delta 会先认领
+          // liveMessageID，留下「active 但无 part」的假 live，并阻塞后续异 mid
+          // 的合法首认领；同时该帧不触碰任何账本/状态。
           const pid = str(payload.partID)
           if (pid === null) return
+          // CQ-001（v4 live 初始化断链修复）：delta 三态认领——v4 wire 结构性
+          // 不发布 snapshot 族，live 追踪只能由首 delta 在**空态**建立：
+          //   null → 认领（写死附属动作，对齐 snapshot 认领路径）；
+          //   同 mid → 追加；
+          //   异 mid → 拒绝且不推进 revision 账本（迟到旧消息帧；mid 换代
+          //   只能经 clearLive 换代边界后由 null 态重新认领，禁止换代）。
+          if (liveMessageID.value === null) {
+            resetForNewMessage() // 清 message-local 态（parts/双 ownership/截断/done）
+            liveMessageID.value = mid // 首认领（仅空态）
+            frozenLive.value = null // 对齐 snapshot 认领路径的清冻
+            syncLiveText() // 派生缓存与已清空的 liveParts 重算同步（= ''）
+          } else if (mid !== liveMessageID.value) {
+            return // 异 mid 拒绝：不切换、不重置、不推进账本
+          }
           if (truncatedParts.has(pid)) return // N1：orphan delta 丢弃
           // β：REST-owned part（/full time.end 已收口）——流帧防御性丢弃，
           // 也不重新建立所有权（收口不可被流帧逆转）。
           if (restOwnedParts.has(pid)) return
+          // CQ-004：partEventRevision strict> 门——任何文本/ownership 写入前
+          // 校验（原子检查并更新）；字段缺失/无效 fail-open 放行且不写账本。
+          if (!partRevisions.check(mid, pid, payload.partEventRevision)) return
           if (!streamOwnedParts.has(pid)) {
             streamOwnedParts.add(pid) // 所有权账本登记（业务帧即开流）
             liveDone.value = false // 二轮 BLOCK-B2：新 part 开流即回落（不依赖 text）
