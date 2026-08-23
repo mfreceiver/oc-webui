@@ -17,7 +17,11 @@
  *        为完整快照（重置 liveText；truncated 变体无 text，仅截断标记）；
  *      message.part.delta {sessionID,messageID,partID,text}——增量追加；
  *      message.removed {sessionID,messageID}——消息 tombstone → 清 live 态；
- *      resync {reason,sessionID} → onResync 上抛 + 本地缓存清空；
+ *      resync {reason,sessionID}——仅 continuity 值域（reconnect_no_replay/
+ *        replay_gap/replay_expired/epoch_changed）上抛 onResync + 清本地缓存；
+ *        session_idle 不在其列（正常 generation 完成：置 liveDone + onSessionIdle，
+ *        非断裂），token_memory_limit 亦不在其列（4.12.0 修订六降级 advisory，
+ *        零动作零上抛）；
  *      server.heartbeat {} / server.connected {sessionID} → 活性统计，
  *        不进 liveText；
  *      未知事件（契约演进新增、当前未消费）→ 安全跳过；slimapi.meta 为 v4 首帧
@@ -40,8 +44,9 @@
  * `t:<sid>:<epoch>:<seq>`，本 composable 独立实例与全局流 /slimapi/events
  * 互不污染）；重连带 Last-Event-ID → sidecar 窗口内回放 → 已见帧
  * （seq ≤ lastApplied）抑制、仅缺口帧进入上方 switch（O(缺口)）。
- * resync 全量回退路径不变（服务端 resync{reconnect_no_replay|replay_*} →
- * opts.onResync 冷启动）。
+ * resync 全量回退路径不变（continuity 值域 reconnect_no_replay/replay_gap/
+ * replay_expired/epoch_changed → opts.onResync 冷启动；session_idle 与
+ * token_memory_limit 不在该路径——前者正常完成回调，后者 advisory 零动作）。
  */
 
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
@@ -60,17 +65,13 @@ export interface TokenFrameSummary {
 }
 
 export interface UseTokenStreamOptions {
-  /** resync 帧上抛（接 useMessages.onResync 权威冷启动）。 */
+  /** continuity resync（reconnect_no_replay/replay_gap/replay_expired/
+   * epoch_changed）上抛——接 useMessages.onResync 权威冷启动。session_idle
+   * （正常完成，走 onSessionIdle）与 token_memory_limit（4.12.0 修订六
+   * advisory 零动作）不经此上抛。 */
   onResync?: () => void
   /** 正常 generation 完成（session_idle）——与连续性 resync 分开接线。 */
   onSessionIdle?: () => void
-  /**
-   * Q2（question-sync）：token_memory_limit 冻结 live 后的独立回调（接
-   * useMessages.syncAfterBarrier('memory-limit')）。不复用 onResync——
-   * memory-limit 是 token 域弃流，控制面重放已覆盖权威恢复，误触发
-   * resyncRecovery 冷启动（oracle 裁定 b）。
-   */
-  onMemoryLimit?: () => void
   /** 测试注入（退避 sleep 走真实 setTimeout，默认）。 */
   urlOverride?: string
 }
@@ -137,20 +138,28 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
    */
   const truncatedParts = new Set<string>()
   const liveTruncated = ref(false)
+  /**
+   * β（4.12.0 修订六终态收口）：/full time.end 已收口的 part 集（REST-owned
+   * ——流所有权解除）。同 part 后续流帧防御性丢弃：服务端对被逐 part 本就
+   * 拦截流事件（恢复协议 v2），客户端双保险——防迟到帧把已收口的文本覆写、
+   * 或把 liveDone 打回 false 破坏交接。生命周期随 live 追踪（clearLive /
+   * resetForNewMessage 一并清空；close/onSessionChange 经 clearLive 覆盖）。
+   */
+  const restOwnedParts = new Set<string>()
 
   /**
-   * Q2（question-sync）：断流冻结快照——continuity resync / token_memory_limit
-   * 清空 live 前的展示保底（messageID + 拼接文本）。以 ref 暴露供渲染侧持续
-   * 消费（frozen 常驻可接受，见规格 §3）。清除时机：权威 fresh read 确认同
+   * Q2（question-sync）：断流冻结快照——continuity resync 清空 live 前的
+   * 展示保底（messageID + 拼接文本）。以 ref 暴露供渲染侧持续消费（frozen
+   * 常驻可接受，见规格 §3）。（4.12.0 修订六：token_memory_limit 已降级
+   * advisory 零动作，不再产生冻结。）清除时机：权威 fresh read 确认同
    * messageID（clearFrozenLive，消息层结算后按 ID 定点清）/ 新 snapshot 重建
-   * live（含 memory-limit 后同 mid 权威基线重放与 generation 翻页异 mid）/
-   * message.removed 确认 / 会话切换 / close。frozen 跨 session/message
-   * generation 不可复用。
+   * live（generation 翻页异 mid）/ message.removed 确认 / 会话切换 / close。
+   * frozen 跨 session/message generation 不可复用。
    */
   const frozenLive = ref<{ messageID: string; text: string } | null>(null)
 
   /**
-   * Q2 rev-4：显式冻结回合 epoch（单调递增）——连续 resync/memory-limit 下
+   * Q2 rev-4：显式冻结回合 epoch（单调递增）——连续 continuity resync 下
    * freezeLive() 可能 no-op（live 已被前次事件清空），frozen 快照对象身份
    * 不变，消费侧无法凭身份推断回合边界（前次恢复在途读会被误判 post-freeze
    * 证据）。每次实际冻结事件（建立了新快照，或事件时已有冻结快照存续）都
@@ -182,6 +191,15 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
   // 域 ID 不参与去重（fail-safe，见 replay.ts）。
   const replayDedup = createSseReplayDedup('token', { expectedSid: () => sessionId.value })
 
+  // β 门控 BLOCK-1（修订六终态收口）：**streamOwned 所有权账本**（独立于
+  // liveParts——不以保留文本的 Map 兼任所有权）。凡当前 live 消息的
+  // snapshot/delta 业务帧（含 truncated:true 的 1MiB drop part——文本被清、
+  // 流帧禁写，但**所有权不解除**）即登记；解除仅三条路径：匹配的 /full
+  // time.end 收口（adoptFinalParts）、新消息 resetForNewMessage、clearLive。
+  // hasUnfinishedStreamParts 以本账本为准——被 drop 的唯一 part 仍是未完成
+  // streamOwned，revision 对账照发 /full，终态可收口。
+  const streamOwnedParts = new Set<string>()
+
   /** 流式进行中 = 正在追踪某条消息的 live part。 */
   const active = computed(() => liveMessageID.value !== null)
 
@@ -190,6 +208,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     liveText.value = ''
     liveParts.clear()
     truncatedParts.clear()
+    streamOwnedParts.clear()
+    restOwnedParts.clear()
     liveTruncated.value = false
     liveDone.value = false
   }
@@ -208,6 +228,54 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     return true
   }
 
+  /**
+   * β（4.12.0 修订六终态收口五步）：live 消息是否仍有未完成 streamOwned
+   * part——**查 streamOwnedParts 所有权账本**（BLOCK-1：truncated/drop part
+   * 文本虽被清，所有权仍在账本 → 仍属未完成，/full 收口对账照触发）。
+   * 全部收口（restOwned）→ false；新 part 开流即重新满足。非响应式
+   * （普通 Set；调用方在对账回调内即时读取当前值）。
+   */
+  function hasUnfinishedStreamParts(): boolean {
+    for (const pid of streamOwnedParts) {
+      if (!restOwnedParts.has(pid)) return true
+    }
+    return false
+  }
+
+  /**
+   * β（4.12.0 修订六 §7.7 终态 REST 合并规则）：/full 终态收口——REST 终稿
+   * 覆盖对应 part、标记完成、解除 streamOwned（登记 restOwned，后续流帧
+   * 防御性丢弃）。**唯一合法的 REST→live 覆盖通道**：普通 GET/delta 的
+   * part 数据永不写入 liveText（双源合并覆盖禁令——REST 对流式 part 非
+   * 权威），仅 /full 携带的非空 time.end 终态放行覆盖。text=null（折叠/
+   * 非文本 part 无法携带终稿）→ 保留已累积流式文本，仅解除所有权。全部
+   * tracked part 收口 → liveDone=true（generation 收口语义同 session_idle：
+   * 不 clearLive——交接由消息层 liveInList && liveDone 既有门合成；新
+   * part 开流则按既有回落规则翻 false 续流）。mid 失配（live 翻代/已清）
+   * → 整体 no-op 返回 false。
+   *
+   * BLOCK-2（同 part 交集）：终态采用必须与当前 outstanding streamOwned
+   * ID 求交集——只接受 partID ∈ streamOwnedParts 的 finals；历史消息/
+   * REST-only part（对账响应中同消息的旧 part 等）忽略，不进入 live 行
+   * （不污染 part 顺序、不虚增收口）。返回是否有任何 part 被收口。
+   */
+  function adoptFinalParts(
+    messageID: string,
+    finals: ReadonlyArray<{ partID: string; text: string | null }>,
+  ): boolean {
+    if (liveMessageID.value !== messageID) return false
+    let adopted = false
+    for (const f of finals) {
+      if (!streamOwnedParts.has(f.partID)) continue // BLOCK-2：非 streamOwned part 忽略
+      restOwnedParts.add(f.partID)
+      if (f.text !== null) liveParts.set(f.partID, f.text)
+      adopted = true
+    }
+    if (adopted) syncLiveText()
+    if (adopted && !hasUnfinishedStreamParts()) liveDone.value = true
+    return adopted
+  }
+
   /** F3（rev-3）：liveText = 各 part 按 Map 迭代序（首次到达序）拼接。 */
   function syncLiveText(): void {
     let joined = ''
@@ -215,10 +283,12 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     liveText.value = joined
   }
 
-  /** 新消息开始（messageID 变化）→ parts/截断/终态一并作废。 */
+  /** 新消息开始（messageID 变化）→ parts/截断/所有权/终态/REST-owned 一并作废。 */
   function resetForNewMessage(): void {
     liveParts.clear()
     truncatedParts.clear()
+    streamOwnedParts.clear()
+    restOwnedParts.clear()
     liveTruncated.value = false
     liveDone.value = false
   }
@@ -269,14 +339,25 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
             // 新消息开始（messageID 变化）→ 重置追踪。
             liveMessageID.value = mid
             resetForNewMessage()
-            // Q2：snapshot 重建 live（memory-limit 后同 mid 权威基线重放、
-            // generation 翻页异 mid）→ 冻结快照使命终结，立即清冻。
+            // Q2：snapshot 重建 live（generation 翻页异 mid）→ 冻结快照
+            // 使命终结，立即清冻。
             frozenLive.value = null
           }
+          // β 二轮 BLOCK-B1：REST-owned（/full time.end 已收口）守卫前置——
+          // 迟到 truncated snapshot 也不得删 REST 终稿/置截断态（收口不可被
+          // 流帧逆转），也不重新建立所有权。
+          if (restOwnedParts.has(pid)) return
           // N1（rev-4，hub.py:1339-1345/1427-1450）：truncated:true（done 真假
           // 同规）→ 清该 part 累积 + disabled；服务端 oversized 路径保留
           // LivePart 会继续发 orphan delta——disabled 后全部丢弃。
+          // β BLOCK-1：truncated **只清文本、禁后续流帧写该 part**——所有权
+          // 不解除（1MiB drop part 仍是未完成 streamOwned，终态经 /full 收口）。
+          // 二轮 BLOCK-B2：新登记的 streamOwned part 统一令 liveDone 回落
+          // false（不依赖 text——未完成集合增长时不得停留终态）。
           if (payload.truncated === true) {
+            const isNew = !streamOwnedParts.has(pid)
+            streamOwnedParts.add(pid)
+            if (isNew) liveDone.value = false // 新 part 开流（首帧即 truncated）
             truncatedParts.add(pid)
             liveTruncated.value = true
             liveParts.delete(pid)
@@ -284,6 +365,10 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
             return
           }
           if (truncatedParts.has(pid)) return // disabled part：后续快照不再累计
+          if (!streamOwnedParts.has(pid)) {
+            streamOwnedParts.add(pid) // 所有权账本登记（业务帧即开流）
+            liveDone.value = false // 二轮 BLOCK-B2：新 part 开流即回落（不依赖 text）
+          }
           // 有 text = 完整快照（重置该 part 文本）；无 text 的 done 标记
           // （lever 1）是 part 级终态，不作 generation 判据（F2 rev-4）。
           if (typeof payload.text === 'string') {
@@ -302,6 +387,13 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
           const pid = str(payload.partID)
           if (pid === null) return
           if (truncatedParts.has(pid)) return // N1：orphan delta 丢弃
+          // β：REST-owned part（/full time.end 已收口）——流帧防御性丢弃，
+          // 也不重新建立所有权（收口不可被流帧逆转）。
+          if (restOwnedParts.has(pid)) return
+          if (!streamOwnedParts.has(pid)) {
+            streamOwnedParts.add(pid) // 所有权账本登记（业务帧即开流）
+            liveDone.value = false // 二轮 BLOCK-B2：新 part 开流即回落（不依赖 text）
+          }
           if (typeof payload.text === 'string') {
             liveParts.set(pid, (liveParts.get(pid) ?? '') + payload.text)
             liveDone.value = false // 新内容到达 → generation 终态回落
@@ -329,27 +421,19 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
             opts.onSessionIdle?.()
             return
           }
-          // F-020（V3-032 resync 分档）：token_memory_limit——服务端 token 内存
-          // 超限已弃流，本连接的增量续传不可信（与通用连续性断裂的差异：
-          // 不停留等重试，主动断开重连）。游标双清（外层 + parser）确保新
-          // 连接不携旧游标、从权威基线重放；重放的同 partID snapshot 需被
-          // 接纳（故不标记 truncatedParts）；不上抛 onResync——恢复由重连后
-          // 的权威重放承担。
+          // 4.12.0 修订六（恢复协议 v2）：token_memory_limit 降级为可重放
+          // advisory 业务帧——服务端流**不终止**（区别于 session_idle/
+          // session_deleted），带 id: + payload seq 写重放日志；被驱逐 part
+          // 的尾部 delta 丢弃不上 wire，其余 part 增量先 flush 再发 resync。
+          // 客户端收到当下**零专用恢复动作**：不清 live、不清冻结快照、不清
+          // 游标（外层 + parser）、不断连不重连、不上抛任何回调、freezeEpoch
+          // 不推进——未驱逐 part 照常按 (scope, sid, epoch) 账本 strict >
+          // 消费（replayDedup.admit 已在帧分发前统一执行）；被驱逐 part 本
+          // 进程内 REST-owned（后续流事件被服务端拦截），其终态经
+          // message.part.updated → messagesRevision bump → digest → 常规对账
+          // 收敛（批次 β 实现终态收口，本批不动）。noteFrame 活性统计同样
+          // 已在帧分发前统一完成——此处仅识别分档后直接返回。
           if (str(payload.reason) === 'token_memory_limit') {
-            // Q2：清 live 前冻结展示快照；onMemoryLimit 独立上抛（恢复接
-            // useMessages.syncAfterBarrier('memory-limit')，hint = 冻结消息
-            // ID——此时 liveMessageID 已清空，快照是唯一来源）。
-            freezeLive()
-            // Q2 rev-4：冻结事件翻代（含连续事件下 freezeLive no-op——已有
-            // 冻结快照存续即构成新回合；必须先于 onMemoryLimit 回调推进，
-            // 消费侧回合重建以本代次为边界）。
-            if (frozenLive.value !== null) freezeEpoch.value += 1
-            clearLive()
-            lastEventId = ''
-            conn.parser?.clearLastEventId()
-            stopConnection()
-            startConnection()
-            opts.onMemoryLimit?.()
             return
           }
           // 连续性断裂（v4 冻结值域 reconnect_no_replay/replay_gap/
@@ -567,6 +651,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     frames,
     clearLive,
     clearFrozenLive, // Q2：权威确认后按 messageID 定点清冻
+    hasUnfinishedStreamParts, // β（修订六终态收口）：/full 对账触发判据
+    adoptFinalParts, // β（修订六终态收口）：/full time.end 唯一 REST→live 覆盖通道
     open,
     close,
   }

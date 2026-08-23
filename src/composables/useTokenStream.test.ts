@@ -71,7 +71,6 @@ interface Setup {
   stream: ReturnType<typeof useTokenStream>
   onResync: ReturnType<typeof vi.fn>
   onSessionIdle: ReturnType<typeof vi.fn>
-  onMemoryLimit: ReturnType<typeof vi.fn>
   scope: ReturnType<typeof effectScope>
 }
 
@@ -80,9 +79,8 @@ function setup(sid: string | null = 'sess-1'): Setup {
   const sidRef = ref<string | null>(sid)
   const onResync = vi.fn()
   const onSessionIdle = vi.fn()
-  const onMemoryLimit = vi.fn()
-  const stream = scope.run(() => useTokenStream(sidRef, { onResync, onSessionIdle, onMemoryLimit }))!
-  return { sid: sidRef, stream, onResync, onSessionIdle, onMemoryLimit, scope }
+  const stream = scope.run(() => useTokenStream(sidRef, { onResync, onSessionIdle }))!
+  return { sid: sidRef, stream, onResync, onSessionIdle, scope }
 }
 
 let bundle: Setup | null = null
@@ -913,40 +911,69 @@ describe('useTokenStream R3（rev-3 F1：存量连接 resync 双清——防 par
   })
 })
 
-describe('useTokenStream F-020（resync 分档：token_memory_limit → 主动重连）', () => {
-  it('token_memory_limit：live 清空+游标双清+断开旧连接开新连接（无 Last-Event-ID）；不上抛 onResync', async () => {
+describe('useTokenStream 4.12.0 修订六（token_memory_limit：恢复协议 v2 advisory 零动作）', () => {
+  it('token_memory_limit：live/冻结/游标/freezeEpoch 全保持，连接不断，不上抛任何回调', async () => {
     bundle = setup()
     const h1 = await openFirst(bundle)
-    // 建立游标（带 id: 的帧 → parser.lastEventId 回写外层）
-    h1.push(
-      `id: 41\nevent: message.part.snapshot\ndata: ${JSON.stringify({
-        sessionID: 'sess-1',
-        messageID: 'm1',
-        partID: 'p1',
-        text: '流式中',
-      })}\n\n`,
-    )
+    // 建立游标与 live（带 id: 的业务帧 → parser.lastEventId 回写外层）
+    h1.push(idedToken('sess-1', 1, 'snapshot', '流式中'))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.liveText.value).toBe('流式中')
 
-    h1.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
-    await vi.advanceTimersByTimeAsync(0)
-
-    // 主动重连：第二条连接已发出；新连接不携旧游标（从权威基线重放）
-    expect(handles.length).toBe(2)
-    expect(handles[1]!.request.headers['Last-Event-ID']).toBeUndefined()
-    // 与通用断裂分档的差异：不上抛 onResync（恢复由重连后的重放承担）
-    expect(bundle.onResync).not.toHaveBeenCalled()
-    // 本地 live 缓存已清空
-    expect(bundle.stream.active.value).toBe(false)
-    expect(bundle.stream.liveText.value).toBe('')
-
-    // 重放的同 partID snapshot 被接纳（不标记截断——权威基线重建）
-    handles[1]!.push(
-      frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '权威重放' }),
+    // v2 wire 形态：advisory resync 自身带 id:（payload seq 与 id: 同源同值）
+    h1.push(
+      `id: t:sess-1:0123456789abcdef:2\nevent: resync\ndata: ${JSON.stringify({
+        sessionID: 'sess-1',
+        reason: 'token_memory_limit',
+        seq: 2,
+      })}\n\n`,
     )
     await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveText.value).toBe('权威重放')
+
+    // 零专用恢复动作：连接不断（无新 fetch）、live 原样、无冻结、epoch 不推进、
+    // 零回调（onResync/onSessionIdle 均不发）；仅 noteFrame 活性统计照常。
+    expect(handles.length).toBe(1)
+    expect(bundle.stream.active.value).toBe(true)
+    expect(bundle.stream.liveMessageID.value).toBe('m1')
+    expect(bundle.stream.liveText.value).toBe('流式中')
+    expect(bundle.stream.frozenLive.value).toBeNull()
+    expect(bundle.stream.freezeEpoch.value).toBe(0)
+    expect(bundle.stream.frames.value.at(-1)?.event).toBe('resync')
+    expect(bundle.onResync).not.toHaveBeenCalled()
+    expect(bundle.onSessionIdle).not.toHaveBeenCalled()
+
+    // 游标保持（不清 lastEventId）：后续真实断线重连，新连接仍携既有
+    // Last-Event-ID（advisory 帧的 id: 也计入游标）——从重放窗口续传。
+    h1.close()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(handles.length).toBe(2)
+    expect(handles[1]!.request.headers['Last-Event-ID']).toBe('t:sess-1:0123456789abcdef:2')
+  })
+
+  it('memory_limit 后同连接后续 delta 照常追加（未驱逐 part 按 seq strict> 消费）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(idedToken('sess-1', 1, 'snapshot', '流式中'))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
+    await vi.advanceTimersByTimeAsync(0)
+    // 同连接继续：下一帧 seq=2 strict> → 照常投放追加
+    h.push(idedToken('sess-1', 2, 'delta', '…续写'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('流式中…续写')
+    expect(handles.length).toBe(1) // 全程同一连接
+  })
+
+  it('对照组：continuity resync 仍冻结 + 推进 freezeEpoch + 上抛 onResync（advisory 不侵蚀断裂路径）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.freezeEpoch.value).toBe(1)
+    expect(bundle.stream.frozenLive.value).toEqual({ messageID: 'm1', text: '流式' })
+    expect(bundle.onResync).toHaveBeenCalledTimes(1)
   })
 
   it('对照组：reconnect_no_replay 等通用断裂仍走 onResync（不主动断开重连）', async () => {
@@ -957,6 +984,89 @@ describe('useTokenStream F-020（resync 分档：token_memory_limit → 主动�
     expect(bundle.onResync).toHaveBeenCalledTimes(1)
     // 未主动重连（同一连接上等待既有重试节奏）
     expect(handles.length).toBe(1)
+  })
+
+  // 任务 α·任务 2 锁定：token 帧按 per (epoch, sessionID) 连接账本 strict>
+  // 消费——切会话时 onSessionChange → replayDedup.reset()，不同 sid 的 seq 域
+  // 不得互相抑制（否则 sid-A seq=100 存续下，sid-B 首帧 seq=1 被误判回退丢弃，
+  // live 永不建立）。
+  // 建议 α 评审项 3/4：advisory 帧 id: seq 计入 replayDedup 账本——后续业务帧
+  // strict> 消费；重复/回退 seq 抑制；断连重连游标随账本推进。
+  it('advisory seq 计入账本：seq=2 后 delta seq=3 消费；重复/回退 seq 抑制（建议项3/4）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(idedToken('sess-1', 1, 'snapshot', 'v4 流式'))
+    await vi.advanceTimersByTimeAsync(0)
+    // v2 wire 形态：advisory resync 自身带 id:（payload seq 与 id: 同源同值）→ 计入账本
+    h.push(
+      `id: t:sess-1:0123456789abcdef:2\nevent: resync\ndata: ${JSON.stringify({
+        sessionID: 'sess-1',
+        reason: 'token_memory_limit',
+        seq: 2,
+      })}\n\n`,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+
+    // strict>：advisory 之后的 delta seq=3 正常消费
+    h.push(idedToken('sess-1', 3, 'delta', '，尾段'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('v4 流式，尾段')
+
+    // 重复 seq=3（重发/回放）→ 抑制
+    h.push(idedToken('sess-1', 3, 'delta', '（重复帧）'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('v4 流式，尾段')
+
+    // 回退 seq=2（≤ 账本水位，含 advisory 占用的 2）→ 抑制
+    h.push(idedToken('sess-1', 2, 'delta', '（回退帧）'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('v4 流式，尾段')
+
+    // 同 id/seq 的 advisory 重发同样被账本吸收（显式断言：lastAppliedSeq 已含
+    // advisory 的 seq，不因 advisory 零动作而漏账）
+    h.push(
+      `id: t:sess-1:0123456789abcdef:2\nevent: resync\ndata: ${JSON.stringify({
+        sessionID: 'sess-1',
+        reason: 'token_memory_limit',
+        seq: 2,
+      })}\n\n`,
+    )
+    h.push(idedToken('sess-1', 2, 'delta', '（advisory 后回退）'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('v4 流式，尾段')
+
+    // 游标随流推进（SSE 语义：parser.lastEventId 跟随最近 id: 帧，重连携其
+    // 值）；账本（replayDedup.lastAppliedSeq）只被接受的帧推进——末尾补一帧
+    // 已接受 seq=4 后断连，重连游标=…:4 且该帧文本已入 liveText。
+    h.push(idedToken('sess-1', 4, 'delta', '。'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('v4 流式，尾段。')
+    h.close()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(handles.length).toBe(2)
+    expect(handles[1]!.request.headers['Last-Event-ID']).toBe('t:sess-1:0123456789abcdef:4')
+  })
+
+  it('seq 账本会话域：sid-A 消费高位 seq → 切 sid-B → 首帧低 seq 正常投放', async () => {
+    bundle = setup('sess-1')
+    const h1 = await openFirst(bundle)
+    h1.push(idedToken('sess-1', 100, 'snapshot', '高位'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('高位')
+
+    // 切会话：stop → 清态 + 账本 reset → 新 sid 新连接（首连不带游标）
+    bundle.sid.value = 'sess-2'
+    await vi.advanceTimersByTimeAsync(0)
+    expect(handles.length).toBe(2)
+    expect(handles[1]!.request.url).toBe('/slimapi/sessions/sess-2/stream?v=4')
+    expect('Last-Event-ID' in handles[1]!.request.headers).toBe(false)
+
+    // 同 epoch 世界（服务端进程未重启，epoch 相同）下 sid-B 首帧 seq=1：
+    // 账本已重置 → 正常投放（若实例跨会话持久且不重置，将被 seq=100 抑制）。
+    handles[1]!.push(idedToken('sess-2', 1, 'snapshot', '低位首帧'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveMessageID.value).toBe('m1')
+    expect(bundle.stream.liveText.value).toBe('低位首帧')
   })
 })
 
@@ -976,16 +1086,18 @@ describe('useTokenStream Q2（question-sync：断流冻结 live 快照）', () =
     expect(bundle.onResync).toHaveBeenCalledTimes(1)
   })
 
-  it('token_memory_limit → 冻结快照 + onMemoryLimit 独立上抛（onResync 不发）', async () => {
+  it('token_memory_limit advisory：不冻结、不清 live（零动作语义见修订六 describe）', async () => {
     bundle = setup()
     const h = await openFirst(bundle)
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '片段' }))
     await vi.advanceTimersByTimeAsync(0)
     h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
     await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.frozenLive.value).toEqual({ messageID: 'm1', text: '片段' })
-    expect(bundle.onMemoryLimit).toHaveBeenCalledTimes(1)
+    // 修订六：advisory 零动作——无冻结快照、live 原样存续、零回调
+    expect(bundle.stream.frozenLive.value).toBeNull()
+    expect(bundle.stream.liveText.value).toBe('片段')
     expect(bundle.onResync).not.toHaveBeenCalled()
+    expect(bundle.onSessionIdle).not.toHaveBeenCalled()
   })
 
   it('冻结后 snapshot 重建 live（同 mid 重放 / 异 mid 翻页）→ 快照清除', async () => {
@@ -1004,10 +1116,10 @@ describe('useTokenStream Q2（question-sync：断流冻结 live 快照）', () =
     // 再冻结一次，验证同 mid 重放路径同样清冻
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm3', partID: 'r1', text: '再流式' }))
     await vi.advanceTimersByTimeAsync(0)
-    h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'reconnect_no_replay' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.frozenLive.value).toEqual({ messageID: 'm3', text: '再流式' })
-    // 重连后同 mid 权威基线重放（新连接/同连接皆可触发该分支）
+    // 恢复后同 mid 权威基线重放（同连接皆可触发该分支）
     handles.at(-1)!.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm3', partID: 'r1', text: '权威重放' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.frozenLive.value).toBeNull()
@@ -1074,10 +1186,12 @@ describe('useTokenStream Q2（question-sync：断流冻结 live 快照）', () =
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.frozenLive.value).toBeNull()
     expect(bundle.onResync).toHaveBeenCalledTimes(1)
+    // 修订六 advisory：无 live 时同样零动作（无快照、零回调）
     h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.frozenLive.value).toBeNull()
-    expect(bundle.onMemoryLimit).toHaveBeenCalledTimes(1)
+    expect(bundle.onResync).toHaveBeenCalledTimes(1)
+    expect(bundle.onSessionIdle).not.toHaveBeenCalled()
   })
 })
 
@@ -1114,22 +1228,6 @@ describe('useTokenStream rev-4（显式冻结回合 epoch）', () => {
     expect(bundle.stream.freezeEpoch.value).toBe(0)
   })
 
-  it('连续 token_memory_limit（第二次 no-op freeze，重连后新连接触发）→ freezeEpoch 同样翻代', async () => {
-    bundle = setup()
-    const h = await openFirst(bundle)
-    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '片段' }))
-    await vi.advanceTimersByTimeAsync(0)
-    h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.freezeEpoch.value).toBe(1)
-    // memory-limit 分支主动断开重连 → 新连接上再遇 memory-limit（live 空 →
-    // no-op freeze，快照存续）→ 翻代。
-    handles.at(-1)!.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.freezeEpoch.value).toBe(2)
-    expect(bundle.onMemoryLimit).toHaveBeenCalledTimes(2)
-  })
-
   it('会话切换 → 冻结清除 + freezeEpoch 归零（回合生命周期随快照）', async () => {
     bundle = setup()
     const h = await openFirst(bundle)
@@ -1142,5 +1240,176 @@ describe('useTokenStream rev-4（显式冻结回合 epoch）', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.frozenLive.value).toBeNull()
     expect(bundle.stream.freezeEpoch.value).toBe(0)
+  })
+})
+
+// β（4.12.0 修订六终态收口五步·步骤 4）：/full time.end 终态在 token 层的落地
+// ——adoptFinalParts 覆盖终稿 + 标记完成 + 解除 streamOwned（restOwnedParts：
+// 后续同 part 流帧丢弃，防服务端拦截遗漏的迟到帧回落 liveDone）；全 part 收口
+// → liveDone=true（不 clearLive，交接由消息层 liveHandover 合成）。
+describe('useTokenStream β（终态收口：adoptFinalParts / streamOwned 解除）', () => {
+  it('全收口：REST 终稿覆盖 live 文本 + liveDone=true + 后续同 part 帧丢弃 + clearLive 复位', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式中' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: 'REST 终稿' }])).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('REST 终稿')
+    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
+
+    // 服务端已拦截驱逐 part 的后续流事件——防御：迟到同 part 帧丢弃，liveDone 不回落
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '（迟到帧）' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('REST 终稿')
+    expect(bundle.stream.liveDone.value).toBe(true)
+
+    // 新回合：clearLive 复位收口集 → 新消息照常建立流式追踪
+    bundle.stream.clearLive()
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm2', partID: 'p1', text: '新回合' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveMessageID.value).toBe('m2')
+    expect(bundle.stream.liveDone.value).toBe(false)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+  })
+
+  it('部分收口：多 part 消息仅驱逐 part 终态 → live 保留继续流其余 part（token_memory_limit 场景）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '第一段' }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', text: '第二段' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('第一段第二段')
+
+    // 仅 p1 驱逐收口（p2 仍在流）——p1 终稿覆盖，行级不交接
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: '第一段终稿' }])).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('第一段终稿第二段')
+    expect(bundle.stream.liveDone.value).toBe(false)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+
+    // 未驱逐 part 照常流式；已收口 part 迟到帧丢弃
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', text: '，续写' }))
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '（迟到）' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('第一段终稿第二段，续写')
+  })
+
+  it('text=null 保留本地流式文本仅解除所有权；mid 失配 no-op', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '本地文本' }))
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 折叠/非文本 part：/full 无 text → 保留本地文本，仅解除流所有权
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: null }])).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('本地文本')
+    expect(bundle.stream.liveDone.value).toBe(true)
+
+    // mid 失配（消息层竞态防御）：no-op
+    expect(bundle.stream.adoptFinalParts('other', [{ partID: 'p1', text: 'x' }])).toBe(false)
+    expect(bundle.stream.liveMessageID.value).toBe('m1')
+  })
+
+  // β 门控 BLOCK-1：truncated（1MiB drop）只清文本、禁后续流帧——**所有权
+  // 不解除**（独立 streamOwnedParts 账本，不以保留文本的 liveParts 兼任）。
+  // 被drop 的唯一 part 仍是未完成 streamOwned → revision 对账照发 /full，
+  // time.end 终态可收口（修订六「1MiB drop-part 同样经 revision→/full 收口」）。
+  it('BLOCK-1：唯一 part truncated → 所有权保留（hasUnfinishedStreamParts=true）→ /full 收口恢复终稿', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '超长流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', truncated: true }))
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 文本被清，但所有权在账本——仍是未完成 streamOwned
+    expect(bundle.stream.liveText.value).toBe('')
+    expect(bundle.stream.liveMessageID.value).toBe('m1')
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+
+    // orphan delta 丢弃（disabled），所有权不受影响
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '（迟到）' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('')
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+
+    // /full time.end 终态收口：终稿恢复 + 全收口
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: 'REST 终稿' }])).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('REST 终稿')
+    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
+  })
+
+  // β 门控 BLOCK-2：终态采用与当前 outstanding streamOwned ID 求交集——
+  // 历史/REST-only part（对账响应中同消息的旧 part）忽略，不进 live 行。
+  it('BLOCK-2：adoptFinalParts 按流所有权交集过滤——未知 part 忽略、不污染 live 文本', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式中' }))
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 纯未知 part（历史 pOld 带 time.end 终稿）→ 整体 no-op
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'pOld', text: '历史段终稿' }])).toBe(false)
+    expect(bundle.stream.liveText.value).toBe('流式中')
+    expect(bundle.stream.liveDone.value).toBe(false)
+
+    // 混合：pOld 忽略 + p1（streamOwned）收口——无追加污染
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'pOld', text: '历史段终稿' }, { partID: 'p1', text: '终稿' }])).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('终稿')
+    expect(bundle.stream.liveDone.value).toBe(true)
+  })
+
+  // β 二轮 BLOCK-B1：restOwned 守卫前置——已收口 part 的迟到 truncated
+  // snapshot 整帧丢弃（不删 REST 终稿、不置截断态、不重建所有权、不回落 liveDone）。
+  it('二轮 BLOCK-B1：收口后迟到 truncated snapshot 不改变终稿与 liveDone', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式中' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: 'REST 终稿' }])).toBe(true)
+    expect(bundle.stream.liveDone.value).toBe(true)
+
+    // 迟到 truncated snapshot（服务端拦截遗漏的尾帧）：restOwned 守卫前置 → 整帧丢弃
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', truncated: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('REST 终稿')
+    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
+    expect(bundle.stream.liveTruncated.value).toBe(false) // 截断态未置
+  })
+
+  // β 二轮 BLOCK-B2：新 streamOwned part 登记（无文本 snapshot/delta 或首帧
+  // truncated）统一令 liveDone 回落 false——未完成集合增长时不得停留终态
+  //（否则 ChatView 收口检查被 liveDone=true 短路，可能提前 handover）。
+  it('二轮 BLOCK-B2：全收口后新增无文本/truncated part → liveDone=false 且 outstanding=true', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '第一段' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: '第一段终稿' }])).toBe(true)
+    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
+
+    // 无文本 snapshot（done 标记帧）开新 part → 登记 + liveDone 回落
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', done: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(false)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('第一段终稿') // p2 无文本不置空
+
+    // 首帧即 truncated 的新 part → 同样登记 + 回落（1MiB drop 前置收口防御）
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p2', text: '第二段终稿' }])).toBe(true)
+    expect(bundle.stream.liveDone.value).toBe(true)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p3', truncated: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(false)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+
+    // 补齐收口 p3 → 回到全收口终态
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p3', text: null }])).toBe(true)
+    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
   })
 })

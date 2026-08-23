@@ -52,6 +52,7 @@ import {
   type QuestionEntry,
   type SessionStatusEntry,
 } from '../../api/protocol'
+import { finalizedPartsOf } from '../../api/protocol'
 import { abortSession, executeCommand, forkSession, getFileRaw, revertSession, sendPrompt, sseReplayEnabled } from '../../api/endpoints'
 import { errorCopy } from '../../api/errorCopy'
 import {
@@ -246,6 +247,7 @@ const {
   refresh,
   refreshImmediate,
   retryRecovery,
+  fetchFullForLiveClosure, // β（修订六终态收口五步·步骤 3）：live 消息 /full 对账读
   syncAfterBarrier,
   onQuestionSettled,
   retireBarrierHint,
@@ -254,19 +256,22 @@ const {
 } = useMessages(toRef(props, 'sessionId'), {
   directory: directoryRef,
   onAuthoritySettled: () => onAuthoritySettled(),
+  // β（4.12.0 修订六终态收口五步·步骤 2/3 入口）：权威响应 items 落地回调——
+  // live 消息仍含未完成 streamOwned part 时编排终态收口（见 onAuthorityItems）。
+  onAuthorityItems: (items) => onAuthorityItems(items),
   // M3 Wave2：serverMerge 能力探测结果透传（缺省 false 等价现状——skeleton 客户端展开）。
   serverMerge: props.serverMerge === true,
 })
 
 // Token 流（M2）：挂载开流、卸载/切换关闭（composable 内 watch sid + scope dispose）。
-// resync 帧上抛 → useMessages.onResync；session_idle 走 onSessionIdle 交接门；
-// Q2：token_memory_limit 冻结 live 后独立上抛（不复用 onResync——避免误触发
-// resyncRecovery 冷启动），恢复走 syncAfterBarrier('memory-limit')。
-// rev-3 BLOCK1：两条冻结路径的回调均发生在 freeze 之后、恢复读 bump 之前
-//（同步链路，无 bump 穿插）——回调入口快照 authorityRequestSeq 即冻结屏障
-// 水位，供 frozenRound 基线消费（懒建基线取当前值会引入「同拍 barrier 自证」
-// 误差：memory-limit 恢复读自身 bump 后发起，若基线取 bump 后水位，其响应
-// 永不构成 post-freeze 证据）。
+// resync 帧上抛 → useMessages.onResync；session_idle 走 onSessionIdle 交接门。
+// （4.12.0 修订六：token_memory_limit 已降级 advisory 零动作——token 层自行
+// 吞掉，不再上抛，消息层无 memory-limit 恢复路径。）
+// rev-3 BLOCK1：continuity resync 冻结回调发生在 freeze 之后、恢复读 bump
+// 之前（同步链路，无 bump 穿插）——回调入口快照 authorityRequestSeq 即冻结
+// 屏障水位，供 frozenRound 基线消费（懒建基线取当前值会引入「同拍 barrier
+// 自证」误差：恢复读自身 bump 后发起，若基线取 bump 后水位，其响应永不
+// 构成 post-freeze 证据）。
 let pendingFreezeWatermark: number | null = null
 const token = useTokenStream(toRef(props, 'sessionId'), {
   onResync: () => {
@@ -274,7 +279,6 @@ const token = useTokenStream(toRef(props, 'sessionId'), {
     onResync()
   },
   onSessionIdle: () => onSessionIdle(),
-  onMemoryLimit: () => onMemoryLimit(),
 })
 const subtree = useSessionSubtree()
 const highlighterReady = ref(false)
@@ -709,26 +713,14 @@ const lastRequestTokens = computed<{
  * ——MainShell 只报事件不感知 kind/hint（C4 最小 plumbing：沿用 msgView 模板
  * ref 链路，与 onDigest/onResync 同款）。
  *
- * rev-1 BLOCK3：memory-limit 断流后 liveMessageID 已清空——fallback 到冻结
- * 快照 messageID（question 打断的仍是该 generation，其终稿行落库即完整性
- * 判据；两 SSE 通道无顺序保证，竞态真实）。useMessages 层另有结构性继承
+ * rev-1 BLOCK3：continuity resync 断流后 liveMessageID 已清空——fallback 到
+ * 冻结快照 messageID（question 打断的仍是该 generation，其终稿行落库即完整
+ * 性判据；两 SSE 通道无顺序保证，竞态真实）。useMessages 层另有结构性继承
  * （activeBarrierHint），此处 fallback 保证入口即携带最强条件。
  */
 function onQuestionAsked(questionID: string): void {
   const hint = token.liveMessageID.value ?? token.frozenLive.value?.messageID
   syncAfterBarrier('question', hint, questionID)
-}
-
-/**
- * Q2（question-sync）：token_memory_limit 冻结 live 后的消息层恢复。hint =
- * 冻结快照 messageID（此刻 liveMessageID 已清空，快照是唯一来源；无快照 →
- * undefined 单读不重试）。复用 Q1 的 barrier 读（全量首页 + bumpSeq 作废在途），
- * kind='memory-limit' 不进 (sid,qid) 去重 Map。
- */
-function onMemoryLimit(): void {
-  const hint = token.frozenLive.value?.messageID
-  pendingFreezeWatermark = authorityRequestSeq.value // rev-3 BLOCK1：冻结时刻水位（syncAfterBarrier bump 之前）
-  syncAfterBarrier('memory-limit', hint)
 }
 
 /**
@@ -1119,9 +1111,8 @@ const liveInList = computed(() => {
  *  - rev-3 BLOCK1：post-freeze 按**请求发起代次**判定（证据 requestSeq >
  *    回合基线 seq）——冻结前已发起的在途请求（内容为断流前 skeleton，即便
  *    freshIds 含同 MID）落地不构成证据；基线 seq 来自冻结时刻水位
- *    （pendingFreezeWatermark，onMemoryLimit/onResync 回调捕获；防御回退 =
- *    懒建时当前水位）。
- *  - rev-4 BLOCK：回合边界改**显式 freezeEpoch**——连续 resync/memory-limit
+ *    （pendingFreezeWatermark，onResync 回调捕获；防御回退 = 懒建时当前水位）。
+ *  - rev-4 BLOCK：回合边界改**显式 freezeEpoch**——连续 continuity resync
  *    下第二次事件 freezeLive() no-op（live 已清空）、frozen 对象身份不变，
  *    身份推断漏翻代：前次恢复在途读（requestSeq 仅超前旧基线）会被误判
  *    post-freeze 证据提前清冻。token 层每次实际冻结事件（新快照或快照存续）
@@ -1131,7 +1122,7 @@ const liveInList = computed(() => {
  *  - 同拍时序（rev-4 裁定，不引入第二套「恢复发起 epoch」）：requestSeq 本
  *    身就是恢复发起观测点（bump 与 fetch 相邻同步语句，执行时捕获）——
  *    事件前发起的在途读 bump 必然先于事件回调，水位已含；事件自身触发的
- *    恢复（memory-limit barrier bump）在水位捕获之后，requestSeq 超前 →
+ *    恢复（resyncRecovery bump）在水位捕获之后，requestSeq 超前 →
  *    恰为合法 post-freeze 证据；事件前**调度**、事件后才**执行**的恢复
  *    （digest 定时器合并语义）执行时才 bump，其 fetch 发生于断流之后，
  *    按发起代次判正（查询时序模型一致）。epoch watch 于事件同步段排队，
@@ -1228,9 +1219,9 @@ watch(
 
 /**
  * F2/F10/F11/F12/F13：唯一的 live→权威证据门。
- * idleNeedsFreshRead 只由 session_idle 置位；authorityFreshRead 只记录一次
- * session_idle 之后发起的 refreshImmediate 原始 fresh page 结果。列表 merge 后
- * 是否含 live ID 不参与证据判定。
+ * idleNeedsFreshRead 只由 session_idle 与 β 终态收口（/full 全 part 收口）置位；
+ * authorityFreshRead 只记录一次置位之后发起的 refreshImmediate 原始 fresh page
+ * 结果。列表 merge 后是否含 live ID 不参与证据判定。
  */
 const authorityRefreshMessageID = ref<string | null>(null)
 const idleNeedsFreshRead = ref(false)
@@ -1332,12 +1323,78 @@ async function completeAuthorityRefresh(messageID: string, readGen = idleReadGen
 function onSessionIdle(): void {
   const messageID = token.liveMessageID.value
   if (messageID === null) return
+  beginAuthorityRefreshGate(messageID)
+}
+
+/** 置位交接门并补发本代次权威读（session_idle 与 β 终态收口共用入口）。 */
+function beginAuthorityRefreshGate(messageID: string): void {
   cancelIdleFreshReadRetry()
   authorityRefreshMessageID.value = messageID
   idleNeedsFreshRead.value = true
   authorityFreshRead.value = null
   idleReadGen.value += 1
   void completeAuthorityRefresh(messageID, idleReadGen.value)
+}
+
+/**
+ * β（4.12.0 修订六 §7.7 终态收口五步）：权威响应 items 落地回调——live 消息
+ * 仍含未完成 streamOwned part 时的终态收口编排。
+ * 步骤 2/3：对账响应（since 差分/首页/refresh）定位 live 消息。skeleton 结构性
+ * 无 part time——time.end 缺席不得推断未完成；未完成判定 = 本地流式追踪
+ * （token.hasUnfinishedStreamParts）。
+ * 步骤 4 判据通道：(a) 对账响应自带 time.end → 按 streamOwned 交集过滤后收口
+ * （adoptFinalParts 忽略无关 part），**过滤后重查未完成集合**：仍有未完成
+ * streamOwned part → 必须继续发 /full（无关终态 part 不得跳过必需读）；
+ * (b) /full 对账读（fetchFullForLiveClosure，代次防护 + trailing coalescer）→
+ * 非空 time.end（同 part 交集）→ token.adoptFinalParts 覆盖终稿+标记完成+解除
+ * streamOwned；无 time.end → 保留 live 继续流。REST 非权威：普通 GET/delta 的
+ * part 文本永不触碰 live——唯一合法 REST→live 覆盖通道是本回调的 time.end
+ * 终态收口。
+ * 步骤 5：message.updated 等任何 revision 事件只是本回调的触发面之一，其自身
+ * 不构成终态判据。
+ * 全 part 收口（liveDone=true）→ beginAuthorityRefreshGate 馈电既有交接门，
+ * liveHandover 合成成立后既有 watch 接管 clearLive（门谓词 C1 不动）。
+ *
+ * 门控 重要-4：本回调由 publishAuthorityWrite 在权威写调用栈内**同步**触发——
+ * 若此处同步 adopt → beginAuthorityRefreshGate → refreshImmediate → bumpSeq，
+ * 会作废仍在写列表/游标/token 的当前权威请求（重入窗口）。故收口编排整体
+ * 延迟到微任务：publish 后的余下状态写入（messages/nextCursor/adoptToken/
+ * 加载闸）均为同步代码，微任务启动时当前权威写已完整落地。
+ */
+function onAuthorityItems(items: MessageSkeleton[]): void {
+  queueMicrotask(() => runLiveClosureCheck(items))
+}
+
+function runLiveClosureCheck(items: MessageSkeleton[]): void {
+  const messageID = token.liveMessageID.value
+  if (messageID === null || token.liveDone.value) return
+  if (!token.hasUnfinishedStreamParts()) return
+  const item = items.find((m) => m.info?.id === messageID)
+  if (!item) return
+  const finals = finalizedPartsOf(item)
+  if (finals.length > 0) {
+    adoptLiveClosure(messageID, finals) // 内部按 streamOwned 交集过滤（BLOCK-2）
+    // BLOCK-2：过滤后重查——无关终态 part 不构成「已收口」；仍有未完成
+    // streamOwned part 时必须发 /full 补齐（不 return）。
+    if (!token.hasUnfinishedStreamParts()) return
+  }
+  void (async () => {
+    const full = await fetchFullForLiveClosure(messageID)
+    // null = 丢弃/失败/被更新触发取代：下轮 revision 对账自然重试（五步闭环出口）
+    if (full === null) return
+    if (token.liveMessageID.value !== messageID) return
+    const closure = finalizedPartsOf(full)
+    if (closure.length === 0) return
+    adoptLiveClosure(messageID, closure)
+  })()
+}
+
+/** 步骤 4 落地：覆盖终稿 + 解除 streamOwned；全 part 收口则转入权威读交接。 */
+function adoptLiveClosure(messageID: string, finals: ReadonlyArray<{ partID: string; text: string | null }>): void {
+  if (!token.adoptFinalParts(messageID, finals)) return
+  if (token.liveMessageID.value !== messageID || !token.liveDone.value) return
+  // 部分 part 收口（多 part 消息仍有 part 在流）→ 不交接，live 继续流其余 part。
+  beginAuthorityRefreshGate(messageID)
 }
 
 function onAuthoritySettled(): void {
@@ -1427,7 +1484,7 @@ const tokenStreaming = computed(() => token.active.value && !liveHandover.value)
 const showLive = computed(() => token.active.value && !liveHandover.value)
 
 /**
- * Q2（question-sync）：断流冻结保底区块——live 空（resync/memory-limit 已清
+ * Q2（question-sync）：断流冻结保底区块——live 空（continuity resync 已清
  * live 且冻结快照在）→ 复用 live 行形态渲染冻结文本。流重建（snapshot →
  * token 清冻，live 接管）或权威响应确认（来源证据 watch 清冻）后自然消失；
  * 快照不跨 session/generation（token 层已隔离）。

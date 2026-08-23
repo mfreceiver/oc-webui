@@ -455,6 +455,46 @@ export interface MessagePartSkeleton {
   [key: string]: unknown
 }
 
+/**
+ * 4.12.0 修订六（β 终态收口）：part 级 time 投影的运行时窄化。time 是
+ * 仅 /full 携带的键——skeleton 投影结构性不含 part time（缺席不得推断未完成）；
+ * 携带终态判据的对账面 = GET /slimapi/messages/{sid}/full/{mid}（verbatim
+ * 吸收仅剥 LSP diagnostics，time.end 原样到达）。MessagePartSkeleton 为宽松
+ * 索引签名透传，窄化统一收敛于本组函数——调用方不得散落形状判断。
+ */
+
+/** /full part 是否携带**非空** time.end（持久化终态判据）。形状防御：time
+ * 缺失/非纯对象 → false；end 缺失/null/空串/非 string|number/非有限数 → false。 */
+export function partHasFinalEnd(part: MessagePartSkeleton): boolean {
+  const time: unknown = part.time
+  if (typeof time !== 'object' || time === null || Array.isArray(time)) return false
+  const end: unknown = (time as { end?: unknown }).end
+  if (typeof end === 'string') return end !== ''
+  return typeof end === 'number' && Number.isFinite(end)
+}
+
+/** /full（或对账响应）终态 part：partID + REST 终稿文本。text 非字符串
+ * （折叠/非文本 part）→ null——消费方保留本地流式文本，仅解除流所有权。 */
+export interface FinalizedPart {
+  partID: string
+  text: string | null
+}
+
+/** 消息中带非空 time.end 的终态 part 集（终态收口五步步骤 4 的判据面）。
+ * part.id 畸形缺席的条目跳过（不参与流所有权匹配）。 */
+export function finalizedPartsOf(message: MessageSkeleton): FinalizedPart[] {
+  const finals: FinalizedPart[] = []
+  if (!Array.isArray(message.parts)) return finals
+  for (const part of message.parts) {
+    const id: unknown = part.id
+    if (typeof id !== 'string' || id === '') continue
+    if (!partHasFinalEnd(part)) continue
+    const text: unknown = part.text
+    finals.push({ partID: id, text: typeof text === 'string' ? text : null })
+  }
+  return finals
+}
+
 /** GET /slimapi/directories envelope item（v3 契约 V3-004；v4 §5 未退役，帧形不变）。 */
 export interface DirectoryEntry {
   directory: string
