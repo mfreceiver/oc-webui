@@ -302,6 +302,12 @@
   --pane-project-title-offset: calc(var(--icon-md) + var(--sp-2));
   /* 子会话/嵌套清单缩进（RecentSessions 子行等，R6.5 收敛为令牌） */
   --pane-child-indent: 30px;
+  /* —— 语义几何（v5 原语）：顶栏标准高度（ChatTopBar/LeftPane 顶栏现状 48px）—— */
+  --size-topbar: 48px;
+  /* 图标按钮标准尺寸（ChatTopBar/MainShell 顶栏操作钮现状 40px 见方） */
+  --size-icon-button: 40px;
+  /* 面板工具条高度（FilesTab files-toolbar 现状 48px） */
+  --size-pane-toolbar: 48px;
 }
 
 /* 焦点环 fallback：不支持 color-mix 的旧引擎使用实色描边 */
@@ -524,8 +530,8 @@ code {
   }
 }
 
-/* 全局 reduce-motion：时长压到 0.01ms 且 iteration-count:1（防 infinite
- * spinner 被压成超高速频闪）。QuestionCard/FilesTab/ActionsMenu 内既有
+/* 全局 reduce-motion：除 spinner 外时长压到 0.01ms 且 iteration-count:1。
+ * QuestionCard/FilesTab/ActionsMenu 内既有
  * 散装 reduce-motion 规则保留（组件级微调豁免，不回改）。 */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -535,6 +541,37 @@ code {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+
+  .spinner {
+    animation-duration: 0.8s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
+
+/* one/narrow 档的右栏由 Vue Teleport 移到 body。结构样式必须全局可达，
+ * 且不继承 shell 的宽度变量时用非零 fallback 保持可用。 */
+.shell__right--drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-drawer);
+  width: var(--drawer-right-width, min(400px, 90vw));
+  min-width: min(280px, 90vw);
+  overflow: hidden;
+  background: var(--surface-c-low);
+  border-left: 1px solid var(--outline-variant);
+  box-shadow: var(--elev-2);
+  transform: translateX(100%);
+  transition: transform var(--dur-base) ease-out;
+}
+
+.shell__right--drawer.is-open {
+  transform: translateX(0);
+}
+
+.shell__right--drawer > .right-pane {
+  height: 100%;
 }
 
 /* ====================== B3a：轨道宽度变量注册 ======================
