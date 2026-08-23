@@ -2,6 +2,13 @@
 
 本文件记录面向用户的版本变更。版本号遵循语义化版本（SemVer）。
 
+## 4.15.4（2026-08-23）
+
+- 修复：CQ-001 v4 live 流式初始化断链——v4 wire 结构性不发布 snapshot 族而 delta 分支要求 mid 已匹配，导致自 v4-only 切换起 token 流式动画全灭；改为 delta 三态认领（空态首认领/同 mid 续写/异 mid 拒绝防迟到帧回退），partID 校验前置防「active 无 part」假 live。
+- 修复：CQ-002 permission 决议幽灵帧名——RESOLVE_TYPES 误用从未上 wire 的 `permission.resolved`，外部/跨终端决议后权限卡无界滞留；对齐真实帧名 `permission.replied`（v2 经归一化自动命中）。
+- 新增：CQ-004 partEventRevision strict `>` 去重账本——(messageID, partID) 域嵌套 Map、无效值 fail-open 不写账本、逐 part 精确生命周期清理（adoptFinalParts 部分收口不丢其余 watermark；重连/visibility/memory-limit 不清）。
+- 测试：token 流测试矩阵全面改写为合法 v4 wire 形态（移除「v4 实例 + snapshot 前导」非法初始化，事件专用 wire helper 拆分）；恢复 β 迟到 truncated 双回归断言；permission 幽灵名反向用例（不删卡且不触发重拉）钉防回归。
+
 ## 4.15.3（2026-08-23）
 
 - 新增：对齐 slimapi 4.12.0 修订六——终态收口五步（被驱逐/drop part 的终态经 revision 对账在 /full time.end 收口：覆盖终稿 + 解除 streamOwned → liveHandover 交接）；REST 合并规则（REST 对流式 live part 非权威，双源合并覆盖禁令；skeleton 无 part time 不推断未完成；message.updated 非独立终态判据）。
