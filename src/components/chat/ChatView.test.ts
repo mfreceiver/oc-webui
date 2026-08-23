@@ -16,6 +16,7 @@ import { abortSession, executeCommand, forkSession, getAgents, getChildren, getC
 import { clearCacheForTests } from '../../markdown/renderCache'
 import type { AgentEntry, MessagePartSkeleton, MessageSkeleton, MessagesPage, Page, PromptAck, ProviderEntry, ProviderErrorShape, SessionSkeleton } from '../../api/protocol'
 import type { CompositeStatus } from '../../composables/useRecentSessions'
+import { LIVE_CLOSURE_ESCAPE_MS } from './handover'
 
 
 // 终审 F2：mock 工厂改为 importOriginal 展开——getFileRaw（ChatView 文件入口
@@ -111,6 +112,41 @@ function placeholderMsg(id: string, role = 'assistant'): MessageSkeleton {
 
 function pageOf(items: MessageSkeleton[], nextCursor: string | null = null): Page<MessageSkeleton> {
   return { items, nextCursor, complete: nextCursor === null }
+}
+
+/**
+ * CQ-003 scoped helper：与 live partID 一一匹配的终态 /full 供给器。
+ * armed 前（消息仍在生成）对目标 MID 返回非终态投影——中途 digest 对账
+ * 触发的 /full 不收口、不 re-gate；armed 后返回全部 part 带 time.end 的
+ * 终稿（模拟服务端已定稿，post-idle closure 收口交接）。非目标 MID 一律
+ * 回退非终态默认——partID 归属错误的 final 不得推进所有权账本。
+ */
+function terminalFullSupply(
+  mid: string,
+  finals: Array<[partID: string, text: string]>,
+): { arm: () => void } {
+  let armed = false
+  const joined = finals.map(([, text]) => text).join('')
+  const terminal: MessageSkeleton = {
+    info: { id: mid, role: 'assistant', time: { created: isoAgo(60_000), updated: isoAgo(1_000) } },
+    parts: finals.map(([partID, text]) => ({
+      id: partID,
+      type: 'text' as const,
+      text,
+      time: { start: isoAgo(60_000), end: isoAgo(1_000) },
+    })),
+  }
+  vi.mocked(getMessageFull)
+    .mockReset()
+    .mockImplementation((_sessionID: string, messageID: string) => {
+      if (messageID === mid) return Promise.resolve(armed ? terminal : textMsg(mid, joined, 'assistant'))
+      return Promise.resolve(textMsg('m1', '全文'))
+    })
+  return {
+    arm: () => {
+      armed = true
+    },
+  }
 }
 
 function mountView(props: {
@@ -975,6 +1011,11 @@ describe('ChatView M2：发送与 token 流', () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
     const wrapper = mountView()
+    // CQ-003：post-idle 未收口 streamOwned（p0/p1）须经终态 /full 全收口才交接
+    const fullSupply = terminalFullSupply('lm1', [
+      ['p0', '流式回答'],
+      ['p1', '权威终稿：第二 part'],
+    ])
     await vi.advanceTimersByTimeAsync(0) // 创建即 loadInitial（getMessages #1）
 
     stream.push('message.part.snapshot', {
@@ -1029,6 +1070,7 @@ describe('ChatView M2：发送与 token 流', () => {
     vi.mocked(getMessages).mockResolvedValue(
       pageOf([textMsg('m1', '你好，世界'), textMsg('lm1', '权威终稿：第二 part', 'assistant')]),
     )
+    fullSupply.arm() // CQ-003：服务端已定稿——本次 idle 后的 /full 返回终态
     stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
@@ -1037,7 +1079,9 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(wrapper.find('[data-testid="message-input-abort"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="message-input-send"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="message-item"]').length).toBe(2)
-    expect(wrapper.get('[data-testid="message-item"]:last-child [data-testid="message-md"]').text()).toContain(
+    // CQ-003：静态行持有 /full 终稿——多 part 各自成块，按整行断言。
+    expect(wrapper.get('[data-testid="message-item"]:last-child').text()).toContain('流式回答')
+    expect(wrapper.get('[data-testid="message-item"]:last-child').text()).toContain(
       '权威终稿：第二 part',
     )
   })
@@ -1098,6 +1142,8 @@ describe('ChatView M2：发送与 token 流', () => {
     vi.mocked(getMessages).mockResolvedValue(
       pageOf([textMsg('m1', '你好，世界'), textMsg('lm2', '新 turn 终稿', 'assistant')]),
     )
+    const fullSupply = terminalFullSupply('lm2', [['p0', '新 turn 终稿']]) // CQ-003
+    fullSupply.arm()
     stream.push('resync', { reason: 'session_idle', sessionID: 'sess-abcdef123456' })
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
@@ -1113,11 +1159,13 @@ describe('ChatView M2：发送与 token 流', () => {
   it('F2：session_idle 刷新失败保留 live，重试成功后才交接权威终稿', async () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
+    const fullSupply = terminalFullSupply('lm1', [['p0', '重试后的终稿']]) // CQ-003
+    fullSupply.arm()
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValueOnce(pageOf([textMsg('m1', '你好，世界')]))
       .mockRejectedValueOnce(new Error('权威刷新失败'))
-      .mockResolvedValueOnce(pageOf([textMsg('m1', '你好，世界'), textMsg('lm1', '重试后的终稿', 'assistant')]))
+      .mockResolvedValue(pageOf([textMsg('m1', '你好，世界'), textMsg('lm1', '重试后的终稿', 'assistant')]))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
     stream.push('message.part.snapshot', {
@@ -1151,6 +1199,8 @@ describe('ChatView M2：发送与 token 流', () => {
       .mockResolvedValueOnce(pageOf([]))
       .mockResolvedValueOnce(pageOf([textMsg('lm1', '空列表后的权威终稿', 'assistant')]))
       .mockResolvedValueOnce(pageOf([textMsg('lm1', '空列表后的权威终稿', 'assistant')]))
+    const fullSupply = terminalFullSupply('lm1', [['p0', '空列表后的权威终稿']]) // CQ-003
+    fullSupply.arm()
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
     stream.pushBatch([
@@ -1184,6 +1234,8 @@ describe('ChatView M2：发送与 token 流', () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
     let releaseRecovery!: (p: ReturnType<typeof pageOf>) => void
+    const fullSupply = terminalFullSupply('lm1', [['p0', 'idle 后终稿']]) // CQ-003
+    fullSupply.arm()
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValueOnce(pageOf([textMsg('m1', '旧列表')]))
@@ -1223,11 +1275,17 @@ describe('ChatView M2：发送与 token 流', () => {
   it('F12：初始失败→pending resync→loadInitial 成功后仍补 idle 后 fresh read', async () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
+    // CQ-003：#2（loadInitial 补发）携带的 lm1 仍是流中投影——/full 非终态；
+    // #3（idle fresh read）读到服务端定稿——此刻起 /full 返回终态收口。
+    const fullSupply = terminalFullSupply('lm1', [['p0', 'idle 后最终结果']])
     vi.mocked(getMessages)
       .mockReset()
       .mockRejectedValueOnce(new Error('初始加载失败'))
       .mockResolvedValueOnce(pageOf([textMsg('m1', '旧列表'), textMsg('lm1', 'loadInitial 结果', 'assistant')]))
-      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧列表'), textMsg('lm1', 'idle 后最终结果', 'assistant')]))
+      .mockImplementationOnce(async () => {
+        fullSupply.arm()
+        return pageOf([textMsg('m1', '旧列表'), textMsg('lm1', 'idle 后最终结果', 'assistant')])
+      })
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
     await flushPromises()
@@ -1287,6 +1345,9 @@ describe('ChatView M2：发送与 token 流', () => {
     const stream = stubTokenStream()
     let releaseFirst!: (p: ReturnType<typeof pageOf>) => void
     let releaseSecond!: (p: ReturnType<typeof pageOf>) => void
+    // CQ-003：第一次 idle 读返回的是旧投影（/full 须非终态——不因旧读收口
+    // re-gate）；第二次 idle 读即服务端定稿，release 前武装终态 /full。
+    const fullSupply = terminalFullSupply('lm1', [['p0', '新 idle 终稿']])
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValueOnce(pageOf([]))
@@ -1315,6 +1376,7 @@ describe('ChatView M2：发送与 token 流', () => {
     expect(getMessages).toHaveBeenCalledTimes(3)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
 
+    fullSupply.arm() // CQ-003：新 idle 读返回即服务端定稿——/full 终态全收口交接
     releaseSecond(pageOf([textMsg('lm1', '新 idle 终稿', 'assistant')]))
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
@@ -1327,6 +1389,8 @@ describe('ChatView M2：发送与 token 流', () => {
     const stream = stubTokenStream()
     let releaseOld!: (p: ReturnType<typeof pageOf>) => void
     let releaseNew!: (p: ReturnType<typeof pageOf>) => void
+    const fullSupply = terminalFullSupply('lm2', [['p0', '新 turn 终稿']]) // CQ-003
+    fullSupply.arm()
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValueOnce(pageOf([]))
@@ -1375,6 +1439,8 @@ describe('ChatView M2：发送与 token 流', () => {
     const stream = stubTokenStream()
     let rejectIdle!: (error: Error) => void
     let releaseRecovery!: (page: ReturnType<typeof pageOf>) => void
+    const fullSupply = terminalFullSupply('lm1', [['p0', 'F16 终稿']]) // CQ-003
+    fullSupply.arm()
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValueOnce(pageOf([]))
@@ -1432,6 +1498,8 @@ describe('ChatView M2：发送与 token 流', () => {
     const stream = stubTokenStream()
     let rejectIdle!: (error: Error) => void
     let releaseRecovery!: (page: ReturnType<typeof pageOf>) => void
+    const fullSupply = terminalFullSupply('lm1', [['p0', 'F16 唯一补偿终稿']]) // CQ-003
+    fullSupply.arm()
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValueOnce(pageOf([]))
@@ -1441,7 +1509,7 @@ describe('ChatView M2：发送与 token 流', () => {
       .mockImplementationOnce(
         () => new Promise((resolve) => (releaseRecovery = resolve)),
       )
-      .mockResolvedValueOnce(pageOf([textMsg('lm1', 'F16 唯一补偿终稿', 'assistant')]))
+      .mockResolvedValueOnce(pageOf([textMsg('lm1', 'F16 终稿', 'assistant')]))
     const wrapper = mountView()
     await vi.advanceTimersByTimeAsync(0)
     stream.push('message.part.snapshot', {
@@ -1480,6 +1548,8 @@ describe('ChatView M2：发送与 token 流', () => {
   it('F17：retry 等待中遇到新 idle 时取消旧 timer，避免提前触发新代次请求', async () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
+    const fullSupply = terminalFullSupply('lm1', [['p0', 'F17 终稿']]) // CQ-003
+    fullSupply.arm()
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValueOnce(pageOf([]))
@@ -1554,6 +1624,8 @@ describe('ChatView M2：发送与 token 流', () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
     let releaseOld!: (page: ReturnType<typeof pageOf>) => void
+    const fullSupply = terminalFullSupply('lm1', [['p0', 'F18 终稿']]) // CQ-003
+    fullSupply.arm()
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValueOnce(pageOf([]))
@@ -1603,6 +1675,8 @@ describe('ChatView M2：发送与 token 流', () => {
     const stream = stubTokenStream()
     let releaseOld1!: (page: ReturnType<typeof pageOf>) => void
     let releaseOld2!: (page: ReturnType<typeof pageOf>) => void
+    const fullSupply = terminalFullSupply('lm1', [['p0', 'F18 唯一补发终稿']]) // CQ-003
+    fullSupply.arm()
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValueOnce(pageOf([]))
@@ -4789,6 +4863,616 @@ describe('ChatView IC-002（4.12.0 修订六：advisory memory-limit 驱逐恢�
     expect(wrapper.text()).not.toContain('仍在生成') // 流式中间态不残留
     expect(wrapper.text()).not.toContain('迟到尾部') // 迟到帧从未进入任何渲染面
     wrapper.unmount()
+    vi.useRealTimers()
+  })
+})
+
+describe('CQ-003：post-idle 未收口 streamOwned part 的 closure 收口与交接', () => {
+  const SID = 'sess-abcdef123456'
+
+  /** 终态 /full 骨架：全部 part 带 time.end（服务端定稿投影）。 */
+  function terminalMsg(mid: string, finals: Array<[partID: string, text: string]>): MessageSkeleton {
+    return {
+      info: { id: mid, role: 'assistant', time: { created: isoAgo(60_000), updated: isoAgo(1_000) } },
+      parts: finals.map(([partID, text]) => ({
+        id: partID,
+        type: 'text' as const,
+        text,
+        time: { start: isoAgo(60_000), end: isoAgo(1_000) },
+      })),
+    }
+  }
+
+  function liveSnapshot(
+    stream: { push: (event: string, data: unknown) => void },
+    partID: string,
+    text: string,
+    messageID = 'lm1',
+  ): void {
+    stream.push('message.part.snapshot', { sessionID: SID, messageID, partID, done: false, text })
+  }
+
+  function pushSessionIdle(stream: { push: (event: string, data: unknown) => void }): void {
+    stream.push('resync', { reason: 'session_idle', sessionID: SID })
+  }
+
+  it('session_idle + unfinished：/full 全收口后才交接，静态行文本来自 /full 而非薄 skeleton', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    let releaseFull!: (m: MessageSkeleton) => void
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementation((_sessionID: string, messageID: string) =>
+        messageID === 'lm1'
+          ? new Promise<MessageSkeleton>((resolve) => (releaseFull = resolve))
+          : Promise.resolve(textMsg('m1', '全文')),
+      )
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([])) // #1 loadInitial
+      .mockResolvedValue(pageOf([textMsg('lm1', '薄骨架投影', 'assistant')])) // idle gate 读
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '流式正文')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 证据已就位（gate 读 freshIds 含 lm1），closure /full 已发起但未返回——
+    // 未收口 streamOwned p0 仍阻塞交接。
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    releaseFull(terminalMsg('lm1', [['p0', '真终稿正文']]))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    // CQ-003（D7）：静态行持 /full 终稿，而非 gate 读的薄 skeleton。
+    const staticRow = wrapper.get('[data-testid="message-item"]:last-child')
+    expect(staticRow.text()).toContain('真终稿正文')
+    expect(staticRow.text()).not.toContain('薄骨架投影')
+  })
+
+  it('多 part 部分 /full：live 保留、无 re-gate；第二个显式 digest 后才第二次 /full', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    let closureRound = 0
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementation(async (_sessionID: string, messageID: string) => {
+        if (messageID !== 'lm1') return textMsg('m1', '全文')
+        closureRound += 1
+        return closureRound === 1
+          ? terminalMsg('lm1', [['p0', 'p0 终稿']]) // 第一轮：只收口 p0
+          : terminalMsg('lm1', [
+              ['p0', 'p0 终稿'],
+              ['p1', 'p1 终稿'],
+            ])
+      })
+    // 页带 nextSince（token 采纳 → SYNCED）：revision 前进的 digest 走差分直发，
+    // 不落 5s 节流定时器——与逃逸期限（同 5s）解耦，驱动时序完全确定。
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce({ ...pageOf([]), nextSince: 'tok-1' }) // #1 loadInitial
+      .mockResolvedValueOnce({
+        ...pageOf([textMsg('lm1', '投影', 'assistant')]),
+        nextSince: 'tok-2',
+      }) // idle gate 读
+      .mockResolvedValue({
+        ...pageOf([textMsg('lm1', '投影', 'assistant')]),
+        removed: [],
+        nextSince: 'tok-3',
+      }) // digest 差分（since 读）
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '第一段')
+    liveSnapshot(stream, 'p1', '第二段')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 部分 /full：p0 已收口、p1 未收口 → live 保留，且不得 re-gate（无新读）。
+    expect(getMessages).toHaveBeenCalledTimes(2) // loadInitial + idle gate 读
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // CQ-003（D8）busy-loop 防回归：无新权威事件时读数不得增长（推进保持在
+    // 逃逸期限内；逃逸期限只在首个真正 closure /full 发起时起算一次）。
+    await vi.advanceTimersByTimeAsync(2_000)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // 第二个显式权威事件：真实 digest（revision 前进）→ 差分直发 → 权威 items
+    // 到达 → 下一轮对账 /full（全收口即取消逃逸期限并交接）。不推进时钟：
+    // 差分链路全程微任务，零定时器参与。
+    ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string; messagesRevision: number }): void }).onDigest({
+      sessionID: SID,
+      messagesRevision: 1,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3) // + digest 差分（since 读）
+    expect(getMessageFull).toHaveBeenCalledTimes(2) // 无第三轮 /full
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    const staticRow = wrapper.get('[data-testid="message-item"]:last-child')
+    expect(staticRow.text()).toContain('p0 终稿')
+    expect(staticRow.text()).toContain('p1 终稿')
+  })
+
+  it('/full 永非终态：阈值前阻塞交接，LIVE_CLOSURE_ESCAPE_MS 后逃逸放行', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    // 同 MID 非终态 /full（无 time.end → closure 空，永不构成终稿候选）——
+    // 不用错 MID 绕过真实路径：逃逸针对的是「同 MID 的权威终稿迟迟不来」。
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementation((_sessionID: string, messageID: string) =>
+        messageID === 'lm1'
+          ? Promise.resolve(textMsg('lm1', '同 MID 非终态读投影', 'assistant'))
+          : Promise.resolve(textMsg('m1', '全文')),
+      )
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([])) // #1 loadInitial
+      .mockResolvedValue(pageOf([textMsg('lm1', '中途投影', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '流式正文')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(LIVE_CLOSURE_ESCAPE_MS - 1)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false) // escaped handover
+    // closure 来自 items 且无 full 缓存：列表本身已持有该终态投影内容；
+    // 非终态 /full 不得回写列表（A2-P1：非完整候选禁止缓存）。
+    expect(wrapper.get('[data-testid="message-md"]').text()).toContain('中途投影')
+    expect(wrapper.text()).not.toContain('同 MID 非终态读投影')
+  })
+
+  it('/full promise 挂起超阈值：逃逸交接后迟到结果不污染新 MID/静态列表', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    let releaseFull!: (m: MessageSkeleton) => void
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementation((_sessionID: string, messageID: string) =>
+        messageID === 'lm1'
+          ? new Promise<MessageSkeleton>((resolve) => (releaseFull = resolve))
+          : Promise.resolve(textMsg('m1', '全文')),
+      )
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([])) // #1 loadInitial
+      .mockResolvedValue(pageOf([textMsg('lm1', '交接时投影', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '流式正文')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    // /full 永挂：阈值到期 → closureEscaped → 交接（列表持薄投影）。
+    await vi.advanceTimersByTimeAsync(LIVE_CLOSURE_ESCAPE_MS)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-md"]').text()).toContain('交接时投影')
+
+    // 新 turn 开流：live 追踪切到 lm2。
+    liveSnapshot(stream, 'q0', '新流正文', 'lm2')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // 旧回合 /full 迟到返回终稿：代次/MID 双闸丢弃，不得污染任何面。
+    releaseFull(terminalMsg('lm1', [['p0', '迟到终稿']]))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.text()).not.toContain('迟到终稿')
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true) // lm2 不受影响
+    expect(getMessages).toHaveBeenCalledTimes(2) // 无 re-gate、无补偿读
+  })
+
+  it('连续 session_idle 不重置、不延长同一逃逸期限', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    // 同 MID 非终态 /full：两轮请求都真实命中当前 live MID（不靠错 MID 绕过）。
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementation((_sessionID: string, messageID: string) =>
+        messageID === 'lm1'
+          ? Promise.resolve(textMsg('lm1', '同 MID 非终态读投影', 'assistant'))
+          : Promise.resolve(textMsg('m1', '全文')),
+      )
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([])) // #1 loadInitial
+      .mockResolvedValue(pageOf([textMsg('lm1', '中途投影', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '流式正文')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream) // 首个 closure 回合：/full #1 起算 deadline（t0+5s）
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(2_000)
+    pushSessionIdle(stream) // 第二次 idle：新 gate 读 + /full #2，deadline 不得重起
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+
+    // t0+4.999s：仍未到期。
+    await vi.advanceTimersByTimeAsync(2_999)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    // t0+5s：首个 deadline 精确触发（若被第二次 idle 延长到 t0+7s，此处仍 live）。
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+
+    // 再推进一个完整周期：无新读、无副作用。
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+  })
+
+  it('A2-P1：同 MID 部分 /full 后更新 /full 失败：旧部分 full 不得覆盖新权威行', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    let closureRound = 0
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementation((_sessionID: string, messageID: string) => {
+        if (messageID !== 'lm1') return Promise.resolve(textMsg('m1', '全文'))
+        closureRound += 1
+        // #1 仅收口 p0（不完整候选）；#2 失败——不得回退使用 #1 的旧候选。
+        return closureRound === 1
+          ? Promise.resolve(terminalMsg('lm1', [['p0', '旧部分读 p0 终稿']]))
+          : Promise.reject(new Error('更新 /full 网络失败'))
+      })
+    // digest 后的权威行 v2：p0/p1 均无 time.end（未定稿——收口仍需 /full）。
+    const updatedRow: MessageSkeleton = {
+      info: { id: 'lm1', role: 'assistant', time: { created: isoAgo(60_000), updated: isoAgo(1_000) } },
+      parts: [
+        { id: 'p0', type: 'text', text: 'v2 权威 p0 正文' },
+        { id: 'p1', type: 'text', text: 'v2 权威 p1 正文' },
+      ],
+    }
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce({ ...pageOf([]), nextSince: 'tok-1' }) // #1 loadInitial
+      .mockResolvedValueOnce({
+        ...pageOf([textMsg('lm1', 'v1 投影', 'assistant')]),
+        nextSince: 'tok-2',
+      }) // idle gate 读
+      .mockResolvedValue({ ...pageOf([updatedRow]), removed: [], nextSince: 'tok-3' }) // digest 差分
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '第一段')
+    liveSnapshot(stream, 'p1', '第二段')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    // /full #1：仅 p0 终态——不完整，不得缓存为交接候选。
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // 显式 digest（revision 前进）→ 差分直发 → 权威行 v2 落地 + 下一轮 /full 发起。
+    ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string; messagesRevision: number }): void }).onDigest({
+      sessionID: SID,
+      messagesRevision: 1,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true) // p1 仍未收口
+
+    // 更新 /full 失败 + 逃逸期限到期（自 #1 起算、digest 未延长）→ escaped 交接。
+    await vi.advanceTimersByTimeAsync(LIVE_CLOSURE_ESCAPE_MS)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    const staticRow = wrapper.get('[data-testid="message-item"]:last-child')
+    expect(staticRow.text()).toContain('v2 权威 p0 正文')
+    expect(staticRow.text()).toContain('v2 权威 p1 正文')
+    // A2-P1 核心断言：旧部分 /full 的 p0 终稿不得覆盖新权威行。
+    expect(staticRow.text()).not.toContain('旧部分读 p0 终稿')
+
+    // 交接后无忙循环：再推一整个期限周期，读数不增长。
+    await vi.advanceTimersByTimeAsync(LIVE_CLOSURE_ESCAPE_MS)
+    expect(getMessages).toHaveBeenCalledTimes(3)
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('A2-P1：mixed-source 收口——权威 items 补齐剩余 part 后，旧部分 full 不回写', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementation((_sessionID: string, messageID: string) =>
+        messageID === 'lm1'
+          ? Promise.resolve(terminalMsg('lm1', [['p0', '旧部分读 p0 终稿']])) // 始终只有 p0
+          : Promise.resolve(textMsg('m1', '全文')),
+      )
+    // digest 后的权威行：p0/p1 均已带 time.end（服务端定稿）。
+    const finalRow: MessageSkeleton = {
+      info: { id: 'lm1', role: 'assistant', time: { created: isoAgo(60_000), updated: isoAgo(1_000) } },
+      parts: [
+        { id: 'p0', type: 'text', text: '权威 p0 终稿', time: { start: isoAgo(60_000), end: isoAgo(1_000) } },
+        { id: 'p1', type: 'text', text: '权威 p1 终稿', time: { start: isoAgo(60_000), end: isoAgo(1_000) } },
+      ],
+    }
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce({ ...pageOf([]), nextSince: 'tok-1' }) // #1 loadInitial
+      .mockResolvedValueOnce({
+        ...pageOf([textMsg('lm1', 'v1 投影', 'assistant')]),
+        nextSince: 'tok-2',
+      }) // idle gate 读
+      .mockResolvedValue({ ...pageOf([finalRow]), removed: [], nextSince: 'tok-3' }) // digest 差分
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '第一段')
+    liveSnapshot(stream, 'p1', '第二段')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    // /full #1：仅 p0 终态（部分收口，无缓存）。
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // 显式 digest：权威 items p0+p1 均带 time.end → 剩余 p1 由 items 收口
+    // （mixed-source 完成）→ 取消逃逸期限 → 交接，不再发第二轮 /full。
+    ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string; messagesRevision: number }): void }).onDigest({
+      sessionID: SID,
+      messagesRevision: 1,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessageFull).toHaveBeenCalledTimes(1) // items 已全收口：无第二轮 /full
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    const staticRow = wrapper.get('[data-testid="message-item"]:last-child')
+    expect(staticRow.text()).toContain('权威 p0 终稿')
+    expect(staticRow.text()).toContain('权威 p1 终稿')
+    // A2-P1 核心断言：mixed-source 完成时不持久化旧部分 /full。
+    expect(staticRow.text()).not.toContain('旧部分读 p0 终稿')
+    expect(getMessages).toHaveBeenCalledTimes(3) // loadInitial + gate 读 + 差分；无 re-gate
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('新 part 令 liveDone 回落时清理旧逃逸期限，旧 deadline 不再触发', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    const fullSupply = terminalFullSupply('lm1', [
+      ['p0', 'p0 终稿'],
+      ['p1', 'p1 终稿'],
+    ])
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([])) // #1 loadInitial
+      .mockResolvedValue(pageOf([textMsg('lm1', '中途投影', 'assistant')]))
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '第一段')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream) // /full #1 非终态 → deadline t0+5s
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+
+    // t0+2s：新 part 开流 → liveDone 回落 → resetClosureEscape 取消旧 deadline。
+    await vi.advanceTimersByTimeAsync(2_000)
+    liveSnapshot(stream, 'p1', '第二段')
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 越过原 deadline：不得逃逸交接。
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // 服务端定稿后再 idle：新一轮 /full 全收口交接。
+    fullSupply.arm()
+    pushSessionIdle(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(getMessages).toHaveBeenCalledTimes(3) // loadInitial + 两次 idle gate 读
+    const staticRow = wrapper.get('[data-testid="message-item"]:last-child')
+    expect(staticRow.text()).toContain('p0 终稿')
+    expect(staticRow.text()).toContain('p1 终稿')
+  })
+
+  it('thin placeholder skeleton + /full 终稿：交接后终稿保留在静态行', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    const fullSupply = terminalFullSupply('lm1', [['p0', '占位骨架外的真终稿']])
+    fullSupply.arm()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([placeholderMsg('lm1')])) // #1 loadInitial
+      .mockResolvedValue(pageOf([placeholderMsg('lm1')])) // idle gate 读（无 renderable part）
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '流式正文')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    // skeleton 无可渲染 part：交接后静态行持 /full 终稿，占位提示消失。
+    expect(wrapper.find('[data-testid="message-placeholder"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-item"]:last-child').text()).toContain('占位骨架外的真终稿')
+  })
+
+  it('stale fresh page 缺 live MID：无 5s 自动重试，仅后续权威事件推进收口', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    const fullSupply = terminalFullSupply('lm1', [['p0', '后续 digest 终稿']])
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧内容')])) // #1 loadInitial
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧内容')])) // idle gate 读：stale page 缺 lm1
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧内容'), textMsg('lm1', 'digest 后投影', 'assistant')])) // digest 刷新
+      .mockResolvedValue(pageOf([textMsg('m1', '旧内容'), textMsg('lm1', 'digest 后投影', 'assistant')])) // 收口后 re-gate 读
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '流式正文')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+
+    // 读成功但 freshIds 缺 lm1：不得 5s 自动重试（retry 仅 status=failed），
+    // 也无 closure /full（items 缺 MID 早退）——等待 digest/T5/权威事件。
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(getMessageFull).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+
+    // 后续显式 digest 推进：刷新页含 lm1 → closure /full 收口 → re-gate 补证 → 交接。
+    fullSupply.arm()
+    ;(wrapper.vm as unknown as { onDigest(p: { sessionID: string }): void }).onDigest({ sessionID: SID })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="message-item"]:last-child').text()).toContain('后续 digest 终稿')
+  })
+
+  it('A2-P2：deadline 前新 MID 接管：旧逃逸期限取消，不误伤新回合', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementation((_sessionID: string, messageID: string) =>
+        Promise.resolve(textMsg(messageID, '同 MID 非终态读投影', 'assistant')),
+      )
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce({ ...pageOf([]), nextSince: 'tok-1' }) // #1 loadInitial
+      .mockResolvedValue(pageOf([textMsg('lm1', '中途投影', 'assistant')])) // idle gate 读
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '流式正文')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessageFull).toHaveBeenCalledTimes(1) // 逃逸期限已自首次 /full 起算
+
+    // deadline 前新 MID 开流：watch(liveMessageID) 异 MID 分支 + liveDone 回落
+    // 双路 resetClosureEscape——旧期限取消。
+    liveSnapshot(stream, 'q0', '新回合流式', 'lm2')
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 越过旧 deadline：已取消的回调不得复活（若泄漏，closureEscaped 会试图
+    // 放行旧回合交接/触发补偿读）。
+    await vi.advanceTimersByTimeAsync(LIVE_CLOSURE_ESCAPE_MS + 1_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true) // lm2 仍在流
+    expect(getMessageFull).toHaveBeenCalledTimes(1) // lm2 未 idle：无新 closure 读
+    expect(getMessages).toHaveBeenCalledTimes(2) // 无 re-gate / 补偿读
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('A2-P2：deadline 前切换会话：逃逸期限随会话域终结，迟到回调零副作用', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementation((_sessionID: string, messageID: string) =>
+        messageID === 'lm1'
+          ? Promise.resolve(textMsg('lm1', '同 MID 非终态读投影', 'assistant'))
+          : Promise.resolve(textMsg('m1', '全文')),
+      )
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce({ ...pageOf([]), nextSince: 'tok-1' }) // #1 loadInitial
+      .mockResolvedValue(pageOf([textMsg('lm1', '中途投影', 'assistant')])) // idle gate 读 + 新会话冷启动
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '流式正文')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+    expect(getMessages).toHaveBeenCalledTimes(2)
+
+    // deadline 前切换会话：token.onSessionChange → clearLive（liveMessageID 归
+    // null → 同一 resetClosureEscape 路径）+ useMessages 会话域终结。
+    await wrapper.setProps({ sessionId: 'sess-bcdef234567' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 越过旧 deadline：无逃逸交接副作用、无旧会话的额外权威读（新会话冷启动
+    // loadInitial 计一次）。
+    await vi.advanceTimersByTimeAsync(LIVE_CLOSURE_ESCAPE_MS + 1_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false) // live 已随会话切换清理
+    expect(getMessageFull).toHaveBeenCalledTimes(1) // 旧 closure /full 不复活
+    expect(getMessages).toHaveBeenCalledTimes(3) // 仅 + 新会话 loadInitial
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('A2-P2：deadline 前 unmount：逃逸期限取消，已排队回调不再执行', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementation((_sessionID: string, messageID: string) =>
+        messageID === 'lm1'
+          ? Promise.resolve(textMsg('lm1', '同 MID 非终态读投影', 'assistant'))
+          : Promise.resolve(textMsg('m1', '全文')),
+      )
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce({ ...pageOf([]), nextSince: 'tok-1' }) // #1 loadInitial
+      .mockResolvedValue(pageOf([textMsg('lm1', '中途投影', 'assistant')])) // idle gate 读
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(0)
+    liveSnapshot(stream, 'p0', '流式正文')
+    await vi.advanceTimersByTimeAsync(0)
+    pushSessionIdle(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMessageFull).toHaveBeenCalledTimes(1) // 逃逸期限已在计时
+    expect(getMessages).toHaveBeenCalledTimes(2)
+
+    // unmount：onUnmounted → resetClosureEscape（取消 timer + 作废候选/代次）。
+    wrapper.unmount()
+
+    // 时间照常前进两个完整期限周期：无迟到回调、无卸载后请求、无异常。
+    await vi.advanceTimersByTimeAsync(LIVE_CLOSURE_ESCAPE_MS * 2)
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+    expect(getMessages).toHaveBeenCalledTimes(2)
     vi.useRealTimers()
   })
 })

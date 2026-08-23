@@ -253,6 +253,39 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
   // streamOwned，revision 对账照发 /full，终态可收口。
   const streamOwnedParts = new Set<string>()
 
+  /**
+   * CQ-003：流所有权账本版本（轻量通知 ref）——streamOwned/restOwned 是普通
+   * Set（非响应式），unfinishedStreamParts computed 依赖本版本重算。仅在集合
+   * **实际变化**时 bump（幂等变异——重复 final、空集 clear——不翻版本）。
+   * 变异统一收敛到 registerStreamOwned/settleRestOwned/clearOwnershipLedgers
+   * 三 helper，禁止散落直改集合（漏 bump = 响应式消费面读到陈旧值）。
+   */
+  const streamLedgerVersion = ref(0)
+
+  /** 所有权登记（snapshot/delta 业务帧即开流；已登记幂等 no-op）。 */
+  function registerStreamOwned(pid: string): void {
+    if (streamOwnedParts.has(pid)) return
+    streamOwnedParts.add(pid)
+    streamLedgerVersion.value += 1
+    liveDone.value = false // 二轮 BLOCK-B2：新 part 开流即回落（不依赖 text）
+  }
+
+  /** REST 收口登记（/full time.end）；已收口幂等返回 false（重复 final 无进展）。 */
+  function settleRestOwned(pid: string): boolean {
+    if (restOwnedParts.has(pid)) return false
+    restOwnedParts.add(pid)
+    streamLedgerVersion.value += 1
+    return true
+  }
+
+  /** 双集合清空（clearLive / resetForNewMessage 换代边界）；空集 no-op 不 bump。 */
+  function clearOwnershipLedgers(): void {
+    if (streamOwnedParts.size === 0 && restOwnedParts.size === 0) return
+    streamOwnedParts.clear()
+    restOwnedParts.clear()
+    streamLedgerVersion.value += 1
+  }
+
   /** 流式进行中 = 正在追踪某条消息的 live part。 */
   const active = computed(() => liveMessageID.value !== null)
 
@@ -261,8 +294,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     liveText.value = ''
     liveParts.clear()
     truncatedParts.clear()
-    streamOwnedParts.clear()
-    restOwnedParts.clear()
+    clearOwnershipLedgers() // streamOwned/restOwned（CQ-003：版本随实际清空翻动）
     partRevisions.clear() // CQ-004：账本随 live 终结全清（换代边界）
     liveTruncated.value = false
     liveDone.value = false
@@ -297,6 +329,32 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
   }
 
   /**
+   * CQ-003-A2：这组 finals 是否**单独**完成当前全部 outstanding streamOwned
+   * part 的收口（每个未收口 part 都在本组携带 terminal final）。供 closure
+   * /full 缓存候选的完整性判定：部分收口/混合来源完成（items 先收掉一部分，
+   * 本次响应只补剩余）以外的语义由调用方掌握，但「本响应缺任一 outstanding
+   * part 的 final」→ 永不完整，不得成为 handover 持久化候选。必须在
+   * adoptFinalParts **之前**调用（adopt 会把本组记入 restOwned，之后再查恒真）。
+   */
+  function finalsCompleteOutstanding(finals: ReadonlyArray<{ partID: string; text?: string | null }>): boolean {
+    for (const pid of streamOwnedParts) {
+      if (restOwnedParts.has(pid)) continue
+      if (!finals.some((f) => f.partID === pid)) return false
+    }
+    return true
+  }
+
+  /**
+   * CQ-003：hasUnfinishedStreamParts 的响应式镜像——先读账本版本 ref 再调用
+   * 命令式实现，集合每次实际变异后依赖方（handover 门 computed）自动重算。
+   * 命令式版本保留给对账回调（闭包检查、adopt 后即时判定）。
+   */
+  const unfinishedStreamParts = computed(() => {
+    void streamLedgerVersion.value
+    return hasUnfinishedStreamParts()
+  })
+
+  /**
    * β（4.12.0 修订六 §7.7 终态 REST 合并规则）：/full 终态收口——REST 终稿
    * 覆盖对应 part、标记完成、解除 streamOwned（登记 restOwned，后续流帧
    * 防御性丢弃）。**唯一合法的 REST→live 覆盖通道**：普通 GET/delta 的
@@ -321,7 +379,9 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     let adopted = false
     for (const f of finals) {
       if (!streamOwnedParts.has(f.partID)) continue // BLOCK-2：非 streamOwned part 忽略
-      restOwnedParts.add(f.partID)
+      // CQ-003：已 restOwned 的重复 final 不计收口进展（同 part 二次 /full、
+      // 重复 digest → adopted=false，调用侧不得据此 re-gate / 重发 /full）。
+      if (!settleRestOwned(f.partID)) continue
       // CQ-004：逐 part 清 revision 水位（禁整表 clear——多 part 部分收口
       // 不得丢未收口 part 的去重水位）。
       partRevisions.forgetPart(messageID, f.partID)
@@ -348,8 +408,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     if (outgoing !== null) partRevisions.forgetMessage(outgoing)
     liveParts.clear()
     truncatedParts.clear()
-    streamOwnedParts.clear()
-    restOwnedParts.clear()
+    clearOwnershipLedgers() // CQ-003：版本随实际清空翻动
     liveTruncated.value = false
     liveDone.value = false
   }
@@ -422,9 +481,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
           // 二轮 BLOCK-B2：新登记的 streamOwned part 统一令 liveDone 回落
           // false（不依赖 text——未完成集合增长时不得停留终态）。
           if (payload.truncated === true) {
-            const isNew = !streamOwnedParts.has(pid)
-            streamOwnedParts.add(pid)
-            if (isNew) liveDone.value = false // 新 part 开流（首帧即 truncated）
+            registerStreamOwned(pid)
             truncatedParts.add(pid)
             liveTruncated.value = true
             liveParts.delete(pid)
@@ -432,10 +489,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
             return
           }
           if (truncatedParts.has(pid)) return // disabled part：后续快照不再累计
-          if (!streamOwnedParts.has(pid)) {
-            streamOwnedParts.add(pid) // 所有权账本登记（业务帧即开流）
-            liveDone.value = false // 二轮 BLOCK-B2：新 part 开流即回落（不依赖 text）
-          }
+          registerStreamOwned(pid)
           // 有 text = 完整快照（重置该 part 文本）；无 text 的 done 标记
           // （lever 1）是 part 级终态，不作 generation 判据（F2 rev-4）。
           if (typeof payload.text === 'string') {
@@ -476,10 +530,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
           // CQ-004：partEventRevision strict> 门——任何文本/ownership 写入前
           // 校验（原子检查并更新）；字段缺失/无效 fail-open 放行且不写账本。
           if (!partRevisions.check(mid, pid, payload.partEventRevision)) return
-          if (!streamOwnedParts.has(pid)) {
-            streamOwnedParts.add(pid) // 所有权账本登记（业务帧即开流）
-            liveDone.value = false // 二轮 BLOCK-B2：新 part 开流即回落（不依赖 text）
-          }
+          registerStreamOwned(pid)
           if (typeof payload.text === 'string') {
             liveParts.set(pid, (liveParts.get(pid) ?? '') + payload.text)
             liveDone.value = false // 新内容到达 → generation 终态回落
@@ -738,6 +789,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     clearLive,
     clearFrozenLive, // Q2：权威确认后按 messageID 定点清冻
     hasUnfinishedStreamParts, // β（修订六终态收口）：/full 对账触发判据
+    unfinishedStreamParts, // CQ-003：同判据响应式镜像（handover 门依赖）
+    finalsCompleteOutstanding, // CQ-003-A2：/full 缓存候选完整性判定（adopt 前调用）
     adoptFinalParts, // β（修订六终态收口）：/full time.end 唯一 REST→live 覆盖通道
     open,
     close,

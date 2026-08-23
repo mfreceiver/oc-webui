@@ -1725,3 +1725,138 @@ describe('useTokenStream legacy v3 snapshot path（defensive，不在 v4 wire �
     expect(bundle.stream.active.value).toBe(true)
   })
 })
+
+/* =========================================================================
+ * CQ-003：unfinishedStreamParts 响应式镜像 + 重复 final 去重
+ * （session_idle 后未收口 streamOwned part 的 handover 门数据面）
+ * ======================================================================= */
+describe('useTokenStream CQ-003（响应式 ownership 镜像 + 重复 final 去重）', () => {
+  it('登记即 true → 部分收口仍 true → 全收口 false → 迟到新 part 重新 true → clearLive false（响应式翻转）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(v4Delta('sess-1', 1, 'm1', 'p1', '甲', { rev: 0 }))
+    h.push(v4Delta('sess-1', 2, 'm1', 'p2', '乙', { rev: 0 }))
+    await vi.advanceTimersByTimeAsync(0)
+    // 先读一次建立 computed 缓存——后续 Set 变异必须经版本 ref 失效缓存，
+    // 否则镜像滞留旧值（反 tautology：无版本 ref 时此处之后永远读到 true）。
+    expect(bundle.stream.unfinishedStreamParts.value).toBe(true)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+
+    // 部分收口（仅 p1）：镜像保持 true
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: '甲终' }])).toBe(true)
+    expect(bundle.stream.unfinishedStreamParts.value).toBe(true)
+
+    // 全收口（p2 text=null 仅解除所有权）：Set 变异在 computed 缓存之外 →
+    // 响应式镜像必须翻转到 false
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p2', text: null }])).toBe(true)
+    expect(bundle.stream.unfinishedStreamParts.value).toBe(false)
+    expect(bundle.stream.liveDone.value).toBe(true)
+
+    // 迟到新 part 重新登记 → 镜像回 true，liveDone 同步回落
+    h.push(v4Delta('sess-1', 3, 'm1', 'p3', '丙', { rev: 0 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.unfinishedStreamParts.value).toBe(true)
+    expect(bundle.stream.liveDone.value).toBe(false)
+
+    // clearLive：账本清空 → false
+    bundle.stream.clearLive()
+    expect(bundle.stream.unfinishedStreamParts.value).toBe(false)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
+  })
+
+  it('重复 final（已收口 part 再次上报）adopted=false：不覆盖文本、不扰动 liveDone、不虚增进展', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(v4Delta('sess-1', 1, 'm1', 'p1', '流式', { rev: 0 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: '终稿一' }])).toBe(true)
+    expect(bundle.stream.liveDone.value).toBe(true)
+
+    // 同 part 重复终态（第二份 /full 迟到/重放）：adopted=false——文本不被
+    // 迟到版本覆盖，也不触发调用侧 re-gate
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: '终稿二（迟到）' }])).toBe(false)
+    expect(bundle.stream.liveText.value).toBe('终稿一')
+    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.stream.unfinishedStreamParts.value).toBe(false)
+
+    // 混合批次：已收口 p1（重复，不计）+ 新 part p2（计进展）→ adopted=true
+    h.push(v4Delta('sess-1', 2, 'm1', 'p2', '新流', { rev: 0 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(
+      bundle.stream.adoptFinalParts('m1', [
+        { partID: 'p1', text: '终稿二（迟到）' },
+        { partID: 'p2', text: '新流终稿' },
+      ]),
+    ).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('终稿一新流终稿')
+    expect(bundle.stream.unfinishedStreamParts.value).toBe(false)
+  })
+
+  it('resetForNewMessage（mid 换代）清空旧账本：旧 part 所有权不滞留', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(v4Delta('sess-1', 1, 'm1', 'p1', '旧回合', { rev: 0 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.unfinishedStreamParts.value).toBe(true)
+
+    // snapshot 认领路径的 mid 换代（v4 delta 路径结构性禁止换代）触发
+    // resetForNewMessage → 旧 m1-p1 所有权清空
+    h.push(legacySnapshot('sess-1', 'm2', 'p1', { text: '新回合' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveMessageID.value).toBe('m2')
+    expect(bundle.stream.adoptFinalParts('m2', [{ partID: 'p1', text: '新终稿' }])).toBe(true)
+    // 旧账本若滞留（m1-p1 未解除），此处应仍为 true
+    expect(bundle.stream.unfinishedStreamParts.value).toBe(false)
+    // 旧 mid 的 final 上报 → mid 失配 no-op
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: 'x' }])).toBe(false)
+  })
+})
+
+/* =========================================================================
+ * CQ-003-A2（P1）：/full 缓存候选完整性判定 finalsCompleteOutstanding——
+ * 仅「本组 finals 单独完成全部 outstanding 收口」才可成为 handover 持久化
+ * 候选；部分响应/无 final 永不为真。必须在 adoptFinalParts 之前调用。
+ * ======================================================================= */
+describe('useTokenStream CQ-003-A2（finalsCompleteOutstanding 缓存候选完整性）', () => {
+  it('outstanding {p1,p2}：仅 p1 → false；p1+p2 → true；空 finals → false', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(v4Delta('sess-1', 1, 'm1', 'p1', '甲', { rev: 0 }))
+    h.push(v4Delta('sess-1', 2, 'm1', 'p2', '乙', { rev: 0 }))
+    await vi.advanceTimersByTimeAsync(0)
+    // 部分 /full（缺 p2 的 final）：不得入缓存
+    expect(bundle.stream.finalsCompleteOutstanding([{ partID: 'p1', text: '甲终' }])).toBe(false)
+    expect(bundle.stream.finalsCompleteOutstanding([])).toBe(false)
+    // 完整 terminal /full（覆盖全部 outstanding）：可入缓存
+    expect(
+      bundle.stream.finalsCompleteOutstanding([
+        { partID: 'p1', text: '甲终' },
+        { partID: 'p2', text: '乙终' },
+      ]),
+    ).toBe(true)
+    // 未知 partID 的 extra final 不影响判定（以 outstanding 为准）
+    expect(
+      bundle.stream.finalsCompleteOutstanding([
+        { partID: 'p1', text: '甲终' },
+        { partID: 'p9', text: '无关' },
+      ]),
+    ).toBe(false)
+  })
+
+  it('authority items 先收掉 p1 后：仅含 p2 的响应对剩余 outstanding 为 true（当前响应单独完成剩余收口）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(v4Delta('sess-1', 1, 'm1', 'p1', '甲', { rev: 0 }))
+    h.push(v4Delta('sess-1', 2, 'm1', 'p2', '乙', { rev: 0 }))
+    await vi.advanceTimersByTimeAsync(0)
+    // 混合来源前置：items 收掉 p1
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: '甲权威终' }])).toBe(true)
+    // 此时新 /full 仅携带 p2 final：对「当前 outstanding」是完整完成 → true
+    expect(bundle.stream.finalsCompleteOutstanding([{ partID: 'p2', text: '乙终' }])).toBe(true)
+    // 全收口后（outstanding 空）：任意/空 finals 均 true（vacuous——不再有缺口）
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p2', text: '乙终' }])).toBe(true)
+    expect(bundle.stream.finalsCompleteOutstanding([])).toBe(true)
+    // 文档化契约：adopt 后调用恒真（outstanding 已空）→ 调用方必须在 adopt 前判定
+    expect(bundle.stream.finalsCompleteOutstanding([{ partID: 'p3', text: '迟到' }])).toBe(true)
+  })
+})

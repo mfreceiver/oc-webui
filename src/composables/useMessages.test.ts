@@ -3615,3 +3615,83 @@ describe('useMessages rev-1 门控修复（Q3：resync 接管在途初始请求 
     expect(firstText(list, 'm1')).toBe('D 的新文本')
   })
 })
+
+/* =========================================================================
+ * CQ-003：adoptLiveClosureFull（handover 前把 closure /full 终稿原位替换进列表）
+ * 极窄 API：仅替换已存在且 ID 匹配的列表项；不动 cursor/token/pagination。
+ * ======================================================================= */
+describe('useMessages CQ-003（adoptLiveClosureFull：closure /full 终稿原位替换）', () => {
+  it('匹配 MID → 原位替换为 /full 终稿（含 time.end part），列表其余项与顺序不变', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧一'), placeholderMsg('lm1'), textMsg('m3', '旧三')], 'cur-9'))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids(list)).toEqual(['m1', 'lm1', 'm3'])
+
+    const closureFull: MessageSkeleton = {
+      info: { id: 'lm1', role: 'assistant', time: { updated: '2026-08-16T00:01:00Z' } },
+      parts: [{ id: 'p0', type: 'text', text: 'REST 终稿全文', time: { start: '2026-08-16T00:00:50Z', end: '2026-08-16T00:01:00Z' } }],
+    }
+    expect(list.adoptLiveClosureFull('lm1', closureFull)).toBe(true)
+    // 原位替换（slice 重建数组——reactive 安全），ID 顺序不变，薄 skeleton 被终稿取代
+    expect(ids(list)).toEqual(['m1', 'lm1', 'm3'])
+    expect(firstText(list, 'lm1')).toBe('REST 终稿全文')
+    expect(firstText(list, 'm1')).toBe('旧一')
+    expect(firstText(list, 'm3')).toBe('旧三')
+    // 零网络副作用
+    expect(getMessages).toHaveBeenCalledTimes(1)
+    expect(getMessageFull).not.toHaveBeenCalled()
+  })
+
+  it('缺席 MID / full 自身 ID 失配 → 不变且返回 false；不插入无证据项', async () => {
+    vi.mocked(getMessages).mockReset().mockResolvedValueOnce(pageOf([textMsg('m1', '你好')]))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 列表不含 lm2 → 不插入
+    const stranger: MessageSkeleton = {
+      info: { id: 'lm2', role: 'assistant' },
+      parts: [{ id: 'p0', type: 'text', text: '无证据终稿' }],
+    }
+    expect(list.adoptLiveClosureFull('lm2', stranger)).toBe(false)
+    expect(ids(list)).toEqual(['m1'])
+
+    // 列表含 lm1，但 full 自身 ID 是别的消息 → 拒绝替换
+    const mismatched: MessageSkeleton = {
+      info: { id: 'other', role: 'assistant' },
+      parts: [{ id: 'p0', type: 'text', text: '错位终稿' }],
+    }
+    expect(list.adoptLiveClosureFull('m1', mismatched)).toBe(false)
+    expect(firstText(list, 'm1')).toBe('你好')
+    expect(ids(list)).toEqual(['m1'])
+  })
+
+  it('不动 cursor / 同步 token / 分页加载——替换后 loadMore/refresh 照常语义', async () => {
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([placeholderMsg('lm1')], 'cur-9'))
+      .mockResolvedValueOnce(pageOf([textMsg('m0', '更早')], null))
+      .mockResolvedValueOnce(fullPage([textMsg('lm1', '刷新后权威')], 'since-1'))
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(list.hasMore.value).toBe(true)
+
+    const closureFull: MessageSkeleton = {
+      info: { id: 'lm1', role: 'assistant' },
+      parts: [{ id: 'p0', type: 'text', text: 'closure 终稿', time: { start: '2026-08-16T00:00:50Z', end: '2026-08-16T00:01:00Z' } }],
+    }
+    expect(list.adoptLiveClosureFull('lm1', closureFull)).toBe(true)
+    expect(firstText(list, 'lm1')).toBe('closure 终稿')
+    expect(list.hasMore.value).toBe(true) // cursor/hasMore 未被触碰
+
+    // 翻页照常走既有 cursor（未被替换破坏）
+    await list.loadMore()
+    expect(getMessages).toHaveBeenLastCalledWith('sess-1', { before: 'cur-9', limit: 50, directory: '/work' })
+    expect(ids(list)).toEqual(['m0', 'lm1'])
+
+    // refresh 照常发布权威页（closure 替换是瞬时快照，不改变后续权威语义）
+    await list.refresh()
+    expect(firstText(list, 'lm1')).toBe('刷新后权威')
+  })
+})

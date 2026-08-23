@@ -183,6 +183,9 @@ export interface UseMessagesReturn {
    *  合并 + 会话代际闸；不写列表。null = 丢弃/失败——由下轮 revision 对账
    *  自然重试，消费方不得据此变更本地流式状态）。 */
   fetchFullForLiveClosure(mid: string): Promise<MessageSkeleton | null>
+  /** CQ-003：handover 前把 closure /full 终稿原位替换进列表（仅已存在且 ID
+   *  匹配项；不动 cursor/token/pagination，不发布权威证据）。 */
+  adoptLiveClosureFull(messageID: string, full: MessageSkeleton): boolean
   /** SSE session.digest 帧入口（上层负责 JSON.parse frame.data）。 */
   onDigest(payload: DigestPayload): void
   /** SSE server.connected / resync 帧入口：节流后的权威冷启动恢复。 */
@@ -1389,6 +1392,26 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   }
 
   /**
+   * CQ-003：handover 前把 closure /full 终稿**原位替换**进消息列表。用途极窄：
+   * token.clearLive 清空流式文本后，若 gate fresh read 落地的是薄 skeleton，
+   * 交接后唯一 /full 终稿将随之消失——本 API 保证静态行持有完整终稿。
+   * 约束：仅替换**已存在且 ID 匹配**的列表项（缺席/错 MID 原样不变）；不插入
+   * 无证据 MID、不删除、不动 cursor/token/pagination/expanded，不发布权威
+   * 证据（与 fetchAndSwapFull 同规：单消息写非列表级证据）。同步执行无
+   * epoch 竞态；MID/generation 有效性由调用方（ChatView 缓存校验）保证，
+   * 此处以 midOf 双重校验兜底。返回是否实际替换。
+   */
+  function adoptLiveClosureFull(messageID: string, full: MessageSkeleton): boolean {
+    if (midOf(full) !== messageID) return false
+    const idx = messages.value.findIndex((m) => midOf(m) === messageID)
+    if (idx === -1) return false
+    const next = messages.value.slice()
+    next[idx] = full
+    messages.value = next
+    return true
+  }
+
+  /**
    * resync 权威冷启动恢复（v4 契约 §7.2 Last-Event-ID 分类/resync 值域）。
    *
    * 流程：
@@ -1923,6 +1946,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     refreshImmediate,
     expandMessage,
     fetchFullForLiveClosure, // β（修订六终态收口）：live 消息 /full 对账读
+    adoptLiveClosureFull, // CQ-003：handover 前把 closure /full 终稿原位替换进列表
     onDigest,
     onResync,
     syncAfterBarrier,

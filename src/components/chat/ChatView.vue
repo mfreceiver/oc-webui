@@ -77,7 +77,7 @@ import { dirBasename } from '../../utils/path'
 import { basenameFromPath, triggerDownload } from '../../utils/fileDownload'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import { resolveContextLimit } from './contextLimit'
-import { isLiveHandoverSettled } from './handover'
+import { LIVE_CLOSURE_ESCAPE_MS, isLiveHandoverSettled } from './handover'
 import { narrowSessionModel } from '../../utils/model'
 import { buildRenderBlocks, omittedRefForPart, userTextOf } from '../../chat/blocks'
 import ChatTopBar from './ChatTopBar.vue'
@@ -248,6 +248,7 @@ const {
   refreshImmediate,
   retryRecovery,
   fetchFullForLiveClosure, // β（修订六终态收口五步·步骤 3）：live 消息 /full 对账读
+  adoptLiveClosureFull, // CQ-003：handover 前把 closure /full 终稿原位替换进列表
   syncAfterBarrier,
   onQuestionSettled,
   retireBarrierHint,
@@ -301,6 +302,7 @@ onUnmounted(() => {
   // 重挂/新实例经 draft 初始化恢复；空稿走 save 的删除语义）。
   saveSessionDraft(props.sessionId, draft.value)
   cancelIdleFreshReadRetry()
+  resetClosureEscape() // CQ-003（D2）：卸载不留逃逸 timer
   token.close()
 })
 
@@ -1267,6 +1269,76 @@ function scheduleIdleFreshReadRetry(): void {
   }, 5_000)
 }
 
+/**
+ * CQ-003（D2/D4）：closure 逃逸期限与 /full 终稿缓存。
+ * post-idle 且仍有未收口 streamOwned part 时，为本次 closure 回合挂起一个
+ * LIVE_CLOSURE_ESCAPE_MS 兜底期限——从**首次真正发起 closure /full** 起算
+ * （非 session_idle 时刻）。deadline 以 (live MID, closure 回合代次) 为键幂等：
+ * 同键的后续 /full、连续 session_idle 不重启不延长；新 MID / liveDone 回落
+ * （新 part 开流）/ 正常全收口 / 交接完成 / 组件卸载取消并重置（借用既有
+ * liveMessageID/liveDone watchers 与 unmount cleanup，不留 timer）。
+ * liveClosureGen 单调递增 = closure 回合边界计数，兼作在途 /full 结果与
+ * lastClosureFull 缓存的代次闸——边界后迟到的 /full 响应整包丢弃，不得
+ * 污染新回合/静态列表。
+ */
+const closureEscaped = ref(false)
+const liveClosureGen = ref(0)
+let closureEscapeTimer: ReturnType<typeof setTimeout> | null = null
+let closureEscapeKey: { messageID: string; generation: number } | null = null
+/**
+ * CQ-003-A2（P1）：closure /full 持久化候选。只有「本次响应**单独**完成当前
+ * 回合全部 outstanding streamOwned part 收口」的完整 terminal /full 才可入缓存
+ * （finalsCompleteOutstanding 在 adopt 前判定）；候选同时绑定
+ * messageID + closure 回合代次 + closure-read 序号三重身份。
+ */
+let lastClosureFull: {
+  messageID: string
+  episode: number
+  serial: number
+  full: MessageSkeleton
+} | null = null
+/** CQ-003-A2（P1）：closure /full 请求序号（请求 identity）——每次**发起**新 /full 即推进。 */
+let closureReadSerial = 0
+
+function cancelClosureEscapeTimer(): void {
+  if (closureEscapeTimer === null) return
+  clearTimeout(closureEscapeTimer)
+  closureEscapeTimer = null
+}
+
+/** closure 回合边界：取消期限、清 escape 标记与终稿缓存、推进代次作废在途读。 */
+function resetClosureEscape(): void {
+  cancelClosureEscapeTimer()
+  closureEscapeKey = null
+  closureEscaped.value = false
+  lastClosureFull = null
+  liveClosureGen.value += 1
+}
+
+/** 幂等挂起当前 (MID, 回合) 的逃逸期限；到点经全部校验才置 closureEscaped。 */
+function ensureClosureEscapeDeadline(messageID: string): void {
+  const generation = liveClosureGen.value
+  if (
+    closureEscapeKey !== null &&
+    closureEscapeKey.messageID === messageID &&
+    closureEscapeKey.generation === generation
+  ) {
+    return // 同 (MID, 回合)：后续 /full / 连续 session_idle 不重启不延长
+  }
+  cancelClosureEscapeTimer()
+  closureEscapeKey = { messageID, generation }
+  closureEscapeTimer = setTimeout(() => {
+    closureEscapeTimer = null
+    // timer 回调重验：键（MID/回合代次）、live 追踪、post-idle、仍未全收口。
+    const key = closureEscapeKey
+    if (key === null || key.messageID !== messageID || key.generation !== liveClosureGen.value) return
+    if (token.liveMessageID.value !== messageID) return
+    if (!token.liveDone.value) return
+    if (!token.hasUnfinishedStreamParts()) return
+    closureEscaped.value = true
+  }, LIVE_CLOSURE_ESCAPE_MS)
+}
+
 async function completeAuthorityRefresh(messageID: string, readGen = idleReadGen.value): Promise<void> {
   const inFlight = idleFreshReadInFlight.value
   // F14：同一 idle 代次只允许一个读；更新后的 idle 代次可以接管，
@@ -1367,7 +1439,10 @@ function onAuthorityItems(items: MessageSkeleton[]): void {
 
 function runLiveClosureCheck(items: MessageSkeleton[]): void {
   const messageID = token.liveMessageID.value
-  if (messageID === null || token.liveDone.value) return
+  // CQ-003（D1）：删除 liveDone 短路——session_idle 置 liveDone 但不清
+  // streamOwned，post-idle 权威 items 仍须能驱动 /full 收口；仅无 live 追踪
+  // 与已全收口早退。
+  if (messageID === null) return
   if (!token.hasUnfinishedStreamParts()) return
   const item = items.find((m) => m.info?.id === messageID)
   if (!item) return
@@ -1378,22 +1453,63 @@ function runLiveClosureCheck(items: MessageSkeleton[]): void {
     // streamOwned part 时必须发 /full 补齐（不 return）。
     if (!token.hasUnfinishedStreamParts()) return
   }
+  // CQ-003（D2）：仅 post-idle（liveDone=true 且未收口）为本次 closure 回合
+  // 幂等挂起逃逸期限——从首次真正发起 closure /full 起算。
+  if (token.liveDone.value) ensureClosureEscapeDeadline(messageID)
   void (async () => {
+    // CQ-003-A2（P1）：发起即作废旧候选 + 推进 closure-read 序号（请求
+    // identity）——后续更新 /full 失败/null/挂起时**不得回退**使用旧缓存；
+    // 旧 partial full 永无机会覆盖新 authority 行。
+    lastClosureFull = null
+    const serial = ++closureReadSerial
+    // CQ-003（D4）：回合代次闸——换代/回落/交接边界后迟到的 /full 整包丢弃
+    // （不污染新 MID/静态列表），也不得写缓存。
+    const episode = liveClosureGen.value
     const full = await fetchFullForLiveClosure(messageID)
     // null = 丢弃/失败/被更新触发取代：下轮 revision 对账自然重试（五步闭环出口）
     if (full === null) return
+    if (liveClosureGen.value !== episode) return
     if (token.liveMessageID.value !== messageID) return
+    if (serial !== closureReadSerial) return // 更新 /full 已发起：本响应过期
     const closure = finalizedPartsOf(full)
     if (closure.length === 0) return
+    // CQ-003-A2（P1）：完整性闸——仅当本次响应**单独**完成全部 outstanding
+    // streamOwned part 收口（adopt 前判定）才可成为 handover 持久化候选；
+    // 部分/缺 time.end 的 /full 与混合来源完成（剩余收口来自 authority
+    // items）一律不缓存，交接时列表保留权威行，不整条回写旧 partial full。
+    if (token.finalsCompleteOutstanding(closure)) {
+      lastClosureFull = { messageID, episode, serial, full }
+    }
     adoptLiveClosure(messageID, closure)
   })()
 }
 
-/** 步骤 4 落地：覆盖终稿 + 解除 streamOwned；全 part 收口则转入权威读交接。 */
+/**
+ * 步骤 4 落地：覆盖终稿 + 解除 streamOwned；全 part 收口则转入权威读交接。
+ * CQ-003（D5）：改查**未收口集合本身**（而非 liveDone）——post-idle 部分收口
+ * 不得 beginAuthorityRefreshGate（防 refresh→items→/full 忙循环；下一轮
+ * /full 只由后续显式权威事件 revision/digest/T5 items 驱动）。全收口后：
+ * 已有有效 post-idle fresh evidence（无待服务读、证据匹配 MID 且 freshIds
+ * 含 MID）→ 跳过多余 re-gate（证据在位，handover 门直接合成）；否则保留
+ * beginAuthorityRefreshGate（pre-idle closure / 尚无有效证据路径）。
+ */
 function adoptLiveClosure(messageID: string, finals: ReadonlyArray<{ partID: string; text: string | null }>): void {
   if (!token.adoptFinalParts(messageID, finals)) return
-  if (token.liveMessageID.value !== messageID || !token.liveDone.value) return
-  // 部分 part 收口（多 part 消息仍有 part 在流）→ 不交接，live 继续流其余 part。
+  if (token.liveMessageID.value !== messageID) return
+  if (token.hasUnfinishedStreamParts()) return
+  // 全收口：逃逸期限使命终结（交接近在咫尺，不再需要兜底放行）。
+  cancelClosureEscapeTimer()
+  const evidence = authorityFreshRead.value
+  if (
+    !idleNeedsFreshRead.value &&
+    evidence !== null &&
+    evidence.messageID === messageID &&
+    evidence.freshIds.has(messageID)
+  ) {
+    return
+  }
+  // 无有效 post-idle 证据（pre-idle closure / 证据尚未就位）→ 开门补一次
+  // 权威读，freshIds 含 MID 即结算 handover 门。
   beginAuthorityRefreshGate(messageID)
 }
 
@@ -1439,11 +1555,19 @@ watch(token.liveMessageID, (messageID, previousID) => {
     // idle callback installs the new marker before Vue flushes this watcher;
     // preserve that same-generation gate instead of erasing it as "new turn".
     if (authorityRefreshMessageID.value !== messageID) resetAuthorityRefreshGate()
+    // CQ-003（D2）：新 MID / clearLive 换代 → closure 期限、escape 标记、终稿
+    // 缓存与在途 /full 结果一并作废。
+    resetClosureEscape()
     abortError.value = null
   }
 })
 watch(token.liveDone, (done) => {
-  if (!done) resetAuthorityRefreshGate()
+  if (!done) {
+    resetAuthorityRefreshGate()
+    // CQ-003（D2）：新 part 开流令 liveDone 回落 → 旧回合逃逸期限重置（新
+    // 回合若有未收口，由下一次 post-idle /full 重新起算）。
+    resetClosureEscape()
+  }
 })
 
 /**
@@ -1458,6 +1582,10 @@ const liveHandover = computed(
       liveDone: token.liveDone.value,
       idleNeedsFreshRead: idleNeedsFreshRead.value,
       evidence: authorityFreshRead.value,
+      // CQ-003（B/D6）：显式传入未收口镜像与逃逸标记——未全收口的终稿不得
+      // 交接（静态行可能是薄 skeleton），除非逃逸期限已放行。
+      unfinishedStreamParts: token.unfinishedStreamParts.value,
+      closureEscaped: closureEscaped.value,
     }),
 )
 
@@ -1465,11 +1593,28 @@ const liveHandover = computed(
  * 交接成立 → token 流 live 态即刻清理（clearLive 幂等）——否则
  * token.active 永真，ChatComposer 停在停止形态、live 区块残留。watch
  * 合成值使 done 与 digest 的任意先后顺序都能触发一次交接。
+ * CQ-003（D7）：clearLive 前先把缓存的 closure /full 终稿原位替换进列表——
+ * gate fresh read 可能只落地薄 skeleton，流式文本随 clearLive 消失后该
+ * /full 是唯一终稿载体。缓存必须仍属当前 MID 与 closure 回合；closure 来自
+ * items 而无缓存时列表本身已持有该终态内容，不强行构造。
  */
 watch(liveHandover, (settled) => {
   if (settled) {
     abortError.value = null
+    const cached = lastClosureFull
+    // CQ-003-A2（P1）：候选校验含 MID + 回合代次 + closure-read 序号（请求
+    // identity）——任一身份失配（换代/新 /full 已发起/部分候选根本未入缓存）
+    // 均不得回写列表。
+    if (
+      cached !== null &&
+      cached.messageID === token.liveMessageID.value &&
+      cached.episode === liveClosureGen.value &&
+      cached.serial === closureReadSerial
+    ) {
+      adoptLiveClosureFull(cached.messageID, cached.full)
+    }
     resetAuthorityRefreshGate()
+    resetClosureEscape() // 交接完成：期限/escape/缓存清空、回合代次推进
     token.clearLive()
   }
 })
