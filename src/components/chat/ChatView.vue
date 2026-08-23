@@ -259,14 +259,14 @@ const {
 })
 
 // Token 流（M2）：挂载开流、卸载/切换关闭（composable 内 watch sid + scope dispose）。
-// resync 帧上抛 → useMessages.onResync；session_idle 走 onSessionIdle 交接门；
-// Q2：token_memory_limit 冻结 live 后独立上抛（不复用 onResync——避免误触发
-// resyncRecovery 冷启动），恢复走 syncAfterBarrier('memory-limit')。
-// rev-3 BLOCK1：两条冻结路径的回调均发生在 freeze 之后、恢复读 bump 之前
-//（同步链路，无 bump 穿插）——回调入口快照 authorityRequestSeq 即冻结屏障
-// 水位，供 frozenRound 基线消费（懒建基线取当前值会引入「同拍 barrier 自证」
-// 误差：memory-limit 恢复读自身 bump 后发起，若基线取 bump 后水位，其响应
-// 永不构成 post-freeze 证据）。
+// resync 帧上抛 → useMessages.onResync；session_idle 走 onSessionIdle 交接门。
+// （4.12.0 修订六：token_memory_limit 已降级 advisory 零动作——token 层自行
+// 吞掉，不再上抛，消息层无 memory-limit 恢复路径。）
+// rev-3 BLOCK1：continuity resync 冻结回调发生在 freeze 之后、恢复读 bump
+// 之前（同步链路，无 bump 穿插）——回调入口快照 authorityRequestSeq 即冻结
+// 屏障水位，供 frozenRound 基线消费（懒建基线取当前值会引入「同拍 barrier
+// 自证」误差：恢复读自身 bump 后发起，若基线取 bump 后水位，其响应永不
+// 构成 post-freeze 证据）。
 let pendingFreezeWatermark: number | null = null
 const token = useTokenStream(toRef(props, 'sessionId'), {
   onResync: () => {
@@ -274,7 +274,6 @@ const token = useTokenStream(toRef(props, 'sessionId'), {
     onResync()
   },
   onSessionIdle: () => onSessionIdle(),
-  onMemoryLimit: () => onMemoryLimit(),
 })
 const subtree = useSessionSubtree()
 const highlighterReady = ref(false)
@@ -709,26 +708,14 @@ const lastRequestTokens = computed<{
  * ——MainShell 只报事件不感知 kind/hint（C4 最小 plumbing：沿用 msgView 模板
  * ref 链路，与 onDigest/onResync 同款）。
  *
- * rev-1 BLOCK3：memory-limit 断流后 liveMessageID 已清空——fallback 到冻结
- * 快照 messageID（question 打断的仍是该 generation，其终稿行落库即完整性
- * 判据；两 SSE 通道无顺序保证，竞态真实）。useMessages 层另有结构性继承
+ * rev-1 BLOCK3：continuity resync 断流后 liveMessageID 已清空——fallback 到
+ * 冻结快照 messageID（question 打断的仍是该 generation，其终稿行落库即完整
+ * 性判据；两 SSE 通道无顺序保证，竞态真实）。useMessages 层另有结构性继承
  * （activeBarrierHint），此处 fallback 保证入口即携带最强条件。
  */
 function onQuestionAsked(questionID: string): void {
   const hint = token.liveMessageID.value ?? token.frozenLive.value?.messageID
   syncAfterBarrier('question', hint, questionID)
-}
-
-/**
- * Q2（question-sync）：token_memory_limit 冻结 live 后的消息层恢复。hint =
- * 冻结快照 messageID（此刻 liveMessageID 已清空，快照是唯一来源；无快照 →
- * undefined 单读不重试）。复用 Q1 的 barrier 读（全量首页 + bumpSeq 作废在途），
- * kind='memory-limit' 不进 (sid,qid) 去重 Map。
- */
-function onMemoryLimit(): void {
-  const hint = token.frozenLive.value?.messageID
-  pendingFreezeWatermark = authorityRequestSeq.value // rev-3 BLOCK1：冻结时刻水位（syncAfterBarrier bump 之前）
-  syncAfterBarrier('memory-limit', hint)
 }
 
 /**
@@ -1119,9 +1106,8 @@ const liveInList = computed(() => {
  *  - rev-3 BLOCK1：post-freeze 按**请求发起代次**判定（证据 requestSeq >
  *    回合基线 seq）——冻结前已发起的在途请求（内容为断流前 skeleton，即便
  *    freshIds 含同 MID）落地不构成证据；基线 seq 来自冻结时刻水位
- *    （pendingFreezeWatermark，onMemoryLimit/onResync 回调捕获；防御回退 =
- *    懒建时当前水位）。
- *  - rev-4 BLOCK：回合边界改**显式 freezeEpoch**——连续 resync/memory-limit
+ *    （pendingFreezeWatermark，onResync 回调捕获；防御回退 = 懒建时当前水位）。
+ *  - rev-4 BLOCK：回合边界改**显式 freezeEpoch**——连续 continuity resync
  *    下第二次事件 freezeLive() no-op（live 已清空）、frozen 对象身份不变，
  *    身份推断漏翻代：前次恢复在途读（requestSeq 仅超前旧基线）会被误判
  *    post-freeze 证据提前清冻。token 层每次实际冻结事件（新快照或快照存续）
@@ -1131,7 +1117,7 @@ const liveInList = computed(() => {
  *  - 同拍时序（rev-4 裁定，不引入第二套「恢复发起 epoch」）：requestSeq 本
  *    身就是恢复发起观测点（bump 与 fetch 相邻同步语句，执行时捕获）——
  *    事件前发起的在途读 bump 必然先于事件回调，水位已含；事件自身触发的
- *    恢复（memory-limit barrier bump）在水位捕获之后，requestSeq 超前 →
+ *    恢复（resyncRecovery bump）在水位捕获之后，requestSeq 超前 →
  *    恰为合法 post-freeze 证据；事件前**调度**、事件后才**执行**的恢复
  *    （digest 定时器合并语义）执行时才 bump，其 fetch 发生于断流之后，
  *    按发起代次判正（查询时序模型一致）。epoch watch 于事件同步段排队，
@@ -1427,7 +1413,7 @@ const tokenStreaming = computed(() => token.active.value && !liveHandover.value)
 const showLive = computed(() => token.active.value && !liveHandover.value)
 
 /**
- * Q2（question-sync）：断流冻结保底区块——live 空（resync/memory-limit 已清
+ * Q2（question-sync）：断流冻结保底区块——live 空（continuity resync 已清
  * live 且冻结快照在）→ 复用 live 行形态渲染冻结文本。流重建（snapshot →
  * token 清冻，live 接管）或权威响应确认（来源证据 watch 清冻）后自然消失；
  * 快照不跨 session/generation（token 层已隔离）。

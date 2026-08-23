@@ -3027,18 +3027,18 @@ describe('useMessages Q1 复审修复（退避等待循环重读 + 转存不立�
 })
 
 describe('useMessages rev-1 BLOCK3（barrier hint 继承——结构性仲裁合并）', () => {
-  it('memory-limit barrier 等待中到达无 hint question → 替代链继承 hint 续梯 + 耗尽兜底全量', async () => {
+  it('带 hint barrier 等待中到达无 hint question → 替代链继承 hint 续梯 + 耗尽兜底全量', async () => {
     vi.mocked(getMessages)
       .mockReset()
       .mockResolvedValueOnce(fullPage([textMsg('m1', '一')], 't1')) // #1 init
       .mockImplementation(async () => fullPage([textMsg('m1', '一')], 't2')) // 后续恒缺 lm-live
     const { list } = setup()
     await vi.advanceTimersByTimeAsync(0)
-    list.syncAfterBarrier('memory-limit', 'lm-live') // 首读缺 hint → 进 500ms 等待
+    list.syncAfterBarrier('question', 'lm-live', 'q-ml-1') // 首读缺 hint → 进 500ms 等待
     await vi.advanceTimersByTimeAsync(0)
     expect(getMessages).toHaveBeenCalledTimes(2)
 
-    // question 无 hint（live 已被 memory-limit 清空——两 SSE 通道无顺序保证）
+    // question 无 hint（live 已被 continuity resync 清空——两 SSE 通道无顺序保证）
     // → 继承 lm-live：替代链立即读（首读零延迟），不降级为无 hint 单读
     list.syncAfterBarrier('question', undefined, 'q1')
     await vi.advanceTimersByTimeAsync(0)
@@ -3063,7 +3063,7 @@ describe('useMessages rev-1 BLOCK3（barrier hint 继承——结构性仲裁合
       .mockResolvedValueOnce(fullPage([textMsg('m1', '一')], 't3')) // #3 后续无 hint question 单读
     const { list } = setup()
     await vi.advanceTimersByTimeAsync(0)
-    list.syncAfterBarrier('memory-limit', 'lm-live')
+    list.syncAfterBarrier('question', 'lm-live', 'q-ml-2')
     await vi.advanceTimersByTimeAsync(0)
     expect(getMessages).toHaveBeenCalledTimes(2) // hint 落地 → 链结束、继承源清
 
@@ -3104,7 +3104,7 @@ describe('useMessages rev-2（权威证据带来源 IDs + hint 继承生命周�
       .mockImplementation(async () => fullPage([textMsg('m1', '一')], 't2')) // 后续恒缺 lm-live
     const { list } = setup()
     await vi.advanceTimersByTimeAsync(0)
-    list.syncAfterBarrier('memory-limit', 'lm-live')
+    list.syncAfterBarrier('question', 'lm-live', 'q-ml-3')
     await vi.advanceTimersByTimeAsync(0)
     expect(getMessages).toHaveBeenCalledTimes(2) // 首读缺 hint → 进梯
     await vi.advanceTimersByTimeAsync(500)
@@ -3133,7 +3133,7 @@ describe('useMessages rev-2（权威证据带来源 IDs + hint 继承生命周�
       .mockImplementation(async () => fullPage([textMsg('m1', '一')], 't2')) // 后续恒缺 lm-live
     const { list } = setup()
     await vi.advanceTimersByTimeAsync(0)
-    list.syncAfterBarrier('memory-limit', 'lm-live') // 首读缺 hint → 进 500ms 等待
+    list.syncAfterBarrier('question', 'lm-live', 'q-ml-4') // 首读缺 hint → 进 500ms 等待
     await vi.advanceTimersByTimeAsync(0)
     expect(getMessages).toHaveBeenCalledTimes(2)
 
@@ -3170,7 +3170,7 @@ describe('useMessages rev-2（权威证据带来源 IDs + hint 继承生命周�
     expect(getMessages).toHaveBeenCalledTimes(1)
 
     list.onResync() // Q3：零延迟恢复 microtask 排队（同步段置 pendingAction='resync'）
-    list.syncAfterBarrier('memory-limit', 'lm-live') // 挂起：pendingBarrier={memory-limit, lm-live}
+    list.syncAfterBarrier('question', 'lm-live', 'q-ml-5') // 挂起：pendingBarrier={question, lm-live}
     list.retireBarrierHint('lm-live') // 挂起窗口内（分发前）retire：hint 剥离、补发保留
     await vi.advanceTimersByTimeAsync(0) // 恢复（#2）启动+结算 → consumePending('resync') → 补发 barrier（#3，无 hint → 单读）
     expect(getMessages).toHaveBeenCalledTimes(3)
@@ -3214,8 +3214,8 @@ describe('useMessages rev-3（证据携带请求发起代次 + hint 所有权 ow
     await vi.advanceTimersByTimeAsync(0)
     expect(getMessages).toHaveBeenCalledTimes(1)
 
-    // A：验证 X 的 memory-limit barrier，三读耗尽 → barrierPending + pending{X, ownerA}
-    list.syncAfterBarrier('memory-limit', 'lm-x')
+    // A：验证 X 的带 hint barrier，三读耗尽 → barrierPending + pending{X, ownerA}
+    list.syncAfterBarrier('question', 'lm-x', 'q-ml-6')
     await vi.advanceTimersByTimeAsync(0) // #2 首读 miss → 500ms
     await vi.advanceTimersByTimeAsync(500) // #3 miss → 2s
     await vi.advanceTimersByTimeAsync(2_000) // #4 miss → 耗尽

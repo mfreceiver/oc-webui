@@ -468,7 +468,7 @@ watch(
         实时预览已截断，最终内容将在权威消息落地后显示。
       </p>
     </div>
-    <!-- Q2（question-sync）：断流冻结保底区块——live 已清（resync/memory-limit
+    <!-- Q2（question-sync）：断流冻结保底区块——live 已清（continuity resync
          冻结快照）且权威列表未含冻结消息时，复用 live 行形态展示冻结文本，
          弱提示「正在恢复流…」；权威落地/流重建后由父层清冻自然消失。 -->
     <div

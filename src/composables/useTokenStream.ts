@@ -64,13 +64,6 @@ export interface UseTokenStreamOptions {
   onResync?: () => void
   /** 正常 generation 完成（session_idle）——与连续性 resync 分开接线。 */
   onSessionIdle?: () => void
-  /**
-   * Q2（question-sync）：token_memory_limit 冻结 live 后的独立回调（接
-   * useMessages.syncAfterBarrier('memory-limit')）。不复用 onResync——
-   * memory-limit 是 token 域弃流，控制面重放已覆盖权威恢复，误触发
-   * resyncRecovery 冷启动（oracle 裁定 b）。
-   */
-  onMemoryLimit?: () => void
   /** 测试注入（退避 sleep 走真实 setTimeout，默认）。 */
   urlOverride?: string
 }
@@ -139,18 +132,18 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
   const liveTruncated = ref(false)
 
   /**
-   * Q2（question-sync）：断流冻结快照——continuity resync / token_memory_limit
-   * 清空 live 前的展示保底（messageID + 拼接文本）。以 ref 暴露供渲染侧持续
-   * 消费（frozen 常驻可接受，见规格 §3）。清除时机：权威 fresh read 确认同
+   * Q2（question-sync）：断流冻结快照——continuity resync 清空 live 前的
+   * 展示保底（messageID + 拼接文本）。以 ref 暴露供渲染侧持续消费（frozen
+   * 常驻可接受，见规格 §3）。（4.12.0 修订六：token_memory_limit 已降级
+   * advisory 零动作，不再产生冻结。）清除时机：权威 fresh read 确认同
    * messageID（clearFrozenLive，消息层结算后按 ID 定点清）/ 新 snapshot 重建
-   * live（含 memory-limit 后同 mid 权威基线重放与 generation 翻页异 mid）/
-   * message.removed 确认 / 会话切换 / close。frozen 跨 session/message
-   * generation 不可复用。
+   * live（generation 翻页异 mid）/ message.removed 确认 / 会话切换 / close。
+   * frozen 跨 session/message generation 不可复用。
    */
   const frozenLive = ref<{ messageID: string; text: string } | null>(null)
 
   /**
-   * Q2 rev-4：显式冻结回合 epoch（单调递增）——连续 resync/memory-limit 下
+   * Q2 rev-4：显式冻结回合 epoch（单调递增）——连续 continuity resync 下
    * freezeLive() 可能 no-op（live 已被前次事件清空），frozen 快照对象身份
    * 不变，消费侧无法凭身份推断回合边界（前次恢复在途读会被误判 post-freeze
    * 证据）。每次实际冻结事件（建立了新快照，或事件时已有冻结快照存续）都
@@ -269,8 +262,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
             // 新消息开始（messageID 变化）→ 重置追踪。
             liveMessageID.value = mid
             resetForNewMessage()
-            // Q2：snapshot 重建 live（memory-limit 后同 mid 权威基线重放、
-            // generation 翻页异 mid）→ 冻结快照使命终结，立即清冻。
+            // Q2：snapshot 重建 live（generation 翻页异 mid）→ 冻结快照
+            // 使命终结，立即清冻。
             frozenLive.value = null
           }
           // N1（rev-4，hub.py:1339-1345/1427-1450）：truncated:true（done 真假
@@ -329,27 +322,19 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
             opts.onSessionIdle?.()
             return
           }
-          // F-020（V3-032 resync 分档）：token_memory_limit——服务端 token 内存
-          // 超限已弃流，本连接的增量续传不可信（与通用连续性断裂的差异：
-          // 不停留等重试，主动断开重连）。游标双清（外层 + parser）确保新
-          // 连接不携旧游标、从权威基线重放；重放的同 partID snapshot 需被
-          // 接纳（故不标记 truncatedParts）；不上抛 onResync——恢复由重连后
-          // 的权威重放承担。
+          // 4.12.0 修订六（恢复协议 v2）：token_memory_limit 降级为可重放
+          // advisory 业务帧——服务端流**不终止**（区别于 session_idle/
+          // session_deleted），带 id: + payload seq 写重放日志；被驱逐 part
+          // 的尾部 delta 丢弃不上 wire，其余 part 增量先 flush 再发 resync。
+          // 客户端收到当下**零专用恢复动作**：不清 live、不清冻结快照、不清
+          // 游标（外层 + parser）、不断连不重连、不上抛任何回调、freezeEpoch
+          // 不推进——未驱逐 part 照常按 (scope, sid, epoch) 账本 strict >
+          // 消费（replayDedup.admit 已在帧分发前统一执行）；被驱逐 part 本
+          // 进程内 REST-owned（后续流事件被服务端拦截），其终态经
+          // message.part.updated → messagesRevision bump → digest → 常规对账
+          // 收敛（批次 β 实现终态收口，本批不动）。noteFrame 活性统计同样
+          // 已在帧分发前统一完成——此处仅识别分档后直接返回。
           if (str(payload.reason) === 'token_memory_limit') {
-            // Q2：清 live 前冻结展示快照；onMemoryLimit 独立上抛（恢复接
-            // useMessages.syncAfterBarrier('memory-limit')，hint = 冻结消息
-            // ID——此时 liveMessageID 已清空，快照是唯一来源）。
-            freezeLive()
-            // Q2 rev-4：冻结事件翻代（含连续事件下 freezeLive no-op——已有
-            // 冻结快照存续即构成新回合；必须先于 onMemoryLimit 回调推进，
-            // 消费侧回合重建以本代次为边界）。
-            if (frozenLive.value !== null) freezeEpoch.value += 1
-            clearLive()
-            lastEventId = ''
-            conn.parser?.clearLastEventId()
-            stopConnection()
-            startConnection()
-            opts.onMemoryLimit?.()
             return
           }
           // 连续性断裂（v4 冻结值域 reconnect_no_replay/replay_gap/

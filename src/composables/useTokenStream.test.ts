@@ -71,7 +71,6 @@ interface Setup {
   stream: ReturnType<typeof useTokenStream>
   onResync: ReturnType<typeof vi.fn>
   onSessionIdle: ReturnType<typeof vi.fn>
-  onMemoryLimit: ReturnType<typeof vi.fn>
   scope: ReturnType<typeof effectScope>
 }
 
@@ -80,9 +79,8 @@ function setup(sid: string | null = 'sess-1'): Setup {
   const sidRef = ref<string | null>(sid)
   const onResync = vi.fn()
   const onSessionIdle = vi.fn()
-  const onMemoryLimit = vi.fn()
-  const stream = scope.run(() => useTokenStream(sidRef, { onResync, onSessionIdle, onMemoryLimit }))!
-  return { sid: sidRef, stream, onResync, onSessionIdle, onMemoryLimit, scope }
+  const stream = scope.run(() => useTokenStream(sidRef, { onResync, onSessionIdle }))!
+  return { sid: sidRef, stream, onResync, onSessionIdle, scope }
 }
 
 let bundle: Setup | null = null
@@ -913,40 +911,69 @@ describe('useTokenStream R3（rev-3 F1：存量连接 resync 双清——防 par
   })
 })
 
-describe('useTokenStream F-020（resync 分档：token_memory_limit → 主动重连）', () => {
-  it('token_memory_limit：live 清空+游标双清+断开旧连接开新连接（无 Last-Event-ID）；不上抛 onResync', async () => {
+describe('useTokenStream 4.12.0 修订六（token_memory_limit：恢复协议 v2 advisory 零动作）', () => {
+  it('token_memory_limit：live/冻结/游标/freezeEpoch 全保持，连接不断，不上抛任何回调', async () => {
     bundle = setup()
     const h1 = await openFirst(bundle)
-    // 建立游标（带 id: 的帧 → parser.lastEventId 回写外层）
-    h1.push(
-      `id: 41\nevent: message.part.snapshot\ndata: ${JSON.stringify({
-        sessionID: 'sess-1',
-        messageID: 'm1',
-        partID: 'p1',
-        text: '流式中',
-      })}\n\n`,
-    )
+    // 建立游标与 live（带 id: 的业务帧 → parser.lastEventId 回写外层）
+    h1.push(idedToken('sess-1', 1, 'snapshot', '流式中'))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.liveText.value).toBe('流式中')
 
-    h1.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
-    await vi.advanceTimersByTimeAsync(0)
-
-    // 主动重连：第二条连接已发出；新连接不携旧游标（从权威基线重放）
-    expect(handles.length).toBe(2)
-    expect(handles[1]!.request.headers['Last-Event-ID']).toBeUndefined()
-    // 与通用断裂分档的差异：不上抛 onResync（恢复由重连后的重放承担）
-    expect(bundle.onResync).not.toHaveBeenCalled()
-    // 本地 live 缓存已清空
-    expect(bundle.stream.active.value).toBe(false)
-    expect(bundle.stream.liveText.value).toBe('')
-
-    // 重放的同 partID snapshot 被接纳（不标记截断——权威基线重建）
-    handles[1]!.push(
-      frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '权威重放' }),
+    // v2 wire 形态：advisory resync 自身带 id:（payload seq 与 id: 同源同值）
+    h1.push(
+      `id: t:sess-1:0123456789abcdef:2\nevent: resync\ndata: ${JSON.stringify({
+        sessionID: 'sess-1',
+        reason: 'token_memory_limit',
+        seq: 2,
+      })}\n\n`,
     )
     await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.liveText.value).toBe('权威重放')
+
+    // 零专用恢复动作：连接不断（无新 fetch）、live 原样、无冻结、epoch 不推进、
+    // 零回调（onResync/onSessionIdle 均不发）；仅 noteFrame 活性统计照常。
+    expect(handles.length).toBe(1)
+    expect(bundle.stream.active.value).toBe(true)
+    expect(bundle.stream.liveMessageID.value).toBe('m1')
+    expect(bundle.stream.liveText.value).toBe('流式中')
+    expect(bundle.stream.frozenLive.value).toBeNull()
+    expect(bundle.stream.freezeEpoch.value).toBe(0)
+    expect(bundle.stream.frames.value.at(-1)?.event).toBe('resync')
+    expect(bundle.onResync).not.toHaveBeenCalled()
+    expect(bundle.onSessionIdle).not.toHaveBeenCalled()
+
+    // 游标保持（不清 lastEventId）：后续真实断线重连，新连接仍携既有
+    // Last-Event-ID（advisory 帧的 id: 也计入游标）——从重放窗口续传。
+    h1.close()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(handles.length).toBe(2)
+    expect(handles[1]!.request.headers['Last-Event-ID']).toBe('t:sess-1:0123456789abcdef:2')
+  })
+
+  it('memory_limit 后同连接后续 delta 照常追加（未驱逐 part 按 seq strict> 消费）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(idedToken('sess-1', 1, 'snapshot', '流式中'))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
+    await vi.advanceTimersByTimeAsync(0)
+    // 同连接继续：下一帧 seq=2 strict> → 照常投放追加
+    h.push(idedToken('sess-1', 2, 'delta', '…续写'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('流式中…续写')
+    expect(handles.length).toBe(1) // 全程同一连接
+  })
+
+  it('对照组：continuity resync 仍冻结 + 推进 freezeEpoch + 上抛 onResync（advisory 不侵蚀断裂路径）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'replay_gap' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.freezeEpoch.value).toBe(1)
+    expect(bundle.stream.frozenLive.value).toEqual({ messageID: 'm1', text: '流式' })
+    expect(bundle.onResync).toHaveBeenCalledTimes(1)
   })
 
   it('对照组：reconnect_no_replay 等通用断裂仍走 onResync（不主动断开重连）', async () => {
@@ -957,6 +984,32 @@ describe('useTokenStream F-020（resync 分档：token_memory_limit → 主动�
     expect(bundle.onResync).toHaveBeenCalledTimes(1)
     // 未主动重连（同一连接上等待既有重试节奏）
     expect(handles.length).toBe(1)
+  })
+
+  // 任务 α·任务 2 锁定：token 帧按 per (epoch, sessionID) 连接账本 strict>
+  // 消费——切会话时 onSessionChange → replayDedup.reset()，不同 sid 的 seq 域
+  // 不得互相抑制（否则 sid-A seq=100 存续下，sid-B 首帧 seq=1 被误判回退丢弃，
+  // live 永不建立）。
+  it('seq 账本会话域：sid-A 消费高位 seq → 切 sid-B → 首帧低 seq 正常投放', async () => {
+    bundle = setup('sess-1')
+    const h1 = await openFirst(bundle)
+    h1.push(idedToken('sess-1', 100, 'snapshot', '高位'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('高位')
+
+    // 切会话：stop → 清态 + 账本 reset → 新 sid 新连接（首连不带游标）
+    bundle.sid.value = 'sess-2'
+    await vi.advanceTimersByTimeAsync(0)
+    expect(handles.length).toBe(2)
+    expect(handles[1]!.request.url).toBe('/slimapi/sessions/sess-2/stream?v=4')
+    expect('Last-Event-ID' in handles[1]!.request.headers).toBe(false)
+
+    // 同 epoch 世界（服务端进程未重启，epoch 相同）下 sid-B 首帧 seq=1：
+    // 账本已重置 → 正常投放（若实例跨会话持久且不重置，将被 seq=100 抑制）。
+    handles[1]!.push(idedToken('sess-2', 1, 'snapshot', '低位首帧'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveMessageID.value).toBe('m1')
+    expect(bundle.stream.liveText.value).toBe('低位首帧')
   })
 })
 
@@ -976,16 +1029,18 @@ describe('useTokenStream Q2（question-sync：断流冻结 live 快照）', () =
     expect(bundle.onResync).toHaveBeenCalledTimes(1)
   })
 
-  it('token_memory_limit → 冻结快照 + onMemoryLimit 独立上抛（onResync 不发）', async () => {
+  it('token_memory_limit advisory：不冻结、不清 live（零动作语义见修订六 describe）', async () => {
     bundle = setup()
     const h = await openFirst(bundle)
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '片段' }))
     await vi.advanceTimersByTimeAsync(0)
     h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
     await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.frozenLive.value).toEqual({ messageID: 'm1', text: '片段' })
-    expect(bundle.onMemoryLimit).toHaveBeenCalledTimes(1)
+    // 修订六：advisory 零动作——无冻结快照、live 原样存续、零回调
+    expect(bundle.stream.frozenLive.value).toBeNull()
+    expect(bundle.stream.liveText.value).toBe('片段')
     expect(bundle.onResync).not.toHaveBeenCalled()
+    expect(bundle.onSessionIdle).not.toHaveBeenCalled()
   })
 
   it('冻结后 snapshot 重建 live（同 mid 重放 / 异 mid 翻页）→ 快照清除', async () => {
@@ -1004,10 +1059,10 @@ describe('useTokenStream Q2（question-sync：断流冻结 live 快照）', () =
     // 再冻结一次，验证同 mid 重放路径同样清冻
     h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm3', partID: 'r1', text: '再流式' }))
     await vi.advanceTimersByTimeAsync(0)
-    h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
+    h.push(frame('resync', { sessionID: 'sess-1', reason: 'reconnect_no_replay' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.frozenLive.value).toEqual({ messageID: 'm3', text: '再流式' })
-    // 重连后同 mid 权威基线重放（新连接/同连接皆可触发该分支）
+    // 恢复后同 mid 权威基线重放（同连接皆可触发该分支）
     handles.at(-1)!.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm3', partID: 'r1', text: '权威重放' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.frozenLive.value).toBeNull()
@@ -1074,10 +1129,12 @@ describe('useTokenStream Q2（question-sync：断流冻结 live 快照）', () =
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.frozenLive.value).toBeNull()
     expect(bundle.onResync).toHaveBeenCalledTimes(1)
+    // 修订六 advisory：无 live 时同样零动作（无快照、零回调）
     h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.frozenLive.value).toBeNull()
-    expect(bundle.onMemoryLimit).toHaveBeenCalledTimes(1)
+    expect(bundle.onResync).toHaveBeenCalledTimes(1)
+    expect(bundle.onSessionIdle).not.toHaveBeenCalled()
   })
 })
 
@@ -1112,22 +1169,6 @@ describe('useTokenStream rev-4（显式冻结回合 epoch）', () => {
     h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.freezeEpoch.value).toBe(0)
-  })
-
-  it('连续 token_memory_limit（第二次 no-op freeze，重连后新连接触发）→ freezeEpoch 同样翻代', async () => {
-    bundle = setup()
-    const h = await openFirst(bundle)
-    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '片段' }))
-    await vi.advanceTimersByTimeAsync(0)
-    h.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.freezeEpoch.value).toBe(1)
-    // memory-limit 分支主动断开重连 → 新连接上再遇 memory-limit（live 空 →
-    // no-op freeze，快照存续）→ 翻代。
-    handles.at(-1)!.push(frame('resync', { sessionID: 'sess-1', reason: 'token_memory_limit' }))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(bundle.stream.freezeEpoch.value).toBe(2)
-    expect(bundle.onMemoryLimit).toHaveBeenCalledTimes(2)
   })
 
   it('会话切换 → 冻结清除 + freezeEpoch 归零（回合生命周期随快照）', async () => {

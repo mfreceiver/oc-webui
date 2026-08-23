@@ -3715,34 +3715,31 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     vi.useRealTimers()
   })
 
-  it('token_memory_limit → frozen + 即时 barrier 全量读（hint=冻结 messageID，无 since）', async () => {
+  // 4.12.0 修订六（恢复协议 v2）：token_memory_limit 降级 advisory 零动作——
+  // 客户端收到当下不清态、无专用恢复 GET、无缓存重放；未驱逐 part 照常消费。
+  it('token_memory_limit advisory → live 行原样、无 frozen、零恢复请求（getMessages 计数不变）', async () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
-    // 初始权威页不含冻结消息（frozen 行才可见）；barrier 首读也读到它 →
-    // hint 缺失进 500ms 重试梯；重试前切到含 lm1 的新页（每次新实例——ref
-    // watch 依赖数组身份变化）。
     vi.mocked(getMessages).mockReset().mockResolvedValue(pageOf([textMsg('m1', '旧权威')]))
     const wrapper = mountView()
     await flushPromises()
+    expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(1) // 仅 init
 
     stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '内存受限前' })
     await flushPromises()
     stream.push('resync', { sessionID: SID, reason: 'token_memory_limit' })
     await flushPromises()
-    expect(wrapper.get('[data-testid="message-frozen"]').text()).toContain('内存受限前')
+    await vi.advanceTimersByTimeAsync(5_000) // 跨过 trailing 合并窗——仍不得有任何恢复读
 
-    // 恢复即时性：不等 trailing——memory-limit 路径立即发起 Q1 barrier 全量首页读
-    const lastCall = vi.mocked(getMessages).mock.calls.at(-1)
-    expect(lastCall?.[0]).toBe(SID)
-    expect(lastCall?.[1]).toEqual({ limit: 50, directory: '/work' }) // 无 since、无 mode
-
-    // 重试梯首档（500ms）：fresh page 含冻结消息 → 清冻、行消失
-    vi.mocked(getMessages).mockImplementation(async () =>
-      pageOf([textMsg('m1', '旧权威'), textMsg('lm1', '终稿')]),
-    )
-    await vi.advanceTimersByTimeAsync(500)
-    await flushPromises()
+    // 零专用恢复动作：无 barrier/冷启动 GET、live 行照常、无冻结行
+    expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
+
+    // 后续 delta 同连接照常追加（liveText 持续推进）
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '，继续生成' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
     wrapper.unmount()
     vi.useRealTimers()
   })
@@ -3852,30 +3849,35 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
 
   // rev-1 BLOCK2：成功权威读返回**空列表**（合法场景）时 frozen 未确认按规格
   // 常驻 + 告警恰一次——旧实现 messages watch 的空列表守卫会永久吞掉告警。
+  //（4.12.0 修订六：memory-limit barrier 触发器已退役，改 continuity resync
+  //  零延迟恢复读承担同等观测。）
   it('权威空页 → frozen 常驻 + console.warn 恰一次（空列表不吞告警）', async () => {
     vi.useFakeTimers()
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const stream = stubTokenStream()
-    // 初始会话为空权威页；流式 lm1 进行中 → memory-limit 冻结 + 即时 barrier
+    // 初始会话为空权威页；流式 lm1 进行中 → continuity resync 冻结 + 零延迟恢复
     vi.mocked(getMessages).mockReset().mockImplementation(async () => pageOf([]))
     const wrapper = mountView()
     await flushPromises()
 
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '内存受限前' })
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结前' })
     await flushPromises()
-    stream.push('resync', { sessionID: SID, reason: 'token_memory_limit' })
+    stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
     try {
-      // barrier 读即时结算且返回空权威页（成功读 + 空列表）→ frozen 未确认：
-      // 常驻显示 + 告警恰一次
+      // 恢复读（Q3 零延迟）即时结算且返回空权威页（成功读 + 空列表）→ frozen
+      // 未确认：常驻显示 + 告警恰一次
       expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(true)
       expect(warnSpy).toHaveBeenCalledTimes(1)
       expect(warnSpy.mock.calls[0]?.[1]).toBe('lm1')
 
-      // 重试梯续读仍空 → 不重复告警，frozen 仍常驻
-      await vi.advanceTimersByTimeAsync(500)
-      await flushPromises()
-      await vi.advanceTimersByTimeAsync(2_000)
+      // digest → refresh 续读仍空 → 不重复告警，frozen 仍常驻
+      ;(wrapper.vm as unknown as { onDigest: (p: { sessionID: string; revision: number }) => void }).onDigest({
+        sessionID: SID,
+        revision: 7,
+      })
+      await vi.advanceTimersByTimeAsync(5_000)
       await flushPromises()
       expect(warnSpy).toHaveBeenCalledTimes(1)
       expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(true)
@@ -3886,10 +3888,12 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     vi.useRealTimers()
   })
 
-  // rev-1 BLOCK3：memory-limit 清空 live 后到达的 question.asked（两 SSE 通道
-  // 无顺序保证）——hint fallback 冻结 MID，替代链不得降级为无 hint 单读：
+  // rev-1 BLOCK3：continuity resync 清空 live 后到达的 question.asked（两 SSE
+  // 通道无顺序保证）——hint fallback 冻结 MID，替代链不得降级为无 hint 单读：
   // 重试梯续行、耗尽置 barrierPending、60s 兜底 tick 发全量 refresh。
-  it('memory-limit 冻结后 question.asked → 继承冻结 MID 续重试梯 + 耗尽兜底全量', async () => {
+  //（4.12.0 修订六：触发器由 memory-limit barrier 改 continuity resync——
+  //  freeze 后零延迟恢复读承担第 #2 次观测，question 继承链不变。）
+  it('resync 冻结后 question.asked → 继承冻结 MID 续重试梯 + 耗尽兜底全量', async () => {
     vi.useFakeTimers()
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const stream = stubTokenStream()
@@ -3901,11 +3905,12 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
 
     stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结前' })
     await flushPromises()
-    stream.push('resync', { sessionID: SID, reason: 'token_memory_limit' })
+    stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
-    expect(calls()).toBe(2) // init + memory-limit barrier 首读（缺 lm1 → 进 500ms 等待）
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls()).toBe(2) // init + 零延迟恢复读（缺 lm1 → frozen 常驻）
 
-    // question.asked 到达（live 已被 memory-limit 清空）→ hint fallback 冻结
+    // question.asked 到达（live 已被 resync 清空）→ hint fallback 冻结
     // MID → 替代链立即读（首读零延迟）
     ;(wrapper.vm as unknown as { onQuestionAsked: (qid: string) => void }).onQuestionAsked('q-9')
     await flushPromises()
@@ -3933,73 +3938,41 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     vi.useRealTimers()
   })
 
-  // rev-2 BLOCK1（路径 A）：冻结前旧列表已含 lm1 骨架（liveInList 正常场景），
-  // 冻结后权威响应为**空页**——merge 语义保留旧 lm1 行（membership 假阳性源），
-  // 旧实现凭 merge 后成员关系误清冻且吞告警；新判据以响应原始 freshIds 为准。
-  it('rev-2 BLOCK1：冻结后权威空页（merge 保留旧骨架行）→ 冻结保留 + warn 恰一次', async () => {
+  // rev-2 BLOCK1（路径 A）已随 4.12.0 修订六退役：memory-limit barrier 触发器
+  // 不复存在，且 resyncRecovery 全量替换消解了「merge 保留旧骨架行」的假阳性
+  // 形态——空页不吞告警由上方「权威空页」用例锁定，freshIds（响应来源）判据
+  // 的单元级锁定见 useMessages.test.ts rev-2 BLOCK1。
+
+  // rev-2 BLOCK1（路径 B）：冻结后权威读非空但不含 lm1 → 响应来源证据不成立
+  // 不清冻；随后重试档返回含 lm1 终稿页 → 证据成立 → 清冻。
+  //（4.12.0 修订六：触发器由 memory-limit barrier 改 continuity resync 恢复读
+  //  + question barrier 继承链。）
+  it('rev-2 BLOCK1：权威读不含冻结 MID → 冻结保留 + warn 恰一次；重试档含 MID 页 → 清冻', async () => {
     vi.useFakeTimers()
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const stream = stubTokenStream()
     vi.mocked(getMessages)
       .mockReset()
-      .mockResolvedValueOnce(pageOf([textMsg('lm1', '断流前骨架')])) // init：旧列表已含 lm1
-      .mockImplementation(async () => pageOf([])) // barrier 读恒空页
-    const wrapper = mountView()
-    await flushPromises()
-
-    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式最新文本' })
-    await flushPromises()
-    stream.push('resync', { sessionID: SID, reason: 'token_memory_limit' })
-    await flushPromises()
-
-    try {
-      // merge 保留旧行：列表仍显示骨架文本（membership 存在），但空页响应的
-      // freshIds=∅ 不含 lm1 → 冻结不被清除，显示最新流式文本
-      expect(wrapper.text()).toContain('断流前骨架')
-      const frozen = wrapper.find('[data-testid="message-frozen"]')
-      expect(frozen.exists()).toBe(true)
-      expect(frozen.text()).toContain('流式最新文本')
-      expect(warnSpy).toHaveBeenCalledTimes(1)
-      expect(warnSpy.mock.calls[0]?.[1]).toBe('lm1')
-
-      // 重试梯续读仍空 → 冻结常驻、告警不重复
-      await vi.advanceTimersByTimeAsync(500)
-      await flushPromises()
-      await vi.advanceTimersByTimeAsync(2_000)
-      await flushPromises()
-      expect(warnSpy).toHaveBeenCalledTimes(1)
-      expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(true)
-    } finally {
-      warnSpy.mockRestore()
-    }
-    wrapper.unmount()
-    vi.useRealTimers()
-  })
-
-  // rev-2 BLOCK1（路径 B）：冻结后权威页非空但不含 lm1——merge 后旧 lm1 骨架
-  // 行仍在列表（假阳性最强形态）；随后重试档返回含 lm1 终稿页 → 响应来源
-  // 证据成立 → 清冻。
-  it('rev-2 BLOCK1：权威页不含冻结 MID（merge 后旧行仍在列表）→ 冻结保留 + warn 恰一次；后续含 MID 页 → 清冻', async () => {
-    vi.useFakeTimers()
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const stream = stubTokenStream()
-    vi.mocked(getMessages)
-      .mockReset()
-      .mockResolvedValueOnce(pageOf([textMsg('m0', '旧消息'), textMsg('lm1', '断流前骨架')])) // init
-      .mockResolvedValueOnce(pageOf([textMsg('m9', '新权威消息')])) // barrier 首读：不含 lm1
-      .mockResolvedValueOnce(pageOf([textMsg('lm1', '权威终稿'), textMsg('m9', '新权威消息')])) // 500ms 重试：含 lm1
+      .mockResolvedValueOnce(pageOf([textMsg('m0', '旧消息')])) // #1 init
+      .mockResolvedValueOnce(pageOf([textMsg('m9', '新权威消息')])) // #2 恢复读（零延迟）：不含 lm1
+      .mockResolvedValueOnce(pageOf([textMsg('m9', '新权威消息')])) // #3 barrier 首读：不含 lm1
+      .mockResolvedValueOnce(pageOf([textMsg('lm1', '权威终稿'), textMsg('m9', '新权威消息')])) // #4 500ms 重试：含 lm1
+      .mockImplementation(async () => pageOf([textMsg('lm1', '权威终稿'), textMsg('m9', '新权威消息')])) // 后续恒含
     const wrapper = mountView()
     await flushPromises()
 
     stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式增量文本' })
     await flushPromises()
-    stream.push('resync', { sessionID: SID, reason: 'token_memory_limit' })
+    stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+
+    // question barrier：hint 继承冻结 MID lm1 → 首读（零延迟）
+    ;(wrapper.vm as unknown as { onQuestionAsked: (qid: string) => void }).onQuestionAsked('q-b')
     await flushPromises()
 
     try {
-      // 首读落地：merge 后旧 lm1 骨架行仍在列表（membership 假阳性源），但响应
-      // freshIds={m9} 不含 lm1 → 不清冻 + 告警恰一次
-      expect(wrapper.text()).toContain('断流前骨架')
+      // 恢复读 + barrier 首读均不含 lm1 → 冻结保留（显示最新流式文本）+ 告警恰一次
       const frozen = wrapper.find('[data-testid="message-frozen"]')
       expect(frozen.exists()).toBe(true)
       expect(frozen.text()).toContain('流式增量文本')
@@ -4010,7 +3983,6 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
       await flushPromises()
       expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
       expect(wrapper.text()).toContain('权威终稿')
-      expect(wrapper.text()).not.toContain('断流前骨架')
       expect(warnSpy).toHaveBeenCalledTimes(1)
     } finally {
       warnSpy.mockRestore()
@@ -4022,6 +3994,8 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
   // rev-2 BLOCK2（e2e）：message.removed 确认 → frozenLive 清除 watch 触发
   // retireBarrierHint → 继承源终结：后续无 hint question 只允许单次权威读
   //（不进重试梯、不重建完整性 requirement）。
+  //（4.12.0 修订六：触发器由 memory-limit barrier 改 continuity resync 恢复
+  //  读 + question barrier 继承链。）
   it('rev-2 BLOCK2：removed 清冻 → hint 继承源终结 → 无 hint question 单读不重试', async () => {
     vi.useFakeTimers()
     const stream = stubTokenStream()
@@ -4032,9 +4006,15 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
 
     stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '冻结前文本' })
     await flushPromises()
-    stream.push('resync', { sessionID: SID, reason: 'token_memory_limit' })
+    stream.push('resync', { sessionID: SID, reason: 'replay_gap' })
     await flushPromises()
-    expect(calls()).toBe(2) // init + barrier 首读（缺 lm1 → 进 500ms 等待）
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls()).toBe(2) // init + 恢复读（缺 lm1 → frozen 常驻）
+
+    // question barrier：hint 继承冻结 MID lm1 → 首读 miss 进 500ms 梯
+    ;(wrapper.vm as unknown as { onQuestionAsked: (qid: string) => void }).onQuestionAsked('q-r')
+    await flushPromises()
+    expect(calls()).toBe(3)
 
     // removed 确认 → token 层清冻（frozen 行消失）→ ChatView retire watch 终结继承源
     stream.push('message.removed', { sessionID: SID, messageID: 'lm1' })
@@ -4044,18 +4024,18 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     // 在途链自带 hint 继续爬梯至耗尽（文档化行为：retire 不取消在途链）
     await vi.advanceTimersByTimeAsync(500)
     await flushPromises()
-    expect(calls()).toBe(3)
+    expect(calls()).toBe(4)
     await vi.advanceTimersByTimeAsync(2_000)
     await flushPromises()
-    expect(calls()).toBe(4)
+    expect(calls()).toBe(5)
 
     // 继承源已终结 → 无 hint question（跨端提问）单读不重试、不再爬梯
     ;(wrapper.vm as unknown as { onQuestionAsked: (qid: string) => void }).onQuestionAsked('q-2')
     await flushPromises()
-    expect(calls()).toBe(5)
+    expect(calls()).toBe(6)
     await vi.advanceTimersByTimeAsync(2_500) // 梯全过点：无继承 → 无新请求
     await flushPromises()
-    expect(calls()).toBe(5)
+    expect(calls()).toBe(6)
     wrapper.unmount()
     vi.useRealTimers()
   })

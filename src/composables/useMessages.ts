@@ -73,8 +73,7 @@
  *  - resync 挂起/在途（C3 优先）→ pendingBarrier 挂起，consumePending
  *    ('resync') 结算点补发（成功失败同规）。
  *  - 去重 (sessionID, questionID)：终态帧 replied/rejected 逐键删
- *    （onQuestionSettled）+ 切会话/卸载清空；kind reconnect/memory-limit
- *    为 Q4/Q2 预留（不进此登记）。
+ *    （onQuestionSettled）+ 切会话/卸载清空；kind reconnect 不进此登记。
  */
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import { ApiError } from '../api/client'
@@ -112,10 +111,10 @@ export type ImmediateRefreshResult =
   | { status: 'skipped-pending-resync' }
   | { status: 'failed' }
 
-/** Q1（question-sync）barrier 种类：question = 本批；reconnect / memory-limit
- *  为 Q4/Q2 预留（kind 参数就位，去重/节流维度分立——reconnect 用独立时间戳，
- *  不进 (sid,qid) 去重登记）。 */
-export type SyncBarrierKind = 'question' | 'reconnect' | 'memory-limit'
+/** Q1（question-sync）barrier 种类：question 进 (sid,qid) 去重登记；reconnect
+ *  用独立时间戳节流（Q4，不进去重登记）。（4.12.0 修订六：'memory-limit'
+ *  已删——token_memory_limit 降级 advisory 零动作，无消息层恢复路径。） */
+export type SyncBarrierKind = 'question' | 'reconnect'
 
 /** rev-2 BLOCK1 + rev-3 BLOCK1：带来源的权威证据。freshIds = 本次权威响应的
  * 原始 MID 集（merge 前提取）——「冻结 MID 是否出现在冻结后的权威响应中」的
@@ -416,7 +415,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   }
   /**
    * rev-1 BLOCK3 + rev-2 BLOCK2：当前在途/挂起 barrier 链携带的完整性 hint。
-   * 新 barrier 无 hint（典型：memory-limit 断流清空 live 后到达的
+   * 新 barrier 无 hint（典型：continuity resync 断流清空 live 后到达的
    * question.asked）而当前 requirement 仍携带 hint 时继承之——两 SSE 通道
    * （token 流 / 控制流）无顺序保证，竞态真实；继承保留最强完整性条件
    * （重试梯 + barrierPending 兜底），否则替代链降级为无 hint 单读。hint
@@ -992,7 +991,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
       questionBarrierKeys.add(key)
     }
     // rev-1 BLOCK3：无 hint 入口继承在途/挂起链的 hint（保留最强完整性条件——
-    // 重试梯 + barrierPending 兜底；典型：memory-limit 清空 live 后到达的
+    // 重试梯 + barrierPending 兜底；典型：continuity resync 清空 live 后到达的
     // question.asked，若不继承则替代链降级为无 hint 单读）。
     const effectiveHint = hintMessageID ?? activeBarrierHint?.messageID
     if (recovering.value || pendingAction === 'resync') {
