@@ -25,7 +25,7 @@ describe('Batch C Task 4: Motion Consistency and Session-Row Density (source con
   })
 
   it('B3: global reduce-motion block pins duration to 0.01ms and iteration-count to 1 (anti spinner-strobe)', async () => {
-    const s = await source('../src/style.css')
+    const s = await source('../src/styles/primitives.css')
     const block = s.match(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\n\}/)
     expect(block).not.toBeNull()
     expect(block![0]).toContain('animation-duration: 0.01ms !important')

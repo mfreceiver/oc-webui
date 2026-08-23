@@ -1,0 +1,116 @@
+@layer tokens {
+  /* 色值逐项核实自 ocdroid ui/theme/Color.kt 与 ui/theme/SemanticColors.kt。 */
+  :root,
+  :root[data-theme='light'] {
+    /* brand & text */
+    --primary: #3b5cf6;
+    --on-primary: #ffffff;
+    --primary-container: #d7e3ff;
+    --on-primary-container: #001a41;
+    --secondary-container: #d3e4f8;
+    --on-secondary-container: #101c2b;
+    /* surfaces */
+    --bg: #fafafa;
+    --on-bg: #161616;
+    --surface: #ffffff;
+    /* 容器标题带：浅色用浅灰带与 surface 拉开层次，深色区单独反转到 high。 */
+    --surface-band: #f4f4f5;
+    --on-surface: #161616;
+    --surface-variant: var(--surface-c);
+    --on-surface-variant: #5c5c5c;
+    --surface-c-low: #fafafa;
+    --surface-c: #f2f2f2;
+    --surface-c-high: #eeeeee;
+    --surface-c-highest: #dbdbdb;
+    /* 别名 token（Wave2 新组件引用；缺定义曾致菜单/弹窗透明——见 SessionActionMenu/SessionConfirmDialog） */
+    --surface-raised: #ffffff;
+    --surface-hover: #eaeaea;
+    --surface-container-high: var(--surface-c-high);
+    --scrim: rgb(0 0 0 / 40%);
+    /* lines */
+    --outline: #808080;
+    --outline-variant: rgba(20, 0, 0, 0.08); /* #14000000 */
+    /* error */
+    --error: #b82d35;
+    --error-container: #fceceb;
+    --on-error-container: #410002;
+    --on-error: #ffffff;
+    /* toast */
+    --toast-bg: var(--on-surface);
+    --toast-fg: var(--bg);
+    --toast-success-container: color-mix(in srgb, var(--state-success-fg) 12%, var(--surface));
+    --toast-warning-container: color-mix(in srgb, var(--state-warning-fg) 12%, var(--surface));
+    --toast-error-container: color-mix(in srgb, var(--error) 12%, var(--surface));
+    /* usage */
+    --usage-low-fg: var(--primary);
+    --usage-medium-fg: var(--state-info-fg);
+    --usage-high-fg: var(--state-warning-fg);
+    --usage-critical-fg: var(--error);
+    /* semantic */
+    --state-success-fg: #157a3b;
+    --state-info-fg: #2c47c8;
+    --state-warning-fg: #8a5a00;
+    /* diff */
+    --diff-modified-fg: #9a5a00;
+    --diff-added-fg: #2e7d32;
+    --diff-deleted-fg: #b3261e;
+    /* links & composer */
+    --link: var(--primary);
+    --link-hover: color-mix(in srgb, var(--primary) 75%, var(--on-surface));
+    --composer-on-accent: #ffffff; /* #ffffff on #3b5cf6 CR 5.17 */
+    --composer-accent-default: var(--primary);
+
+    color-scheme: light;
+  }
+
+  :root[data-theme='dark'] {
+    --primary: #8fa3f8;
+    --on-primary: #0f1a4e;
+    --primary-container: #26367e;
+    --on-primary-container: #dbe1ff;
+    --secondary-container: #3a485c;
+    --on-secondary-container: #d3e4f8;
+    --bg: #080808;
+    --on-bg: #fafafa;
+    --surface: #161616;
+    --surface-band: var(--surface-c-high);
+    --on-surface: #fafafa;
+    --surface-variant: var(--surface-c);
+    --on-surface-variant: #aeaeae;
+    --surface-c-low: #202020;
+    --surface-c: #2c2c2c;
+    --surface-c-high: #3d3d3d;
+    --surface-c-highest: #575757;
+    --surface-raised: #252525;
+    --surface-hover: #353535;
+    --surface-container-high: var(--surface-c-high);
+    --scrim: rgb(0 0 0 / 40%);
+    --outline: #808080;
+    --outline-variant: rgba(255, 255, 255, 0.08); /* #14ffffff */
+    --error: #f17471;
+    --error-container: #461516;
+    --on-error-container: #ffdad6;
+    --on-error: #0f1a4e;
+    --toast-bg: var(--on-surface);
+    --toast-fg: var(--bg);
+    --toast-success-container: color-mix(in srgb, var(--state-success-fg) 12%, var(--surface));
+    --toast-warning-container: color-mix(in srgb, var(--state-warning-fg) 12%, var(--surface));
+    --toast-error-container: color-mix(in srgb, var(--error) 12%, var(--surface));
+    --state-success-fg: #6bd586;
+    --state-info-fg: #9db5ff;
+    --state-warning-fg: #ffb74d;
+    --diff-modified-fg: #d29a4a;
+    --diff-added-fg: #6faf73;
+    --diff-deleted-fg: #d1655f;
+    --usage-low-fg: var(--primary);
+    --usage-medium-fg: var(--state-info-fg);
+    --usage-high-fg: var(--state-warning-fg);
+    --usage-critical-fg: var(--error);
+    --link: var(--primary);
+    --link-hover: color-mix(in srgb, var(--primary) 75%, var(--on-surface));
+    --composer-on-accent: #ffffff;
+    --composer-accent-default: color-mix(in srgb, var(--primary) 60%, black);
+
+    color-scheme: dark;
+  }
+}

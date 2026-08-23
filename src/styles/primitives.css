@@ -1,0 +1,124 @@
+@layer primitives {
+  /* 通用 spinner（12px 默认；busy 徽标 / 刷新指示复用） */
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .spinner {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border: 2px solid var(--outline-variant);
+    border-top-color: var(--spin-tint, var(--primary));
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+
+  /* 通用行首展开/折叠三角列。 */
+  .row-chevron {
+    flex: none;
+    width: var(--icon-md);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--on-surface-variant);
+  }
+
+  .row-chevron:hover {
+    color: var(--on-surface);
+  }
+
+  /* 错误横幅（ProviderErrorCard / StatusSlot / ChatMessageList / startup）。 */
+  .banner-error {
+    padding: var(--sp-2) var(--sp-3);
+    font-size: var(--fs-small);
+    color: var(--on-error-container);
+    background: var(--error-container);
+    border-radius: var(--r-md);
+  }
+
+  .btn-mini {
+    margin-left: var(--sp-2);
+    padding: var(--sp-0) var(--sp-2);
+    font-size: var(--fs-caption);
+    color: var(--on-surface);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--r-sm);
+    background: var(--surface);
+    transition: background-color var(--dur-fast) var(--ease-out);
+  }
+
+  .btn-mini:hover {
+    background: color-mix(in srgb, var(--on-surface) 6%, var(--surface));
+  }
+
+  .btn-mini:active {
+    background: color-mix(in srgb, var(--on-surface) 12%, var(--surface));
+  }
+
+  /* 单行截断：min-width:0 允许 flex/grid 子项实际收缩。 */
+  .truncate-single {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 入场动效（仅入场；组件 v-if 立即卸载无退场）。 */
+  @keyframes menu-enter {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+
+  /* 全局 reduce-motion：除 spinner 外时长压到 0.01ms 且 iteration-count:1。 */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+
+    .spinner {
+      animation-duration: 0.8s !important;
+      animation-iteration-count: infinite !important;
+    }
+  }
+
+  /* one/narrow 档的右栏由 Vue Teleport 移到 body。 */
+  .shell__right--drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: var(--z-drawer);
+    width: var(--drawer-right-width, min(400px, 90vw));
+    min-width: min(280px, 90vw);
+    overflow: hidden;
+    background: var(--surface-c-low);
+    border-left: 1px solid var(--outline-variant);
+    box-shadow: var(--elev-2);
+    transform: translateX(100%);
+    transition: transform var(--dur-base) ease-out;
+  }
+
+  .shell__right--drawer.is-open {
+    transform: translateX(0);
+  }
+
+  .shell__right--drawer > .right-pane {
+    height: 100%;
+  }
+
+  /* 超宽屏外壳边界。 */
+  @media (min-width: 1801px) {
+    .shell {
+      border-inline: 1px solid var(--outline-variant);
+    }
+  }
+}

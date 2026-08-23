@@ -1,0 +1,89 @@
+@layer reset {
+  /* 统一 :focus-visible 形态；带 elevation 的组件在自身 unlayered scoped CSS 中组合阴影。 */
+  button:focus-visible,
+  [role='button']:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible,
+  [tabindex]:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--focus-ring-color);
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html {
+    text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    font: var(--fs-body) / var(--lh-body) var(--font-sans);
+    color: var(--on-bg);
+    background: var(--bg);
+  }
+
+  #app {
+    min-height: 100dvh;
+  }
+
+  h1,
+  h2,
+  h3,
+  p {
+    margin: 0;
+  }
+
+  button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: default;
+  }
+
+  input,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  code,
+  pre {
+    font-family: var(--font-mono);
+    font-size: var(--fs-code);
+  }
+
+  pre {
+    margin: 0;
+    max-width: 100%;
+    background: var(--surface-variant);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--r-sm);
+    padding: var(--sp-3);
+    overflow-x: auto;
+    line-height: var(--lh-body);
+  }
+
+  code {
+    overflow-wrap: anywhere;
+  }
+
+  /* Firefox 标准滚动条属性；.chat-list 保留组件级定制。 */
+  @supports not selector(::-webkit-scrollbar) {
+    :not(.chat-list) {
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--on-surface) 20%, transparent) auto;
+    }
+  }
+}

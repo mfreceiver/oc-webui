@@ -9,12 +9,18 @@ function declarations(block: string): Map<string, string> {
 }
 
 const source = (path: string) => readFile(new URL(path, import.meta.url), 'utf8')
+const globalCss = () => Promise.all([
+  source('../src/styles/tokens.css'),
+  source('../src/styles/themes.css'),
+  source('../src/styles/base.css'),
+  source('../src/styles/primitives.css'),
+]).then((parts) => parts.join('\n'))
 
 describe('Task 1: Semantic Tokens, Type Scale, and Numeric Typography', () => {
-  it('retains synchronized type scale, usage tokens and Noto CJK fallback across three themes', async () => {
+  it('retains synchronized type scale, usage tokens and Noto CJK fallback across explicit themes', async () => {
     const [styleSource, usageRingSource, stopConfirmSource, questionSource, folderPickerSource, userMessageSource, contextTabSource, rightPaneSource] =
       await Promise.all([
-        source('../src/style.css'),
+        globalCss(),
         source('../src/components/panes/UsageRing.vue'),
         source('../src/components/chat/StopConfirmDialog.vue'),
         source('../src/components/QuestionCard.vue'),
@@ -48,21 +54,17 @@ describe('Task 1: Semantic Tokens, Type Scale, and Numeric Typography', () => {
     // Noto fallback preserved
     expect(styleSource).toContain("'Noto Sans CJK SC'")
 
-    // three theme blocks synchronized: usage tokens present in light, explicit dark, prefers-dark
-    const lightBlock = styleSource.match(/:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
-    const darkBlock = styleSource.match(/:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
-    const systemDarkBlock =
-      styleSource.match(/@media \(prefers-color-scheme: dark\)\s*\{[\s\S]*?:root\s*\{([\s\S]*?)\n\s*\}\n\}/)?.[1] ?? ''
-    for (const block of [lightBlock, darkBlock, systemDarkBlock]) {
+    // 两个显式主题块同步包含 usage tokens；主题初始化在 mount 前写 data-theme。
+    const lightBlock = styleSource.match(/:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\s*\}/)?.[1] ?? ''
+    const darkBlock = styleSource.match(/:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\s*\}/)?.[1] ?? ''
+    for (const block of [lightBlock, darkBlock]) {
       expect(block).toContain('--usage-low-fg')
       expect(block).toContain('--usage-medium-fg')
       expect(block).toContain('--usage-high-fg')
       expect(block).toContain('--usage-critical-fg')
     }
-    // explicit dark and prefers-dark values must be identical (compare usage token declarations)
     const normalize = (s: string) => s.replace(/\s+/g, ' ').trim()
     expect(normalize(darkBlock)).toContain(normalize('--usage-low-fg: var(--primary);'))
-    expect(normalize(systemDarkBlock)).toContain(normalize('--usage-low-fg: var(--primary);'))
 
     // UsageRing level color consumption (T1-C1) — tolerate quote style and whitespace
     expect(usageRingSource).toMatch(/\[data-level=["']low["']\]\s*\{\s*--usage-color:\s*var\(--usage-low-fg\);\s*\}/)
@@ -102,16 +104,13 @@ describe('Task 1: Semantic Tokens, Type Scale, and Numeric Typography', () => {
 describe('visual token contracts', () => {
   it('defines synchronized toast tokens in each theme and consumes base tokens in the shell toast', async () => {
     const [css, shell] = await Promise.all([
-      source('../src/style.css'),
+      globalCss(),
       source('../src/views/MainShell.vue'),
     ])
-    const light = declarations(css.match(/:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? '')
-    const dark = declarations(css.match(/:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? '')
-    const systemDark = declarations(
-      css.match(/@media \(prefers-color-scheme: dark\)\s*\{[\s\S]*?:root\s*\{([\s\S]*?)\n\s*\}\n\}/)?.[1] ?? '',
-    )
+    const light = declarations(css.match(/:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\s*\}/)?.[1] ?? '')
+    const dark = declarations(css.match(/:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\s*\}/)?.[1] ?? '')
 
-    for (const [theme, tokens] of [['light', light], ['dark', dark], ['system dark', systemDark]] as const) {
+    for (const [theme, tokens] of [['light', light], ['dark', dark]] as const) {
       expect(Object.fromEntries(tokens), theme).toEqual(expect.objectContaining({
         '--toast-bg': expect.any(String),
         '--toast-fg': expect.any(String),
@@ -120,7 +119,7 @@ describe('visual token contracts', () => {
         '--toast-error-container': expect.any(String),
       }))
     }
-    expect(Object.fromEntries(dark)).toEqual(Object.fromEntries(systemDark))
+    expect(css).not.toContain('prefers-color-scheme')
     expect(shell).toMatch(/\.shell__toast[\s\S]*?z-index:\s*var\(--z-toast\)/)
     expect(shell).toMatch(/\.shell__toast[\s\S]*?background:\s*var\(--toast-bg\)/)
     expect(shell).toMatch(/\.shell__toast[\s\S]*?color:\s*var\(--toast-fg\)/)
@@ -155,13 +154,11 @@ describe('visual token contracts', () => {
   })
 })
 
-describe('B1 theme contracts: 三主题块形状与关键值（P0 对比度 + 颜色令牌地基）', () => {
-  function themeBlocks(css: string): { light: string; dark: string; systemDark: string } {
+describe('B1 theme contracts: 显式主题块形状与关键值（P0 对比度 + 颜色令牌地基）', () => {
+  function themeBlocks(css: string): { light: string; dark: string } {
     return {
-      light: css.match(/:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? '',
-      dark: css.match(/:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? '',
-      systemDark:
-        css.match(/@media \(prefers-color-scheme: dark\)\s*\{[\s\S]*?:root\s*\{([\s\S]*?)\n\s*\}\n\}/)?.[1] ?? '',
+      light: css.match(/:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\s*\}/)?.[1] ?? '',
+      dark: css.match(/:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\s*\}/)?.[1] ?? '',
     }
   }
 
@@ -175,32 +172,29 @@ describe('B1 theme contracts: 三主题块形状与关键值（P0 对比度 + �
     )
   }
 
-  it('三主题块各恰 45 个颜色令牌，且名称集合全等', async () => {
-    const css = await source('../src/style.css')
-    const { light, dark, systemDark } = themeBlocks(css)
-    const names = { light: tokenNames(light), dark: tokenNames(dark), systemDark: tokenNames(systemDark) }
+  it('显式主题块各恰 46 个颜色令牌，且名称集合全等', async () => {
+    const css = await globalCss()
+    const { light, dark } = themeBlocks(css)
+    const names = { light: tokenNames(light), dark: tokenNames(dark) }
     // R1.4：四个零消费死令牌（slim-fg / untracked-fg / inverse 二件套，审计⑧）
     // 移除后 49 → 45（tests/ 引用按方案 R1.4-C1 同步）。
     // R3.3：三块新增 --composer-accent-default（oracle 裁决 2）后 45 → 46。
     expect(names.light.size).toBe(46)
     expect(names.dark.size).toBe(46)
-    expect(names.systemDark.size).toBe(46)
     expect(names.dark).toEqual(names.light)
-    expect(names.systemDark).toEqual(names.light)
+    expect(css).not.toContain('prefers-color-scheme')
   })
 
   it('B1 关键值：composer 前景、surface hover、diff 降饱和、链接令牌；旧别名已删除', async () => {
-    const css = await source('../src/style.css')
-    const { light, dark, systemDark } = themeBlocks(css)
-    const tokens = { light: tokenMap(light), dark: tokenMap(dark), systemDark: tokenMap(systemDark) }
-    // composer 前景：用户要求三主题块均恒为白色。
+    const css = await globalCss()
+    const { light, dark } = themeBlocks(css)
+    const tokens = { light: tokenMap(light), dark: tokenMap(dark) }
+    // composer 前景：两个显式主题块均恒为白色。
     expect(tokens.light.get('--composer-on-accent')).toBe('#ffffff')
     expect(tokens.dark.get('--composer-on-accent')).toBe('#ffffff')
-    expect(tokens.systemDark.get('--composer-on-accent')).toBe('#ffffff')
     // surface hover（light 微修 / dark 阶梯上移）
     expect(tokens.light.get('--surface-hover')).toBe('#eaeaea')
     expect(tokens.dark.get('--surface-hover')).toBe('#353535')
-    expect(tokens.systemDark.get('--surface-hover')).toBe('#353535')
     // dark diff 降饱和（R1.4：untracked 死令牌已删除）
     expect(tokens.dark.get('--diff-modified-fg')).toBe('#d29a4a')
     expect(tokens.dark.get('--diff-added-fg')).toBe('#6faf73')
@@ -220,8 +214,8 @@ describe('B1 theme contracts: 三主题块形状与关键值（P0 对比度 + �
 })
 
 describe('B3 质感层契约：滚动条结构属性归属', () => {
-  it('scrollbar-width/scrollbar-color 仅存在于 @supports not selector(::-webkit-scrollbar) 块内（块归属解析，非字符串计数）', async () => {
-    const css = await source('../src/style.css')
+  it('保留 Firefox 标准属性并删除 WebKit pseudo 全局路径', async () => {
+    const css = await globalCss()
     // 收集全部 @supports not selector(::-webkit-scrollbar) 块的字符区间
     const spans: Array<[number, number]> = []
     const blockRe = /@supports not selector\(::-webkit-scrollbar\)\s*\{/g
@@ -242,7 +236,7 @@ describe('B3 质感层契约：滚动条结构属性归属', () => {
       expect(end, '未闭合的 @supports 块').toBeGreaterThan(-1)
       spans.push([m.index, end])
     }
-    expect(spans.length, 'style.css 应至少有一个 @supports not selector 滚动条降级块').toBeGreaterThanOrEqual(1)
+    expect(spans.length, 'base.css 应至少有一个 Firefox 标准滚动条块').toBeGreaterThanOrEqual(1)
     // 标准滚动条属性的所有出现位置都必须落在某个 @supports 块区间内
     for (const prop of ['scrollbar-width', 'scrollbar-color']) {
       const propRe = new RegExp(`${prop}\\s*:`, 'g')
@@ -251,21 +245,18 @@ describe('B3 质感层契约：滚动条结构属性归属', () => {
         expect(inside, `${prop} 出现在 @supports 块外（Chromium 会因此忽略 webkit 定制）：offset ${m!.index}`).toBe(true)
       }
     }
-    // webkit 定制全局兜底存在且 .chat-list 全系排除
-    expect(css).toMatch(/:not\(\.chat-list\)::-webkit-scrollbar\s*\{/)
-    expect(css).toMatch(/:not\(\.chat-list\)::-webkit-scrollbar-thumb\s*\{/)
+    expect(css).not.toMatch(/:not\(\.chat-list\)::-webkit-scrollbar(?:-track|-thumb)?\s*\{/)
   })
 })
 
-describe('B4 别名收尾契约：--border-color 删除、--scrim 迁入三块', () => {
-  it('--border-color 全文件无定义无消费；--scrim 三块各有一份且仅块内定义', async () => {
-    const css = await source('../src/style.css')
+describe('B4 别名收尾契约：--border-color 删除、--scrim 迁入显式主题块', () => {
+  it('--border-color 全文件无定义无消费；--scrim 两块各有一份且仅块内定义', async () => {
+    const css = await globalCss()
     expect(css).not.toMatch(/--border-color\s*:/)
     expect(css).not.toMatch(/var\(--border-color\)/)
     const blocks = [
-      ['light', /:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\}/],
-      ['dark', /:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\}/],
-      ['system dark', /@media \(prefers-color-scheme: dark\)\s*\{[\s\S]*?:root\s*\{([\s\S]*?)\n\s*\}\n\}/],
+      ['light', /:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\s*\}/],
+      ['dark', /:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\s*\}/],
     ] as const
     for (const [name, re] of blocks) {
       const block = css.match(re)?.[1] ?? ''
@@ -273,8 +264,8 @@ describe('B4 别名收尾契约：--border-color 删除、--scrim 迁入三块',
       expect(count, `${name} 块应恰有一个 --scrim 定义`).toBe(1)
       expect(block).toMatch(/--scrim:\s*rgb\(0 0 0 \/ 40%\)/)
     }
-    // 全文件 --scrim 定义总数 = 3（块外无全局定义残留）
-    expect([...css.matchAll(/--scrim\s*:/g)].length).toBe(3)
+    // 全文件 --scrim 定义总数 = 2（块外无全局定义残留）
+    expect([...css.matchAll(/--scrim\s*:/g)].length).toBe(2)
     // 死档 icon lg/xl 删除，xs/sm/md 保留
     expect(css).not.toMatch(/--icon-(lg|xl)\s*:/)
     for (const t of ['--icon-xs', '--icon-sm', '--icon-md']) {

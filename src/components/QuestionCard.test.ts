@@ -679,8 +679,8 @@ describe('问询族令牌化（审计⑥，R4.1 raw-source 锁）', () => {
     expect(questionCardSource).not.toMatch(/height:\s*36px/)
   })
 
-  it('--control-height 令牌入 style.css；共享层按钮消费该令牌', () => {
-    const styleCss = readFileSync('src/style.css', 'utf8')
+  it('--control-height 令牌入 tokens.css；共享层按钮消费该令牌', () => {
+    const styleCss = readFileSync('src/styles/tokens.css', 'utf8')
     const actionCardsCss = readFileSync('src/styles/action-cards.css', 'utf8')
     expect(styleCss).toContain('--control-height: 36px')
     expect(actionCardsCss).toContain('.qa-btn-primary')

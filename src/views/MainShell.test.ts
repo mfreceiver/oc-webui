@@ -1641,7 +1641,7 @@ describe('B3a 侧栏动画编排（逻辑帧即时翻转 + transitionend 提交�
 
 describe('B3a 动画 CSS 契约（@property 轨道变量 + 过渡编排）', () => {
   it('@property 注册 --shell-left-w/--shell-right-w（<length>、initial 0px、不继承）', async () => {
-    const css = await readFile('src/style.css', 'utf8')
+    const css = await readFile('src/styles/tokens.css', 'utf8')
     for (const name of ['--shell-left-w', '--shell-right-w']) {
       const re = new RegExp(
         `@property\\s+${name.replace(/-/g, '\\-')}\\s*\\{[^}]*syntax:\\s*'<length>'[^}]*inherits:\\s*false[^}]*initial-value:\\s*0px[^}]*\\}`,
@@ -1651,7 +1651,10 @@ describe('B3a 动画 CSS 契约（@property 轨道变量 + 过渡编排）', () 
   })
 
   it('新 token --delay-rail-in: 60ms；reduced-motion 全局覆写已含 transition-duration 0.01ms', async () => {
-    const css = await readFile('src/style.css', 'utf8')
+    const css = await Promise.all([
+      readFile('src/styles/tokens.css', 'utf8'),
+      readFile('src/styles/primitives.css', 'utf8'),
+    ]).then((parts) => parts.join('\n'))
     expect(css).toMatch(/--delay-rail-in:\s*60ms/)
     expect(css).toMatch(
       /@media \(prefers-reduced-motion: reduce\)[\s\S]*?transition-duration:\s*0\.01ms !important/,
@@ -1659,7 +1662,7 @@ describe('B3a 动画 CSS 契约（@property 轨道变量 + 过渡编排）', () 
   })
 
   it('reduced-motion 仅豁免 spinner：保持 0.8s linear infinite，其余动画仍压缩为单次', async () => {
-    const css = await readFile('src/style.css', 'utf8')
+    const css = await readFile('src/styles/primitives.css', 'utf8')
     expect(css).toMatch(/\.spinner\s*\{[^}]*animation:\s*spin\s+0\.8s\s+linear\s+infinite/)
     expect(css).toMatch(
       /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\*,[\s\S]*?animation-iteration-count:\s*1 !important/,
@@ -1714,7 +1717,7 @@ describe('B3a 动画 CSS 契约（@property 轨道变量 + 过渡编排）', () 
 
   it('抽屉 200ms transform 保留；teleported 右栏采用全局结构规则；提交链路用 rAF 兜底（禁 setTimeout 长定时器）', async () => {
     const source = await readFile('src/views/MainShell.vue', 'utf8')
-    const css = await readFile('src/style.css', 'utf8')
+    const css = await readFile('src/styles/primitives.css', 'utf8')
     expect(source).toMatch(
       /requestAnimationFrame/,
     )
@@ -1945,7 +1948,7 @@ describe('B4 拖拽调宽（S4 手柄 + S5 外壳边界）', () => {
     expect(w.get('[data-testid="shell"]').attributes('style')).toContain(
       `--chat-measure: ${CHAT_MEASURE}px`,
     )
-    const css = await readFile('src/style.css', 'utf8')
+    const css = await readFile('src/styles/tokens.css', 'utf8')
     expect(css).not.toMatch(/--chat-measure:\s*\d/) // token 双源定义移除（B0 模式：TS 常量单源）
     const chat = await readFile('src/components/chat/ChatView.vue', 'utf8')
     expect((chat.match(/var\(--chat-measure, 1080px\)/g) ?? []).length).toBeGreaterThanOrEqual(2)
@@ -1956,7 +1959,7 @@ describe('B4 拖拽调宽（S4 手柄 + S5 外壳边界）', () => {
     expect(source).toMatch(/\.shell__resize\)\s*\{[^}]*width:\s*6px[^}]*cursor:\s*col-resize/)
     expect(source).toMatch(/\.shell__resize::after\)\s*\{[^}]*width:\s*2px/)
     expect(source).toMatch(/:deep\(\.shell--desktop\.is-dragging\)\s*\{[^}]*transition:\s*none/)
-    const css = await readFile('src/style.css', 'utf8')
+    const css = await readFile('src/styles/primitives.css', 'utf8')
     expect(css).toMatch(
       /@media \(min-width:\s*1801px\)\s*\{[\s\S]*?border-inline:\s*1px solid var\(--outline-variant\)/,
     )
@@ -2013,7 +2016,7 @@ describe('MainShell 聊天可用宽度', () => {
       readFile('src/components/panes/LeftPane.vue', 'utf8'),
       readFile('src/components/panes/FilesTab.vue', 'utf8'),
       readFile('src/components/chat/FilePreview.vue', 'utf8'),
-      readFile('src/style.css', 'utf8'),
+      readFile('src/styles/themes.css', 'utf8'),
     ])
 
     expect(chatView).toContain('class="chat-view__topbar-band"')
@@ -2024,7 +2027,7 @@ describe('MainShell 聊天可用宽度', () => {
     expect(filePreview).toMatch(/\.file-viewer__head\s*\{[\s\S]*background: var\(--surface-band\)/)
     expect(tokens).toMatch(/:root,\s*:root\[data-theme='light'\][\s\S]*--surface-band: #f4f4f5/)
     expect(tokens).toMatch(/:root\[data-theme='dark'\]\s*\{[\s\S]*--surface-band: var\(--surface-c-high\)/)
-    expect(tokens).toMatch(/@media \(prefers-color-scheme: dark\)[\s\S]*--surface-band: var\(--surface-c-high\)/)
+    expect(tokens).not.toContain('prefers-color-scheme')
   })
 })
 
