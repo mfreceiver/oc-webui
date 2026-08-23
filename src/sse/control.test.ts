@@ -5,8 +5,8 @@ import { decodeControlEvent } from './control'
 const GLOBAL = { scope: 'global' } as const
 const TOKEN = { scope: 'token', sessionID: 'ses-1' } as const
 
-function frame(event: string, data: unknown): SseEvent {
-  return { event, data: JSON.stringify(data) }
+function frame(event: string, data: unknown, id?: string): SseEvent {
+  return { event, data: JSON.stringify(data), ...(id === undefined ? {} : { id }) }
 }
 
 describe('decodeControlEvent', () => {
@@ -91,6 +91,31 @@ describe('decodeControlEvent', () => {
     expect(decodeControlEvent(frame('session.digest', {
       sessionID: 'ses-1', directory: '/repo', lastError: null,
     }), GLOBAL)).toMatchObject({ lastError: null })
+  })
+
+  it('decodes independent session.error with its global event id and optional workspace directory', () => {
+    expect(decodeControlEvent(frame('session.error', {
+      directory: '/repo',
+      name: 'SkillError',
+      message: 'skill failed',
+      at: 123,
+      code: 'skill_parse_failed',
+    }, 'g:aaaaaaaaaaaaaaaa:9'), GLOBAL)).toEqual({
+      type: 'session.error',
+      eventID: 'g:aaaaaaaaaaaaaaaa:9',
+      directory: '/repo',
+      name: 'SkillError',
+      message: 'skill failed',
+      at: 123,
+      code: 'skill_parse_failed',
+    })
+
+    expect(decodeControlEvent(frame('session.error', {
+      name: 'PluginError', message: 'plugin failed', at: 124, code: 'plugin_load_failed',
+    }, 'g:aaaaaaaaaaaaaaaa:10'), GLOBAL)).not.toHaveProperty('directory')
+    expect(() => decodeControlEvent(frame('session.error', {
+      name: 'PluginError', message: 'plugin failed', at: 124, code: 'plugin_load_failed',
+    }), GLOBAL)).toThrow('session.error SSE event id must be a non-empty string')
   })
 
   it('rejects structured error fields outside the frozen v4 bounds', () => {

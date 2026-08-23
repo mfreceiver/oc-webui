@@ -327,6 +327,8 @@ export function createDomainEventNormalizer(): DomainEventNormalizer {
           return {
             type: 'session.digest', directory: event.directory, sessionID: event.sessionID,
             messagesRevision: event.messagesRevision ?? null,
+            ...(event.lastError !== undefined ? { lastError: event.lastError } : {}),
+            ...(event.deleted !== undefined ? { deleted: event.deleted } : {}),
           }
         case 'qp':
           return qpEvent(event)
@@ -335,8 +337,13 @@ export function createDomainEventNormalizer(): DomainEventNormalizer {
           return { type: 'session.resync', directory: fallbackDirectory, sessionID: null, reason: event.reason }
         case 'session.error':
           return {
-            type: 'session.error', directory: event.directory ?? fallbackDirectory, sessionID: null,
-            code: event.code, message: event.message, retryAfter: event.retryAfter ?? null,
+            type: 'global.error', eventID: event.eventID,
+            ...(event.directory !== undefined ? { directory: event.directory } : {}),
+            name: event.name, message: event.message, at: event.at, code: event.code,
+            ...(event.provider !== undefined ? { provider: event.provider } : {}),
+            ...(event.model !== undefined ? { model: event.model } : {}),
+            ...(event.retryAfter !== undefined ? { retryAfter: event.retryAfter } : {}),
+            ...(event.quotaResetAt !== undefined ? { quotaResetAt: event.quotaResetAt } : {}),
           }
       }
     },

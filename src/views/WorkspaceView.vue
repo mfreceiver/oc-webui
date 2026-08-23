@@ -42,6 +42,7 @@ provide(WORKSPACE_PANE_CONTROLLER, {
 const eventBridge = createWorkspaceEventDispatcher({
   fallbackDirectory: () => selection.directory.value ?? '',
   resolveSession: (directory, sessionID) => controllers.find(directory, sessionID)?.eventTarget ?? null,
+  errors: controllers.errors,
   workflow: controllers.workflow,
   onDigest: recent.onDigest,
   onResync: () => {

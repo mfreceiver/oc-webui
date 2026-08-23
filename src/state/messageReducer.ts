@@ -315,10 +315,19 @@ export function reduceMessage(snapshot: SessionSnapshot, event: DomainEvent): Se
       return { ...snapshot, clock: snapshot.clock + 1, generation: { ...snapshot.generation, phase: 'done' } }
     case 'session.digest':
       if (!belongs(snapshot, event)) return snapshot
-      if (event.messagesRevision === null) return snapshot
-      if (snapshot.messagesRevision === event.messagesRevision) return snapshot
-      return { ...snapshot, messagesRevision: event.messagesRevision, clock: snapshot.clock + 1 }
-    case 'session.error':
+      {
+        const messagesRevision = event.messagesRevision === null
+          ? snapshot.messagesRevision
+          : event.messagesRevision
+        const lastError = event.deleted === true
+          ? null
+          : event.lastError === undefined
+            ? snapshot.lastError
+            : event.lastError
+        if (messagesRevision === snapshot.messagesRevision && lastError === snapshot.lastError) return snapshot
+        return { ...snapshot, messagesRevision, lastError, clock: snapshot.clock + 1 }
+      }
+    case 'global.error':
     case 'workflow.asked':
     case 'workflow.resolved':
     case 'transport.meta':

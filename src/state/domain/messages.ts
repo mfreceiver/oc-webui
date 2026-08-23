@@ -1,4 +1,4 @@
-import type { JsonObject, MessageInfo, MessagePart, PartFile } from '../../api/contracts'
+import type { JsonObject, MessageInfo, MessagePart, PartFile, SessionLastError } from '../../api/contracts'
 
 export type PartKind = 'text' | 'reasoning' | 'tool' | 'patch' | 'question' | 'step' | 'unknown'
 export type PartOwnership = 'stream' | 'rest'
@@ -58,6 +58,7 @@ export interface SessionSnapshot {
   nextSince: string | null
   loadedPages: number
   messagesRevision: number | null
+  lastError: SessionLastError | null
   needsResync: boolean
 }
 
@@ -79,6 +80,7 @@ export function createSessionSnapshot(directory: string, sessionID: string): Ses
     nextSince: null,
     loadedPages: 0,
     messagesRevision: null,
+    lastError: null,
     needsResync: false,
   }
 }

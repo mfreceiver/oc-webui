@@ -1,40 +1,26 @@
 import { SseProtocolError, type SseEvent } from './parser'
 import { parseSseMeta, type ReplayTarget, type SseMeta } from './replay'
+import type { GlobalErrorProperties, SessionDigestProperties, SessionLastError } from '../api/contracts'
 
-export type ProviderErrorCode =
-  | 'provider_rate_limited'
-  | 'provider_quota_exceeded'
-  | 'provider_model_overloaded'
-  | 'provider_context_length_exceeded'
-  | 'provider_unauthorized'
-  | 'provider_model_not_found'
-  | 'provider_error'
+export type ProviderErrorCode = string
+export type StructuredError = SessionLastError
 
-export interface StructuredError {
-  name: string
-  message: string
-  at: number
-  code: ProviderErrorCode
-  provider?: string
-  model?: string
-  retryAfter?: number
-  quotaResetAt?: number | string
-}
-
-export interface SessionDigestEvent {
+export interface SessionDigestEvent extends SessionDigestProperties {
   type: 'session.digest'
-  sessionID: string
-  directory: string
   status?: string
   messageID?: string
   updatedAt?: number
   archived?: number
   deleted?: boolean
-  lastError?: StructuredError | null
   turnIncarnation?: number
   turn?: number
   changed?: string[]
   messagesRevision?: number
+}
+
+export interface GlobalErrorEvent extends GlobalErrorProperties {
+  type: 'session.error'
+  eventID: string
 }
 
 export type QpEventType =
@@ -107,18 +93,9 @@ export type ControlEvent =
   | SessionDigestEvent
   | QpEvent
   | { type: 'resync'; reason: 'epoch_changed' | 'replay_expired' | 'replay_gap' | 'reconnect_no_replay' }
-  | ({ type: 'session.error'; directory?: string } & StructuredError)
+  | GlobalErrorEvent
   | TokenEvent
 
-const ERROR_CODES = new Set<ProviderErrorCode>([
-  'provider_rate_limited',
-  'provider_quota_exceeded',
-  'provider_model_overloaded',
-  'provider_context_length_exceeded',
-  'provider_unauthorized',
-  'provider_model_not_found',
-  'provider_error',
-])
 const QP_TYPES = new Set<QpEventType>([
   'question.asked',
   'question.v2.asked',
@@ -216,14 +193,13 @@ function providerDimension(value: unknown, label: string): string {
 function structuredError(value: unknown): StructuredError {
   const source = object(value, 'structured error')
   const code = string(source['code'], 'lastError.code')
-  if (!ERROR_CODES.has(code as ProviderErrorCode)) fail(`unknown provider error code: ${code}`)
   const name = text(source['name'], 'lastError.name')
   if (name.length > 128) fail('lastError.name must be at most 128 characters')
   const result: StructuredError = {
     name,
     message: text(source['message'], 'lastError.message'),
     at: safeInteger(source['at'], 'lastError.at'),
-    code: code as ProviderErrorCode,
+    code,
   }
   const provider = source['provider'] === undefined ? undefined : providerDimension(source['provider'], 'lastError.provider')
   const model = source['model'] === undefined ? undefined : providerDimension(source['model'], 'lastError.model')
@@ -362,7 +338,9 @@ function decodeFrame(frame: SseEvent): ControlEvent | null {
       return decodeDigest(value)
     case 'session.error': {
       const error = structuredError(value)
-      const result: Extract<ControlEvent, { type: 'session.error' }> = { type: 'session.error', ...error }
+      const result: Extract<ControlEvent, { type: 'session.error' }> = {
+        type: 'session.error', eventID: string(frame.id, 'session.error SSE event id'), ...error,
+      }
       const directory = optionalString(value, 'directory')
       if (directory !== undefined) result.directory = directory
       return result

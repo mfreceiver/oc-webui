@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { StructuredError } from '../../sse'
+import type { SessionLastError } from '../../api/contracts'
 
-defineProps<{ error: StructuredError; retrying?: boolean }>()
+defineProps<{ error: SessionLastError; retrying?: boolean }>()
 defineEmits<{ retry: [] }>()
 </script>
 

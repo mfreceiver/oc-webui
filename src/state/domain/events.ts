@@ -1,4 +1,5 @@
 import type { PermissionEntry, QuestionEntry } from '../../api/contracts'
+import type { GlobalErrorProperties, SessionLastError } from '../../api/contracts'
 import type { MessageEntity } from './messages'
 
 export type AuthorityOperation = 'initial' | 'refresh' | 'delta' | 'page' | 'recovery' | 'full'
@@ -75,15 +76,13 @@ export interface SessionIdleEvent extends SessionEvent {
 export interface SessionDigestEvent extends SessionEvent {
   type: 'session.digest'
   messagesRevision: number | null
+  lastError?: SessionLastError | null
+  deleted?: boolean
 }
 
-export interface SessionErrorEvent {
-  type: 'session.error'
-  directory: string
-  sessionID: string | null
-  code: string
-  message: string
-  retryAfter: number | null
+export interface GlobalErrorEvent extends GlobalErrorProperties {
+  type: 'global.error'
+  eventID: string
 }
 
 interface WorkflowAskedEventBase {
@@ -139,7 +138,7 @@ export type DomainEvent =
   | SessionResyncEvent
   | SessionIdleEvent
   | SessionDigestEvent
-  | SessionErrorEvent
+  | GlobalErrorEvent
   | WorkflowAskedEvent
   | WorkflowResolvedEvent
   | TransportMetaEvent

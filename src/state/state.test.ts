@@ -6,6 +6,7 @@ import type {
   PendingResult,
   PermissionEntry,
   QuestionEntry,
+  SessionLastError,
 } from '../api/contracts'
 import { ApiError } from '../api/transport'
 import type { ControlEvent } from '../sse'
@@ -73,6 +74,50 @@ afterEach(() => {
 })
 
 describe('message reducer and single live/settled model', () => {
+  const sessionError: SessionLastError = {
+    name: 'ProviderError',
+    message: 'quota exhausted',
+    at: 1,
+    code: 'provider_quota_exceeded',
+  }
+
+  it('stores digest lastError in the matching session snapshot', () => {
+    const current = new SessionMessageStore('/work', 's1')
+    const other = new SessionMessageStore('/work', 's2')
+
+    current.dispatch({
+      type: 'session.digest', directory: '/work', sessionID: 's1',
+      messagesRevision: null, lastError: sessionError,
+    })
+
+    expect(current.snapshot.value.lastError).toEqual(sessionError)
+    expect(other.snapshot.value.lastError).toBeNull()
+  })
+
+  it('clears only the matching session snapshot when digest lastError is null', () => {
+    const current = new SessionMessageStore('/work', 's1')
+    const other = new SessionMessageStore('/work', 's2')
+    current.dispatch({ type: 'session.digest', directory: '/work', sessionID: 's1', messagesRevision: null, lastError: sessionError })
+    other.dispatch({ type: 'session.digest', directory: '/work', sessionID: 's2', messagesRevision: null, lastError: { ...sessionError, message: 'other' } })
+
+    current.dispatch({ type: 'session.digest', directory: '/work', sessionID: 's1', messagesRevision: null, lastError: null })
+
+    expect(current.snapshot.value.lastError).toBeNull()
+    expect(other.snapshot.value.lastError?.message).toBe('other')
+  })
+
+  it('clears the session error when a deleted digest arrives', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch({ type: 'session.digest', directory: '/work', sessionID: 's1', messagesRevision: null, lastError: sessionError })
+
+    store.dispatch({
+      type: 'session.digest', directory: '/work', sessionID: 's1',
+      messagesRevision: null, deleted: true, lastError: { ...sessionError, message: 'ignored' },
+    })
+
+    expect(store.snapshot.value.lastError).toBeNull()
+  })
+
   it('deduplicates pagination overlap while preserving old-to-new order', () => {
     const store = new SessionMessageStore('/work', 's1')
     store.dispatch(authority(full([message('m2', 'two'), message('m3', 'three')], 'c1'), 0))

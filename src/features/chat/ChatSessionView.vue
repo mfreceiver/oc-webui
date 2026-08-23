@@ -18,6 +18,7 @@ const directory = typeof route.query.directory === 'string' ? route.query.direct
 const sessionID = String(route.params.sessionId)
 const controller = workspace.chat(directory, sessionID)
 provide(CHAT_SESSION_CONTROLLER, controller)
+const providerError = computed(() => controller.snapshot.value.lastError)
 const toast = useToast()
 const workflowRequests = computed(() => workspace.workflow.snapshot.value.visibleKeys.flatMap((key) => {
   const request = workspace.workflow.snapshot.value.requests[key]
@@ -35,7 +36,7 @@ async function fork(messageID: string): Promise<void> { if (await controller.for
     <WorkspacePaneToolbar :title="sessionID.slice(0, 8)" :full-title="sessionID" />
     <MessageTimeline :snapshot="controller.snapshot.value" :loading="controller.loading.value" :error="controller.error.value" @load-more="controller.loadMore" @retry="controller.loadInitial" @revert="revert" @fork="fork" @expanded="controller.setExpanded" />
     <div class="chat-session-view__composer">
-      <ProviderErrorBanner v-if="controller.providerError.value" :error="controller.providerError.value" :retrying="controller.loading.value" @retry="controller.retryProviderError" />
+      <ProviderErrorBanner v-if="providerError" :error="providerError" :retrying="controller.loading.value" @retry="controller.retryProviderError" />
       <div v-if="workflowRequests.length > 0" class="chat-session-view__workflow" aria-label="待处理请求">
         <template v-for="request in workflowRequests" :key="request.key">
           <QuestionCardView v-if="request.kind === 'question'" :request-key="request.key" />

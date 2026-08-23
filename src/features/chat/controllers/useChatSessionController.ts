@@ -1,7 +1,6 @@
 import { computed, effectScope, readonly, ref, watch, type ComputedRef, type InjectionKey, type Ref, type ShallowRef } from 'vue'
 import { sendPrompt as sendPromptResource } from '../../../api/resources/messages'
 import type { MessageSkeleton, PromptInput } from '../../../api/contracts'
-import type { StructuredError } from '../../../sse'
 import type { SessionSnapshot } from '../../../state/domain'
 import { createMessageRecovery, type MessageRecovery } from '../../../state/messageRecovery'
 import { MessageSyncCoordinator } from '../../../state/messageSync'
@@ -25,7 +24,6 @@ export interface ChatSessionController {
   readonly mutation: Ref<ChatMutation>
   readonly selectedAgent: Ref<string | null>
   readonly selectedModel: Ref<ComposerModelSelection | null>
-  readonly providerError: Ref<StructuredError | null>
   readonly expandedMessageIDs: ComputedRef<readonly string[]>
   readonly authorityMessages: ComputedRef<MessageSkeleton[]>
   readonly eventTarget: BridgeSessionTarget
@@ -75,7 +73,6 @@ export function createChatSessionController(options: ChatSessionControllerOption
   const preferences = useComposerPreferences(options.directory)
   const loading = ref(false)
   const error = ref<string | null>(null)
-  const providerError = ref<StructuredError | null>(null)
   const mutation = ref<ChatMutation>('idle')
   const expanded = ref(new Set<string>())
   const catchups = new Map<string, TimerHandle>()
@@ -161,7 +158,6 @@ export function createChatSessionController(options: ChatSessionControllerOption
     sync,
     recovery,
     get expandedMessageIDs() { return expanded.value },
-    setProviderError(value) { providerError.value = value },
   }
   return {
     directory: options.directory,
@@ -173,7 +169,6 @@ export function createChatSessionController(options: ChatSessionControllerOption
     mutation: readonly(mutation) as Ref<ChatMutation>,
     selectedAgent: preferences.selectedAgent,
     selectedModel: preferences.selectedModel,
-    providerError: readonly(providerError) as Ref<StructuredError | null>,
     expandedMessageIDs: computed(() => [...expanded.value]),
     authorityMessages,
     eventTarget,
@@ -185,7 +180,6 @@ export function createChatSessionController(options: ChatSessionControllerOption
     async retryProviderError() {
       try {
         await recovery.resync({ revalidateMessageIDs: [...expanded.value] })
-        providerError.value = null
       } catch (cause) { error.value = message(cause) }
     },
     revert: (messageID) => runCommand('reverting', () => commands.revert(options.sessionID, options.directory, messageID)),

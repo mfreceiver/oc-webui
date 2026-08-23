@@ -5,10 +5,12 @@ import {
   decodeAgents,
   decodeDirectories,
   decodeFileEntries,
+  decodeGlobalErrorProperties,
   decodeGlobalHealth,
   decodePermissions,
   decodeProviders,
   decodeSessionSkeletonV4,
+  decodeSessionDigestProperties,
   decodeSidecarDiagnostics,
   decodeVersionsV4,
   EXPAND_CATEGORIES,
@@ -176,5 +178,25 @@ describe('current-v4 golden codecs', () => {
     expect(decodeSidecarDiagnostics(sidecar, endpoint).server.api_version).toBe(4)
     expect(decodeGlobalHealth({ healthy: true, version: '1.2.3' }, endpoint)).toEqual({ healthy: true, version: '1.2.3' })
     expectDecodeFailure(() => decodeSidecarDiagnostics({ ...sidecar, schema: { version: 3, degraded: false } }, endpoint))
+  })
+
+  it('decodes the two scoped v4 error payloads without inventing session ownership', () => {
+    const lastError = {
+      name: 'ProviderError', message: 'busy', at: 123, code: 'provider_overloaded',
+      provider: 'openai', model: 'gpt-5', retryAfter: 5, quotaResetAt: '2026-08-24T09:00:00Z',
+    }
+    expect(decodeSessionDigestProperties({
+      sessionID: 'ses_1', directory: '/repo', deleted: true, lastError,
+    }, endpoint)).toEqual({ sessionID: 'ses_1', directory: '/repo', deleted: true, lastError })
+    expect(decodeSessionDigestProperties({
+      sessionID: 'ses_1', directory: '/repo', lastError: null,
+    }, endpoint)).toMatchObject({ lastError: null })
+
+    expect(decodeGlobalErrorProperties({
+      directory: '/repo', name: 'SkillError', message: 'parse failed', at: 124, code: 'skill_parse_failed',
+    }, endpoint)).toMatchObject({ directory: '/repo', code: 'skill_parse_failed' })
+    expect(decodeGlobalErrorProperties({
+      name: 'PluginError', message: 'load failed', at: 125, code: 'plugin_load_failed',
+    }, endpoint)).not.toHaveProperty('directory')
   })
 })

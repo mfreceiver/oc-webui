@@ -63,9 +63,11 @@
 | question/permission 交互应答 | **已对等**。`src/features/chat/workflow/QuestionCardView.vue` 与 `PermissionCardView.vue` 通过 `WORKSPACE_CONTROLLERS` 消费 `WorkflowStore`，支持回答、拒绝、允许与乐观消失。 | `src/features/chat/workflow/*.test.ts` 与 `ChatSessionView.test.ts` 覆盖当前会话过滤、提交和消失。 |
 | agent/model/command 选择器与 `/command` 补全 | **已对等**。`src/features/chat/composer/ChatComposer.vue` 使用菜单原语提供 agent/model 选择和命令补全；`useComposerPreferences.ts` 按目录持久化选择，controller 将选择写入 prompt。 | `ChatComposer.test.ts` 与 `useChatSessionController.test.ts` 覆盖交互、恢复和发送载荷。 |
 | 聊天消息 Markdown + Shiki | **已对等**。`src/features/chat/parts/PartRenderer.vue` 对 live text/reasoning 保持纯文本，对 settled 内容通过 `src/markdown/renderer.ts` 的 sanitizer facade 渲染 Markdown；高亮器就绪时重新渲染 settled 内容。 | `PartRenderer.test.ts` 覆盖 live 纯文本与 settled 安全 Markdown，`PartRenderer.highlighter.test.ts` 锁定高亮器就绪刷新链。 |
-| provider error 展示与重试 | **已对等（受事件契约限制）**。`ProviderErrorBanner.vue` 展示 `session.digest.lastError` 的 provider/model/message/retry 信息；`useWorkspaceEventBridge.ts` 将当前会话错误送入 chat controller，重试触发 recovery resync。 | `useWorkspaceEventBridge.test.ts`、`ChatSessionView.test.ts` 覆盖错误接线、banner 与重试入口；无 sessionID 的全局 `session.error` 不能安全归属单会话。 |
+| provider error 展示与重试 | **已裁定：v4 错误采用作用域分层。per-session 错误由 `session.digest.lastError` 承载；独立 `session.error` 专用于无 session 归属的 workspace/application 错误。WebUI 已按两条通道分别管理和展示。** | `ErrorStore.test.ts`、`useWorkspaceEventBridge.test.ts`、`ChatSessionView.test.ts` 与 `WorkspaceRouteOutlet.test.ts` 覆盖作用域路由、生命周期、replay 去重与分区展示。 |
 | question/permission 事件名 `.v2` 别名 | **保留但需协议方确认**。这是当前新 SSE adapter 的公共语义，Wave 4 未修改。 | 与 oc-slimapi 确认别名退役日期后再删，不能在前端单边猜测。 |
 | normalizer 的历史 frame 形状容忍 | **保留但需协议方确认**。属于新 state 的防御性输入适配，受“公共行为语义不变”约束。 | 以 v4 服务端 golden frame 证明不再需要后另开变更。 |
+| PermissionReply「拒绝并附带消息」 | **风险已接受，不予处置**（2026-08-24 用户裁定）。v5 仅支持标准 deny/reject，不带消息。 | 无——除非用户重新提出需求。 |
+| provider 失败 prompt 自动重发 | **风险已接受，不予处置**（2026-08-24 用户裁定）。错误 banner 提供手动 resync 重试，不自动重发失败 prompt。 | 无——除非用户重新提出需求。 |
 
 ## Wave 4 验收边界
 

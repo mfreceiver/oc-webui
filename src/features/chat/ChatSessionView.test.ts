@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { computed, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
-import { SessionMessageStore } from '../../state'
+import { ErrorStore, SessionMessageStore } from '../../state'
 import { WorkflowStore } from '../../state/WorkflowStore'
 import { WORKSPACE_CONTROLLERS } from '../workspace/useWorkspaceControllers'
 import ChatSessionView from './ChatSessionView.vue'
@@ -26,21 +26,22 @@ describe('ChatSessionView parity wiring', () => {
       errors: [], authoritativeDirectories: ['/repo'], discoveryComplete: true,
     })
     const store = new SessionMessageStore('/repo', 's1')
-    const providerError = ref({
+    const errors = new ErrorStore()
+    store.dispatch({ type: 'session.digest', directory: '/repo', sessionID: 's1', messagesRevision: null, lastError: {
       name: 'ProviderError', message: 'Quota exhausted', at: 1,
       code: 'provider_quota_exceeded' as const, provider: 'openai', retryAfter: 30,
-    })
+    } })
     const retryProviderError = vi.fn().mockResolvedValue(undefined)
     const controller = {
       directory: '/repo', sessionID: 's1', snapshot: store.snapshot,
       draft: ref(''), loading: ref(false), error: ref(null), mutation: ref('idle'),
-      selectedAgent: ref(null), selectedModel: ref(null), providerError,
+      selectedAgent: ref(null), selectedModel: ref(null),
       expandedMessageIDs: computed(() => []), authorityMessages: computed(() => []),
       eventTarget: {}, loadInitial: vi.fn(), loadMore: vi.fn(), send: vi.fn(),
       revert: vi.fn(), fork: vi.fn(), abort: vi.fn(), setExpanded: vi.fn(), recover: vi.fn(),
       selectAgent: vi.fn(), selectModel: vi.fn(), retryProviderError, dispose: vi.fn(),
     }
-    const workspace = { workflow, chat: () => controller, find: vi.fn(), dispose: vi.fn() }
+    const workspace = { workflow, errors, chat: () => controller, find: vi.fn(), dispose: vi.fn() }
     const wrapper = mount(ChatSessionView, {
       global: {
         provide: { [WORKSPACE_CONTROLLERS as symbol]: workspace },
@@ -61,6 +62,7 @@ describe('ChatSessionView parity wiring', () => {
 
     wrapper.unmount()
     workflow.dispose()
+    errors.dispose()
     store.dispose()
   })
 })
