@@ -19,8 +19,7 @@
  */
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import type { ProviderEntry } from '../../api/protocol'
-import type { AgentEntry, CommandEntry } from '../../composables/useCatalogs'
-import type { SelectedModel } from '../../composables/useModelCatalog'
+import type { AgentEntry, CommandEntry, SelectedModel } from '../../composables/useResourceQueries'
 import { accentForeground, darken, directoryColor } from '../../composables/useDirectoryColor'
 import StopConfirmDialog from './StopConfirmDialog.vue'
 import { IconCheck, IconMemory, IconSend, IconSmartToy, IconStop } from './icons'

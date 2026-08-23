@@ -1,16 +1,18 @@
 import { mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getChildren } from '../../api/endpoints'
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { getChildren } from '../../api/resources/sessions'
 import type { SessionSkeleton } from '../../api/protocol'
-import { sessionKey, type CompositeStatus } from '../../composables/useRecentSessions'
+import { sessionKey, type CompositeStatus } from '../../features/sessions/sessionIndexStore'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import RecentSessionsSection from './RecentSessionsSection.vue'
 import SessionRow from './SessionRow.vue'
 import recentSource from './RecentSessionsSection.vue?raw'
 
-vi.mock('../../api/endpoints', () => ({ getChildren: vi.fn() }))
+vi.mock('../../api/resources/sessions', () => ({ getChildren: vi.fn() }))
 
-const getChildrenMock = vi.mocked(getChildren)
+const getChildrenMock = vi.mocked(getChildren) as unknown as Mock<
+  (sessionID: string, options: { directory: string }) => Promise<SessionSkeleton[]>
+>
 
 function sess(id: string, dir: string, overrides: Partial<SessionSkeleton> = {}): SessionSkeleton {
   return {
@@ -81,7 +83,7 @@ describe('RecentSessionsSection 子会话展开（左栏改造需求 2）', () =
       expect(wrapper.find('[data-testid="session-child-row"]').exists()).toBe(true),
     )
     expect(getChildrenMock).toHaveBeenCalledTimes(1)
-    expect(getChildrenMock).toHaveBeenCalledWith('root-1', '/p/a')
+    expect(getChildrenMock).toHaveBeenCalledWith('root-1', { directory: '/p/a' })
 
     await wrapper.get('[data-testid="session-expand"]').trigger('click') // 收起
     expect(wrapper.find('[data-testid="session-children"]').exists()).toBe(false)

@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
-import type { CompositeStatus } from '../../composables/useRecentSessions'
+import type { CompositeStatus } from '../../features/sessions/sessionIndexStore'
 import { directoryColor, paletteForegroundColor } from '../../composables/useDirectoryColor'
 import SessionRow from './SessionRow.vue'
 import SessionActionMenu from './SessionActionMenu.vue'
@@ -104,8 +104,10 @@ describe('SessionRow 选中态展开按钮', () => {
 
 describe('SessionRow 行内容与事件', () => {
   it('标题缺省时回退 id 前 8 位', () => {
+    const session = makeSession()
+    delete session.title
     const wrapper = mount(SessionRow, {
-      props: { session: makeSession({ title: undefined }) },
+      props: { session },
     })
     expect(wrapper.find('.session-row__title').text()).toBe('sess-abc')
   })

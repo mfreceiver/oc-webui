@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
-import type { CompositeStatus } from '../../composables/useRecentSessions'
+import type { CompositeStatus } from '../../features/sessions/sessionIndexStore'
 import { directoryColor, paletteForegroundColor } from '../../composables/useDirectoryColor'
 import { dirBasename } from '../../utils/path'
 import { formatCompactRelative, toTs } from '../../utils/time'
@@ -32,9 +32,9 @@ const props = defineProps<{
   hasPending?: boolean
   selected?: boolean
   /** 归档/删除正在执行；只禁用动作菜单，仍允许切换会话。 */
-  busy?: boolean
+  busy?: boolean | undefined
   /** 窄屏抽屉关闭时收起 Teleport 菜单。 */
-  drawerOpen?: boolean
+  drawerOpen?: boolean | undefined
   /** 左栏改造需求 2：根会话行左侧图标换成展开/收起子会话的 chevron。 */
   expandable?: boolean
   /** 子会话清单当前展开态（状态由父层持有——展开记忆不在本组件）。 */
@@ -42,7 +42,7 @@ const props = defineProps<{
   /** 需求⑦：该行有子会话被选中（仅影响未展开时三角高亮，行本身不高亮）。 */
   descendantSelected?: boolean
   /** T8（ux-batch-d #6）：composite busy 状态（自身或子树 busy）。 */
-  composite?: CompositeStatus
+  composite?: CompositeStatus | undefined
   /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
   topologyIncomplete?: boolean
   /** 目录模式（已关联项目展开的子会话行）：副标题隐藏目录名与 hash 色点，

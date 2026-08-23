@@ -1,6 +1,20 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getActions, invokeAction } from '../../api/endpoints'
+import { getGlobalHealth } from '../../api/health'
 import ConnectionPopover from './ConnectionPopover.vue'
+
+vi.mock('../../api/endpoints', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/endpoints')>()
+  return { ...actual, getActions: vi.fn(), invokeAction: vi.fn() }
+})
+vi.mock('../../api/health', () => ({ getGlobalHealth: vi.fn() }))
+
+beforeEach(() => {
+  vi.mocked(getGlobalHealth).mockResolvedValue({ healthy: true, version: 'test' })
+  vi.mocked(getActions).mockResolvedValue({ enabled: true, actions: [] })
+  vi.mocked(invokeAction).mockResolvedValue({ kind: 'exec', ok: true })
+})
 
 afterEach(() => {
   document.body.innerHTML = ''

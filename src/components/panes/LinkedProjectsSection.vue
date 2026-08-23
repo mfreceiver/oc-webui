@@ -2,13 +2,14 @@
 import { computed, ref } from 'vue'
 import type { DirectoryEntry, SessionSkeleton } from '../../api/protocol'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
-import { sessionKey, type CompositeStatus, type SessionKey } from '../../composables/useRecentSessions'
+import { sessionKey, type CompositeStatus, type SessionKey } from '../../features/sessions/sessionIndexStore'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import { useNowTick } from '../../composables/useNowTick'
 import { formatCompactRelative, toTs } from '../../utils/time'
 import { IconAdd, IconChevronRight, IconClose, IconExpandMore, IconManageSearch } from '../chat/icons'
 import { dirBasename, disambiguateByParent } from '../../utils/path'
 import SessionRow from './SessionRow.vue'
+import ConfirmDialog from '../../ui/overlays/ConfirmDialog.vue'
 
 /**
  * 已关联项目分区（redesign §2.3；Wave 3 F1 拆分入口）：项目行 = 色点 +
@@ -32,7 +33,7 @@ const props = defineProps<{
    * B2：项目展开数据源——useRecentSessions.projectGroups（normalizeDirKey → 该目录
    * 非归档根会话 desc，**不随全局 RECENT top-N 截断**）；不为项目展开发起额外请求。
    */
-  projectGroups?: Record<string, SessionSkeleton[]>
+  projectGroups?: Record<string, SessionSkeleton[]> | undefined
   /** 可能不完整目录（normalizeDirKey 键：请求失败 / 单目录分页或全局合并上限截断）。 */
   partial?: string[]
   collapsed?: boolean
@@ -41,9 +42,9 @@ const props = defineProps<{
   /** T8 同款：composite busy 状态表（键 sessionKey(directory, sid)，LeftPane
    *  与 RecentSessionsSection 共用同一数据源下传）——子会话行 force-abort
    *  菜单项与 busy 徽标的真实数据入口。 */
-  compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus>
+  compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus> | undefined
   /** 归档/删除执行中的 sid 集合（与近期会话链同源）——操作中禁用子行菜单。 */
-  busySessionIds?: ReadonlySet<string>
+  busySessionIds?: ReadonlySet<string> | undefined
 }>()
 
 const emit = defineEmits<{
@@ -184,10 +185,20 @@ function onRowKeydown(event: KeyboardEvent, directory: string): void {
   toggleProject(directory)
 }
 
+const unlinkTarget = ref<string | null>(null)
+
 function onUnlink(directory: string): void {
-  if (window.confirm(`取消关联项目「${dirBasename(directory)}」？`)) {
-    emit('unlink', directory)
-  }
+  unlinkTarget.value = directory
+}
+
+function confirmUnlink(): void {
+  const directory = unlinkTarget.value
+  unlinkTarget.value = null
+  if (directory !== null) emit('unlink', directory)
+}
+
+function closeUnlinkDialog(open: boolean): void {
+  if (!open) unlinkTarget.value = null
 }
 </script>
 
@@ -337,6 +348,15 @@ function onUnlink(directory: string): void {
         </div>
       </template>
     </div>
+    <ConfirmDialog
+      :open="unlinkTarget !== null"
+      title="取消关联项目"
+      :body="unlinkTarget === null ? '' : `确定取消关联项目「${dirBasename(unlinkTarget)}」？`"
+      confirm-text="取消关联"
+      danger
+      @update:open="closeUnlinkDialog"
+      @confirm="confirmUnlink"
+    />
   </section>
 </template>
 

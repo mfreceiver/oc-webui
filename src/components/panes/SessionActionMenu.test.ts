@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { CompositeStatus } from '../../composables/useRecentSessions'
+import type { CompositeStatus } from '../../features/sessions/sessionIndexStore'
 import SessionActionMenu from './SessionActionMenu.vue'
 
 const mockSession = { id: 'sess-1', directory: '/work', title: '测试会话' }

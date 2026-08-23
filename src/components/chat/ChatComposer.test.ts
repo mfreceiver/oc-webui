@@ -13,7 +13,7 @@ import { nextTick } from 'vue'
 import ChatComposer from './ChatComposer.vue'
 import composerSource from './ChatComposer.vue?raw'
 import StopConfirmDialog from './StopConfirmDialog.vue'
-import type { AgentEntry, CommandEntry } from '../../composables/useCatalogs'
+import type { AgentEntry, CommandEntry } from '../../composables/useResourceQueries'
 import type { ProviderEntry } from '../../api/protocol'
 import { accentForeground, darken, directoryColor } from '../../composables/useDirectoryColor'
 

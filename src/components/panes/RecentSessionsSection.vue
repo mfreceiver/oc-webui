@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
-import { getChildren } from '../../api/endpoints'
-import { sessionKey, type CompositeStatus, type SessionKey } from '../../composables/useRecentSessions'
+import { getChildren } from '../../api/resources/sessions'
+import { sessionKey, type CompositeStatus, type SessionKey } from '../../features/sessions/sessionIndexStore'
+import { projectSessionListItem } from '../../features/sessions/sessionSelectors'
 import { formatCompactRelative, toTs } from '../../utils/time'
 import { useNowTick } from '../../composables/useNowTick'
 import { directoryColor } from '../../composables/useDirectoryColor'
@@ -15,7 +16,7 @@ import { IconChevronRight, IconExpandMore, IconHelpOutline, IconSearchOff } from
  * degraded/partial 提示细条、loadMore 按钮；数据源 useRecentSessions 零改动复用。
  *
  * 左栏改造需求 2：根会话行可展开子会话清单——展开时懒加载
- * getChildren(sid, directory)（v4 global 列表 parent=none 只有根，子会话须按
+ * getChildren(sid, { directory })（v4 global 列表 parent=none 只有根，子会话须按
  * parent 查询）；首次拉取结果与展开态组件内缓存（Map/Set，不持久化），digest
  * status 变化不强求刷新子树（简单先行）。子行点击走既有 select 链直达子会话。
  */
@@ -37,14 +38,14 @@ const props = defineProps<{
   /** Lane J2：选中会话的父会话 id（子会话时非 null）——从未展开/未加载 children 时父行三角高亮用。 */
   selectedParentId?: string | null
   /** Lane J2：子活动时间戳查询函数——每根行副标题计算用。 */
-  childActivityOf?: ((directory: string, rootSid: string) => number | null)
+  childActivityOf?: ((directory: string, rootSid: string) => number | null) | undefined
   collapsed?: boolean
   /** 单一中轨中，另一个分区收起时填满剩余空间。 */
   fill?: boolean
-  busySessionIds?: ReadonlySet<string>
-  drawerOpen?: boolean
+  busySessionIds?: ReadonlySet<string> | undefined
+  drawerOpen?: boolean | undefined
   /** T8（ux-batch-d #6）：composite busy 状态表（键 sessionKey(directory, sid)）。 */
-  compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus>
+  compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus> | undefined
   /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
   topologyIncomplete?: boolean
 }>()
@@ -96,8 +97,8 @@ async function toggleExpand(s: SessionSkeleton): Promise<void> {
   if (childrenBySid.value.has(s.id) || errorSids.value.has(s.id)) return
   loadingSids.value.add(s.id)
   try {
-    const children = await getChildren(s.id, s.directory)
-    childrenBySid.value.set(s.id, [...children].sort(compareChildrenDesc))
+    const children = await getChildren(s.id, { directory: s.directory })
+    childrenBySid.value.set(s.id, children.map(projectSessionListItem).sort(compareChildrenDesc))
   } catch {
     errorSids.value.add(s.id)
   } finally {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { SessionSkeleton } from '../../api/protocol'
-import type { CompositeStatus } from '../../composables/useRecentSessions'
+import type { CompositeStatus } from '../../features/sessions/sessionIndexStore'
 import { nextTick, onBeforeUnmount, computed, ref, watch } from 'vue'
 import { IconArchive, IconDelete, IconEdit, IconStop } from '../chat/icons'
 
@@ -10,7 +10,7 @@ const props = defineProps<{
   session: SessionSkeleton
   disabled?: boolean
   /** T8（ux-batch-d #8）：composite busy 状态——selfBusy 或子树 busy 时渲染强制中止入口。 */
-  composite?: CompositeStatus
+  composite?: CompositeStatus | undefined
 }>()
 
 const emit = defineEmits<{

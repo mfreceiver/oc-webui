@@ -17,7 +17,7 @@ import type {
   QuestionEntry,
   SessionStatusEntry,
 } from '../../api/protocol'
-import type { CompositeStatus } from '../../composables/useRecentSessions'
+import type { CompositeStatus } from '../../features/sessions/sessionIndexStore'
 import PermissionCard from '../PermissionCard.vue'
 import QuestionCard from '../QuestionCard.vue'
 import ProviderErrorCard from './ProviderErrorCard.vue'

@@ -4,9 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import type { DigestPayload } from '../api/protocol'
 import LeftPane from '../components/panes/LeftPane.vue'
 import RightPane from '../components/panes/RightPane.vue'
-import { useDirectories } from '../composables/useDirectories'
 import { useProjectFavorites } from '../composables/useProjectFavorites'
-import { useRecentSessions } from '../composables/useRecentSessions'
+import { useDirectories } from '../composables/useResourceQueries'
 import { useSseAdapter, type SseAdapter } from '../sse2'
 import ToastHost from '../ui/feedback/ToastHost.vue'
 import { useToast } from '../ui/feedback/useToast'
@@ -14,6 +13,7 @@ import ConfirmDialog from '../ui/overlays/ConfirmDialog.vue'
 import DialogRoot from '../ui/overlays/DialogRoot.vue'
 import WorkspaceLayout from '../layouts/WorkspaceLayout.vue'
 import { createSessionCommands } from '../features/sessions/useSessionCommands'
+import { useSessionIndex } from '../features/sessions/useSessionIndex'
 import { createWorkspaceControllers, WORKSPACE_CONTROLLERS } from '../features/workspace/useWorkspaceControllers'
 import { createWorkspaceEventDispatcher } from '../features/workspace/useWorkspaceEventBridge'
 import { useWorkspacePanes } from '../features/workspace/useWorkspacePanes'
@@ -29,7 +29,7 @@ const router = useRouter()
 const toast = useToast()
 const favorites = useProjectFavorites()
 const directories = useDirectories()
-const recent = useRecentSessions({ favorites: favorites.favorites, topology: true })
+const recent = useSessionIndex({ favorites: favorites.favorites })
 const selection = useWorkspaceSelection()
 const panes = useWorkspacePanes()
 const rightPaneRoute = useWorkspaceRightPaneRoute({ route, router, directory: selection.directory })
@@ -115,7 +115,7 @@ async function saveRename(): Promise<void> {
   if (target === null || title === '') return
   try {
     await commands.rename(target.id, target.directory, title)
-    recent.updateLocalTitle(target.id, title)
+    recent.updateLocalTitle(target.directory, target.id, title)
     renameTarget.value = null
     notify('会话已重命名', 'success')
   } catch (error) {

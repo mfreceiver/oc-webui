@@ -1,5 +1,6 @@
 import type {
   CreatedSession,
+  ForkedSession,
   SessionDetailsResult,
   SessionModel,
   SessionProject,
@@ -160,6 +161,11 @@ export const decodeSessionDetailsResult: Decoder<SessionDetailsResult> = (value,
 export const decodeCreatedSession: Decoder<CreatedSession> = (value, endpoint) => {
   const root = record(value, endpoint, 'create session 响应须为对象')
   return { id: nonEmptyString(root['id'], endpoint, 'create session.id 须为非空字符串') }
+}
+
+export const decodeForkedSession: Decoder<ForkedSession> = (value, endpoint) => {
+  const root = record(value, endpoint, 'fork session 响应须为对象')
+  return { id: nonEmptyString(root['id'], endpoint, 'fork session.id 须为非空字符串') }
 }
 
 export const decodeTodos: Decoder<TodoEntry[]> = (value, endpoint) =>

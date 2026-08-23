@@ -103,6 +103,11 @@ export interface CreatedSession {
   id: string
 }
 
+/** Successful fork response; only the new session identity is needed by navigation. */
+export interface ForkedSession {
+  id: string
+}
+
 /** Command invocation payload (§10.1 write #12). */
 export interface CommandInput {
   command: string

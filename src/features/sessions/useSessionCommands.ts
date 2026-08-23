@@ -13,6 +13,7 @@ export interface SessionCommandDependencies {
   forkSession?: typeof forkSession
   revertSession?: typeof revertSession
   collectSubtree?: (rootID: string, directory: string) => Promise<{ ids: string[]; failedParentIds: string[] }>
+  navigateToSession?: (sessionID: string, directory: string) => Promise<void> | void
 }
 
 async function defaultCollect(rootID: string, directory: string): Promise<{ ids: string[]; failedParentIds: string[] }> {
@@ -53,6 +54,10 @@ export function createSessionCommands(dependencies: SessionCommandDependencies =
   const fork = dependencies.forkSession ?? forkSession
   const revert = dependencies.revertSession ?? revertSession
   const collect = dependencies.collectSubtree ?? defaultCollect
+  const navigateToSession = dependencies.navigateToSession ?? (async (sessionID: string, directory: string) => {
+    const { default: router } = await import('../../router')
+    await router.push({ name: 'session-chat', params: { sessionId: sessionID }, query: { directory } })
+  })
   return {
     confirmation,
     request(input) { confirmation.value = { ...input, ids: input.ids ?? [input.sessionID] } },
@@ -72,7 +77,10 @@ export function createSessionCommands(dependencies: SessionCommandDependencies =
     },
     rename(sessionID, directory, title) { return update(sessionID, { title }, { directory }) },
     create(directory, title) { return create(title === undefined ? {} : { title }, { directory }) },
-    fork(sessionID, directory, messageID) { return fork(sessionID, messageID === undefined ? {} : { messageID }, { directory }) },
+    async fork(sessionID, directory, messageID) {
+      const result = await fork(sessionID, messageID === undefined ? {} : { messageID }, { directory })
+      await navigateToSession(result.id, directory)
+    },
     revert(sessionID, directory, messageID) { return revert(sessionID, { messageID }, { directory }) },
     abort(sessionID, directory) { return abort(sessionID, { directory }) },
   }

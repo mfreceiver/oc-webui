@@ -12,7 +12,7 @@ import LinkedProjectsSection from './LinkedProjectsSection.vue'
 import RecentSessionsSection from './RecentSessionsSection.vue'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import { useTheme, type ThemePreference } from '../../composables/useTheme'
-import type { CompositeStatus, SessionKey } from '../../composables/useRecentSessions'
+import type { CompositeStatus, SessionKey } from '../../features/sessions/sessionIndexStore'
 import { APP_DISPLAY_NAME } from '../../version'
 
 /**

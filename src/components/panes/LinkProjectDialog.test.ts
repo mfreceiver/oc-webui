@@ -4,20 +4,17 @@
 // 与 LeftPane 实际用法一致：组件常驻挂载（open=false），靠 open 切换触发加载。
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getDirectories } from '../../api/endpoints'
-import type { DirectoryEntry } from '../../api/protocol'
+import type { DirectoryEntry } from '../../api/contracts'
+import { listDirectories } from '../../api/resources/files'
 import { __resetFavoritesFromStorage, useProjectFavorites } from '../../composables/useProjectFavorites'
 import LinkProjectDialog from './LinkProjectDialog.vue'
 
-vi.mock('../../api/endpoints', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../api/endpoints')>()),
-  getDirectories: vi.fn(),
-}))
+vi.mock('../../api/resources/files', () => ({ listDirectories: vi.fn() }))
 
 beforeEach(() => {
   localStorage.clear()
   __resetFavoritesFromStorage()
-  vi.mocked(getDirectories).mockReset().mockResolvedValue([])
+  vi.mocked(listDirectories).mockReset().mockResolvedValue({ items: [], discoveryComplete: true })
 })
 
 afterEach(() => {
@@ -37,7 +34,7 @@ describe('LinkProjectDialog', () => {
     const wrapper = mountDialog()
     expect(wrapper.find('.dialog').exists()).toBe(false)
     expect(wrapper.text()).toBe('')
-    expect(getDirectories).not.toHaveBeenCalled()
+    expect(listDirectories).not.toHaveBeenCalled()
   })
 
   it('标题栏右端先提供浏览目录选取，再提供关闭；浏览只发出切换事件', async () => {
@@ -58,14 +55,14 @@ describe('LinkProjectDialog', () => {
 
   it('切 open=true 拉取目录：加载中 spinner 文案，成功后渲染 basename/完整路径/会话数', async () => {
     let resolveDirs!: (v: DirectoryEntry[]) => void
-    vi.mocked(getDirectories).mockReturnValue(
-      new Promise<DirectoryEntry[]>((resolve) => {
-        resolveDirs = resolve
+    vi.mocked(listDirectories).mockReturnValue(
+      new Promise((resolve) => {
+        resolveDirs = (items) => resolve({ items, discoveryComplete: true })
       }),
     )
     const wrapper = mountDialog()
     await wrapper.setProps({ open: true })
-    expect(getDirectories).toHaveBeenCalledTimes(1)
+    expect(listDirectories).toHaveBeenCalledTimes(1)
     expect(wrapper.get('.dialog__state').text()).toContain('加载目录')
 
     resolveDirs([
@@ -75,50 +72,50 @@ describe('LinkProjectDialog', () => {
     await flushPromises()
     const rows = wrapper.findAll('.dialog__row')
     expect(rows).toHaveLength(2)
-    expect(rows[0].text()).toContain('alpha')
-    expect(rows[0].text()).toContain('/work/alpha')
-    expect(rows[0].text()).toContain('3 会话')
-    expect(rows[0].find('.dialog__dot').exists()).toBe(true)
-    expect(rows[1].text()).toContain('beta')
-    expect(rows[1].text()).not.toContain('会话') // rootSessionCount 缺省不渲染计数
+    expect(rows[0]!.text()).toContain('alpha')
+    expect(rows[0]!.text()).toContain('/work/alpha')
+    expect(rows[0]!.text()).toContain('3 会话')
+    expect(rows[0]!.find('.dialog__dot').exists()).toBe(true)
+    expect(rows[1]!.text()).toContain('beta')
+    expect(rows[1]!.text()).not.toContain('会话') // rootSessionCount 缺省不渲染计数
   })
 
   it('计数口径与关联后展示对齐：优先活跃数；全归档目录标注「N 会话已归档」', async () => {
-    vi.mocked(getDirectories).mockResolvedValue([
+    vi.mocked(listDirectories).mockResolvedValue({ items: [
       { directory: '/work/mixed', rootSessionCount: 5, activeRootSessionCount: 2 },
       { directory: '/home/mar/personal_projects/apapi', rootSessionCount: 3, activeRootSessionCount: 0, archivedOnly: true },
       { directory: '/work/active-only', rootSessionCount: 4, activeRootSessionCount: 4 },
       { directory: '/work/zero', rootSessionCount: 0, activeRootSessionCount: 0 },
-    ])
+    ], discoveryComplete: true })
     const wrapper = mountDialog()
     await wrapper.setProps({ open: true })
     await flushPromises()
     const rows = wrapper.findAll('.dialog__row')
-    expect(rows[0].text()).toContain('2 会话')
-    expect(rows[0].text()).not.toContain('已归档')
-    expect(rows[1].text()).toContain('3 会话已归档')
-    expect(rows[2].text()).toContain('4 会话')
-    expect(rows[3].text()).toContain('0 会话')
+    expect(rows[0]!.text()).toContain('2 会话')
+    expect(rows[0]!.text()).not.toContain('已归档')
+    expect(rows[1]!.text()).toContain('3 会话已归档')
+    expect(rows[2]!.text()).toContain('4 会话')
+    expect(rows[3]!.text()).toContain('0 会话')
   })
 
   it('候选过滤已收藏目录（normalize 键比较，同键不同形态同样视为已收藏）', async () => {
     localStorage.setItem('oc-webui:project-favorites', JSON.stringify(['/work/alpha']))
     __resetFavoritesFromStorage()
-    vi.mocked(getDirectories).mockResolvedValue([
+    vi.mocked(listDirectories).mockResolvedValue({ items: [
       { directory: '/work/alpha' },
       { directory: '/work/beta' },
       { directory: '/work/alpha/' },
-    ])
+    ], discoveryComplete: true })
     const wrapper = mountDialog()
     await wrapper.setProps({ open: true })
     await flushPromises()
     const rows = wrapper.findAll('.dialog__row')
     expect(rows).toHaveLength(1)
-    expect(rows[0].text()).toContain('/work/beta')
+    expect(rows[0]!.text()).toContain('/work/beta')
   })
 
   it('没有可关联目录时空态文案', async () => {
-    vi.mocked(getDirectories).mockResolvedValue([])
+    vi.mocked(listDirectories).mockResolvedValue({ items: [], discoveryComplete: true })
     const wrapper = mountDialog()
     await wrapper.setProps({ open: true })
     await flushPromises()
@@ -126,9 +123,9 @@ describe('LinkProjectDialog', () => {
   })
 
   it('加载失败显示错误文案，重试成功后恢复列表', async () => {
-    vi.mocked(getDirectories)
+    vi.mocked(listDirectories)
       .mockRejectedValueOnce(new Error('network down'))
-      .mockResolvedValueOnce([{ directory: '/work/beta' }])
+      .mockResolvedValueOnce({ items: [{ directory: '/work/beta' }], discoveryComplete: true })
     const wrapper = mountDialog()
     await wrapper.setProps({ open: true })
     await flushPromises()
@@ -136,12 +133,12 @@ describe('LinkProjectDialog', () => {
 
     await wrapper.get('.dialog__retry').trigger('click')
     await flushPromises()
-    expect(getDirectories).toHaveBeenCalledTimes(2)
+    expect(listDirectories).toHaveBeenCalledTimes(2)
     expect(wrapper.findAll('.dialog__row')).toHaveLength(1)
   })
 
   it('点击行：addFavorite 入收藏并 emit linked(directory) + close', async () => {
-    vi.mocked(getDirectories).mockResolvedValue([{ directory: '/work/beta' }])
+    vi.mocked(listDirectories).mockResolvedValue({ items: [{ directory: '/work/beta' }], discoveryComplete: true })
     const wrapper = mountDialog()
     await wrapper.setProps({ open: true })
     await flushPromises()
@@ -157,13 +154,13 @@ describe('LinkProjectDialog', () => {
       props: { open: true },
       global: { stubs: { Teleport: true } },
     })
-    expect(getDirectories).toHaveBeenCalledTimes(1)
+    expect(listDirectories).toHaveBeenCalledTimes(1)
     await flushPromises()
     expect(wrapper.find('.dialog__state--error').exists()).toBe(false)
   })
 
   it('点击遮罩空白处仅 emit close（不收藏、不 emit linked）', async () => {
-    vi.mocked(getDirectories).mockResolvedValue([{ directory: '/work/beta' }])
+    vi.mocked(listDirectories).mockResolvedValue({ items: [{ directory: '/work/beta' }], discoveryComplete: true })
     const wrapper = mountDialog()
     await wrapper.setProps({ open: true })
     await flushPromises()

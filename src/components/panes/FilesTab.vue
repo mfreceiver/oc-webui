@@ -184,7 +184,7 @@ async function downloadFile(entry: LegacyEntry): Promise<void> {
   }
 }
 
-function onDocumentMousedown(event: MouseEvent): void {
+function onDocumentPointerdown(event: PointerEvent): void {
   if (menuOpenFor.value !== null) {
     const target = event.target
     if (!(target instanceof HTMLElement)) {
@@ -198,7 +198,7 @@ function onDocumentMousedown(event: MouseEvent): void {
 }
 
 onMounted(() => {
-  document.addEventListener('mousedown', onDocumentMousedown)
+  document.addEventListener('pointerdown', onDocumentPointerdown)
   cwd.value = rootPath.value
   consumeFileRequest()
   void loadDirectory(rootPath.value)
@@ -206,7 +206,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true // 作废在途下载任务（挂起的 getFileRaw()/blob() 完成后不落地）
-  document.removeEventListener('mousedown', onDocumentMousedown)
+  document.removeEventListener('pointerdown', onDocumentPointerdown)
 })
 
 watch(fileRequest, consumeFileRequest)
@@ -227,7 +227,7 @@ watch(
   },
 )
 
-/* onMounted 已在上方定义（含 document mousedown 监听） */
+/* onMounted 已在上方定义（含 document pointerdown 监听） */
 </script>
 
 <template>

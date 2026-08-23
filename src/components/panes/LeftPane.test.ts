@@ -3,7 +3,9 @@ import type { Component } from 'vue'
 import { APP_VERSION } from '../../version'
 import { flushPromises, mount } from '@vue/test-utils'
 import { getActions, invokeAction } from '../../api/endpoints'
-import { sessionKey, type CompositeStatus } from '../../composables/useRecentSessions'
+import { getGlobalHealth } from '../../api/health'
+import { listDirectories } from '../../api/resources/files'
+import { sessionKey, type CompositeStatus } from '../../features/sessions/sessionIndexStore'
 import { useTheme } from '../../composables/useTheme'
 import LeftPane from './LeftPane.vue'
 
@@ -12,6 +14,11 @@ import LeftPane from './LeftPane.vue'
 vi.mock('../../api/endpoints', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/endpoints')>()
   return { ...actual, getActions: vi.fn(), invokeAction: vi.fn() }
+})
+vi.mock('../../api/health', () => ({ getGlobalHealth: vi.fn() }))
+vi.mock('../../api/resources/files', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/resources/files')>()
+  return { ...actual, listDirectories: vi.fn() }
 })
 
 const getActionsMock = vi.mocked(getActions)
@@ -59,6 +66,10 @@ function mountPane(
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(getGlobalHealth).mockResolvedValue({ healthy: true, version: 'test' })
+  vi.mocked(listDirectories).mockResolvedValue({ items: [], discoveryComplete: true })
+  getActionsMock.mockResolvedValue({ enabled: true, actions: [] })
+  invokeActionMock.mockResolvedValue({ kind: 'exec', ok: true })
   localStorage.clear()
   document.documentElement.removeAttribute('data-theme')
 })

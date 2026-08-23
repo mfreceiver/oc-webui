@@ -135,8 +135,8 @@ describe('FilesTab：目录浏览', () => {
     await flushPromises()
 
     const entries = wrapper.findAll('[data-testid="files-entry"]')
-    expect(entries[0].get('[data-testid="files-entry-ignored"]').attributes('aria-label')).toBe('不同步（Git 已忽略）')
-    expect(entries[1].find('[data-testid="files-entry-ignored"]').exists()).toBe(false)
+    expect(entries[0]!.get('[data-testid="files-entry-ignored"]').attributes('aria-label')).toBe('不同步（Git 已忽略）')
+    expect(entries[1]!.find('[data-testid="files-entry-ignored"]').exists()).toBe(false)
   })
 
   it('目录点击下钻；返回按钮与面包屑可回到 workdir', async () => {
@@ -351,10 +351,11 @@ describe('FilesTab：目录浏览', () => {
       await nextTick()
       expect(wrapper.find('[data-testid="files-entry-menu"]').exists()).toBe(true)
 
-      // 模拟 document mousedown（点击 body——菜单外）
-      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      // Pointer Events：模拟 document pointerdown（点击 body——菜单外）
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
       await nextTick()
       expect(wrapper.find('[data-testid="files-entry-menu"]').exists()).toBe(false)
+      expect(FilesTabSource).not.toContain("addEventListener('mousedown'")
     })
 
     it('下载失败显示错误行', async () => {
@@ -459,15 +460,15 @@ describe('FilesTab：目录浏览', () => {
 
       const moreButtons = wrapper.findAll('[data-testid="files-entry-more"]')
       // 第一行菜单无向上修饰
-      await moreButtons[0].trigger('click')
+      await moreButtons[0]!.trigger('click')
       await nextTick()
       let menu = wrapper.get('[data-testid="files-entry-menu"]')
       expect(menu.classes()).not.toContain('files-entry-menu--up')
-      await moreButtons[0].trigger('click')
+      await moreButtons[0]!.trigger('click')
       await nextTick()
 
       // 最后一行菜单有向上修饰
-      await moreButtons[2].trigger('click')
+      await moreButtons[2]!.trigger('click')
       await nextTick()
       menu = wrapper.get('[data-testid="files-entry-menu"]')
       expect(menu.classes()).toContain('files-entry-menu--up')

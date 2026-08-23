@@ -35,4 +35,15 @@ describe('createSessionCommands', () => {
     expect(collect).toHaveBeenCalledWith('root', '/repo')
     expect(kind === 'archive' ? archive : remove).toHaveBeenCalledTimes(2)
   })
+
+  it('fork 解码新会话 ID 后导航到同目录新会话', async () => {
+    const navigateToSession = vi.fn().mockResolvedValue(undefined)
+    const forkSession = vi.fn().mockResolvedValue({ id: 'forked' })
+    const commands = createSessionCommands({ forkSession, navigateToSession })
+
+    await commands.fork('source', '/repo', 'm1')
+
+    expect(forkSession).toHaveBeenCalledWith('source', { messageID: 'm1' }, { directory: '/repo' })
+    expect(navigateToSession).toHaveBeenCalledWith('forked', '/repo')
+  })
 })

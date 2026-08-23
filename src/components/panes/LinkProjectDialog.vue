@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { getDirectories } from '../../api/endpoints'
+import { computed, watch } from 'vue'
 import type { DirectoryEntry } from '../../api/protocol'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import { useProjectFavorites, normalizeDirKey } from '../../composables/useProjectFavorites'
+import { useDirectories } from '../../composables/useResourceQueries'
 import { dirBasename } from '../../utils/path'
 import { IconAdd, IconClose } from '../chat/icons'
 
@@ -27,26 +27,17 @@ const emit = defineEmits<{
 
 const { favoriteKeys, addFavorite } = useProjectFavorites()
 
-const loading = ref(false)
-const error = ref<string | null>(null)
-const directories = ref<DirectoryEntry[] | null>(null)
+const directoryQuery = useDirectories({ eager: false })
+const { directories, error } = directoryQuery
+const loading = computed(() => directoryQuery.directoriesState.value === 'pending')
 
 /** 候选目录：未 favorite 的目录。 */
 const candidates = computed(() =>
-  (directories.value ?? []).filter((d) => !favoriteKeys.value.has(normalizeDirKey(d.directory))),
+  directories.value.filter((d) => !favoriteKeys.value.has(normalizeDirKey(d.directory))),
 )
 
 async function load(): Promise<void> {
-  loading.value = true
-  error.value = null
-  try {
-    directories.value = await getDirectories()
-  } catch (err) {
-    directories.value = null
-    error.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    loading.value = false
-  }
+  await directoryQuery.loadDirectories()
 }
 
 watch(

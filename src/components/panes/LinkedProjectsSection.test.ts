@@ -4,7 +4,7 @@ import LinkedProjectsSection from './LinkedProjectsSection.vue'
 import type { SessionSkeleton } from '../../api/protocol'
 import linkedSource from './LinkedProjectsSection.vue?raw'
 import { directoryColor } from '../../composables/useDirectoryColor'
-import { sessionKey, type CompositeStatus } from '../../composables/useRecentSessions'
+import { sessionKey, type CompositeStatus } from '../../features/sessions/sessionIndexStore'
 
 const session = (overrides: Record<string, unknown> = {}): SessionSkeleton =>
   ({
@@ -398,13 +398,14 @@ describe('LinkedProjectsSection：B4 关联项目条目按钮重排', () => {
 
   it('取消关联按钮仍在（位置变更后）可点击 emit unlink，不触发行展开', async () => {
     const wrapper = mountSection()
-    vi.stubGlobal('confirm', vi.fn(() => true))
     const row = wrapper.get('[data-testid="linked-project-row"]')
     await row.trigger('click')
     expect(wrapper.emitted('projectClick')).toHaveLength(1)
 
     const unlink = wrapper.get('[data-testid="linked-project-unlink"]')
     await unlink.trigger('click')
+    expect(wrapper.find('[data-testid="dialog-root"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="confirm-dialog-confirm"]').trigger('click')
     expect(wrapper.emitted('unlink')).toEqual([['/p/a']])
     expect(wrapper.emitted('projectClick')).toHaveLength(1)
     expect(wrapper.findAll('[data-testid="linked-project-session"]')).toHaveLength(2)
@@ -434,7 +435,6 @@ describe('LinkedProjectsSection：SF2 取消关联纯净性', () => {
   it('取消关联只 emit unlink：零 SlimAPI 请求（fetch 未被调用）、不改 projectGroups / session.directory', async () => {
     const fetchSpy = vi.fn()
     vi.stubGlobal('fetch', fetchSpy)
-    vi.stubGlobal('confirm', vi.fn(() => true)) // happy-dom 无 confirm 实现，全局打桩
 
     const groups: Record<string, SessionSkeleton[]> = {
       'p/x': [
@@ -457,6 +457,8 @@ describe('LinkedProjectsSection：SF2 取消关联纯净性', () => {
     expect(wrapper.findAll('[data-testid="linked-project-session"]')).toHaveLength(1)
 
     await wrapper.get('[data-testid="linked-project-unlink"]').trigger('click')
+    expect(wrapper.emitted('unlink')).toBeUndefined()
+    await wrapper.get('[data-testid="confirm-dialog-confirm"]').trigger('click')
     expect(wrapper.emitted('unlink')).toEqual([['/p/x']]) // 原始目录串透传
     expect(fetchSpy).not.toHaveBeenCalled() // 无 SlimAPI 请求（也不新发其它网络请求）
     expect(groups).toEqual(groupsBefore) // session.directory 等数据未被组件改写

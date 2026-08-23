@@ -6,6 +6,7 @@ export {
   decodeSessionStatus,
   decodeSessionDetailsResult,
   decodeCreatedSession,
+  decodeForkedSession,
   decodeSessionSkeletons,
   decodeTodos,
 } from './sessions'

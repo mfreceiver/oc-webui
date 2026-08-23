@@ -2,6 +2,7 @@ import type {
   CommandInput,
   CreateSessionInput,
   CreatedSession,
+  ForkedSession,
   FileDiff,
   QueryEntry,
   RevertInput,
@@ -15,6 +16,7 @@ import type {
 } from '../contracts'
 import {
   decodeCreatedSession,
+  decodeForkedSession,
   decodeFileDiffs,
   decodeSessionDetailsResult,
   decodeSessionSkeletonV4,
@@ -218,11 +220,11 @@ export function getDiff(sessionID: string, messageID: string | undefined, option
   })
 }
 
-/** POST fork; unstable upstream body intentionally discarded (§10.1 write #7). */
-export function forkSession(sessionID: string, input: { messageID?: string }, options: DirectoryRequestOptions): Promise<void> {
+/** POST fork; slimapi passes through the new session body and its stable id. */
+export function forkSession(sessionID: string, input: { messageID?: string }, options: DirectoryRequestOptions): Promise<ForkedSession> {
   return request({
     path: `/slimapi/session/${requiredID(sessionID, 'sessionID')}/fork`, method: 'POST', directory: options.directory,
-    body: input, retry: WRITE_RETRY, cache: 'none', response: { kind: 'void' }, ...signalOption(options),
+    body: input, retry: WRITE_RETRY, cache: 'none', response: { kind: 'json', decode: decodeForkedSession }, ...signalOption(options),
   })
 }
 
