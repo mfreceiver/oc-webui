@@ -104,6 +104,12 @@ export interface UseMessagesOptions {
   serverMerge?: boolean
   /** 权威首页/冷启动结算后的通知；不改变既有加载语义，仅供交接补偿。 */
   onAuthoritySettled?: () => void
+  /** β（4.12.0 修订六终态收口）：权威响应 items 落地通知——五个列表级写点
+   *  统一在 merge 前回调（requestSeq = 该请求发起时代次）。消费方（ChatView）
+   *  据此执行五步算法的步骤 2/3 判定：响应含 live 消息且其仍有未完成
+   *  streamOwned part → 发起 /full 收口对账（fetchFullForLiveClosure）。
+   *  同步回调；消费方自行异步收口，异常不回流本层写路径。 */
+  onAuthorityItems?: (items: MessageSkeleton[], requestSeq: number) => void
 }
 
 export type ImmediateRefreshResult =
@@ -173,6 +179,10 @@ export interface UseMessagesReturn {
   refreshImmediate(liveMessageID?: string): Promise<ImmediateRefreshResult>
   /** 拉取 full 消息替换列表内 skeleton；directory 显式参数优先于 opts.directory。 */
   expandMessage(mid: string, directory?: string): Promise<void>
+  /** β（4.12.0 修订六终态收口五步·步骤 3）：live 消息 /full 对账读（在途
+   *  合并 + 会话代际闸；不写列表。null = 丢弃/失败——由下轮 revision 对账
+   *  自然重试，消费方不得据此变更本地流式状态）。 */
+  fetchFullForLiveClosure(mid: string): Promise<MessageSkeleton | null>
   /** SSE session.digest 帧入口（上层负责 JSON.parse frame.data）。 */
   onDigest(payload: DigestPayload): void
   /** SSE server.connected / resync 帧入口：节流后的权威冷启动恢复。 */
@@ -412,6 +422,9 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     }
     authorityWriteSeq += 1
     authorityWrite.value = { generation: authorityWriteSeq, freshIds, requestSeq }
+    // β（4.12.0 修订六终态收口）：权威 items 落地通知（五步算法步骤 2/3 的
+    // 判定入口；同步回调，消费方自行异步收口）。
+    opts?.onAuthorityItems?.(items, requestSeq)
   }
   /**
    * rev-1 BLOCK3 + rev-2 BLOCK2：当前在途/挂起 barrier 链携带的完整性 hint。
@@ -1284,6 +1297,38 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     await fetchAndSwapFull(mid, dir)
   }
 
+  /** β 在途合并标志：同一时刻至多一个 /full 收口读（触发面已被 digest 节流
+   *  天然限频；并发触发丢弃，下轮 revision 对账自然重试）。 */
+  let liveClosureInFlight = false
+
+  /**
+   * β（4.12.0 修订六 §7.7 终态收口五步·步骤 3）：live 消息的 /full 对账读。
+   * 触发条件由消费侧判定（onAuthorityItems → ChatView：响应含 live 消息且其
+   * 仍有未完成 streamOwned part——skeleton 结构性无 part time，缺席不得推断
+   * 未完成，判据仅本读携带）。本层职责 = **带代次防护的受控读**：在途合并
+   * （true 期间后到触发直接丢弃）、会话代际闸（epoch 漂移整包丢弃）、失败
+   * 静默（下一轮 revision 对账自然重试——五步闭环出口）。
+   *
+   * 不 bump 代次、不写列表：响应仅供 live 收口判定（time.end 窄化在
+   * protocol.finalizedPartsOf，步骤 4 判据）；列表行照常走既有 skeleton 合并
+   * 流，/full 终态后的列表终稿由消息层 completeAuthorityRefresh 的
+   * refreshImmediate 落地（C2：一切收口路径走既有状态机，不旁路）。
+   */
+  async function fetchFullForLiveClosure(mid: string): Promise<MessageSkeleton | null> {
+    if (liveClosureInFlight) return null
+    const gen = epoch
+    liveClosureInFlight = true
+    try {
+      const full = await getMessageFull(sessionId.value, mid, resolveDirectory())
+      if (gen !== epoch) return null // 会话代际漂移：整包丢弃
+      return full
+    } catch {
+      return null // 失败静默：下轮 digest 对账自然重试
+    } finally {
+      liveClosureInFlight = false
+    }
+  }
+
   /**
    * resync 权威冷启动恢复（v4 契约 §7.2 Last-Event-ID 分类/resync 值域）。
    *
@@ -1816,6 +1861,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     refresh,
     refreshImmediate,
     expandMessage,
+    fetchFullForLiveClosure, // β（修订六终态收口）：live 消息 /full 对账读
     onDigest,
     onResync,
     syncAfterBarrier,

@@ -3736,10 +3736,13 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
 
-    // 后续 delta 同连接照常追加（liveText 持续推进）
+    // 后续 delta 同连接照常追加（liveText 持续推进；建议项 5：精确文本断言——
+    // pacer 150ms 窗口到期后展示层 = snapshot+delta 全量拼接）
     stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '，继续生成' })
     await flushPromises()
+    await vi.advanceTimersByTimeAsync(150)
     expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="message-live"]').text()).toContain('内存受限前，继续生成')
     wrapper.unmount()
     vi.useRealTimers()
   })
@@ -4155,6 +4158,182 @@ describe('ChatView Q2（question-sync：断流冻结 live 与权威恢复）', (
     } finally {
       warnSpy.mockRestore()
     }
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+})
+
+// β（4.12.0 修订六 §7.7 终态收口五步 + /full REST 合并规则）：被驱逐/drop
+// part 的终态经 revision 对账收敛——digest → refresh/delta 定位 live 消息 →
+// /full time.end 收口（覆盖终稿 + 解除 streamOwned → liveHandover 交接）。
+// REST 对 live part 非权威：普通对账响应的 part 文本永不覆盖流式 live 文本。
+describe('ChatView β（4.12.0 修订六：终态收口五步）', () => {
+  const SID = 'sess-abcdef123456'
+
+  /** 带 part time.end 的终态消息（/full 与「对账自带 time.end」防御面共用）。 */
+  function finalTextMsg(id: string, text: string, partID = 'p0'): MessageSkeleton {
+    return {
+      info: { id, role: 'assistant', time: { created: isoAgo(3 * 60_000), updated: isoAgo(3 * 60_000) } },
+      parts: [{ id: partID, type: 'text', text, time: { start: isoAgo(4 * 60_000), end: isoAgo(2 * 60_000) } }],
+    }
+  }
+
+  function digestOf(wrapper: ReturnType<typeof mountView>, revision: number): void {
+    ;(wrapper.vm as unknown as { onDigest: (p: { sessionID: string; revision: number }) => void }).onDigest({
+      sessionID: SID,
+      revision,
+    })
+  }
+
+  it('五步全链：差分含未完成 streamOwned part → /full 必发 → time.end 覆盖终稿 + liveHandover 交接', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    const liveSkel = textMsg('lm1', 'REST 截断投影') // skeleton 结构性无 part time
+    const liveFinal = finalTextMsg('lm1', 'REST 终稿全文')
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧权威')])) // ① init
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧权威'), liveSkel])) // ② digest→refresh 对账（差分面）
+      .mockResolvedValue(pageOf([textMsg('m1', '旧权威'), liveFinal])) // ③ 收口后交接权威读
+    vi.mocked(getMessageFull).mockReset().mockResolvedValue(liveFinal)
+    const wrapper = mountView()
+    await flushPromises()
+
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(vi.mocked(getMessageFull)).not.toHaveBeenCalled()
+
+    // 步骤 1/2：revision 前进 → 对账（trailing 窗全量 refresh）定位 live 消息
+    digestOf(wrapper, 2)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flushPromises()
+    // 步骤 3：未完成 streamOwned part（本地流式追踪）→ /full 必发
+    expect(vi.mocked(getMessageFull)).toHaveBeenCalledTimes(1)
+
+    // 步骤 4：/full 同 part 非空 time.end → 终稿覆盖 + 解除 streamOwned →
+    // beginAuthorityRefreshGate → refreshImmediate 证据 → liveHandover 交接
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('REST 终稿全文')
+    expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(3) // init + 对账 + 交接读
+    expect(vi.mocked(getMessageFull)).toHaveBeenCalledTimes(1) // 无多余 /full
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('对账 GET 自带 time.end → 直接收口（/full 不发）', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    const liveFinal = finalTextMsg('lm1', 'REST 终稿全文')
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧权威')]))
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧权威'), liveFinal])) // 对账自带 time.end
+      .mockResolvedValue(pageOf([textMsg('m1', '旧权威'), liveFinal]))
+    vi.mocked(getMessageFull).mockReset().mockResolvedValue(liveFinal)
+    const wrapper = mountView()
+    await flushPromises()
+
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
+    await flushPromises()
+    digestOf(wrapper, 2)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+
+    // 判据在对账面已携带 → 不发 /full，直接收口交接
+    expect(vi.mocked(getMessageFull)).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('REST 终稿全文')
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('/full 无 time.end → 保留 live 继续流；REST 非权威：对账携带的 part 文本不覆盖 live', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧权威')]))
+      .mockResolvedValue(pageOf([textMsg('m1', '旧权威'), textMsg('lm1', 'REST 中途投影')]))
+    vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('lm1', 'REST 中途投影')) // 无 time.end
+    const wrapper = mountView()
+    await flushPromises()
+
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
+    await flushPromises()
+    digestOf(wrapper, 2)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+
+    // /full 发了但无 time.end（消息仍在生成）→ 不收口：live 行保留，流式文本
+    // 不被 REST 投影覆盖（双源合并覆盖禁令——唯一合法覆盖通道是 time.end 终态）
+    expect(vi.mocked(getMessageFull)).toHaveBeenCalledTimes(1)
+    const live = wrapper.get('[data-testid="message-live"]')
+    expect(live.text()).toContain('流式中')
+    expect(live.text()).not.toContain('REST 中途投影')
+
+    // live 继续流：后续 delta 照常追加
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '，续写' })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(150)
+    expect(wrapper.get('[data-testid="message-live"]').text()).toContain('流式中，续写')
+    expect(vi.mocked(getMessages)).toHaveBeenCalledTimes(2) // 无额外恢复读
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('message.updated 单独到达不构成终态判据：无 time.end 不收口、不断流', async () => {
+    vi.useFakeTimers()
+    const stream = stubTokenStream()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧权威')]))
+      .mockResolvedValue(pageOf([textMsg('m1', '旧权威'), textMsg('lm1', 'message.updated 投影')]))
+    vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('lm1', 'message.updated 投影')) // 无 time.end
+    const wrapper = mountView()
+    await flushPromises()
+
+    stream.push('message.part.snapshot', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '流式中' })
+    await flushPromises()
+    digestOf(wrapper, 2) // message.updated → revision bump → 对账
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 步骤 5：message.updated 只是触发面；终态判据仅 /full time.end → 无则零收口
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="message-frozen"]').exists()).toBe(false)
+    stream.push('message.part.delta', { sessionID: SID, messageID: 'lm1', partID: 'p0', text: '，仍在生成' })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(150)
+    expect(wrapper.get('[data-testid="message-live"]').text()).toContain('流式中，仍在生成')
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('无本地 streamOwned 追踪 → skeleton 无 time 不推断未完成（不发多余 /full）', async () => {
+    vi.useFakeTimers()
+    stubTokenStream()
+    vi.mocked(getMessages)
+      .mockReset()
+      .mockResolvedValueOnce(pageOf([textMsg('m1', '旧权威')]))
+      .mockResolvedValue(pageOf([textMsg('m1', '旧权威'), textMsg('lm1', '未追踪消息')])) // skeleton 无 time
+    vi.mocked(getMessageFull).mockReset().mockResolvedValue(textMsg('lm1', '未追踪消息'))
+    const wrapper = mountView()
+    await flushPromises()
+    // 不推 token 帧——lm1 无本地流式追踪：time.end 缺席不得推断未完成
+    digestOf(wrapper, 2)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getMessageFull)).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="message-live"]').exists()).toBe(false)
     wrapper.unmount()
     vi.useRealTimers()
   })

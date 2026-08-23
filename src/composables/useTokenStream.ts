@@ -17,7 +17,11 @@
  *        为完整快照（重置 liveText；truncated 变体无 text，仅截断标记）；
  *      message.part.delta {sessionID,messageID,partID,text}——增量追加；
  *      message.removed {sessionID,messageID}——消息 tombstone → 清 live 态；
- *      resync {reason,sessionID} → onResync 上抛 + 本地缓存清空；
+ *      resync {reason,sessionID}——仅 continuity 值域（reconnect_no_replay/
+ *        replay_gap/replay_expired/epoch_changed）上抛 onResync + 清本地缓存；
+ *        session_idle 不在其列（正常 generation 完成：置 liveDone + onSessionIdle，
+ *        非断裂），token_memory_limit 亦不在其列（4.12.0 修订六降级 advisory，
+ *        零动作零上抛）；
  *      server.heartbeat {} / server.connected {sessionID} → 活性统计，
  *        不进 liveText；
  *      未知事件（契约演进新增、当前未消费）→ 安全跳过；slimapi.meta 为 v4 首帧
@@ -40,8 +44,9 @@
  * `t:<sid>:<epoch>:<seq>`，本 composable 独立实例与全局流 /slimapi/events
  * 互不污染）；重连带 Last-Event-ID → sidecar 窗口内回放 → 已见帧
  * （seq ≤ lastApplied）抑制、仅缺口帧进入上方 switch（O(缺口)）。
- * resync 全量回退路径不变（服务端 resync{reconnect_no_replay|replay_*} →
- * opts.onResync 冷启动）。
+ * resync 全量回退路径不变（continuity 值域 reconnect_no_replay/replay_gap/
+ * replay_expired/epoch_changed → opts.onResync 冷启动；session_idle 与
+ * token_memory_limit 不在该路径——前者正常完成回调，后者 advisory 零动作）。
  */
 
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
@@ -60,7 +65,10 @@ export interface TokenFrameSummary {
 }
 
 export interface UseTokenStreamOptions {
-  /** resync 帧上抛（接 useMessages.onResync 权威冷启动）。 */
+  /** continuity resync（reconnect_no_replay/replay_gap/replay_expired/
+   * epoch_changed）上抛——接 useMessages.onResync 权威冷启动。session_idle
+   * （正常完成，走 onSessionIdle）与 token_memory_limit（4.12.0 修订六
+   * advisory 零动作）不经此上抛。 */
   onResync?: () => void
   /** 正常 generation 完成（session_idle）——与连续性 resync 分开接线。 */
   onSessionIdle?: () => void
@@ -130,6 +138,14 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
    */
   const truncatedParts = new Set<string>()
   const liveTruncated = ref(false)
+  /**
+   * β（4.12.0 修订六终态收口）：/full time.end 已收口的 part 集（REST-owned
+   * ——流所有权解除）。同 part 后续流帧防御性丢弃：服务端对被逐 part 本就
+   * 拦截流事件（恢复协议 v2），客户端双保险——防迟到帧把已收口的文本覆写、
+   * 或把 liveDone 打回 false 破坏交接。生命周期随 live 追踪（clearLive /
+   * resetForNewMessage 一并清空；close/onSessionChange 经 clearLive 覆盖）。
+   */
+  const restOwnedParts = new Set<string>()
 
   /**
    * Q2（question-sync）：断流冻结快照——continuity resync 清空 live 前的
@@ -183,6 +199,7 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     liveText.value = ''
     liveParts.clear()
     truncatedParts.clear()
+    restOwnedParts.clear()
     liveTruncated.value = false
     liveDone.value = false
   }
@@ -201,6 +218,48 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     return true
   }
 
+  /**
+   * β（4.12.0 修订六终态收口五步）：live 消息是否仍有未完成 streamOwned
+   * part（liveParts 中存在未解除流所有权的 part）——/full 收口对账的触发
+   * 判据（步骤 3）。全部 REST-owned（已收口）→ 不再发 /full；新 part 开流
+   * 即重新满足。非响应式（liveParts 为普通 Map；调用方在对账回调内即时
+   * 读取当前值）。
+   */
+  function hasUnfinishedStreamParts(): boolean {
+    for (const pid of liveParts.keys()) {
+      if (!restOwnedParts.has(pid)) return true
+    }
+    return false
+  }
+
+  /**
+   * β（4.12.0 修订六 §7.7 终态 REST 合并规则）：/full 终态收口——REST 终稿
+   * 覆盖对应 part、标记完成、解除 streamOwned（登记 restOwned，后续流帧
+   * 防御性丢弃）。**唯一合法的 REST→live 覆盖通道**：普通 GET/delta 的
+   * part 数据永不写入 liveText（双源合并覆盖禁令——REST 对流式 part 非
+   * 权威），仅 /full 携带的非空 time.end 终态放行覆盖。text=null（折叠/
+   * 非文本 part 无法携带终稿）→ 保留已累积流式文本，仅解除所有权。全部
+   * tracked part 收口 → liveDone=true（generation 收口语义同 session_idle：
+   * 不 clearLive——交接由消息层 liveInList && liveDone 既有门合成；新
+   * part 开流则按既有回落规则翻 false 续流）。mid 失配（live 翻代/已清）
+   * → 整体 no-op 返回 false。返回是否有任何 part 被收口。
+   */
+  function adoptFinalParts(
+    messageID: string,
+    finals: ReadonlyArray<{ partID: string; text: string | null }>,
+  ): boolean {
+    if (liveMessageID.value !== messageID) return false
+    let adopted = false
+    for (const f of finals) {
+      restOwnedParts.add(f.partID)
+      if (f.text !== null) liveParts.set(f.partID, f.text)
+      adopted = true
+    }
+    if (adopted) syncLiveText()
+    if (adopted && !hasUnfinishedStreamParts()) liveDone.value = true
+    return adopted
+  }
+
   /** F3（rev-3）：liveText = 各 part 按 Map 迭代序（首次到达序）拼接。 */
   function syncLiveText(): void {
     let joined = ''
@@ -208,10 +267,11 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     liveText.value = joined
   }
 
-  /** 新消息开始（messageID 变化）→ parts/截断/终态一并作废。 */
+  /** 新消息开始（messageID 变化）→ parts/截断/终态/REST-owned 一并作废。 */
   function resetForNewMessage(): void {
     liveParts.clear()
     truncatedParts.clear()
+    restOwnedParts.clear()
     liveTruncated.value = false
     liveDone.value = false
   }
@@ -277,6 +337,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
             return
           }
           if (truncatedParts.has(pid)) return // disabled part：后续快照不再累计
+          // β：REST-owned part（/full time.end 已收口）——流帧防御性丢弃。
+          if (restOwnedParts.has(pid)) return
           // 有 text = 完整快照（重置该 part 文本）；无 text 的 done 标记
           // （lever 1）是 part 级终态，不作 generation 判据（F2 rev-4）。
           if (typeof payload.text === 'string') {
@@ -295,6 +357,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
           const pid = str(payload.partID)
           if (pid === null) return
           if (truncatedParts.has(pid)) return // N1：orphan delta 丢弃
+          // β：REST-owned part（/full time.end 已收口）——流帧防御性丢弃。
+          if (restOwnedParts.has(pid)) return
           if (typeof payload.text === 'string') {
             liveParts.set(pid, (liveParts.get(pid) ?? '') + payload.text)
             liveDone.value = false // 新内容到达 → generation 终态回落
@@ -552,6 +616,8 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
     frames,
     clearLive,
     clearFrozenLive, // Q2：权威确认后按 messageID 定点清冻
+    hasUnfinishedStreamParts, // β（修订六终态收口）：/full 对账触发判据
+    adoptFinalParts, // β（修订六终态收口）：/full time.end 唯一 REST→live 覆盖通道
     open,
     close,
   }

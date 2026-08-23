@@ -52,6 +52,7 @@ import {
   type QuestionEntry,
   type SessionStatusEntry,
 } from '../../api/protocol'
+import { finalizedPartsOf } from '../../api/protocol'
 import { abortSession, executeCommand, forkSession, getFileRaw, revertSession, sendPrompt, sseReplayEnabled } from '../../api/endpoints'
 import { errorCopy } from '../../api/errorCopy'
 import {
@@ -246,6 +247,7 @@ const {
   refresh,
   refreshImmediate,
   retryRecovery,
+  fetchFullForLiveClosure, // β（修订六终态收口五步·步骤 3）：live 消息 /full 对账读
   syncAfterBarrier,
   onQuestionSettled,
   retireBarrierHint,
@@ -254,6 +256,9 @@ const {
 } = useMessages(toRef(props, 'sessionId'), {
   directory: directoryRef,
   onAuthoritySettled: () => onAuthoritySettled(),
+  // β（4.12.0 修订六终态收口五步·步骤 2/3 入口）：权威响应 items 落地回调——
+  // live 消息仍含未完成 streamOwned part 时编排终态收口（见 onAuthorityItems）。
+  onAuthorityItems: (items) => onAuthorityItems(items),
   // M3 Wave2：serverMerge 能力探测结果透传（缺省 false 等价现状——skeleton 客户端展开）。
   serverMerge: props.serverMerge === true,
 })
@@ -1214,9 +1219,9 @@ watch(
 
 /**
  * F2/F10/F11/F12/F13：唯一的 live→权威证据门。
- * idleNeedsFreshRead 只由 session_idle 置位；authorityFreshRead 只记录一次
- * session_idle 之后发起的 refreshImmediate 原始 fresh page 结果。列表 merge 后
- * 是否含 live ID 不参与证据判定。
+ * idleNeedsFreshRead 只由 session_idle 与 β 终态收口（/full 全 part 收口）置位；
+ * authorityFreshRead 只记录一次置位之后发起的 refreshImmediate 原始 fresh page
+ * 结果。列表 merge 后是否含 live ID 不参与证据判定。
  */
 const authorityRefreshMessageID = ref<string | null>(null)
 const idleNeedsFreshRead = ref(false)
@@ -1318,12 +1323,63 @@ async function completeAuthorityRefresh(messageID: string, readGen = idleReadGen
 function onSessionIdle(): void {
   const messageID = token.liveMessageID.value
   if (messageID === null) return
+  beginAuthorityRefreshGate(messageID)
+}
+
+/** 置位交接门并补发本代次权威读（session_idle 与 β 终态收口共用入口）。 */
+function beginAuthorityRefreshGate(messageID: string): void {
   cancelIdleFreshReadRetry()
   authorityRefreshMessageID.value = messageID
   idleNeedsFreshRead.value = true
   authorityFreshRead.value = null
   idleReadGen.value += 1
   void completeAuthorityRefresh(messageID, idleReadGen.value)
+}
+
+/**
+ * β（4.12.0 修订六 §7.7 终态收口五步）：权威响应 items 落地回调——live 消息
+ * 仍含未完成 streamOwned part 时的终态收口编排。
+ * 步骤 2/3：对账响应（since 差分/首页/refresh）定位 live 消息。skeleton 结构性
+ * 无 part time——time.end 缺席不得推断未完成；未完成判定 = 本地流式追踪
+ * （token.hasUnfinishedStreamParts）。
+ * 步骤 4 判据通道：(a) 对账响应自带同 part 非空 time.end（罕见防御面）→ 直接收口，
+ * 不发 /full；(b) 否则 /full 对账读（fetchFullForLiveClosure，代次防护+在途合并）→
+ * 非空 time.end → token.adoptFinalParts 覆盖终稿+标记完成+解除 streamOwned；
+ * 无 time.end → 保留 live 继续流。REST 非权威：普通 GET/delta 的 part 文本永不
+ * 触碰 live——唯一合法 REST→live 覆盖通道是本回调的 time.end 终态收口。
+ * 步骤 5：message.updated 等任何 revision 事件只是本回调的触发面之一，其自身
+ * 不构成终态判据。
+ * 全 part 收口（liveDone=true）→ beginAuthorityRefreshGate 馈电既有交接门，
+ * liveHandover 合成成立后既有 watch 接管 clearLive（门谓词 C1 不动）。
+ */
+function onAuthorityItems(items: MessageSkeleton[]): void {
+  const messageID = token.liveMessageID.value
+  if (messageID === null || token.liveDone.value) return
+  if (!token.hasUnfinishedStreamParts()) return
+  const item = items.find((m) => m.info?.id === messageID)
+  if (!item) return
+  const finals = finalizedPartsOf(item)
+  if (finals.length > 0) {
+    adoptLiveClosure(messageID, finals)
+    return
+  }
+  void (async () => {
+    const full = await fetchFullForLiveClosure(messageID)
+    // null = 丢弃/失败：下轮 revision 对账自然重试（五步闭环出口）
+    if (full === null) return
+    if (token.liveMessageID.value !== messageID) return
+    const closure = finalizedPartsOf(full)
+    if (closure.length === 0) return
+    adoptLiveClosure(messageID, closure)
+  })()
+}
+
+/** 步骤 4 落地：覆盖终稿 + 解除 streamOwned；全 part 收口则转入权威读交接。 */
+function adoptLiveClosure(messageID: string, finals: ReadonlyArray<{ partID: string; text: string | null }>): void {
+  if (!token.adoptFinalParts(messageID, finals)) return
+  if (token.liveMessageID.value !== messageID || !token.liveDone.value) return
+  // 部分 part 收口（多 part 消息仍有 part 在流）→ 不交接，live 继续流其余 part。
+  beginAuthorityRefreshGate(messageID)
 }
 
 function onAuthoritySettled(): void {

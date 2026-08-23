@@ -990,6 +990,63 @@ describe('useTokenStream 4.12.0 修订六（token_memory_limit：恢复协议 v2
   // 消费——切会话时 onSessionChange → replayDedup.reset()，不同 sid 的 seq 域
   // 不得互相抑制（否则 sid-A seq=100 存续下，sid-B 首帧 seq=1 被误判回退丢弃，
   // live 永不建立）。
+  // 建议 α 评审项 3/4：advisory 帧 id: seq 计入 replayDedup 账本——后续业务帧
+  // strict> 消费；重复/回退 seq 抑制；断连重连游标随账本推进。
+  it('advisory seq 计入账本：seq=2 后 delta seq=3 消费；重复/回退 seq 抑制（建议项3/4）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(idedToken('sess-1', 1, 'snapshot', 'v4 流式'))
+    await vi.advanceTimersByTimeAsync(0)
+    // v2 wire 形态：advisory resync 自身带 id:（payload seq 与 id: 同源同值）→ 计入账本
+    h.push(
+      `id: t:sess-1:0123456789abcdef:2\nevent: resync\ndata: ${JSON.stringify({
+        sessionID: 'sess-1',
+        reason: 'token_memory_limit',
+        seq: 2,
+      })}\n\n`,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+
+    // strict>：advisory 之后的 delta seq=3 正常消费
+    h.push(idedToken('sess-1', 3, 'delta', '，尾段'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('v4 流式，尾段')
+
+    // 重复 seq=3（重发/回放）→ 抑制
+    h.push(idedToken('sess-1', 3, 'delta', '（重复帧）'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('v4 流式，尾段')
+
+    // 回退 seq=2（≤ 账本水位，含 advisory 占用的 2）→ 抑制
+    h.push(idedToken('sess-1', 2, 'delta', '（回退帧）'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('v4 流式，尾段')
+
+    // 同 id/seq 的 advisory 重发同样被账本吸收（显式断言：lastAppliedSeq 已含
+    // advisory 的 seq，不因 advisory 零动作而漏账）
+    h.push(
+      `id: t:sess-1:0123456789abcdef:2\nevent: resync\ndata: ${JSON.stringify({
+        sessionID: 'sess-1',
+        reason: 'token_memory_limit',
+        seq: 2,
+      })}\n\n`,
+    )
+    h.push(idedToken('sess-1', 2, 'delta', '（advisory 后回退）'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('v4 流式，尾段')
+
+    // 游标随流推进（SSE 语义：parser.lastEventId 跟随最近 id: 帧，重连携其
+    // 值）；账本（replayDedup.lastAppliedSeq）只被接受的帧推进——末尾补一帧
+    // 已接受 seq=4 后断连，重连游标=…:4 且该帧文本已入 liveText。
+    h.push(idedToken('sess-1', 4, 'delta', '。'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('v4 流式，尾段。')
+    h.close()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(handles.length).toBe(2)
+    expect(handles[1]!.request.headers['Last-Event-ID']).toBe('t:sess-1:0123456789abcdef:4')
+  })
+
   it('seq 账本会话域：sid-A 消费高位 seq → 切 sid-B → 首帧低 seq 正常投放', async () => {
     bundle = setup('sess-1')
     const h1 = await openFirst(bundle)
@@ -1183,5 +1240,75 @@ describe('useTokenStream rev-4（显式冻结回合 epoch）', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(bundle.stream.frozenLive.value).toBeNull()
     expect(bundle.stream.freezeEpoch.value).toBe(0)
+  })
+})
+
+// β（4.12.0 修订六终态收口五步·步骤 4）：/full time.end 终态在 token 层的落地
+// ——adoptFinalParts 覆盖终稿 + 标记完成 + 解除 streamOwned（restOwnedParts：
+// 后续同 part 流帧丢弃，防服务端拦截遗漏的迟到帧回落 liveDone）；全 part 收口
+// → liveDone=true（不 clearLive，交接由消息层 liveHandover 合成）。
+describe('useTokenStream β（终态收口：adoptFinalParts / streamOwned 解除）', () => {
+  it('全收口：REST 终稿覆盖 live 文本 + liveDone=true + 后续同 part 帧丢弃 + clearLive 复位', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式中' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: 'REST 终稿' }])).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('REST 终稿')
+    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
+
+    // 服务端已拦截驱逐 part 的后续流事件——防御：迟到同 part 帧丢弃，liveDone 不回落
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '（迟到帧）' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('REST 终稿')
+    expect(bundle.stream.liveDone.value).toBe(true)
+
+    // 新回合：clearLive 复位收口集 → 新消息照常建立流式追踪
+    bundle.stream.clearLive()
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm2', partID: 'p1', text: '新回合' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveMessageID.value).toBe('m2')
+    expect(bundle.stream.liveDone.value).toBe(false)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+  })
+
+  it('部分收口：多 part 消息仅驱逐 part 终态 → live 保留继续流其余 part（token_memory_limit 场景）', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '第一段' }))
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', text: '第二段' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('第一段第二段')
+
+    // 仅 p1 驱逐收口（p2 仍在流）——p1 终稿覆盖，行级不交接
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: '第一段终稿' }])).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('第一段终稿第二段')
+    expect(bundle.stream.liveDone.value).toBe(false)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+
+    // 未驱逐 part 照常流式；已收口 part 迟到帧丢弃
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', text: '，续写' }))
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '（迟到）' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('第一段终稿第二段，续写')
+  })
+
+  it('text=null 保留本地流式文本仅解除所有权；mid 失配 no-op', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '本地文本' }))
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 折叠/非文本 part：/full 无 text → 保留本地文本，仅解除流所有权
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: null }])).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('本地文本')
+    expect(bundle.stream.liveDone.value).toBe(true)
+
+    // mid 失配（消息层竞态防御）：no-op
+    expect(bundle.stream.adoptFinalParts('other', [{ partID: 'p1', text: 'x' }])).toBe(false)
+    expect(bundle.stream.liveMessageID.value).toBe('m1')
   })
 })

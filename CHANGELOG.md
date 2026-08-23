@@ -2,6 +2,12 @@
 
 本文件记录面向用户的版本变更。版本号遵循语义化版本（SemVer）。
 
+## 4.15.3（2026-08-23）
+
+- 新增：对齐 slimapi 4.12.0 修订六——终态收口五步（被驱逐/drop part 的终态经 revision 对账在 /full time.end 收口：覆盖终稿 + 解除 streamOwned → liveHandover 交接）；REST 合并规则（REST 对流式 live part 非权威，双源合并覆盖禁令；skeleton 无 part time 不推断未完成；message.updated 非独立终态判据）。
+- 变更：token_memory_limit 恢复协议 v2（advisory）——流不终止、客户端零专用恢复动作；**随 4.12.0 退役 Q2 时代的 memory-limit 冻结/恢复链路**（frozen 行、onMemoryLimit 转存、'memory-limit' barrier kind 均已移除；continuity resync 冻结路径保留）。
+- 测试：token 帧 seq 账本会话域锁定（切会话 reset，跨 sid seq 域不互抑）+ advisory seq 计账断言强化。
+
 ## 4.15.2（2026-08-23）
 
 - 修复：Q4 重连对账 grace 窗口上限设定与取消路径直接测试；resync held-delta 用例补充。
