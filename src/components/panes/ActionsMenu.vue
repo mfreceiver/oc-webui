@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import type { ActionCatalog, ActionInfo } from '../../api/protocol'
-import { getActions, invokeAction } from '../../api/endpoints'
-import { ApiError } from '../../api/client'
+import type { ActionCatalog, ActionInfo } from '../../api/contracts'
+import { invokeAction, getActions } from '../../api/resources'
+import { ApiError } from '../../api/transport'
 import { errorCopy } from '../../api/errorCopy'
 import { useElapsedTimer } from '../../composables/useElapsedTimer'
 import DialogShell from '../DialogShell.vue'
@@ -106,9 +106,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 function showUnexpectedResultError(action: ActionInfo): void {
   errorMessage.value = errorCopy(
     new ApiError({
-      code: 'malformed_response',
-      message: `invoke action ${action.name} 响应类型与操作类型不一致`,
-      httpStatus: 200,
+      kind: 'decode',
+      endpoint: {
+        method: 'POST',
+        path: `/slimapi/action/${action.name}`,
+        url: `/slimapi/action/${encodeURIComponent(action.name)}?v=4`,
+      },
+      issue: `响应类型与操作类型不一致`,
     }),
   )
   errorRetryable.value = false
@@ -119,7 +123,7 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
   const epoch = requestEpoch.value
   invokePending.value = true
   try {
-    const result = await invokeAction(action.name, confirmed)
+    const result = await invokeAction(action.name, { confirm: confirmed })
     if (epoch !== requestEpoch.value) return
     // exec 契约期望 exec 形状（ok/exitCode）；query 形状混入 → malformed 错误态。
     if (result.kind !== 'exec') {
@@ -128,11 +132,11 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
     }
     if (result.ok) {
       const segments: string[] = []
-      if (result.exitCode !== undefined) segments.push(`exit ${result.exitCode}`)
-      if (result.durationMs !== undefined) segments.push(`${result.durationMs}ms`)
+      if (result.exit_code !== null) segments.push(`exit ${result.exit_code}`)
+      if (result.duration_ms !== null) segments.push(`${result.duration_ms}ms`)
       emit('toast', segments.length > 0 ? `操作完成：${segments.join(' · ')}` : '操作完成', 'success')
     } else {
-      const suffix = result.exitCode !== undefined ? `：exit ${result.exitCode}` : ''
+      const suffix = result.exit_code !== null ? `：exit ${result.exit_code}` : ''
       emit('toast', `操作失败${suffix}`, 'error')
     }
   } catch (error) {

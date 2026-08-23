@@ -1,12 +1,9 @@
-import { mount } from '@vue/test-utils'
+import { mount, type ComponentMountingOptions } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import { h, nextTick } from 'vue'
 import MenuRoot from './MenuRoot.vue'
 
-interface MenuSlots {
-  trigger: () => ReturnType<typeof h>
-  default: () => ReturnType<typeof h>[]
-}
+type MenuSlots = NonNullable<ComponentMountingOptions<typeof MenuRoot>['slots']>
 
 function activeTestId(): string | null {
   return document.activeElement?.getAttribute('data-testid') ?? null

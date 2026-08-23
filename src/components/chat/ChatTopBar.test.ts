@@ -6,7 +6,7 @@ import source from './ChatTopBar.vue?raw'
 describe('ChatTopBar：上下文 ring 作为右栏入口', () => {
   it('所有断点均保留 24px 左栏开关', async () => {
     const wrapper = mount(ChatTopBar, {
-      props: { title: '会话', showLeftToggle: false },
+      props: { title: '会话' },
     })
     const button = wrapper.get('[data-testid="chat-topbar-left"]')
     expect(button.attributes('aria-label')).toBe('切换左栏')

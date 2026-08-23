@@ -7,7 +7,7 @@
 /** `/a/b/c` → `c`；`/a/b/` → `b`；根（`/`、`//`、``）→ `/`。 */
 export function dirBasename(dir: string): string {
   const segs = dir.split('/').filter(Boolean)
-  return segs.length === 0 ? '/' : segs[segs.length - 1]
+  return segs.at(-1) ?? '/'
 }
 
 /**
@@ -22,9 +22,10 @@ export function disambiguateByParent(dirs: string[]): string[] {
   for (const b of bases) counts.set(b, (counts.get(b) ?? 0) + 1)
   return dirs.map((dir, i) => {
     const base = bases[i]
+    if (base === undefined) return '/'
     if ((counts.get(base) ?? 0) <= 1) return base
     const segs = dir.split('/').filter(Boolean)
-    if (segs.length >= 2) return `${segs[segs.length - 2]}/${base}`
+    if (segs.length >= 2) return `${segs.at(-2) ?? ''}/${base}`
     return `/${base}`
   })
 }

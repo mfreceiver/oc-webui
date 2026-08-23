@@ -1,33 +1,25 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { SessionSkeleton } from '../../api/protocol'
+import type { SessionSkeletonV4 } from '../../api/contracts'
 import type { ContextUsage } from './UsageRing.vue'
-import type { MessageTokenUsage } from '../chat/ChatMessageList.vue'
-import type { TodoSnapshot } from '../../chat/todoState'
-import { getSessionSkeleton } from '../../api/endpoints'
+import type { LastRequestTokensSample, TodoSnapshot } from './contextTypes'
+import { getSession } from '../../api/resources'
 import { directoryColor, paletteForegroundColor } from '../../composables/useDirectoryColor'
 import { copyText } from '../../utils/clipboard'
 import { formatTokens } from '../../utils/formatTokens'
 import { IconContentCopy } from '../chat/icons'
 
 /**
- * ChatView lastRequestTokens expose 的镜像形状（结构一致；MainShell/RightPane
- * 透传链接线在独立车道）。tokens=最后一条 tokens.total>0 的 assistant 消息
+ * chat feature 最近一次请求 token 投影的镜像形状。tokens=最后一条
+ * tokens.total>0 的 assistant 消息
  * 的完整 MessageTokenUsage 分解；model/agent 供「最近消息」区标注（⑥⑦：
  * agent/模型是最近一次消息的属性，非会话属性）。
  * agent 为扩展字段：ChatView 侧 expose 由车道 A 接线，缺省视为未知（不渲染）。
  */
-interface LastRequestTokensSample {
-  tokens: MessageTokenUsage
-  model: string | null
-  providerID: string | null
-  agent?: string | null
-}
-
 const props = defineProps<{
-  session: SessionSkeleton | null
+  session: SessionSkeletonV4 | null
   contextUsage?: ContextUsage | null
-  /** 会话列表页级降级（v4-adoption T1：MainShell→RightPane 透传；T3 ContextTab 权威化消费）。 */
+  /** 会话列表页级降级标记，由 RightPane 透传。 */
   sessionPageDegraded?: boolean
   /** 最近一次请求的 token 分解（右栏明细区数据源）；缺省/null → 显示占位提示。 */
   lastRequestTokens?: LastRequestTokensSample | null
@@ -36,7 +28,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** T2（#12）：toast 带 variant 语义（success/error 等经 RightPane 转发 MainShell）。 */
+  /** toast 带 variant 语义，经 RightPane 转发 workspace。 */
   toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
 }>()
 
@@ -54,11 +46,11 @@ const hashStyle = computed(() => {
 })
 
 /* ------------------------------------------------------------------------- *
- * T3（v4-adoption Task 3 / B3）：tokens 权威化。
+ * tokens 权威化：
  * - 五列 = input/output/reasoning/cache_read/cache_write；null=显式归零（T1 协议语义）；
  *   undefined/非有限/负数 = 列缺失（不完整）。
  * - skeleton 五列完整且 !partial && !sessionPageDegraded → 五列和=权威总量；
- *   否则单查 getSessionSkeleton（v4 single projection，经 modeGet 自动 ?v=4）
+ *   否则通过 v5 session resource 单查 canonical skeleton。
  *   拿 canonical 五列（平铺 tokens_* 列）；单查失败或不完整 → 已知值并集求和
  *   + 「数据不完整」标记。
  * ------------------------------------------------------------------------- */
@@ -77,8 +69,8 @@ function emptyTokenRead(): TokenRead {
   return { known: {}, complete: true }
 }
 
-/** 兼容两种形态：T1 列表投影的 tokenColumns 嵌套列 / v4 single projection 平铺 tokens_* 列。 */
-function readTokenColumns(source: SessionSkeleton | null): TokenRead {
+/** 接受列表投影的 tokenColumns 嵌套列与单会话投影的平铺 tokens_* 列。 */
+function readTokenColumns(source: SessionSkeletonV4 | null): TokenRead {
   const known: Partial<Record<TokenColumnKey, number>> = {}
   let complete = true
   const record = source as Record<string, unknown> | null
@@ -132,7 +124,7 @@ const skeletonAuthoritative = computed(
 const fetchedRead = ref<{ key: string; read: TokenRead } | null>(null)
 let fetchInFlightFor: string | null = null
 
-function tokenReadKey(session: Pick<SessionSkeleton, 'directory' | 'id'>): string {
+function tokenReadKey(session: Pick<SessionSkeletonV4, 'directory' | 'id'>): string {
   return `${session.directory}\u0000${session.id}`
 }
 
@@ -154,7 +146,7 @@ watch(
     fetchInFlightFor = key
     const sid = session.id
     const directory = session.directory
-    void getSessionSkeleton(sid, { directory }).then(
+    void getSession(sid, { directory }).then(
       (single) => {
         if (fetchInFlightFor === key) fetchInFlightFor = null
         if (props.session === null || skeletonAuthoritative.value || tokenReadKey(props.session) !== key) return
@@ -261,7 +253,7 @@ const requestProviderModelText = computed(() => {
 async function handleCopySessionId(): Promise<void> {
   const id = props.session?.id
   if (!id) return
-  // T2（#12）：复制结果带 variant（MainShell toast 配色）。
+  // 复制结果携带 variant，供 workspace toast 配色。
   // copyText 失败上抛（v5 契约，无 execCommand 回退），此处就地转 toast。
   try {
     await copyText(id)

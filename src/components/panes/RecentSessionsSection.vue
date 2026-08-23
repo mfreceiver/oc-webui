@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
+import type { SessionSkeletonV4 } from '../../api/contracts'
 import { getChildren } from '../../api/resources/sessions'
-import { sessionKey, type CompositeStatus, type SessionKey } from '../../features/sessions/sessionIndexStore'
+import { sessionKey, type CompositeStatus, type SessionKey, type SessionListStatus } from '../../features/sessions/sessionIndexStore'
 import { projectSessionListItem } from '../../features/sessions/sessionSelectors'
 import { formatCompactRelative, toTs } from '../../utils/time'
 import { useNowTick } from '../../composables/useNowTick'
@@ -13,7 +13,7 @@ import { IconChevronRight, IconExpandMore, IconHelpOutline, IconSearchOff } from
 
 /**
  * 近期会话分区（redesign §2.2）：sticky 标题行 + 刷新指示、独立滚动列表、
- * degraded/partial 提示细条、loadMore 按钮；数据源 useRecentSessions 零改动复用。
+ * degraded/partial 提示细条、loadMore 按钮；数据源来自 session index feature。
  *
  * 左栏改造需求 2：根会话行可展开子会话清单——展开时懒加载
  * getChildren(sid, { directory })（v4 global 列表 parent=none 只有根，子会话须按
@@ -21,14 +21,14 @@ import { IconChevronRight, IconExpandMore, IconHelpOutline, IconSearchOff } from
  * status 变化不强求刷新子树（简单先行）。子行点击走既有 select 链直达子会话。
  */
 const props = defineProps<{
-  sessions: SessionSkeleton[]
+  sessions: SessionSkeletonV4[]
   /** 键：`directory\0sid`。 */
-  statuses: Record<string, SessionStatusEntry>
+  statuses: Record<string, SessionListStatus>
   /** v4 降级页（200+degraded:true，dbaux 回退窗口——数据可能滞后）。 */
   degraded?: boolean
   /** per-directory 拉取失败的目录列表。 */
   partial: string[]
-  /** 请求失败目录的 normalizeDirKey 集合（仅 legacy 路径；全局「列表可能不完整」判据）。 */
+  /** 是否仍有后续分页；partial 单独表达目录级失败。 */
   hasMore: boolean
   loading: boolean
   error: string | null
@@ -54,10 +54,10 @@ const emit = defineEmits<{
   select: [payload: { id: string; directory: string }]
   loadMore: []
   toggleCollapse: []
-  archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
-  delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  archive: [payload: { session: SessionSkeletonV4; returnFocusEl: HTMLElement | null }]
+  delete: [payload: { session: SessionSkeletonV4; returnFocusEl: HTMLElement | null }]
   toast: [message: string]
-  rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  rename: [payload: { session: SessionSkeletonV4; returnFocusEl: HTMLElement | null }]
   forceAbort: [payload: { rootId: string; directory: string }]
 }>()
 
@@ -66,7 +66,7 @@ const nowTick = useNowTick()
 /* ---------------- 需求 2：子会话展开态（组件内缓存，不持久化） ---------------- */
 
 const expandedSids = ref(new Set<string>())
-const childrenBySid = ref(new Map<string, SessionSkeleton[]>())
+const childrenBySid = ref(new Map<string, SessionSkeletonV4[]>())
 const loadingSids = ref(new Set<string>())
 const errorSids = ref(new Set<string>())
 
@@ -81,14 +81,14 @@ function childTimeMs(value: string | number | undefined): number {
  * tie-break；两键全 0 → 比较 result 0，依赖 Array#sort 稳定性保持 getChildren
  * 返回原序（ES2019+ 保证稳定）。
  */
-function compareChildrenDesc(a: SessionSkeleton, b: SessionSkeleton): number {
+function compareChildrenDesc(a: SessionSkeletonV4, b: SessionSkeletonV4): number {
   const byUpdated = childTimeMs(b.time?.updated) - childTimeMs(a.time?.updated)
   if (byUpdated !== 0) return byUpdated
   return childTimeMs(b.time?.created) - childTimeMs(a.time?.created)
 }
 
 /** 展开/收起：首次展开拉 getChildren；此后仅切换展示（含失败态——一次失败不自动重试）。 */
-async function toggleExpand(s: SessionSkeleton): Promise<void> {
+async function toggleExpand(s: SessionSkeletonV4): Promise<void> {
   if (expandedSids.value.has(s.id)) {
     expandedSids.value.delete(s.id)
     return
@@ -106,14 +106,14 @@ async function toggleExpand(s: SessionSkeleton): Promise<void> {
   }
 }
 
-function childMeta(c: SessionSkeleton): string {
+function childMeta(c: SessionSkeletonV4): string {
   const agent = c.agent?.trim()
   const rel = formatCompactRelative(c.time?.updated, nowTick.now)
   return agent ? `${agent} · ${rel}` : rel
 }
 
 /** 子行徽标：与 SessionRow 同优先级（pending > retry > busy）。 */
-function childBadge(c: SessionSkeleton): 'pending' | 'retry' | 'busy' | null {
+function childBadge(c: SessionSkeletonV4): 'pending' | 'retry' | 'busy' | null {
   if (props.pendingSids.has(c.id)) return 'pending'
   const status = props.statuses[`${c.directory}\0${c.id}`]
   if (status?.type === 'retry') return 'retry'
@@ -121,14 +121,14 @@ function childBadge(c: SessionSkeleton): 'pending' | 'retry' | 'busy' | null {
   return null
 }
 
-function childTitle(c: SessionSkeleton): string {
+function childTitle(c: SessionSkeletonV4): string {
   const t = c.title?.trim()
   return t && t.length > 0 ? t : c.id.slice(0, 8)
 }
 
 /** 子行继承所属根会话的项目 hash 色：选中高亮底 + busy spinner 顶色。
  *  根目录缺省时不注入——选中回退 secondary-container，spinner 回退 primary。 */
-function childHashStyle(root: SessionSkeleton): Record<string, string> | undefined {
+function childHashStyle(root: SessionSkeletonV4): Record<string, string> | undefined {
   if (root.directory.trim() === '') return undefined
   const hash = directoryColor(root.directory)
   return { '--session-selected': `${hash}2E`, '--spin-tint': hash }
@@ -149,9 +149,9 @@ const collapseToggleHashStyle = computed<Record<string, string> | undefined>(() 
 })
 
 /** 需求⑦：selectedId 是否命中某根会话的子会话（且不是该根自身）。
- *  Lane J2：优先查 selectedParentId（从 MainShell skeleton 派生，覆盖从未展开
+ *  优先查 selectedParentId（从 workspace skeleton 派生，覆盖从未展开
  *  也未加载 children 的父行），本地 children 缓存兜底保留。 */
-function isDescendantSelected(s: SessionSkeleton): boolean {
+function isDescendantSelected(s: SessionSkeletonV4): boolean {
   if (!props.selectedId || props.selectedId === s.id) return false
   if (props.selectedParentId === s.id) return true
   const children = childrenBySid.value.get(s.id)
@@ -160,7 +160,7 @@ function isDescendantSelected(s: SessionSkeleton): boolean {
 }
 
 /** Lane J2：每根行副标题用 effective 活动时间 = max(根自身 updated, 子活动时间)。 */
-function rootActivity(s: SessionSkeleton): number | null {
+function rootActivity(s: SessionSkeletonV4): number | null {
   const selfTs = childTimeMs(s.time?.updated)
   const childTs = props.childActivityOf ? props.childActivityOf(s.directory, s.id) : null
   const effective = Math.max(selfTs, childTs ?? 0)
@@ -168,7 +168,7 @@ function rootActivity(s: SessionSkeleton): number | null {
 }
 
 /** T8（ux-batch-d #6）：按 sessionKey（禁手写 \u0000 拼接）查 composite 状态。 */
-function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
+function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
   return props.compositeStatuses?.get(sessionKey(s.directory, s.id))
 }
 </script>

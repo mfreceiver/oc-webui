@@ -9,7 +9,7 @@
  *   AUTO_HIDDEN 压力卸载（want 不变），不占轨；压力解除自动回归 DOCKED
  *   FLOATING    浮窗 + scrim，不占轨；记录 origin ∈ {HIDDEN, AUTO_HIDDEN}，
  *               关闭（再点开关 / scrim 点击 / Esc）回 origin 态
- *   DRAWER      one 档抽屉（MOBILE，状态机不适用，由 useDrawerState 管理开合）
+ *   DRAWER      one 档抽屉（MOBILE，状态机不适用，由 workspace pane controller 管理开合）
  *
  * B2 几何（吃余量流体轨，tier 合并 'desktop'）：
  * - S = min(vw, SHELL_MAX_WIDTH)；dock 阈值由常量派生（迟滞，K 口径）：
@@ -259,7 +259,7 @@ export function loadPaneWant(): PaneWant {
   }
 }
 
-/** 写入 want 偏好（MainShell 在 want ref 变化时调用）。 */
+/** 写入 want 偏好（workspace pane controller 在 want ref 变化时调用）。 */
 export function savePaneWant(want: PaneWant): void {
   if (typeof localStorage === 'undefined') return
   try {
@@ -332,7 +332,7 @@ export interface UsePaneSpace {
   space: ComputedRef<PaneSpaceState>
   /** 点击开关（转换表：DOCKED→HIDDEN；HIDDEN→dockable?DOCKED:FLOATING(origin=HIDDEN)；
    * AUTO_HIDDEN→FLOATING(origin=AUTO_HIDDEN)；FLOATING→回 origin）。one 档不适用
-   * （MainShell 路由到 useDrawerState）。 */
+   * （workspace pane controller 直接管理紧凑布局抽屉）。 */
   toggleLeft(): void
   toggleRight(): void
   /** 右栏 pin 开关：true→立即按 880 阈求 dock（浮窗由 watch 收起）；
@@ -342,7 +342,7 @@ export interface UsePaneSpace {
   closeFloats(): void
   /** 任一浮窗开着（scrim 可见性）。 */
   floatOpen: ComputedRef<boolean>
-  /** 右栏 pin（localStorage 持久化，MainShell 透传给 RightPane 按钮）。 */
+  /** 右栏 pin（localStorage 持久化，WorkspaceView 透传给 RightPane 按钮）。 */
   pinnedRight: Ref<boolean>
   /**
    * B4 用户拖宽（null=未定制走流体）。拖拽 pointermove 期间可直接写 ref
@@ -435,7 +435,7 @@ export function usePaneSpace(
     { immediate: true },
   )
 
-  // 断档 DESKTOP→MOBILE：浮窗关、want 保留（抽屉开合由 MainShell 的 layout watch 管理）
+  // 断档 DESKTOP→MOBILE：浮窗关、want 保留（抽屉开合由 workspace pane controller 管理）
   watch(tier, (t) => {
     if (t === 'one') {
       floated.value = { left: false, right: false }

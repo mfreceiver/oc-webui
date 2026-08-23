@@ -1,5 +1,5 @@
 import { watch, type WatchStopHandle } from 'vue'
-import type { ControlEvent, SseAdapter } from '../../sse2'
+import type { ControlEvent, SseAdapter } from '../../sse'
 import { createDomainEventNormalizer, type MessageRecovery, type SessionMessageStore } from '../../state'
 import type { MessageSyncCoordinator, WorkflowStore } from '../../state'
 

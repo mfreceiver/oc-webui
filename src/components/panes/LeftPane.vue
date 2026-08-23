@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { ActionInfo, DirectoryEntry, SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
-import type { SseState } from '../../sse/connect'
+import type { ActionInfo, DirectoryEntry, SessionSkeletonV4 } from '../../api/contracts'
+import type { WorkspaceSsePresentation } from '../../features/workspace/useWorkspacePresentation'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import ActionResultDialog from './ActionResultDialog.vue'
 import ConnectionPopover from './ConnectionPopover.vue'
@@ -12,7 +12,7 @@ import LinkedProjectsSection from './LinkedProjectsSection.vue'
 import RecentSessionsSection from './RecentSessionsSection.vue'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import { useTheme, type ThemePreference } from '../../composables/useTheme'
-import type { CompositeStatus, SessionKey } from '../../features/sessions/sessionIndexStore'
+import type { CompositeStatus, SessionKey, SessionListStatus } from '../../features/sessions/sessionIndexStore'
 import { APP_DISPLAY_NAME } from '../../version'
 
 /**
@@ -35,13 +35,13 @@ const THEME_ICONS: Record<ThemePreference, typeof IconThemeAuto> = {
 const themeIcon = computed(() => THEME_ICONS[preference.value])
 
 const props = defineProps<{
-  sse: SseState
+  sse: WorkspaceSsePresentation
   tokenDiagnostics: TokenStreamDiagnostics | null
   drawerOpen?: boolean
-  sessions: SessionSkeleton[]
+  sessions: SessionSkeletonV4[]
   /** B2：项目展开数据源——normalizeDirKey → 完整已加载分组（不随全局 top-N 截断）。 */
-  projectGroups: Record<string, SessionSkeleton[]>
-  statuses: Record<string, SessionStatusEntry>
+  projectGroups: Record<string, SessionSkeletonV4[]>
+  statuses: Record<string, SessionListStatus>
   activityByKey: Record<string, number>
   degraded?: boolean
   partial: string[]
@@ -57,9 +57,9 @@ const props = defineProps<{
   /** Lane J2：子活动时间戳查询函数，传给 RecentSessionsSection 用于每根行副标题计算。 */
   childActivityOf?: ((directory: string, rootSid: string) => number | null) | null
   busySessionIds?: ReadonlySet<string>
-  /** MainShell 控制 FolderPickerDialog 开闭，浏览事件由关联项目弹窗上抛。 */
+  /** workspace 控制 FolderPickerDialog 开闭，浏览事件由关联项目弹窗上抛。 */
   folderPickerOpen?: boolean
-  /** T8（ux-batch-d #6）：composite busy 状态表（MainShell useRecentSessions 下发）。 */
+  /** composite busy 状态表，由 session feature 下发。 */
   compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus>
   /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
   topologyIncomplete?: boolean
@@ -74,14 +74,14 @@ const emit = defineEmits<{
   linked: [directory: string]
   browseDirectory: []
   closeFolderPicker: []
-  archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
-  delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  archive: [payload: { session: SessionSkeletonV4; returnFocusEl: HTMLElement | null }]
+  delete: [payload: { session: SessionSkeletonV4; returnFocusEl: HTMLElement | null }]
   /** T9（ux-batch-d）：toast 双参（message + 可选 variant）——ActionsMenu/
-   *  RecentSessionsSection 上抛链统一形状（MainShell showToast 兼容单参调用）。 */
+   *  RecentSessionsSection 上抛链统一形状。 */
   toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
-  rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  rename: [payload: { session: SessionSkeletonV4; returnFocusEl: HTMLElement | null }]
   createInProject: [directory: string]
-  /** T8（ux-batch-d #8）：强制中止子树（SessionRow → MainShell）。 */
+  /** 强制中止子树（SessionRow → workspace）。 */
   forceAbort: [payload: { rootId: string; directory: string }]
 }>()
 
@@ -141,7 +141,7 @@ function toggleSection(section: keyof CollapsedSections): void {
   collapsed.value = { ...collapsed.value, [section]: !collapsed.value[section] }
 }
 
-/** 先关闭关联项目弹窗，再请求 MainShell 打开 FolderPickerDialog，避免 modal 叠加。 */
+/** 先关闭关联项目弹窗，再请求 workspace 打开 FolderPickerDialog，避免 modal 叠加。 */
 function openFolderPickerFromLinkDialog(): void {
   linkDialogOpen.value = false
   emit('browseDirectory')
@@ -323,18 +323,8 @@ watch(() => props.drawerOpen, (open) => {
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
-  /* 滚动条视觉隐藏（滚动能力保留）：显隐切换会挤压内容宽度、
-     造成右缘控件（时间列/动作列）横向位移——零占位从根本上消除该抖动。
-     与 ChatComposer textarea 同型做法（scrollbar-width: none + ::-webkit-scrollbar）。
-     注意：基础块不能加 scrollbar-color 等「标准」滚动条属性——Chromium 121+
-     一旦命中标准属性就会整体忽略 ::-webkit-scrollbar 定制（见 style.css 全局
-     滚动条块与 ChatMessageList 的同类注释）。 */
+  /* 滚动条视觉隐藏（滚动能力保留）：零占位避免右缘控件横向抖动。 */
   scrollbar-width: none;
-}
-
-.left-pane__sections::-webkit-scrollbar {
-  width: 0;
-  height: 0;
 }
 
 .left-pane__sections--both-collapsed {

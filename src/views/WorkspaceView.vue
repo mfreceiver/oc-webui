@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, effectScope, onScopeDispose, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import type { DigestPayload } from '../api/protocol'
 import LeftPane from '../components/panes/LeftPane.vue'
 import RightPane from '../components/panes/RightPane.vue'
 import { useProjectFavorites } from '../composables/useProjectFavorites'
 import { useDirectories } from '../composables/useResourceQueries'
-import { useSseAdapter, type SseAdapter } from '../sse2'
+import { useSseAdapter, type SseAdapter } from '../sse'
 import ToastHost from '../ui/feedback/ToastHost.vue'
 import { useToast } from '../ui/feedback/useToast'
 import ConfirmDialog from '../ui/overlays/ConfirmDialog.vue'
@@ -20,7 +19,6 @@ import { useWorkspacePanes } from '../features/workspace/useWorkspacePanes'
 import { WORKSPACE_PANE_CONTROLLER } from '../features/workspace/useWorkspacePaneController'
 import { useWorkspacePresentation } from '../features/workspace/useWorkspacePresentation'
 import { useWorkspaceSelection } from '../features/workspace/useWorkspaceSelection'
-import { projectRightPaneMessages } from '../features/workspace/projectRightPaneMessages'
 import { useWorkspaceRightPaneRoute } from '../features/workspace/useWorkspaceRightPaneRoute'
 import WorkspaceRouteOutlet from '../features/workspace/WorkspaceRouteOutlet.vue'
 
@@ -45,7 +43,7 @@ const eventBridge = createWorkspaceEventDispatcher({
   fallbackDirectory: () => selection.directory.value ?? '',
   resolveSession: (directory, sessionID) => controllers.find(directory, sessionID)?.eventTarget ?? null,
   workflow: controllers.workflow,
-  onDigest: (event) => recent.onDigest(event as unknown as DigestPayload),
+  onDigest: recent.onDigest,
   onResync: () => {
     recent.onResync()
     directories.onResync()
@@ -77,7 +75,7 @@ const selectedMessages = computed(() => {
   const directory = selection.directory.value
   const sessionID = selection.sessionID.value
   if (directory === null || sessionID === null) return []
-  return projectRightPaneMessages(controllers.chat(directory, sessionID).authorityMessages.value)
+  return controllers.chat(directory, sessionID).authorityMessages.value
 })
 const pendingSids = computed(() => new Set(controllers.workflow.snapshot.value.visibleKeys.map((key) =>
   controllers.workflow.snapshot.value.requests[key]?.sessionID,
@@ -208,8 +206,6 @@ onScopeDispose(() => {
         :session="selectedSession"
         :session-page-degraded="recent.degraded.value"
         :messages="selectedMessages"
-        :context-messages="[]"
-        :providers="[]"
         :context-usage="null"
         :pin="panes.compact.value ? null : panes.rightVisible.value ? 'dock' : 'float'"
         :pinned="panes.pinnedRight.value"

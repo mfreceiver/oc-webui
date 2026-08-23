@@ -1,13 +1,10 @@
 <script setup lang="ts">
 // v5 原语：面板工具条（--size-pane-toolbar 48px）。视觉对齐 FilesTab files-toolbar：
 // surface-band 底 + outline-variant 下边线；start/end 两组槽分列两端。
-withDefaults(
-  defineProps<{
+defineProps<{
     /** 工具条 aria-label（role=toolbar 必备命名）。 */
     label?: string
-  }>(),
-  { label: undefined },
-)
+}>()
 </script>
 
 <template>

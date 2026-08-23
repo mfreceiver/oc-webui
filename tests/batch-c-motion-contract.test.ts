@@ -4,26 +4,6 @@ import { describe, expect, it } from 'vitest'
 const source = (path: string) => readFile(new URL(path, import.meta.url), 'utf8')
 
 describe('Batch C Task 4: Motion Consistency and Session-Row Density (source contract)', () => {
-  it('T4-C2: ChatComposer send/stop disabled share opacity token and cursor not-allowed while preserving focus ring', async () => {
-    const s = await source('../src/components/chat/ChatComposer.vue')
-    // both disabled states must consume the B3 opacity token (literal 0.45 replaced)
-    const opacityMatches = s.match(/opacity:\s*var\(--opacity-disabled\)/g) ?? []
-    expect(opacityMatches.length).toBeGreaterThanOrEqual(2)
-    expect(s).toContain('cursor: not-allowed')
-    // ensure both selectors exist with disabled pseudo
-    expect(s).toMatch(/\.composer__btn--send:disabled/)
-    expect(s).toMatch(/\.composer__btn--stop:disabled/)
-    // each disabled block must contain both properties
-    expect(s).toMatch(/\.composer__btn--send:disabled[\s\S]*?opacity:\s*var\(--opacity-disabled\)/)
-    expect(s).toMatch(/\.composer__btn--send:disabled[\s\S]*?cursor:\s*not-allowed/)
-    expect(s).toMatch(/\.composer__btn--stop:disabled[\s\S]*?opacity:\s*var\(--opacity-disabled\)/)
-    expect(s).toMatch(/\.composer__btn--stop:disabled[\s\S]*?cursor:\s*not-allowed/)
-    // focus ring remains with the directory accent falling back to the global token.
-    expect(s).toMatch(/\.composer__row:focus-within[\s\S]*?box-shadow:\s*0 0 0 2px var\(--composer-accent, var\(--focus-ring-color\)\)/)
-    // layout: row flex preserved
-    expect(s).toContain('.composer__row')
-  })
-
   it('B3: global reduce-motion block pins duration to 0.01ms and iteration-count to 1 (anti spinner-strobe)', async () => {
     const s = await source('../src/styles/primitives.css')
     const block = s.match(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\n\}/)

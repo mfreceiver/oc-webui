@@ -6,9 +6,14 @@ const SPIN_PERIOD_MS = 800
 /** 断言 style 格式合法且 delay 对齐网格：(t − delayMs) mod 800 ≈ 0（允许 toFixed 舍入误差 ≤0.5ms）。 */
 function assertGridAligned(t: number, style: Record<string, string>): void {
   expect(style).toHaveProperty('animationDelay')
-  const m = /^-(\d+\.\d{3})s$/.exec(style.animationDelay)
-  expect(m, `animationDelay 格式非法: ${style.animationDelay}`).not.toBeNull()
-  const delaySec = Number.parseFloat(m![1]!)
+  const animationDelay = style.animationDelay
+  expect(animationDelay).toBeDefined()
+  if (animationDelay === undefined) throw new Error('animationDelay 缺失')
+  const m = /^-(\d+\.\d{3})s$/.exec(animationDelay)
+  expect(m, `animationDelay 格式非法: ${animationDelay}`).not.toBeNull()
+  const delayText = m?.[1]
+  if (delayText === undefined) throw new Error(`animationDelay 格式非法: ${animationDelay}`)
+  const delaySec = Number.parseFloat(delayText)
   expect(delaySec).toBeGreaterThanOrEqual(0)
   expect(delaySec).toBeLessThan(0.8)
   // 动画起点 = t − delayMs，应落在 800ms 网格上（允许 toFixed 舍入 ≤0.5ms 误差）

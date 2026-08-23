@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ApiError } from '../../api/client'
-import { getFileRaw, listDir } from '../../api/endpoints'
+import type { FileEntry } from '../../api/contracts'
+import { getFileRaw, listFiles } from '../../api/resources'
+import { ApiError } from '../../api/transport'
 import { triggerDownload } from '../../utils/fileDownload'
-import { errorCopy } from '../../api/errorCopy'
-import type { LegacyEntry } from '../../api/protocol'
+import { apiErrorStatus, errorCopy } from '../../api/errorCopy'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import { useRightPane } from '../../composables/useRightPane'
 import FilePreview from '../chat/FilePreview.vue'
@@ -16,7 +16,7 @@ const props = defineProps<{ directory: string }>()
 const { fileRequest, openFile } = useRightPane()
 const cwd = ref('')
 const history = ref<string[]>([])
-const entries = ref<LegacyEntry[]>([])
+const entries = ref<FileEntry[]>([])
 const loading = ref(false)
 const error = ref<unknown>(null)
 const selectedPath = ref<string | null>(null)
@@ -69,7 +69,7 @@ const breadcrumbs = computed(() => {
 const errorMessage = computed(() => {
   if (error.value === null) return null
   if (
-    (error.value instanceof ApiError && error.value.httpStatus === 403) ||
+    (error.value instanceof ApiError && apiErrorStatus(error.value) === 403) ||
     (typeof error.value === 'object' && error.value !== null && 'httpStatus' in error.value &&
       (error.value as { httpStatus?: unknown }).httpStatus === 403)
   ) {
@@ -86,7 +86,7 @@ async function loadDirectory(path: string = cwd.value): Promise<void> {
   error.value = null
   entries.value = []
   try {
-    const result = await listDir(target, rootPath.value)
+    const result = await listFiles(target, { directory: rootPath.value })
     if (generation !== loadGeneration) return
     cwd.value = target
     entries.value = result
@@ -98,7 +98,7 @@ async function loadDirectory(path: string = cwd.value): Promise<void> {
   }
 }
 
-function openEntry(entry: LegacyEntry): void {
+function openEntry(entry: FileEntry): void {
   if (entry.type === 'directory') {
     const target = normalizePath(entry.absolute)
     if (!isWithinRoot(target)) return
@@ -132,7 +132,7 @@ function closePreview(): void {
   selectedPath.value = null
 }
 
-function toggleMenu(entry: LegacyEntry): void {
+function toggleMenu(entry: FileEntry): void {
   if (menuOpenFor.value === entry.absolute) {
     menuOpenFor.value = null
   } else {
@@ -140,7 +140,7 @@ function toggleMenu(entry: LegacyEntry): void {
   }
 }
 
-function openBrowse(entry: LegacyEntry): void {
+function openBrowse(entry: FileEntry): void {
   browseTarget.value = {
     path: entry.path,
     filename: entry.name,
@@ -169,11 +169,11 @@ function closeBrowse(): void {
  *  同一实现），并加卸载竞态防护（与 FilePreview disposed 同款语义）。 */
 let disposed = false
 
-async function downloadFile(entry: LegacyEntry): Promise<void> {
+async function downloadFile(entry: FileEntry): Promise<void> {
   menuOpenFor.value = null
   downloadError.value = null
   try {
-    const response = await getFileRaw(props.directory, entry.path)
+    const response = await getFileRaw(entry.path, { directory: props.directory })
     if (disposed) return // 卸载后在途任务不落地（不触发下载、不写状态）
     const blob = await response.blob()
     if (disposed) return

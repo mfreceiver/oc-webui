@@ -32,7 +32,7 @@ describe('useSessionIndex', () => {
       }], nextCursor: null, complete: true, degraded: false,
     }, true)
 
-    index.onDigest({ sessionID: 's', directory: '/repo', deleted: true })
+    index.onDigest({ type: 'session.digest', sessionID: 's', directory: '/repo', deleted: true })
 
     expect(index.fullMerged.value).toEqual([])
     expect(listSessions).not.toHaveBeenCalled()
@@ -53,7 +53,7 @@ describe('useSessionIndex', () => {
     }))!
     expect(index.loading.value).toBe(true)
 
-    index.onDigest({ sessionID: 's', directory: '/repo', deleted: true })
+    index.onDigest({ type: 'session.digest', sessionID: 's', directory: '/repo', deleted: true })
 
     expect(index.loading.value).toBe(false)
     pendingPage.resolve(emptyPage)
@@ -82,7 +82,7 @@ describe('useSessionIndex', () => {
       immediate: false,
     }))!
 
-    index.onDigest({ sessionID: 'changed', directory: '/repo', changed: ['changed', 'sibling'] })
+    index.onDigest({ type: 'session.digest', sessionID: 'changed', directory: '/repo', changed: ['changed', 'sibling'] })
     await Promise.resolve()
     await Promise.resolve()
 

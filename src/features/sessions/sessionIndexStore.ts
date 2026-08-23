@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
-import type { ProviderErrorShape } from '../../api/protocol'
 import type { SessionSkeletonV4, SessionStatus, SessionsResult } from '../../api/contracts'
+import type { StructuredError } from '../../sse'
 
 export type SessionKey = `${string}\u0000${string}`
 
@@ -9,7 +9,7 @@ export function sessionKey(directory: string, sessionID: string): SessionKey {
 }
 
 export type SessionListItem = SessionSkeletonV4
-export type SessionListStatus = SessionStatus & { lastError?: ProviderErrorShape | string }
+export type SessionListStatus = SessionStatus & { lastError?: StructuredError | string }
 
 export interface CompositeStatus {
   selfBusy: boolean

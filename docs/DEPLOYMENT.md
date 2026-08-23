@@ -32,7 +32,7 @@
 - **caddy 关键配置**（/etc/caddy/Caddyfile）：`bind 192.168.3.197`（必带——caddy 默认绑通配 :443 会与 tailscale 的 443 冲突）；自签证书首次访问需浏览器点一次例外（彻底消警：把 `/var/lib/caddy/pki/ca.crt` 导入客户端信任库）。
 - **/var/www/oc-webui** 归属 mar:mar——内容已改为指向仓库 `dist/` 的符号链接集（2026-08-21 起：`index.html`/`assets`/`favicon.svg`/`icons.svg` 四条 symlink，`pnpm build` 后两入口自动同步，无需 rsync）。前置条件：`/home/mar` 已加 `o+x` 穿越位（`chmod o+x /home/mar`，仅路径穿越不可列目录）——否则 caddy 用户解析 symlink 返回 403。重建链接（**先删后建**——若目标已被实文件/实目录覆盖，`ln -sf` 会解引用进目录内部创建子链接而非替换条目，必须先 rm）：`cd /var/www/oc-webui && for f in index.html assets favicon.svg icons.svg; do rm -rf "$f" && ln -s ~/personal_projects/oc-webui/dist/$f $f; done`。
 - 共 5 条 mount（M0 验收基线）。**`/file` 刻意不挂载**（D9 决策：文件端点屏蔽，落静态 handler 404）——`/file/` 返回 404 是预期行为，不是故障。
-- **[TODO-ops] `/session` `/question` `/permission` 三条 mount 移除待办**（F-036 删除依据已成立）：客户端现为 **v4-only**（CLIENT_SUPPORTED_WIRE=[4]，src/api/protocol.ts），全部请求恒带 `/slimapi` 前缀，这三条 mount 结构上永不被命中。实际移除属 **tailscale 运维操作、非本仓职责**（`tailscale serve --https=... off --set-path=/session` 等），本文档只记录事实不动 serve 存量配置。
+- **[TODO-ops] `/session` `/question` `/permission` 三条 mount 移除待办**（F-036 删除依据已成立）：客户端现为 **v4-only**（`src/api/transport.ts` 固定 `?v=4`），全部请求恒带 `/slimapi` 前缀，这三条 mount 结构上永不被命中。实际移除属 **tailscale 运维操作、非本仓职责**（`tailscale serve --https=... off --set-path=/session` 等），本文档只记录事实不动 serve 存量配置。
 - 历史实证（已过时，仅作脚注）：2026-08-17 时 slimapi 3.0.0 v3-only，UI 经 versions 裸探测自动判 v3 运行，Chrome 端到端冒烟全绿；现生产已 v4-only（2026-08-23 实测，现状见 §8）。
 - stunnel 14096/14097 端口与本部署无关（遗留）。
 
@@ -141,7 +141,7 @@ print(Counter(r['bucket'] for r in ui), f'{sum(r[\"downOut\"] for r in ui)/1024:
 
 - **启用 /file（未来）**：加 `tailscale serve --bg --set-path=/file http://127.0.0.1:4097/file` **之外**，还需：解除 renderer `/file` 前缀拒（src/markdown/renderer.ts L3）、docs/archive/mvp-plan.md §9 合法集修订（已归档）、前置安全评审。
 - **slimapi 端口变更**：5 条 proxy mount 全部重配；slimapi 监听 0.0.0.0:4097 为稳态约定，勿单方改动。
-- **UI 协议版本升级**：src/api/protocol.ts `CLIENT_SUPPORTED_WIRE` 常量+versions 探测逻辑（早期版本协商设计见 docs/archive/mvp-plan.md §6.2，已归档）。
+- **UI 协议版本升级**：同步修改 `src/api/transport.ts` 的 selector、`src/api/bootstrap.ts` 的服务断言与 `src/api/contracts`/`codecs`（早期版本协商设计见 docs/archive/mvp-plan.md §6.2，已归档）。
 
 ## 8. 环境事实速查
 

@@ -9,9 +9,9 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { APP_VERSION } from '../version'
-import { CLIENT_NAME } from './client'
 
 const STORAGE_KEY = 'oc-webui:client-id'
+const CLIENT_NAME = 'oc-webui'
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 type ClientIdentityModule = typeof import('./clientIdentity')
@@ -24,7 +24,6 @@ async function loadIdentity(): Promise<ClientIdentityModule> {
 /** 原生 accessor descriptors（任何打桩前捕获）。 */
 const cryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
 const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
-const realCrypto: Crypto | undefined = cryptoDescriptor?.get?.call(globalThis)
 
 function stubCrypto(value: unknown): void {
   Object.defineProperty(globalThis, 'crypto', { value, configurable: true })
@@ -90,7 +89,7 @@ describe('clientIdentity: getClientId()', () => {
   it.each([
     ['超长字符串', 'a'.repeat(200)],
     ['非 UUID 文本', 'not-a-uuid'],
-    ['v3 UUID（version nibble 非 4）', '00000000-0000-3000-8000-000000000000'],
+    ['非 v4 UUID（version nibble 非 4）', '00000000-0000-3000-8000-000000000000'],
     ['variant nibble 非法', '00000000-0000-4000-0000-000000000000'],
   ])('存量非法值（%s）→ 自愈重生成并覆盖写回', async (_label, bad) => {
     localStorage.setItem(STORAGE_KEY, bad)
@@ -136,56 +135,25 @@ describe('clientIdentity: getClientId()', () => {
     expect(getRandomValues).not.toHaveBeenCalled()
   })
 
-  it('无 randomUUID → crypto.getRandomValues 手拼 fallback，产出合法 UUIDv4 并持久化', async () => {
-    expect(realCrypto).toBeDefined()
-    const getRandomValues = vi.fn(<T extends Uint8Array<ArrayBuffer>>(arr: T): T =>
-      realCrypto!.getRandomValues(arr) as T,
-    )
+  it('randomUUID 不可用 → 省略身份，不调用手写 fallback', async () => {
+    const getRandomValues = vi.fn()
     stubCrypto({ getRandomValues })
     const { getClientId } = await loadIdentity()
-    const id = getClientId()
-    expect(id).toMatch(UUID_V4_RE)
-    expect(getRandomValues).toHaveBeenCalledTimes(1)
-    expect(localStorage.getItem(STORAGE_KEY)).toBe(id)
+    expect(getClientId()).toBeNull()
+    expect(getRandomValues).not.toHaveBeenCalled()
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
   })
 
-  it('getRandomValues 确定性字节 → version=4 / variant=8 nibble 被强制（固定串）', async () => {
-    const getRandomValues = vi.fn(<T extends Uint8Array>(arr: T): T => {
-      for (let i = 0; i < arr.length; i += 1) arr[i] = i
-      return arr
-    })
-    stubCrypto({ getRandomValues })
-    const { getClientId } = await loadIdentity()
-    // 字节 00..0f，byte6=0x06→0x46（version 4），byte8=0x08→0x88（variant 8）。
-    expect(getClientId()).toBe('00010203-0405-4607-8809-0a0b0c0d0e0f')
-  })
-
-  it('randomUUID 抛异常 → 降级 getRandomValues（固定字节确定性结果）', async () => {
+  it('randomUUID 抛异常 → null（不崩溃，不降级手写 UUID）', async () => {
     const randomUUID = vi.fn(() => {
       throw new DOMException('denied', 'SecurityError')
     })
-    const getRandomValues = vi.fn(<T extends Uint8Array>(arr: T): T => {
-      for (let i = 0; i < arr.length; i += 1) arr[i] = i
-      return arr
-    })
-    stubCrypto({ randomUUID, getRandomValues })
-    const { getClientId } = await loadIdentity()
-    expect(getClientId()).toBe('00010203-0405-4607-8809-0a0b0c0d0e0f')
-    expect(randomUUID).toHaveBeenCalledTimes(1)
-    expect(getRandomValues).toHaveBeenCalledTimes(1)
-  })
-
-  it('crypto 双路径均抛异常 → null（不崩溃，不写 localStorage）', async () => {
-    const randomUUID = vi.fn(() => {
-      throw new Error('boom')
-    })
-    const getRandomValues = vi.fn(() => {
-      throw new Error('boom')
-    })
+    const getRandomValues = vi.fn()
     stubCrypto({ randomUUID, getRandomValues })
     const { getClientId } = await loadIdentity()
     expect(getClientId()).toBeNull()
-    expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+    expect(randomUUID).toHaveBeenCalledTimes(1)
+    expect(getRandomValues).not.toHaveBeenCalled()
   })
 
   it('crypto 完全不可用 → null（不崩溃，不写 localStorage）', async () => {

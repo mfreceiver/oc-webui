@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { getSessionDetails, getSessionStatus, listSessions } from '../../api/resources/sessions'
-import type { DigestPayload } from '../../api/protocol'
+import type { SessionDigestEvent } from '../../sse'
 import { createSessionIndexSelectors } from './sessionSelectors'
 import { createSessionIndexStore, type SessionListStatus } from './sessionIndexStore'
 
@@ -76,7 +76,7 @@ export function useSessionIndex(options: UseSessionIndexOptions) {
     }
   }
 
-  function onDigest(payload: DigestPayload): void {
+  function onDigest(payload: SessionDigestEvent): void {
     const directory = typeof payload.directory === 'string' ? payload.directory : null
     if (payload.deleted === true && directory !== null) {
       ++generation

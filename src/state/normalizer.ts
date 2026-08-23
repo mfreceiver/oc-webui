@@ -8,7 +8,7 @@ import type {
   QuestionInfo,
   QuestionOption,
 } from '../api/contracts'
-import type { ControlEvent } from '../sse2'
+import type { ControlEvent } from '../sse'
 import type {
   AuthorityMessageNormalizeContext,
   AuthorityNormalizeContext,

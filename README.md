@@ -9,11 +9,10 @@
 
 - **会话浏览**：多目录切换、全局会话列表（搜索/状态徽标）、消息骨架分页加载、单条消息全文展开
 - **增量同步**：SSE 控制面（digest 驱动列表/状态刷新）+ token 流（生成中逐 part 流式渲染，Last-Event-ID 断线续传；resync 分档恢复——连续性断裂权威重拉、token 内存超限主动重连）
-- **写路径**：发送消息（prompt_async）、中止生成（abort）、question/permission 卡片应答、`/command` 自动补全
-- **agent/command 选择器**：按目录加载 catalog；command 仅文本预填（不执行）
-- **渲染**：markdown 安全渲染（四层防线：html 转义/禁 image/链接白名单/DOMPurify 终检）+ shiki 双主题代码高亮
-- **能力协商（v4-only）**：启动门闩（wire 4 + globalSessions）+ readiness 十项能力串分类（C-033 七矛盾 fail-close）+ expand 能力探测（`capabilities["3"].expand`；不可用时确定性 UI 降级）
-- **省流**：merged 首屏（服务端内联展开 placeholder）、ETag/304 复用、catalog 骨架投影
+- **写路径**：发送消息（prompt_async）、中止生成（abort）、会话回退/分叉，以及会话重命名/归档/删除
+- **渲染**：聊天时间线按 v4 part 渲染文本、工具、patch/question/step 卡片；动作结果使用安全 Markdown + Shiki 双主题代码高亮
+- **v4-only 启动门闩**：启动时一次性校验 `/slimapi/versions`，REST/SSE 全部固定 v4；响应通过 contracts/codecs 严格投影
+- **省流**：消息骨架分页 + 按需全文展开、ETag/304 复用、catalog 骨架投影
 
 ## 技术栈
 
@@ -24,7 +23,7 @@ Vue 3（组合式 API）+ TypeScript + Vite + vue-router（Hash 模式）+ vites
 ```bash
 pnpm install
 pnpm dev        # http://localhost:5173（dev proxy 转发 API 到生产 tailnet origin）
-pnpm test       # vitest run（1481 tests / 75 files，2026-08 实测）
+pnpm test       # vitest run
 pnpm build      # vue-tsc -b + vite build → dist/（主分块约 1177 kB / gzip 约 273 kB）
 ```
 
@@ -34,15 +33,17 @@ pnpm build      # vue-tsc -b + vite build → dist/（主分块约 1177 kB / gzi
 
 ```
 src/
-  api/         # slimapi 客户端（endpoints/protocol/health/readiness/errorCopy/etagCache/client）
-  composables/ # useDirectories / useMessages / useTokenStream / usePendingCards /
-               # useCatalogs / useRecentSessions / useModelCatalog / ...
-  components/  # chat/（ChatView / ChatMessageList / ChatComposer / PartCards ...）
-               # panes/（LeftPane / RightPane / DiffTab / FilesTab / ContextTab ...）
-               # QuestionCard / PermissionCard / ExpandCard
-  views/       # MainShell（启动状态机+协商门闩+SSE 接线）
+  api/         # transport/bootstrap/contracts/codecs/resources（v4-only）
+  sse/         # 控制面与 token 流 parser/replay/adapter
+  state/       # 会话、消息、pending、catalog 等权威状态
+  features/    # chat/sessions/workspace controller 与渲染部件
+  layouts/     # 应用布局
+  ui/          # 基础 UI primitives
+  components/  # 仍在使用的共享 chat 卡壳、pane 与对话框
+  composables/ # pane/favorites/tick/resource query 等轻量跨组件逻辑
+  views/       # 启动、工作区与设置入口
+  styles/      # 分层样式；style.css 为兼容入口
   markdown/    # 安全渲染器（renderer.ts）+ codeCopy
-  sse/         # SSE 解析器（parse.ts）+ 控制面/token 连接（connect.ts / replay.ts）
 ```
 
 分层约定见 [AGENTS.md](AGENTS.md)（F-026）。
@@ -52,5 +53,6 @@ src/
 | 文档 | 内容 |
 |---|---|
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 部署与运维（serve 配置、发布流程、验收清单、故障排查） |
+| [docs/REWRITE-PARITY.md](docs/REWRITE-PARITY.md) | v5 重写后的功能保留、移除与新增清单 |
 | [docs/archive/v4-pending.md](docs/archive/v4-pending.md) | v4 契约消费台账（修订跟踪/基址探测/退役项销账） |
 | [docs/archive/mvp-plan.md](docs/archive/mvp-plan.md) | MVP 方案（架构 E3、风险表 R1–R10；历史文档） |

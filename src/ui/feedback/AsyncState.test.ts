@@ -1,8 +1,11 @@
-import { mount } from '@vue/test-utils'
+import { mount, type ComponentMountingOptions } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import AsyncState from './AsyncState.vue'
 
-function mountState(props: Record<string, unknown> = {}, slots: Record<string, unknown> = {}) {
+function mountState(
+  props: Record<string, unknown> = {},
+  slots: NonNullable<ComponentMountingOptions<typeof AsyncState>['slots']> = {},
+) {
   return mount(AsyncState, {
     props: { status: 'ready', ...props },
     slots,

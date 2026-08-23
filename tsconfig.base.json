@@ -8,7 +8,7 @@
     "strict": true,
     "exactOptionalPropertyTypes": true,
     "noUncheckedIndexedAccess": true,
-    // skipLibCheck：终验阶段移除 @types/markdown-it 后再试关。
+    // skipLibCheck：终验阶段移除冲突的旧 Markdown 声明包后再试关。
     "skipLibCheck": true,
 
     /* Linting（原 tsconfig.app.json / tsconfig.node.json 重复项上收） */

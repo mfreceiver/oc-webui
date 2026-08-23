@@ -1,16 +1,16 @@
 /**
- * ETag 条件请求缓存（v3-traffic-plan 已清理，见 git history Task 1）——模块级单例，纯逻辑。
+ * v5 transport 的 ETag 条件请求缓存——模块级单例，纯逻辑。
  *
- * 设计要点（T1 设计 §1）：
- * - cacheKey = 请求 path + 规范化排序 query（含 wire selector ?v=）+ directory 维度，
- *   保证不同 query 变体 / 目录 / wire 版本的缓存互不命中；
+ * 设计要点：
+ * - cacheKey = 请求 path + 规范化排序 query + directory 维度，
+ *   保证不同 query 变体与目录的缓存互不命中；
  * - lookup 返回 structuredClone 快照（原子快照语义：同步函数内完成读+克隆，
  *   调用方持有的 body 副本与缓存内部条目零引用共享）；
  * - store 带 generation CAS 守卫：只有 capturedGeneration 与该 key 当前代次一致才落盘，
  *   乱序迟到的旧 200 会被直接丢弃，禁止覆盖新缓存；
  * - invalidate 与淘汰都会推进代次，防止被淘汰/失效后的迟到写复活旧条目；
  * - MAX_ENTRIES=64，按插入序淘汰最旧；
- * - epoch 维度（v4-adoption-plan 已清理，见 git history Task 2 / 审阅 B2）：模块级 globalGeneration，
+ * - epoch 维度：模块级 globalGeneration，
  *   epochBump() 递增全局代次并清空全部条目；store 双 CAS（key 代次 + 全局代次
  *   都匹配才写）→ epoch 切换前发出的在途请求（无论 miss 还是命中）一律不能回填。
  */
@@ -47,7 +47,7 @@ let globalGeneration = 0
 
 /**
  * 规范化缓存 key：path + 排序后的编码 query 对 + directory 维度。
- * query 顺序不敏感（排序归一）；directory 为 v2 目录头/ v3 directory query 的等价维度。
+ * query 顺序不敏感（排序归一）；directory 独立成缓存维度。
  */
 export function cacheKey(
   path: string,

@@ -1,9 +1,15 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CompositeStatus } from '../../features/sessions/sessionIndexStore'
+import type { SessionSkeletonV4 } from '../../api/contracts'
 import SessionActionMenu from './SessionActionMenu.vue'
 
-const mockSession = { id: 'sess-1', directory: '/work', title: '测试会话' }
+const mockSession: SessionSkeletonV4 = {
+  id: 'sess-1', directory: '/work', parentID: null, projectID: null, title: '测试会话',
+  agent: null, model: null, time: { created: 1, updated: 1, archived: null }, summary: null,
+  tokens_input: null, tokens_output: null, tokens_reasoning: null, tokens_cache_read: null,
+  tokens_cache_write: null, revert: null, partial: false, degraded: false,
+}
 
 function anchor(): HTMLButtonElement {
   const button = document.createElement('button')

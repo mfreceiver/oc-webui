@@ -4,8 +4,7 @@
 // header = 徽标（primary-container 药丸）+ 标题（semibold 截断）+ meta（目录等，
 // 行内弹性占位）；body 槽承载表单；error 为 warn 色纯文本（模板转义）；
 // footer 槽为动作区（flex + gap，对齐 .qa-actions）。
-const props = withDefaults(
-  defineProps<{
+const props = defineProps<{
     title: string
     /** 徽标文案（如「提问」「权限」）。 */
     badge?: string
@@ -13,9 +12,7 @@ const props = withDefaults(
     meta?: string
     /** 动作失败文案，紧贴动作区展示。 */
     error?: string
-  }>(),
-  { badge: undefined, meta: undefined, error: undefined },
-)
+}>()
 </script>
 
 <template>

@@ -1,8 +1,11 @@
-import { mount } from '@vue/test-utils'
+import { mount, type ComponentMountingOptions } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import DialogRoot from './DialogRoot.vue'
 
-function mountDialog(props: Record<string, unknown> = {}, slots: Record<string, unknown> = {}) {
+function mountDialog(
+  props: Record<string, unknown> = {},
+  slots: NonNullable<ComponentMountingOptions<typeof DialogRoot>['slots']> = {},
+) {
   return mount(DialogRoot, {
     props: { open: false, title: '会话信息', ...props },
     slots,
@@ -27,7 +30,11 @@ describe('DialogRoot', () => {
   })
 
   it('无标题时不输出 aria-labelledby', () => {
-    const wrapper = mountDialog({ title: undefined }, { default: () => '内容' })
+    const wrapper = mount(DialogRoot, {
+      props: { open: false },
+      slots: { default: () => '内容' },
+      attachTo: document.body,
+    })
     expect(wrapper.attributes('aria-labelledby')).toBeUndefined()
     expect(wrapper.find('h2').exists()).toBe(false)
     wrapper.unmount()

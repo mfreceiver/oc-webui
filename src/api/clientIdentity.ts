@@ -6,12 +6,15 @@
  *   localStorage（卸载 / 清站点数据 → 重置，与 ocdroid 卸载重置同语义）。
  * - 存量值非法（非 UUIDv4 / 超 128 字节）→ 静默丢弃重生成（自愈——观测性 ID
  *   允许换新，绝不因身份问题打断请求）。
- * - crypto / localStorage 不可用（旧浏览器、Safari 私密模式 setItem 抛异常等）
- *   → 仅降级：省略 `X-Client-Id` 头或退化为页面生命周期内稳定的内存 ID。
+ * - localStorage 不可用时退化为页面生命周期内稳定的内存 ID；
+ *   crypto.randomUUID 不可用时省略 `X-Client-Id`，不维护手写 UUID 分支。
  * - JS 单线程保证并发首调不会重复生成；模块级缓存避免每请求重读 localStorage。
  */
 
-import { CLIENT_NAME, CLIENT_VERSION } from './client'
+import { APP_VERSION } from '../version'
+
+const CLIENT_NAME = 'oc-webui'
+const CLIENT_VERSION = APP_VERSION
 
 /** localStorage key（`oc-webui:` 前缀，与 `oc-webui:project-favorites` 同风格）。 */
 const STORAGE_KEY = 'oc-webui:client-id'
@@ -33,33 +36,14 @@ function isValidClientId(value: unknown): value is string {
   )
 }
 
-/** 生成 UUIDv4：优先 crypto.randomUUID（安全上下文才有），否则
- *  crypto.getRandomValues 手拼（version/variant nibble 按 RFC 4122 固定）；
- *  crypto 完全不可用 → null。生成结果同样过校验（stub/怪异实现防御）。 */
+/** 生成 UUIDv4。浏览器原生能力不可用时省略身份头，不保留手写 fallback。 */
 function generateUuidV4(): string | null {
   const c = globalThis.crypto
   if (c !== undefined && c !== null && typeof c.randomUUID === 'function') {
     try {
       return c.randomUUID()
     } catch {
-      // 怪异实现/权限态主动抛异常 → 降级 getRandomValues。
-    }
-  }
-  if (c !== undefined && c !== null && typeof c.getRandomValues === 'function') {
-    try {
-      const bytes = c.getRandomValues(new Uint8Array(16))
-      bytes[6] = (bytes[6] & 0x0f) | 0x40 // version 4
-      bytes[8] = (bytes[8] & 0x3f) | 0x80 // variant {8,9,a,b}
-      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-      return [
-        hex.slice(0, 8),
-        hex.slice(8, 12),
-        hex.slice(12, 16),
-        hex.slice(16, 20),
-        hex.slice(20, 32),
-      ].join('-')
-    } catch {
-      // 双路径均失败 → null（调用方省略头，ocdroid 容忍语义）。
+      // 身份仅用于观测，原生实现失败不得阻断请求。
     }
   }
   return null

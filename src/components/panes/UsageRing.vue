@@ -43,9 +43,13 @@ const hasValidUsage = computed(
     Number.isFinite(props.limit) &&
     props.limit > 0,
 )
-const ratio = computed(() =>
-  hasValidUsage.value ? Math.max(0, props.usage!.total / props.limit!) : 0,
-)
+const ratio = computed(() => {
+  const usage = props.usage
+  const limit = props.limit
+  return usage !== null && usage !== undefined && typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+    ? Math.max(0, usage.total / limit)
+    : 0
+})
 const displayRatio = computed(() => Math.min(ratio.value, 1))
 const percentage = computed(() => Math.round(ratio.value * 100))
 const level = computed(() => {

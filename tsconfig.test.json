@@ -11,5 +11,5 @@
     /* 组件测试经 @vue/test-utils 挂载，需 DOM lib（运行时环境为 happy-dom）。 */
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
-  "include": ["src/**/*.test.ts", "src/test/**/*.ts"]
+  "include": ["src/**/*.test.ts", "src/test/**/*.ts", "src/**/*.d.ts"]
 }

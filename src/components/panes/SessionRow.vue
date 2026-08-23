@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { SessionSkeleton, SessionStatusEntry } from '../../api/protocol'
+import type { SessionSkeletonV4 } from '../../api/contracts'
+import type { SessionListStatus } from '../../features/sessions/sessionIndexStore'
 import type { CompositeStatus } from '../../features/sessions/sessionIndexStore'
 import { directoryColor, paletteForegroundColor } from '../../composables/useDirectoryColor'
 import { dirBasename } from '../../utils/path'
@@ -23,12 +24,12 @@ import {
  * 选中态 secondaryContainer 圆角 8px。
  */
 const props = defineProps<{
-  session: SessionSkeleton
+  session: SessionSkeletonV4
   /** 目录级最新活动（activityByKey），缺省回退 session.time.updated。 */
   activity?: number | null
   /** sessions/status 轮询结果（busy/idle/retry）。 */
-  status?: SessionStatusEntry | null
-  /** 该 sid 有待处理 question/permission 卡片（usePendingCards）。 */
+  status?: SessionListStatus | null
+  /** 该 sid 有待处理 question/permission 卡片（由 state pending 聚合提供）。 */
   hasPending?: boolean
   selected?: boolean
   /** 归档/删除正在执行；只禁用动作菜单，仍允许切换会话。 */
@@ -57,9 +58,9 @@ const emit = defineEmits<{
   select: [payload: { id: string; directory: string }]
   /** 点击展开/收起 chevron（行本体点击仍只 select，不触发展开）。 */
   toggleExpand: []
-  archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
-  delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
-  rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+  archive: [payload: { session: SessionSkeletonV4; returnFocusEl: HTMLElement | null }]
+  delete: [payload: { session: SessionSkeletonV4; returnFocusEl: HTMLElement | null }]
+  rename: [payload: { session: SessionSkeletonV4; returnFocusEl: HTMLElement | null }]
   forceAbort: [payload: { rootId: string; directory: string }]
 }>()
 

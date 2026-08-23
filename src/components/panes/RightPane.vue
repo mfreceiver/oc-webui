@@ -2,12 +2,10 @@
 // RightPane（Wave 2 §3.1 右栏容器）：顶部 tab 条 [上下文][文件][Diff]
 //（14px，选中下划线 2px primary）+ 内容区 overflow-y auto。tab 状态由
 // useRightPane 模块级单例管理（openFile 联动会切到 files tab——见
-// useRightPane.ts）。two/one 档抽屉骨架在 MainShell，本组件只负责内容。
+// useRightPane.ts）。two/one 档抽屉骨架由 workspace layout 管理，本组件只负责内容。
 //
-// 数据源全部经 props 下传（MainShell 统一装配）；FilesTab 自行加载目录/文件。
-import type { MessageSkeleton, ProviderEntry, SessionSkeleton } from '../../api/protocol'
-import type { MessageRow, MessageTokenUsage } from '../chat/ChatMessageList.vue'
-import type { TodoSnapshot } from '../../chat/todoState'
+// 数据源全部经 props 下传（workspace feature 统一装配）；FilesTab 自行加载目录/文件。
+import type { MessageSkeleton, SessionSkeletonV4 } from '../../api/contracts'
 import { computed } from 'vue'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import { useRightPane, type RightPaneTab } from '../../composables/useRightPane'
@@ -15,11 +13,12 @@ import FilesTab from './FilesTab.vue'
 import DiffTab from './DiffTab.vue'
 import ContextTab from './ContextTab.vue'
 import type { ContextUsage } from './UsageRing.vue'
+import type { LastRequestTokensSample, TodoSnapshot } from './contextTypes'
 
 const emit = defineEmits<{
-  /** T2（#12）：与 ContextTab 同签名透传（message + variant）。 */
+  /** 与 ContextTab 同签名透传（message + variant）。 */
   toast: [message: string, variant?: 'info' | 'success' | 'warning' | 'error']
-  /** B2：pin（固定）按钮点击（MainShell 路由到 usePaneSpace.togglePin）。 */
+  /** pin（固定）按钮点击，由 workspace pane controller 处理。 */
   togglePin: []
 }>()
 
@@ -30,23 +29,16 @@ const props = withDefaults(
     /** 当前会话资源目录（§6.1 红线：右栏一切请求绑定它）。 */
     directory: string | null
     /** 会话骨架（DiffTab 统计条 / ContextTab 会话信息数据源）。 */
-    session: SessionSkeleton | null
-    /** 会话列表页级降级（v4 global envelope degraded 透出；转发 ContextTab，T3 消费）。 */
+    session: SessionSkeletonV4 | null
+    /** 会话列表页标记为 degraded 时转发给 ContextTab。 */
     sessionPageDegraded?: boolean
     /** DiffTab 仍消费原始消息；ContextTab 只消费显式窄类型投影。 */
     messages: MessageSkeleton[]
-    contextMessages: MessageRow[]
-    providers: ProviderEntry[]
     contextUsage: ContextUsage | null
     /** 最近一次请求的 token 分解（ChatView lastRequestTokens expose；⑥⑦：agent 为
      *  最近一次消息的 agent 标注——车道 A 扩展 ChatView expose，缺省不渲染）。 */
-    lastRequestTokens?: {
-      tokens: MessageTokenUsage
-      model: string | null
-      providerID: string | null
-      agent?: string | null
-    } | null
-    /** 待办快照（由 MainShell 从 contextMessages 提取并传入；转发 ContextTab）。 */
+    lastRequestTokens?: LastRequestTokensSample | null
+    /** 待办快照（由 workspace feature 提取并传入；转发 ContextTab）。 */
     todos?: TodoSnapshot | null
     /**
      * B2 pin 控件位置：'float' = 浮窗态（「固定右栏」）；'dock' = dock 态
@@ -121,9 +113,9 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
         v-if="tab === 'context'"
         :session="session"
         :context-usage="contextUsage"
-        :last-request-tokens="lastRequestTokens"
-        :session-page-degraded="sessionPageDegraded"
-        :todos="todos"
+        :last-request-tokens="lastRequestTokens ?? null"
+        :session-page-degraded="sessionPageDegraded ?? false"
+        :todos="todos ?? null"
         @toast="(message, variant) => emit('toast', message, variant)"
       />
 
@@ -131,7 +123,7 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
         <p v-if="!hasSession()" class="right-pane__hint" data-testid="rightpane-no-session">
           选择一个会话后查看其引用的文件
         </p>
-        <FilesTab v-else :directory="directory!" />
+        <FilesTab v-else :directory="directory ?? ''" />
       </template>
 
       <template v-else-if="tab === 'diff'">
@@ -140,9 +132,9 @@ const hasSession = () => props.sessionId !== null && props.directory !== null
         </p>
         <DiffTab
           v-else
-          :key="sessionId!"
-          :session-id="sessionId!"
-          :directory="directory!"
+          :key="sessionId ?? ''"
+          :session-id="sessionId ?? ''"
+          :directory="directory ?? ''"
           :session="session"
           :messages="messages"
         />

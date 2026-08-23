@@ -15,7 +15,7 @@ withDefaults(
     /** loading 态骨架行高 px（默认 34，对齐 FilesTab 行高）。 */
     skeletonRowHeight?: number
   }>(),
-  { errorMessage: undefined, skeletonRows: 5, skeletonRowHeight: 34 },
+  { skeletonRows: 5, skeletonRowHeight: 34 },
 )
 
 const emit = defineEmits<{

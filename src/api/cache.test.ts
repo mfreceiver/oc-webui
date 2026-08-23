@@ -9,7 +9,7 @@ import {
   peekGlobalGeneration,
   store,
   type EtagSnapshot,
-} from './etagCache'
+} from './cache'
 
 /* Task 1（v3-traffic-plan 已清理，见 git history T1-C1）：模块单例 ETag 缓存纯逻辑。
  * 语义要点：
@@ -146,7 +146,7 @@ describe('EtagSnapshot 形状', () => {
   })
 })
 
-/* Task 2（v4-adoption-plan 已清理，见 git history / 审阅 B2）：epoch 全局代次——切换前在途请求不能回填。 */
+/* epoch 全局代次：切换前的在途请求不能回填。 */
 
 describe('etagCache T2 epoch 代次', () => {
   afterEach(() => clear())
@@ -175,13 +175,13 @@ describe('etagCache T2 epoch 代次', () => {
     expect(final.body.n).toBe(2)
   })
 
-  it('v3/v4 同 path 互不命中（wire selector ?v= 维度隔离）', () => {
-    const k3 = cacheKey('/slimapi/sessions', [['v', '3']])
-    const k4 = cacheKey('/slimapi/sessions', [['v', '4']])
-    expect(store(k3, 'W/"3"', { w: 3 }, peekGeneration(k3))).toBe(true)
-    expect(lookup(k4)).toBeNull()
-    expect(store(k4, 'W/"4"', { w: 4 }, peekGeneration(k4))).toBe(true)
-    expect(lookup<{ w: number }>(k3)!.body.w).toBe(3)
-    expect(lookup<{ w: number }>(k4)!.body.w).toBe(4)
+  it('同 path 的不同 query selector 互不命中', () => {
+    const first = cacheKey('/slimapi/sessions', [['parent', 'none']])
+    const second = cacheKey('/slimapi/sessions', [['parent', 'root']])
+    expect(store(first, 'W/"first"', { w: 1 }, peekGeneration(first))).toBe(true)
+    expect(lookup(second)).toBeNull()
+    expect(store(second, 'W/"second"', { w: 2 }, peekGeneration(second))).toBe(true)
+    expect(lookup<{ w: number }>(first)?.body.w).toBe(1)
+    expect(lookup<{ w: number }>(second)?.body.w).toBe(2)
   })
 })

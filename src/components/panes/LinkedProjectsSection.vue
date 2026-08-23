@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { DirectoryEntry, SessionSkeleton } from '../../api/protocol'
+import type { DirectoryEntry, SessionSkeletonV4 } from '../../api/contracts'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import { sessionKey, type CompositeStatus, type SessionKey } from '../../features/sessions/sessionIndexStore'
 import { directoryColor } from '../../composables/useDirectoryColor'
@@ -33,7 +33,7 @@ const props = defineProps<{
    * B2：项目展开数据源——useRecentSessions.projectGroups（normalizeDirKey → 该目录
    * 非归档根会话 desc，**不随全局 RECENT top-N 截断**）；不为项目展开发起额外请求。
    */
-  projectGroups?: Record<string, SessionSkeleton[]> | undefined
+  projectGroups?: Record<string, SessionSkeletonV4[]> | undefined
   /** 可能不完整目录（normalizeDirKey 键：请求失败 / 单目录分页或全局合并上限截断）。 */
   partial?: string[]
   collapsed?: boolean
@@ -57,12 +57,12 @@ const emit = defineEmits<{
   toggleCollapse: []
   /** B4：在此项目新建会话。 */
   createInProject: [directory: string]
-  /* 以下与 RecentSessionsSection 上抛链同形（SessionRow 菜单链透传，MainShell
+  /* 以下与 RecentSessionsSection 上抛链同形（SessionRow 菜单链透传，workspace
    * 既有 requestSessionAction/handleRename/requestForceAbort 处理器可直接消费）。
-   * 注：无 toast——子会话菜单动作的提示由 MainShell 处理器自行弹出。 */
-  archive: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
-  delete: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
-  rename: [payload: { session: SessionSkeleton; returnFocusEl: HTMLElement | null }]
+   * 注：无 toast——子会话菜单动作的提示由 workspace 处理器自行弹出。 */
+  archive: [payload: { session: SessionSkeletonV4; returnFocusEl: HTMLElement | null }]
+  delete: [payload: { session: SessionSkeletonV4; returnFocusEl: HTMLElement | null }]
+  rename: [payload: { session: SessionSkeletonV4; returnFocusEl: HTMLElement | null }]
   forceAbort: [payload: { rootId: string; directory: string }]
 }>()
 
@@ -87,7 +87,7 @@ const expanded = ref(new Set<string>())
 const sessionsByDir = computed(() => {
   // B2：直接消费 useRecentSessions 的完整分组（normalize 键）；防御性再滤
   // archived / subagent，保证 props 契约（分组内仅非归档 primary 根会话）。
-  const grouped = new Map<string, SessionSkeleton[]>()
+  const grouped = new Map<string, SessionSkeletonV4[]>()
   for (const [key, list] of Object.entries(props.projectGroups ?? {})) {
     grouped.set(key, list.filter((s) => !s.parentID && !s.time?.archived))
   }
@@ -105,7 +105,7 @@ function countBadge(directory: string): string | null {
   return `${active} ses`
 }
 
-function sessionsFor(directory: string): SessionSkeleton[] {
+function sessionsFor(directory: string): SessionSkeletonV4[] {
   return sessionsByDir.value.get(normalizeDirKey(directory)) ?? []
 }
 
@@ -125,7 +125,7 @@ function latestActivityMs(directory: string): number | null {
 
 /** T8 同款：按 sessionKey（禁手写 \u0000 拼接）查 composite 状态——与
  *  RecentSessionsSection.compositeOf 同逻辑（key 构造同源）。 */
-function compositeOf(s: SessionSkeleton): CompositeStatus | undefined {
+function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
   return props.compositeStatuses?.get(sessionKey(s.directory, s.id))
 }
 

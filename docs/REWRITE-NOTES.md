@@ -37,10 +37,10 @@ validation）前必须完成的清理项。业务重写 wave 请勿在旧代码�
 1. **vue-tsc 存量错误清理**：重写完成后 `pnpm build`（vue-tsc -b）必须全绿；
    重点消化 `exactOptionalPropertyTypes` / `noUncheckedIndexedAccess` 两标志
    在存活代码上的报错。
-2. **skipLibCheck 复试**：`@types/markdown-it` 已从 devDependencies 移除
+2. **skipLibCheck 复试**：冲突的旧 Markdown 声明包已从 devDependencies 移除
    （markdown-it 15 自带类型），终验时尝试关闭 `skipLibCheck`（tsconfig.base.json
    中有对应注释锚点），确认三方类型无报错后删除该开关或改为 false。
-3. **`pnpm install`**：package.json 已移除 `@types/markdown-it`，lockfile 由
+3. **`pnpm install`**：package.json 已移除该旧声明包，lockfile 由
    编排者执行 install 更新；终验环境务必先 install 再 build，避免
    node_modules 残留旧 @types 干扰 skipLibCheck 复试结论。
 4. **构建基线复核**：`build.target: 'chrome150'` / `modulePreload.polyfill:

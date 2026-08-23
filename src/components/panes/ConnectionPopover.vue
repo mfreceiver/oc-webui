@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import type { ActionInfo } from '../../api/protocol'
-import type { SseState } from '../../sse/connect'
+import type { ActionInfo } from '../../api/contracts'
+import type { WorkspaceSsePresentation } from '../../features/workspace/useWorkspacePresentation'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import ConnectionDiagnostics from './ConnectionDiagnostics.vue'
 import ActionsMenu from './ActionsMenu.vue'
@@ -9,7 +9,7 @@ import ActionsMenu from './ActionsMenu.vue'
 const props = defineProps<{
   open: boolean
   anchor: HTMLElement | null
-  sse: SseState
+  sse: WorkspaceSsePresentation
   tokenDiagnostics: TokenStreamDiagnostics | null
 }>()
 const emit = defineEmits<{

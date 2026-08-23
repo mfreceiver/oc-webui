@@ -14,8 +14,6 @@ defineProps<{
   /** 悬停完整标题（tooltip；缺省 = title）。无 sessionTitle 回退 id 前 8 位展示时，
    *  由父级传入完整会话 id（旧行为 MessageView message-sid :title="sessionId" 等价迁移）。 */
   fullTitle?: string
-  /** 兼容旧调用方；左栏开关现于所有断点常显。 */
-  showLeftToggle?: boolean
   /** two/one 档：显示右抽屉按钮。 */
   showRightToggle?: boolean
   contextUsage?: ContextUsage | null
@@ -53,8 +51,8 @@ const emit = defineEmits<{
         @click.stop="emit('toggleRight')"
       >
         <UsageRing
-          :usage="contextUsage?.tokens"
-          :limit="contextUsage?.limit"
+          :usage="contextUsage?.tokens ?? null"
+          :limit="contextUsage?.limit ?? null"
           :estimated="contextUsage?.estimated === true"
           data-testid="chat-topbar-right"
           compact

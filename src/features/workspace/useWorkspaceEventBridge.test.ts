@@ -1,6 +1,6 @@
 import { nextTick } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
-import type { ControlEvent } from '../../sse2'
+import type { ControlEvent } from '../../sse'
 import { SessionMessageStore } from '../../state'
 import { createWorkspaceEventDispatcher } from './useWorkspaceEventBridge'
 

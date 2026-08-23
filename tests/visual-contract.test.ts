@@ -18,14 +18,11 @@ const globalCss = () => Promise.all([
 
 describe('Task 1: Semantic Tokens, Type Scale, and Numeric Typography', () => {
   it('retains synchronized type scale, usage tokens and Noto CJK fallback across explicit themes', async () => {
-    const [styleSource, usageRingSource, stopConfirmSource, questionSource, folderPickerSource, userMessageSource, contextTabSource, rightPaneSource] =
+    const [styleSource, usageRingSource, folderPickerSource, contextTabSource, rightPaneSource] =
       await Promise.all([
         globalCss(),
         source('../src/components/panes/UsageRing.vue'),
-        source('../src/components/chat/StopConfirmDialog.vue'),
-        source('../src/components/QuestionCard.vue'),
         source('../src/components/panes/FolderPickerDialog.vue'),
-        source('../src/components/chat/UserMessageRow.vue'),
         source('../src/components/panes/ContextTab.vue'),
         source('../src/components/panes/RightPane.vue'),
       ])
@@ -74,26 +71,14 @@ describe('Task 1: Semantic Tokens, Type Scale, and Numeric Typography', () => {
     // ensure old success token no longer used for medium
     expect(usageRingSource).not.toContain('--state-success-fg')
 
-    // QuestionCard: no audited 0.85rem fallback, consumes --fs-code
-    expect(questionSource).not.toContain('0.85rem')
-    expect(questionSource).toContain('var(--fs-code)')
-
     // FolderPickerDialog: 17px replaced, mono + tabular nums for path/code
     expect(folderPickerSource).not.toMatch(/font-size:\s*17px/)
     expect(folderPickerSource).toContain('var(--fs-title)')
     expect(folderPickerSource).toContain('var(--font-mono)')
     expect(folderPickerSource).toContain('tabular-nums')
 
-    // StopConfirmDialog danger foreground uses --on-error
-    expect(stopConfirmSource).toContain('color: var(--on-error)')
-    // old on-primary should not be used for danger
-    expect(stopConfirmSource).toMatch(/\.stop-confirm__btn--danger[\s\S]*?color:\s*var\(--on-error\)/)
-
-    // UserMessageRow time and ContextTab numeric use tabular-nums
-    expect(userMessageSource).toContain('tabular-nums')
+    // ContextTab numeric values use tabular-nums
     expect(contextTabSource).toContain('tabular-nums')
-    // ContextTab mono for IDs where applicable (session ID area already uses mono via downstream, ensure source contains font-variant)
-    expect(userMessageSource).toMatch(/\.msg-u__footer[\s\S]*?tabular-nums/)
 
     // RightPane T1-C4: relevant tab/数字元数据补 tabular-nums（最小改动，不改布局/字号/结构）
     expect(rightPaneSource).toMatch(/\.right-pane__tab[\s\S]*?font-variant-numeric:\s*tabular-nums/)
@@ -125,16 +110,8 @@ describe('visual token contracts', () => {
     expect(toastHost).toMatch(/\.toast-host__item\s*\{[\s\S]*?color:\s*var\(--toast-fg\)/)
   })
 
-  it('leaves the composer input row as its only local focus ring', async () => {
-    const composer = await source('../src/components/chat/ChatComposer.vue')
-    expect(composer).toMatch(/\.composer__row:focus-within[\s\S]*?box-shadow:\s*0 0 0 2px var\(--composer-accent, var\(--focus-ring-color\)\)/)
-    expect(composer).toMatch(
-      /\.composer__row\s+\.composer__textarea:focus-visible,[\s\S]*?\.composer__row\s+\.composer__btn:focus-visible\s*\{[\s\S]*?box-shadow:\s*none;/,
-    )
-  })
-
   it('F-027 DialogShell 统一模态视觉常量：遮罩 z-index/scrim、面板圆角 --r-xl 与 focus-ring', async () => {
-    // 四模态（Rename/StopConfirm/SessionConfirm/FolderPicker）迁移后，模态壳的
+    // 三个 pane 模态迁移后，模态壳的
     // 视觉契约收敛到 DialogShell 单一来源（原各对话框内联的同构断言随之退役）。
     const shell = await source('../src/components/DialogShell.vue')
     expect(shell).toMatch(/\.dialog-shell\s*\{[\s\S]*?z-index:\s*var\(--z-modal\)/)
@@ -144,11 +121,10 @@ describe('visual token contracts', () => {
     // 迁移完成的四模态自身不再内联遮罩/z-index（避免壳外私设层级）
     const migrated = await Promise.all([
       source('../src/components/panes/RenameDialog.vue'),
-      source('../src/components/chat/StopConfirmDialog.vue'),
       source('../src/components/panes/SessionConfirmDialog.vue'),
       source('../src/components/panes/FolderPickerDialog.vue'),
     ])
-    for (const [name, src] of [['RenameDialog', migrated[0]], ['StopConfirmDialog', migrated[1]], ['SessionConfirmDialog', migrated[2]], ['FolderPickerDialog', migrated[3]]] as const) {
+    for (const [name, src] of [['RenameDialog', migrated[0]], ['SessionConfirmDialog', migrated[1]], ['FolderPickerDialog', migrated[2]]] as const) {
       expect(src, name).not.toMatch(/z-index:\s*var\(--z-modal\)/)
     }
   })
@@ -214,38 +190,12 @@ describe('B1 theme contracts: 显式主题块形状与关键值（P0 对比度 +
 })
 
 describe('B3 质感层契约：滚动条结构属性归属', () => {
-  it('保留 Firefox 标准属性并删除 WebKit pseudo 全局路径', async () => {
+  it('只保留标准滚动条属性并删除 WebKit pseudo 路径', async () => {
     const css = await globalCss()
-    // 收集全部 @supports not selector(::-webkit-scrollbar) 块的字符区间
-    const spans: Array<[number, number]> = []
-    const blockRe = /@supports not selector\(::-webkit-scrollbar\)\s*\{/g
-    for (let m = blockRe.exec(css); m !== null; m = blockRe.exec(css)) {
-      // 从块开括号起做深度配平找到配对闭括号
-      let depth = 0
-      let end = -1
-      for (let i = m.index + m[0].length - 1; i < css.length; i++) {
-        if (css[i] === '{') depth++
-        else if (css[i] === '}') {
-          depth--
-          if (depth === 0) {
-            end = i
-            break
-          }
-        }
-      }
-      expect(end, '未闭合的 @supports 块').toBeGreaterThan(-1)
-      spans.push([m.index, end])
-    }
-    expect(spans.length, 'base.css 应至少有一个 Firefox 标准滚动条块').toBeGreaterThanOrEqual(1)
-    // 标准滚动条属性的所有出现位置都必须落在某个 @supports 块区间内
-    for (const prop of ['scrollbar-width', 'scrollbar-color']) {
-      const propRe = new RegExp(`${prop}\\s*:`, 'g')
-      for (let m = propRe.exec(css); m !== null; m = propRe.exec(css)) {
-        const inside = spans.some(([start, end]) => m!.index >= start && m!.index < end)
-        expect(inside, `${prop} 出现在 @supports 块外（Chromium 会因此忽略 webkit 定制）：offset ${m!.index}`).toBe(true)
-      }
-    }
-    expect(css).not.toMatch(/:not\(\.chat-list\)::-webkit-scrollbar(?:-track|-thumb)?\s*\{/)
+    expect(css).toMatch(/scrollbar-width:\s*thin/)
+    expect(css).toMatch(/scrollbar-color:\s*color-mix/)
+    expect(css).not.toContain('::-webkit-scrollbar')
+    expect(css).not.toContain('@supports not selector(::-webkit-scrollbar)')
   })
 })
 

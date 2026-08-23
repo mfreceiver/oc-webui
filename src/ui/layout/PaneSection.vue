@@ -92,7 +92,7 @@ const status = computed<'loading' | 'error' | 'empty' | 'ready'>(() => {
       >
         <slot name="notice" />
       </div>
-      <AsyncState :status="status" :error-message="error ?? undefined" @retry="emit('retry')">
+      <AsyncState :status="status" :error-message="error ?? ''" @retry="emit('retry')">
         <!-- 消费方给了 empty 槽才透传；否则走 AsyncState 自带空态文案 -->
         <template v-if="$slots.empty" #empty>
           <slot name="empty" />

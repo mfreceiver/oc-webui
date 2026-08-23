@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
-import type { ActionInfo } from '../../api/protocol'
-import { invokeAction } from '../../api/endpoints'
-import { ApiError } from '../../api/client'
+import type { ActionInfo } from '../../api/contracts'
+import { invokeAction } from '../../api/resources'
+import { ApiError } from '../../api/transport'
 import { errorCopy } from '../../api/errorCopy'
 import { renderMarkdown } from '../../markdown/renderer'
 import { useElapsedTimer } from '../../composables/useElapsedTimer'
@@ -39,13 +39,17 @@ const { elapsedLabel } = useElapsedTimer(invokePending)
 
 function showMalformedError(message: string): void {
   result.value = null
-  errorMessage.value = errorCopy(new ApiError({ code: 'malformed_response', message, httpStatus: 200 }))
+  errorMessage.value = errorCopy(new ApiError({
+    kind: 'decode',
+    endpoint: { method: 'POST', path: '/slimapi/action', url: '/slimapi/action?v=4' },
+    issue: message,
+  }))
 }
 
 async function runQuery(action: ActionInfo, runEpoch: number): Promise<void> {
   invokePending.value = true
   try {
-    const response = await invokeAction(action.name, false)
+    const response = await invokeAction(action.name, { confirm: false })
     if (runEpoch !== epoch.value) return
     if (response.kind !== 'query') {
       showMalformedError(`invoke action ${action.name} 响应类型与操作类型不一致`)

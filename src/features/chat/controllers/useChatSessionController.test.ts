@@ -16,7 +16,10 @@ describe('createChatSessionController', () => {
       directory: '/repo', sessionID: 's1', store,
       sync: { syncAuthorityMessage, sync, dispose: vi.fn() } as never,
       recovery: { resync: vi.fn() },
-      schedule: (callback) => { callbacks.push(callback); return 1 },
+      schedule: (callback) => {
+        callbacks.push(callback)
+        return setTimeout(() => undefined, 0)
+      },
       cancelSchedule: vi.fn(),
     })
 

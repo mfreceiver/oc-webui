@@ -5,9 +5,8 @@
 //  2) openFile({directory,path})：中栏 markdown 文件链接点击或任意组件请求
 //     → 切到 files tab 并投递打开请求（FilesTab watch / onMounted 消费）。
 import { ref, type Ref } from 'vue'
-import type { TokenStreamStatus } from './useTokenStream'
-
 export type RightPaneTab = 'files' | 'diff' | 'context'
+export type TokenStreamStatus = 'idle' | 'connecting' | 'connected' | 'error'
 
 /** token 流诊断快照（ChatView defineExpose；批次 4 左栏连接浮窗的数据源）。 */
 export interface TokenStreamDiagnostics {

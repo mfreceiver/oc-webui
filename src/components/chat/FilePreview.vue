@@ -1,6 +1,6 @@
 <script lang="ts">
 // FilePreview（redesign §4.1）：/file 通路内容预览。P5 收官（批次⑤）：数据源为
-// GET /slimapi/file/raw 裸字节通道（endpoints.getFileRaw 返回裸 Response；旧
+// GET /slimapi/file/raw 裸字节通道（resources.getFileRaw 返回裸 Response；旧
 // /file/content LegacyContent 信封通路已整体拆除，不复存在 base64/4-3 膨胀形态）。
 // 分类不再依赖信封 metadata，改按响应 Content-Type 分流（服务端按文件真实
 // MIME 保真下发；非法/未知回退 application/octet-stream，type=text 按
@@ -42,9 +42,9 @@ export type { RawViewKind } from '../../utils/fileContentType'
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ApiError } from '../../api/client'
-import { errorCopy } from '../../api/errorCopy'
-import { getFileRaw } from '../../api/endpoints'
+import { apiErrorCode, apiErrorStatus, errorCopy } from '../../api/errorCopy'
+import { getFileRaw } from '../../api/resources'
+import { ApiError } from '../../api/transport'
 import { triggerDownload } from '../../utils/fileDownload'
 import {
   TEXT_PREVIEW_MAX_CHARS,
@@ -132,7 +132,7 @@ async function load(): Promise<void> {
   reason.value = ''
   const snapshot = requestKey()
   try {
-    const response = await getFileRaw(props.directory, props.path)
+    const response = await getFileRaw(props.path, { directory: props.directory })
     if (stale(snapshot)) return // 参数已替换/已卸载：丢弃过期响应
     await apply(response, snapshot)
   } catch (error) {
@@ -194,12 +194,12 @@ async function apply(response: Response, snapshot: string): Promise<void> {
 /** 413/403 专属文案；其余走 errorCopy 风格（工单工程要求）。 */
 function errorHint(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.httpStatus === 413 || error.code === 'response_too_large') {
+    if (apiErrorStatus(error) === 413 || apiErrorCode(error) === 'response_too_large') {
       // 413：客户端未持有 content，不得提供下载——指引走运维/工作目录。
       return '文件超过服务端大小上限（response_too_large），本次未获取内容。'
         + '请联系运维调整 sidecar max_response_bytes 上限，或直接从工作目录获取该文件。'
     }
-    if (error.httpStatus === 403 || error.code === 'directory_not_allowed') {
+    if (apiErrorStatus(error) === 403 || apiErrorCode(error) === 'directory_not_allowed') {
       return '目录不可用：该文件所在目录未在 sidecar 目录白名单中（directory_not_allowed）。'
     }
   }
@@ -224,7 +224,7 @@ function onDownload(): void {
   const filename = displayName.value
   void (async () => {
     try {
-      const response = await getFileRaw(directory, path)
+      const response = await getFileRaw(path, { directory })
       if (stale(snapshot)) return
       const blob = await response.blob()
       if (stale(snapshot)) return

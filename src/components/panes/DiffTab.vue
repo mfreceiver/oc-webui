@@ -6,19 +6,17 @@
 // 三种降级态（§4.2，必然出现）：
 //  - 无 diff expandRef 但有 summary 计数 → 统计条 + 灰字提示；
 //  - 两者皆无 → 空态文案；
-//  - v2 模式无 expand API → 逐文件区整体隐藏，只留统计条。
-// FileDiff 为松散索引签名对象（protocol.ts:629-636 未定义字段）——path/status/
+// FileDiff 为松散索引签名对象——path/status/
 // diff 文本全部防御性提取，畸形条目跳过而不是崩溃（R3 同款纪律）。
 import { computed, ref, watch } from 'vue'
-import { getDiff, snapshotMode } from '../../api/endpoints'
-import { expandCapabilityGate, isThinRouteNotFound } from '../../api/readiness'
-import type { MessageSkeleton, SessionSkeleton } from '../../api/protocol'
+import { getDiff } from '../../api/resources'
+import type { MessageSkeleton, SessionSkeletonV4 } from '../../api/contracts'
 
 const props = defineProps<{
   sessionId: string
   directory: string
   /** 会话骨架（统计条数据源；null = 尚未在列表中拿到）。 */
-  session: SessionSkeleton | null
+  session: SessionSkeletonV4 | null
   /** 当前会话消息（expandRef 扫描源）。 */
   messages: MessageSkeleton[]
 }>()
@@ -60,7 +58,7 @@ interface DiffFileEntry {
   diffText: string | null
 }
 
-type ExpandState = 'idle' | 'loading' | 'loaded' | 'failed' | 'unavailable'
+type ExpandState = 'idle' | 'loading' | 'loaded' | 'failed'
 const expandState = ref<ExpandState>('idle')
 const expandError = ref<string | null>(null)
 const diffFiles = ref<DiffFileEntry[]>([])
@@ -102,15 +100,6 @@ let expandSeq = 0
 async function expandDiffs(): Promise<void> {
   const mid = diffMessageId.value
   if (mid === null) return
-  // F-008 expand 能力门：不可用/矛盾 → 不发送 expand 请求；确定性降级
-  // （灰字提示，无重试——能力缺失非瞬态）。
-  if (!expandCapabilityGate(snapshotMode()).enabled) {
-    expandSeq += 1
-    diffFiles.value = []
-    expandError.value = null
-    expandState.value = 'unavailable'
-    return
-  }
   const seq = ++expandSeq
   const sid = props.sessionId
   expandState.value = 'loading'
@@ -120,7 +109,7 @@ async function expandDiffs(): Promise<void> {
     // ?messageID=<mid>——与原 info_summary_diffs expand 同上游语义（该 user 消息的
     // 汇总 diffs，FileDiff 近恒等投影裸数组），改走独立路由 + ETag/304（tab 切换/
     // 切会话重挂载是重复拉取模式，diff 内容不可变 → 304 回放收益实存）。
-    const rawList = await getDiff(sid, mid, props.directory)
+    const rawList = await getDiff(sid, mid, { directory: props.directory })
     if (seq !== expandSeq || props.sessionId !== sid) return
     const entries = rawList
       .map((d, i) => toDiffFileEntry(d, i))
@@ -130,13 +119,6 @@ async function expandDiffs(): Promise<void> {
   } catch (error) {
     if (seq !== expandSeq || props.sessionId !== sid) return
     diffFiles.value = []
-    // F-008 防御分支：404 thin_route_not_found（旧 sidecar 未挂 expand 路由）
-    // → 确定性降级（不重试）。
-    if (isThinRouteNotFound(error)) {
-      expandError.value = null
-      expandState.value = 'unavailable'
-      return
-    }
     expandState.value = 'failed'
     expandError.value = error instanceof Error ? error.message : String(error)
   }
@@ -215,13 +197,10 @@ const STATUS_LABEL: Record<DiffFileEntry['status'], string> = {
       该会话暂无可展开的逐文件 diff
     </p>
 
-    <!-- ② 逐文件手风琴（v2 隐藏整个区域） -->
+    <!-- ② 逐文件手风琴 -->
     <template v-if="diffMessageId !== null">
       <p v-if="expandState === 'loading'" class="diff-tab__degraded" data-testid="diff-loading">
         逐文件 diff 加载中…
-      </p>
-      <p v-else-if="expandState === 'unavailable'" class="diff-tab__degraded" data-testid="diff-unavailable">
-        当前服务未开放逐文件 diff 展开（能力不可用或服务端能力声明异常）
       </p>
       <p v-else-if="expandState === 'failed'" class="diff-tab__error" data-testid="diff-error">
         逐文件 diff 加载失败：{{ expandError }}

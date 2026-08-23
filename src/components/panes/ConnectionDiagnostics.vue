@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { getGlobalHealth } from '../../api/health'
+import { getGlobalHealth } from '../../api/resources'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
-import type { SseState } from '../../sse/connect'
+import type { WorkspaceSsePresentation } from '../../features/workspace/useWorkspacePresentation'
 import { formatCompactRelative } from '../../utils/time'
 
 const props = defineProps<{
-  sse: SseState
+  sse: WorkspaceSsePresentation
   tokenDiagnostics: TokenStreamDiagnostics | null
 }>()
 
@@ -46,7 +46,7 @@ function freshnessSuffix(ts: number | null): string {
 }
 
 const sseFreshness = computed(() =>
-  props.sse.connected ? freshnessSuffix(props.sse.lastHeartbeatAt) : '',
+  props.sse.connected ? freshnessSuffix(props.sse.lastEventAt) : '',
 )
 const tokenFreshness = computed(() =>
   props.tokenDiagnostics !== null && props.tokenDiagnostics.status === 'connected'

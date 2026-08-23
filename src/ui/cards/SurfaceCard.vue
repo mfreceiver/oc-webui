@@ -2,15 +2,12 @@
 // v5 原语：通用信息卡壳（ContextTab 三卡语义：section > h3 + body）。
 // 视觉对齐 .context-card：outline-variant 边 / --r-md / --surface 底 / --sp-3 内距。
 // title prop 或 header 槽（优先）；actions 槽贴标题行右侧；footer 槽可选。
-const props = withDefaults(
-  defineProps<{
+const props = defineProps<{
     /** 卡片标题；与 header 槽互斥，header 槽优先。 */
     title?: string
     /** data-testid 转发。 */
     testid?: string
-  }>(),
-  { title: undefined, testid: undefined },
-)
+}>()
 </script>
 
 <template>

@@ -34,7 +34,7 @@ export function djb2(input: string): number {
 
 /** 同一路径恒同色：djb2(directory) % 16 → 调色板色值。 */
 export function directoryColor(directory: string): string {
-  return DIRECTORY_PALETTE[djb2(directory) % DIRECTORY_PALETTE.length]
+  return DIRECTORY_PALETTE[djb2(directory) % DIRECTORY_PALETTE.length] ?? DIRECTORY_PALETTE[0]
 }
 
 /** accentForeground 的两个前景候选（在彩色底上按对比度择优）。 */

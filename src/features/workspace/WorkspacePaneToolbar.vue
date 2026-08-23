@@ -16,7 +16,6 @@ const panes = useWorkspacePaneController()
   <ChatTopBar
     :title="title"
     :full-title="fullTitle ?? title"
-    show-left-toggle
     show-right-toggle
     :context-usage="contextUsage ?? null"
     @toggle-left="panes.toggleLeft"

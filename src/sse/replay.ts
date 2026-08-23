@@ -1,185 +1,204 @@
-/**
- * B5b-2 v4 SSE 重放去重（工单 §2.2 B5b-2；design-v4-sse-replay.md 终裁基线）。
- *
- * **v4-only**（F7 冻结）：v3 流绝不输出 `id:`、Last-Event-ID 无服务端语义——
- * 本模块仅在 selectedWireVersion===4 时被 connect.ts / useTokenStream.ts 接线，
- * v3/v2 路径零行为变化（调用方 gate，非本模块自判）。
- *
- * 去重键 = `(streamScope, epoch, seq)` 三元组（评审 B1）：
- *  - `streamScope`：`'global'`（/slimapi/events 全实例单序列）vs `'token'`
- *    （/slimapi/sessions/{sid}/stream per-sid 序列）——两流各自独立的
- *    composable 闭包持有各自的 dedup 实例（connect.ts / useTokenStream.ts），
- *    状态天然互不污染（同 (epoch,seq) 双流各占自己计数器，REPLAY-011）。
- *  - `epoch`：sidecar 进程代（16 hex 随机 boot nonce，无序不比较大小）。
- *    epoch 变化（进程重启）= 新序号世界 → 重置该流去重状态（seq 归零不误抑制）。
- *  - `seq`：同 (scope, epoch) 内严格单调——仅 seq > lastApplied 才投放
- *    （等值 = 重放已见帧 → 跳过；回退 → 跳过，REPLAY-010）。
- *
- * ID 语法（§2.3/§3.2 冻结，镜像 sidecar `replay_wire.parse_last_event_id`）：
- *  - `id: g:<epoch>:<seq>`（全局流，恰好 3 段）
- *  - `id: t:<sid>:<epoch>:<seq>`（token 流，≥4 段；sid = 标签与其后 epoch/seq
- *    对之间的全部内容——rsplit 语义，sid 可含冒号）
- *  - epoch = 恰 16 位小写 hex；seq = 十进制数字（前导零容忍——值域是整数）。
- *  - **解析失败 / 域不匹配（scope 或 token sid）→ 不参与去重**（按普通帧投放，
- *    fail-safe：语义校验留给业务层，去重层只对可机械判定的自域 ID 生效）。
- *
- * meta 帧消费（§2.2）：v4 `slimapi.meta` additive 扩展 `epoch`（序号世界切换
- * 依据——meta.epoch 与当前世界不同即重置）+ `seqBase`（重连基线，仅诊断可选，
- * 不做强制校验：首连后首帧 seq = seqBase+1，但客户端不依赖该不变量）+
- * `capabilities.sseReplay`（能力可探测；缺省容忍——探测不到不改变去重行为）。
- * meta 本身无 id:，恒投放。
- *
- * 状态生命周期：**per-stream 跨连接持久**（与 connect.ts 的 lastEventId 同级
- * 存活于 composable 闭包）——断线重连后 sidecar 按 Last-Event-ID 回放窗口帧，
- * 已见帧（seq ≤ lastApplied）被自然抑制、仅缺口帧投放（恢复成本 O(缺口)，
- * §5.2 验收）。token 流在会话切换/关闭时 reset（连接按 sid 键控）。
- */
+import {
+  parseReplayEventId,
+  SseProtocolError,
+  type ReplayEventId,
+  type SseEvent,
+} from './parser'
 
-import { SSE_EVENTS } from '../api/protocol'
-import type { SseFrame } from './parse'
+export type ReplayTarget = { scope: 'global' } | { scope: 'token'; sessionID: string }
 
-export type SseStreamScope = 'global' | 'token'
-
-/** 解析后的 v4 重放 ID（解析失败 = null → 帧不参与去重）。 */
-export interface SseReplayId {
-  scope: SseStreamScope
-  /** token 域键（仅 scope==='token'；sid 可含冒号）。 */
-  sid?: string
-  /** 16 hex 进程 epoch。 */
+export interface SseMeta {
+  subscriberId: string
+  tokens: boolean
+  capabilities: {
+    sseReplay: true
+    tokenFrameSeq?: true
+  }
   epoch: string
-  seq: number
+  seqBase: number
 }
 
-/** §7.1 语法：epoch 恰 16 位小写 hex；seq 十进制数字（前导零容忍）。 */
-const EPOCH_RE = /^[0-9a-f]{16}$/
-const SEQ_RE = /^[0-9]+$/
+export type ReplayDecision =
+  | { kind: 'accepted'; event: SseEvent; cursorCleared: boolean }
+  | { kind: 'duplicate'; id: ReplayEventId }
 
-/** 最大安全整数护栏：u64 序号超 Number 精度域时放弃去重（fail-safe 投放）。 */
-const MAX_SAFE_SEQ = Number.MAX_SAFE_INTEGER
-
-/**
- * 解析 v4 重放 ID。任何语法偏离（未知域标签 / 段数不对 / epoch 非 16hex /
- * seq 非十进制 / 超 Number 精度）→ null。
- */
-export function parseSseReplayId(id: string): SseReplayId | null {
-  if (id.startsWith('g:')) {
-    // ① 全局域：恰好 g:<epoch>:<seq> 三段——多余段 = 非法（sidecar 同规）。
-    const parts = id.split(':')
-    if (parts.length !== 3) return null
-    const epoch = parts[1]!
-    const seqText = parts[2]!
-    if (EPOCH_RE.test(epoch) && SEQ_RE.test(seqText)) {
-      const seq = Number(seqText)
-      if (seq <= MAX_SAFE_SEQ) return { scope: 'global', epoch, seq }
-    }
-    return null
-  }
-  if (id.startsWith('t:')) {
-    // ① token 域：t:<sid>:<epoch>:<seq>，sid = 尾部 epoch/seq 对之前的全部
-    // （rsplit 语义，sid 可含冒号）；sid 不得为空。
-    const parts = id.split(':')
-    if (parts.length < 4) return null
-    const sid = parts.slice(1, -2).join(':')
-    const epoch = parts[parts.length - 2]!
-    const seqText = parts[parts.length - 1]!
-    if (sid !== '' && EPOCH_RE.test(epoch) && SEQ_RE.test(seqText)) {
-      const seq = Number(seqText)
-      if (seq <= MAX_SAFE_SEQ) return { scope: 'token', sid, epoch, seq }
-    }
-    return null
-  }
-  return null
-}
-
-export interface SseReplayDedupOptions {
-  /** token 流的期望 sid（域键校验；返回 null = 当前无会话，跳过校验）。 */
-  expectedSid?: () => string | null
-}
-
-export interface SseReplayDedup {
-  /**
-   * 帧投放判定（同时观察 meta epoch）：
-   *  - 返回 true → 投放（新帧 / 无 id 控制帧 / 解析失败 / 域不匹配 fail-safe）；
-   *  - 返回 false → 抑制（重放已见帧：同 (scope,epoch) 下 seq ≤ lastApplied）。
-   */
-  admit(frame: SseFrame): boolean
-  /** 重置去重状态（token 流会话切换/关闭；全局流随 composable 生命周期）。 */
-  reset(): void
-  /** 最近一次观察到的 meta epoch（诊断/测试锚点；null = 未见 meta）。 */
+export interface ReplayStateMachine {
+  /** Begins one HTTP connection and injects the private cursor when non-empty. */
+  beginConnection(baseHeaders?: HeadersInit): Headers
+  /** Strictly validates meta/id scope and performs epoch dedup/resync transitions. */
+  admit(event: SseEvent, beforeCommit?: (event: SseEvent) => void): ReplayDecision
   readonly epoch: string | null
-  /** 当前序号世界内最后投放的 seq（null = 该世界尚无投放）。 */
   readonly lastAppliedSeq: number | null
 }
 
-/** meta epoch 观察（§2.2）：有效 epoch 且与当前世界不同 → 切换序号世界。 */
-function observeMetaEpoch(
-  state: { epoch: string | null; lastAppliedSeq: number | null },
-  frame: SseFrame,
-): void {
-  if (frame.event !== SSE_EVENTS.meta) return
+const EPOCH_RE = /^[0-9a-f]{16}$/
+const CONTINUITY_REASONS = new Set([
+  'epoch_changed',
+  'replay_expired',
+  'replay_gap',
+  'reconnect_no_replay',
+])
+
+function record(value: unknown, label: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new SseProtocolError('invalid_frame', `${label} must be a JSON object`)
+  }
+  return value as Record<string, unknown>
+}
+
+function jsonRecord(data: string, label: string): Record<string, unknown> {
+  let parsed: unknown
   try {
-    const parsed: unknown = JSON.parse(frame.data)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
-    const epoch = (parsed as Record<string, unknown>)['epoch']
-    // v3 meta（subscriberId/tokens）无 epoch → 不观察（缺省容忍）。
-    if (typeof epoch !== 'string' || !EPOCH_RE.test(epoch)) return
-    if (epoch !== state.epoch) {
-      // 新序号世界（进程重启 / 首见）：seq 归零不误抑制。
-      state.epoch = epoch
-      state.lastAppliedSeq = null
-    }
+    parsed = JSON.parse(data) as unknown
   } catch {
-    // meta data 非 JSON → 忽略（连接协商帧畸形不影响业务帧去重）。
+    throw new SseProtocolError('invalid_frame', `${label} contains invalid JSON`)
+  }
+  return record(parsed, label)
+}
+
+export function parseSseMeta(data: string): SseMeta {
+  const value = jsonRecord(data, 'slimapi.meta')
+  const subscriberId = value['subscriberId']
+  const tokens = value['tokens']
+  const epoch = value['epoch']
+  const seqBase = value['seqBase']
+  const capabilities = record(value['capabilities'], 'slimapi.meta.capabilities')
+  if (typeof subscriberId !== 'string' || subscriberId === '') {
+    throw new SseProtocolError('invalid_meta', 'slimapi.meta.subscriberId must be a non-empty string')
+  }
+  if (typeof tokens !== 'boolean') {
+    throw new SseProtocolError('invalid_meta', 'slimapi.meta.tokens must be boolean')
+  }
+  if (capabilities['sseReplay'] !== true) {
+    throw new SseProtocolError('invalid_meta', 'slimapi.meta.capabilities.sseReplay must be true')
+  }
+  if (typeof epoch !== 'string' || !EPOCH_RE.test(epoch)) {
+    throw new SseProtocolError('invalid_meta', 'slimapi.meta.epoch must be 16 lowercase hex characters')
+  }
+  if (typeof seqBase !== 'number' || !Number.isSafeInteger(seqBase) || seqBase < 0) {
+    throw new SseProtocolError('invalid_meta', 'slimapi.meta.seqBase must be a non-negative safe integer')
+  }
+  const parsedCapabilities: SseMeta['capabilities'] = { sseReplay: true }
+  if (capabilities['tokenFrameSeq'] === true) parsedCapabilities.tokenFrameSeq = true
+  return { subscriberId, tokens, capabilities: parsedCapabilities, epoch, seqBase }
+}
+
+function continuityResyncReason(event: SseEvent): string | null {
+  if (event.event !== 'resync') return null
+  const payload = jsonRecord(event.data, 'resync')
+  const reason = payload['reason']
+  if (typeof reason !== 'string' || reason === '') {
+    throw new SseProtocolError('invalid_frame', 'resync.reason must be a non-empty string')
+  }
+  return CONTINUITY_REASONS.has(reason) ? reason : null
+}
+
+function assertTarget(id: ReplayEventId, target: ReplayTarget): void {
+  if (id.scope !== target.scope) {
+    throw new SseProtocolError('invalid_event_id', `SSE id scope ${id.scope} does not match ${target.scope} stream`)
+  }
+  if (id.scope === 'token' && target.scope === 'token' && id.sessionID !== target.sessionID) {
+    throw new SseProtocolError('invalid_event_id', 'token SSE id session does not match the subscribed session')
+  }
+}
+
+function assertTokenPayloadSequence(event: SseEvent, id: ReplayEventId): void {
+  if (id.scope !== 'token') return
+  if (!['message.part.delta', 'message.removed', 'resync'].includes(event.event)) return
+  const value = jsonRecord(event.data, event.event)
+  const seq = value['seq']
+  if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq !== id.seq) {
+    throw new SseProtocolError('invalid_frame', `${event.event}.seq must equal its SSE id sequence`)
   }
 }
 
 /**
- * 创建去重实例。每个流（连接 composable）一个实例——跨该流的断线重连持久
- * （重放帧与断线前已投帧经 (scope,epoch,seq) 自然去重），不同流（global/token、
- * 不同 sid 会话）各自实例互不污染。
+ * Cursor single ownership is enforced structurally: `cursor` is closure-private,
+ * no getter/setter/reset method is exported, and only beginConnection/admit can
+ * observe or mutate it.
  */
-export function createSseReplayDedup(
-  scope: SseStreamScope,
-  opts: SseReplayDedupOptions = {},
-): SseReplayDedup {
-  const state = { epoch: null as string | null, lastAppliedSeq: null as number | null }
+export function createReplayStateMachine(target: ReplayTarget): ReplayStateMachine {
+  let cursor: string | null = null
+  let epoch: string | null = null
+  let lastAppliedSeq: number | null = null
+  let awaitingMeta = true
 
-  const dedup: SseReplayDedup = {
-    admit(frame: SseFrame): boolean {
-      observeMetaEpoch(state, frame)
-      if (frame.id === undefined) return true // meta/resync/heartbeat（无 id）+ v3 全部帧
-      const parsed = parseSseReplayId(frame.id)
-      if (parsed === null) return true // 解析失败 → 不参与去重（fail-safe）
-      if (parsed.scope !== scope) return true // 跨端点域 → 不参与去重（fail-safe）
-      if (scope === 'token' && opts.expectedSid !== undefined) {
-        const expected = opts.expectedSid()
-        if (expected !== null && parsed.sid !== expected) return true // 跨 sid 域 → fail-safe
-      }
-      if (parsed.epoch !== state.epoch) {
-        // ID 内 epoch 变更（meta 未及观察的防御路径）：切换序号世界（seq 归零
-        // 不误抑制——lastAppliedSeq 清空）后投放本帧。
-        state.epoch = parsed.epoch
-        state.lastAppliedSeq = parsed.seq
-        return true
-      }
-      // 同 (scope, epoch)：严格单调——等值（重放已见）/回退（乱序）一律抑制。
-      if (state.lastAppliedSeq !== null && parsed.seq <= state.lastAppliedSeq) return false
-      state.lastAppliedSeq = parsed.seq
-      return true
+  return {
+    beginConnection(baseHeaders: HeadersInit = {}): Headers {
+      awaitingMeta = true
+      const headers = new Headers(baseHeaders)
+      if (cursor !== null) headers.set('Last-Event-ID', cursor)
+      else headers.delete('Last-Event-ID')
+      return headers
     },
 
-    reset(): void {
-      state.epoch = null
-      state.lastAppliedSeq = null
+    admit(event: SseEvent, beforeCommit?: (event: SseEvent) => void): ReplayDecision {
+      if (awaitingMeta) {
+        if (event.event !== 'slimapi.meta' || event.id !== undefined) {
+          throw new SseProtocolError('invalid_meta', 'the first v4 SSE frame must be id-less slimapi.meta')
+        }
+        const meta = parseSseMeta(event.data)
+        if (target.scope === 'token' && (!meta.tokens || meta.capabilities.tokenFrameSeq !== true)) {
+          throw new SseProtocolError('invalid_meta', 'token stream meta must advertise tokens and tokenFrameSeq')
+        }
+        if (target.scope === 'global' && meta.tokens) {
+          throw new SseProtocolError('invalid_meta', 'global stream meta.tokens must be false')
+        }
+        beforeCommit?.(event)
+        if (epoch !== meta.epoch) {
+          epoch = meta.epoch
+          lastAppliedSeq = null
+        }
+        awaitingMeta = false
+        return { kind: 'accepted', event, cursorCleared: false }
+      }
+
+      if (event.event === 'slimapi.meta') {
+        throw new SseProtocolError('invalid_meta', 'slimapi.meta may only appear as the first frame')
+      }
+
+      const resyncReason = continuityResyncReason(event)
+      if (resyncReason !== null) {
+        if (event.id !== undefined) {
+          throw new SseProtocolError('invalid_event_id', 'continuity resync control frames must not carry an SSE id')
+        }
+        const cursorCleared = cursor !== null
+        beforeCommit?.(event)
+        cursor = null
+        return { kind: 'accepted', event, cursorCleared }
+      }
+
+      if (event.id === undefined) {
+        if (event.event !== 'server.heartbeat' && event.event !== 'resync') {
+          throw new SseProtocolError('invalid_event_id', `${event.event} business frame is missing its v4 SSE id`)
+        }
+        beforeCommit?.(event)
+        return { kind: 'accepted', event, cursorCleared: false }
+      }
+
+      if (event.event === 'server.heartbeat') {
+        throw new SseProtocolError('invalid_event_id', 'heartbeat control frames must not carry an SSE id')
+      }
+
+      const id = parseReplayEventId(event.id)
+      assertTarget(id, target)
+      if (epoch === null || id.epoch !== epoch) {
+        throw new SseProtocolError('invalid_event_id', 'SSE id epoch does not match the connection meta epoch')
+      }
+      if (lastAppliedSeq !== null && id.seq <= lastAppliedSeq) return { kind: 'duplicate', id }
+      assertTokenPayloadSequence(event, id)
+      beforeCommit?.(event)
+      lastAppliedSeq = id.seq
+      cursor = event.id
+      return { kind: 'accepted', event, cursorCleared: false }
     },
 
     get epoch(): string | null {
-      return state.epoch
+      return epoch
     },
 
     get lastAppliedSeq(): number | null {
-      return state.lastAppliedSeq
+      return lastAppliedSeq
     },
   }
-  return dedup
 }

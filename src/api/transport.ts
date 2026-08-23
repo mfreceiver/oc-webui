@@ -5,7 +5,7 @@ import {
   peekGeneration,
   peekGlobalGeneration,
   store,
-} from './etagCache'
+} from './cache'
 import type { QueryEntry } from './contracts'
 
 export type HttpMethod = 'GET' | 'POST'

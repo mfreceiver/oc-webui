@@ -7,9 +7,9 @@
  * 内容区不禁用 user-select，允许圈选复制。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ApiError } from '../../api/client'
-import { getFileRaw } from '../../api/endpoints'
-import { errorCopy } from '../../api/errorCopy'
+import { apiErrorCode, apiErrorStatus, errorCopy } from '../../api/errorCopy'
+import { getFileRaw } from '../../api/resources'
+import { ApiError } from '../../api/transport'
 import {
   TEXT_PREVIEW_MAX_CHARS,
   classifyRawContentType,
@@ -67,7 +67,7 @@ async function load(): Promise<void> {
   try {
     // P5（批次⑥）：裸字节直读（/file/raw），按响应 Content-Type 分流——
     // 与 FilePreview 共用 utils/fileContentType.ts 的同一分流事实源。
-    const response = await getFileRaw(props.directory, props.path)
+    const response = await getFileRaw(props.path, { directory: props.directory })
     if (gen !== requestGeneration) return
     await apply(response, gen)
   } catch (error) {
@@ -151,10 +151,10 @@ async function apply(response: Response, gen: number): Promise<void> {
 
 function errorHint(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.httpStatus === 413 || error.code === 'response_too_large') {
+    if (apiErrorStatus(error) === 413 || apiErrorCode(error) === 'response_too_large') {
       return '文件超过服务端大小上限（response_too_large），本次未获取内容。'
     }
-    if (error.httpStatus === 403 || error.code === 'directory_not_allowed') {
+    if (apiErrorStatus(error) === 403 || apiErrorCode(error) === 'directory_not_allowed') {
       return '目录不可用：该文件所在目录未在 sidecar 目录白名单中。'
     }
   }
@@ -178,15 +178,15 @@ function onKeydown(event: KeyboardEvent): void {
     const current = items.indexOf(document.activeElement as HTMLElement)
     if (event.shiftKey) {
       if (current <= 0) {
-        items[items.length - 1].focus()
+        items[items.length - 1]?.focus()
       } else {
-        items[current - 1].focus()
+        items[current - 1]?.focus()
       }
     } else {
       if (current === -1 || current >= items.length - 1) {
-        items[0].focus()
+        items[0]?.focus()
       } else {
-        items[current + 1].focus()
+        items[current + 1]?.focus()
       }
     }
   }

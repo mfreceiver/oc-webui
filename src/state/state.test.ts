@@ -8,7 +8,7 @@ import type {
   QuestionEntry,
 } from '../api/contracts'
 import { ApiError } from '../api/transport'
-import type { ControlEvent } from '../sse2'
+import type { ControlEvent } from '../sse'
 import {
   MessageSyncCoordinator,
   SessionMessageStore,

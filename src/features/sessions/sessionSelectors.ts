@@ -1,12 +1,11 @@
 import { computed, type ComputedRef, type Ref } from 'vue'
-import type { SessionSkeleton, SessionTokenColumns } from '../../api/protocol'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import { sessionKey, type CompositeStatus, type SessionIndexStore, type SessionKey, type SessionListItem, type SessionListStatus } from './sessionIndexStore'
 
 export interface SessionIndexSelectors {
-  sessions: ComputedRef<SessionSkeleton[]>
-  fullMerged: ComputedRef<SessionSkeleton[]>
-  projectGroups: ComputedRef<Record<string, SessionSkeleton[]>>
+  sessions: ComputedRef<SessionListItem[]>
+  fullMerged: ComputedRef<SessionListItem[]>
+  projectGroups: ComputedRef<Record<string, SessionListItem[]>>
   statuses: ComputedRef<Record<string, SessionListStatus>>
   activityByKey: ComputedRef<Record<string, number>>
   partial: ComputedRef<string[]>
@@ -17,36 +16,9 @@ function activity(item: SessionListItem): number {
   return item.time.updated ?? item.time.created
 }
 
-/** Canonical v4 entity → legacy pane projection. Wave3b panes remain visually unchanged. */
-export function projectSessionListItem(item: SessionListItem | SessionSkeleton): SessionSkeleton {
-  const time: NonNullable<SessionSkeleton['time']> = {}
-  if (item.time?.created !== undefined) time.created = item.time.created
-  if (item.time?.updated !== undefined) time.updated = item.time.updated
-  if (item.time?.archived != null) time.archived = item.time.archived
-
-  const tokenColumns: SessionTokenColumns = {}
-  if ('tokens_input' in item && typeof item.tokens_input === 'number') tokenColumns.input = item.tokens_input
-  if ('tokens_output' in item && typeof item.tokens_output === 'number') tokenColumns.output = item.tokens_output
-  if ('tokens_reasoning' in item && typeof item.tokens_reasoning === 'number') tokenColumns.reasoning = item.tokens_reasoning
-  if ('tokens_cache_read' in item && typeof item.tokens_cache_read === 'number') tokenColumns.cache_read = item.tokens_cache_read
-  if ('tokens_cache_write' in item && typeof item.tokens_cache_write === 'number') tokenColumns.cache_write = item.tokens_cache_write
-
-  const result: SessionSkeleton = {
-    id: item.id,
-    directory: item.directory,
-    time,
-  }
-  if (item.title !== undefined) result.title = item.title
-  if (item.partial !== undefined) result.partial = item.partial
-  if (item.degraded !== undefined) result.degraded = item.degraded
-  if (typeof item.parentID === 'string') result.parentID = item.parentID
-  if (typeof item.agent === 'string') result.agent = item.agent
-  if (typeof item.model === 'string') result.model = item.model
-  else if (item.model !== null && item.model !== undefined) result.model = item.model.id
-  if (item.summary !== null && item.summary !== undefined) result.summary = item.summary
-  if ('tokenColumns' in item && item.tokenColumns !== undefined) result.tokenColumns = item.tokenColumns
-  if (Object.keys(tokenColumns).length > 0) result.tokenColumns = tokenColumns
-  return result
+/** Canonical v4 entities are already the pane model in the terminal rewrite. */
+export function projectSessionListItem(item: SessionListItem): SessionListItem {
+  return item
 }
 
 export function createSessionIndexSelectors(store: SessionIndexStore, favorites: Ref<string[]>): SessionIndexSelectors {
@@ -57,7 +29,7 @@ export function createSessionIndexSelectors(store: SessionIndexStore, favorites:
   const fullMerged = computed(() => canonical.value.map(projectSessionListItem))
 
   const projectGroups = computed(() => {
-    const groups: Record<string, SessionSkeleton[]> = {}
+    const groups: Record<string, SessionListItem[]> = {}
     for (const directory of favorites.value) groups[normalizeDirKey(directory)] = []
     for (const item of canonical.value) {
       if (item.parentID !== null || item.time.archived !== null) continue

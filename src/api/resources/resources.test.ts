@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { clear } from '../etagCache'
+import { clear } from '../cache'
 import {
   abortSession,
   archiveSession,

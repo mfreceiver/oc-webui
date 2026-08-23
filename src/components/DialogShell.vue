@@ -51,12 +51,13 @@ function onKeydown(event: KeyboardEvent): void {
   event.preventDefault()
   const current = items.indexOf(document.activeElement as HTMLElement)
   if (current === -1) {
-    items[event.shiftKey ? items.length - 1 : 0].focus()
+    const target = items[event.shiftKey ? items.length - 1 : 0]
+    target?.focus()
     return
   }
   const delta = event.shiftKey ? -1 : 1
   const next = (current + delta + items.length) % items.length
-  items[next].focus()
+  items[next]?.focus()
 }
 
 watch(

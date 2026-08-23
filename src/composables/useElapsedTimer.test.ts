@@ -1,7 +1,7 @@
 // useElapsedTimer 单测（redesign §3.6 RunningPill mm:ss）：
 // running 变 true 起计时（清零）每秒 tick；变 false 停止保留最后值；
 // label 恒 mm:ss（≥1h 溢出到 mm 进位，不做小时位）。
-// vi.useFakeTimers 同时 mock setInterval 与 Date（见 useStreamPacer.test.ts 同款做法）。
+// vi.useFakeTimers 同时 mock setInterval 与 Date。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, type EffectScope, type Ref } from 'vue'
 import { useElapsedTimer, type UseElapsedTimerReturn } from './useElapsedTimer'

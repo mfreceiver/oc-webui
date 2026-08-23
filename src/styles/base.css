@@ -79,11 +79,8 @@
     overflow-wrap: anywhere;
   }
 
-  /* Firefox 标准滚动条属性；.chat-list 保留组件级定制。 */
-  @supports not selector(::-webkit-scrollbar) {
-    :not(.chat-list) {
-      scrollbar-width: thin;
-      scrollbar-color: color-mix(in srgb, var(--on-surface) 20%, transparent) auto;
-    }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--on-surface) 20%, transparent) auto;
   }
 }

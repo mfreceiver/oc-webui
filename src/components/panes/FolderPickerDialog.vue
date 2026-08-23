@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ApiError } from '../../api/client'
-import { listDir } from '../../api/endpoints'
-import type { LegacyEntry } from '../../api/protocol'
+import type { FileEntry } from '../../api/contracts'
+import { apiErrorCode, apiErrorStatus } from '../../api/errorCopy'
+import { listFiles } from '../../api/resources'
+import { ApiError } from '../../api/transport'
 import { useProjectFavorites } from '../../composables/useProjectFavorites'
 import DialogShell from '../DialogShell.vue'
 import { IconArrowBack, IconChevronRight, IconClose, IconFolder, IconFolderOpen } from '../chat/icons'
@@ -13,7 +14,7 @@ const emit = defineEmits<{ close: []; linked: [directory: string] }>()
 const { addFavorite } = useProjectFavorites()
 const current = ref('/home')
 const manual = ref('/home')
-const entries = ref<LegacyEntry[]>([])
+const entries = ref<FileEntry[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
 let generation = 0
@@ -34,10 +35,13 @@ function parent(path: string): string {
 function commonParent(paths: string[]): string {
   if (paths.length === 0) return '/home'
   const parents = paths.map((path) => parent(path).split('/').filter(Boolean))
+  const first = parents[0]
+  if (first === undefined) return '/home'
   const common: string[] = []
   const max = Math.min(...parents.map((parts) => parts.length))
   for (let index = 0; index < max; index += 1) {
-    const segment = parents[0][index]
+    const segment = first[index]
+    if (segment === undefined) break
     if (!parents.every((parts) => parts[index] === segment)) break
     common.push(segment)
   }
@@ -51,7 +55,11 @@ const visibleDirectories = computed(() =>
 )
 
 function errorCopy(value: unknown): string {
-  if (value instanceof ApiError && (value.httpStatus === 403 || value.code === 'forbidden')) {
+  if (value instanceof ApiError && (
+    apiErrorStatus(value) === 403 ||
+    apiErrorCode(value) === 'forbidden' ||
+    apiErrorCode(value) === 'directory_not_allowed'
+  )) {
     return '该路径不允许访问'
   }
   return value instanceof Error ? value.message : String(value)
@@ -65,7 +73,7 @@ async function load(path: string): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const result = await listDir(target, target)
+    const result = await listFiles(target, { directory: target })
     if (run !== generation) return
     entries.value = result
   } catch (cause) {

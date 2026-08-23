@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
-import type { DirectoryEntry } from '../../api/protocol'
+import type { DirectoryEntry } from '../../api/contracts'
 import { directoryColor } from '../../composables/useDirectoryColor'
 import { useProjectFavorites, normalizeDirKey } from '../../composables/useProjectFavorites'
 import { useDirectories } from '../../composables/useResourceQueries'

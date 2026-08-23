@@ -1,8 +1,11 @@
-import { mount } from '@vue/test-utils'
+import { mount, type ComponentMountingOptions } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import PaneSection from './PaneSection.vue'
 
-function mountSection(props: Record<string, unknown> = {}, slots: Record<string, unknown> = {}) {
+function mountSection(
+  props: Record<string, unknown> = {},
+  slots: NonNullable<ComponentMountingOptions<typeof PaneSection>['slots']> = {},
+) {
   return mount(PaneSection, {
     props: { title: '最近会话', ...props },
     slots,
@@ -13,7 +16,7 @@ describe('PaneSection', () => {
   it('渲染标题与 44px header 结构', () => {
     const wrapper = mountSection()
     expect(wrapper.get('[data-testid="pane-section-title"]').text()).toBe('最近会话')
-    expect(wrapper.get('.pane-section__header').exists()).toBe(true)
+    expect(wrapper.find('.pane-section__header').exists()).toBe(true)
     wrapper.unmount()
   })
 

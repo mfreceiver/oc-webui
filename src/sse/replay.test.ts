@@ -1,170 +1,140 @@
-/**
- * B5b-2 单元测试：v4 SSE 重放去重（src/sse/replay.ts）。
- *
- * 覆盖工单「测试」行的去重面：
- *  - ID 语法矩阵（g:/t: 合法形态 + 全部非法形态 → null fail-safe）；
- *  - 同 (scope,epoch) 等值/回退 seq 抑制（REPLAY-010）；
- *  - epoch 变化 + seq 归零不误抑制（新序号世界）；
- *  - global/token 双流同 (epoch,seq) 互不干扰（REPLAY-011——独立实例 +
- *    跨 scope ID fail-safe 投放不污染状态）；
- *  - meta 帧观察（epoch 切换序号世界 / 同 epoch 不重置 / 畸形 meta 容忍）；
- *  - reset（token 流会话切换语义）。
- *
- * 纯单元：无 DOM / fetch 依赖（parse.ts 同款纯模块策略）。重放窗口 O(缺口)
- * 与 Last-Event-ID 集成断言在 connect.test.ts / useTokenStream.test.ts。
- */
-
 import { describe, expect, it } from 'vitest'
-import type { SseFrame } from './parse'
-import { createSseReplayDedup, parseSseReplayId } from './replay'
+import type { SseEvent } from './parser'
+import { createReplayStateMachine } from './replay'
 
 const E1 = '0123456789abcdef'
 const E2 = 'fedcba9876543210'
 
-/** 有 data 的最小帧（无 data 不 dispatch——parse.ts 语义）。 */
-function frame(id: string | undefined, event = 'session.digest', data = '{}'): SseFrame {
-  const f: SseFrame = { event, data }
-  if (id !== undefined) f.id = id
-  return f
+function meta(epoch = E1, tokens = false): SseEvent {
+  return {
+    event: 'slimapi.meta',
+    data: JSON.stringify({
+      subscriberId: 'subscriber-1',
+      tokens,
+      capabilities: tokens
+        ? { sseReplay: true, tokenFrameSeq: true }
+        : { sseReplay: true },
+      epoch,
+      seqBase: 0,
+    }),
+  }
 }
 
-/** slimapi.meta 帧（v4 additive 扩展字段）。 */
-function meta(data: string): SseFrame {
-  return frame(undefined, 'slimapi.meta', data)
+function digest(seq: number, epoch = E1): SseEvent {
+  return { event: 'session.digest', id: `g:${epoch}:${seq}`, data: '{}' }
 }
 
-describe('parseSseReplayId', () => {
-  it('全局域：g:<epoch>:<seq> 恰三段 → 解析', () => {
-    expect(parseSseReplayId(`g:${E1}:1`)).toEqual({ scope: 'global', epoch: E1, seq: 1 })
-    expect(parseSseReplayId(`g:${E1}:0`)).toEqual({ scope: 'global', epoch: E1, seq: 0 })
-    expect(parseSseReplayId(`g:${E1}:00042`)).toEqual({ scope: 'global', epoch: E1, seq: 42 }) // 前导零容忍
+function resync(reason = 'replay_gap'): SseEvent {
+  return { event: 'resync', data: JSON.stringify({ reason }) }
+}
+
+describe('createReplayStateMachine', () => {
+  it('preserves id continuity and injects Last-Event-ID on reconnect', () => {
+    const replay = createReplayStateMachine({ scope: 'global' })
+    replay.beginConnection()
+    replay.admit(meta())
+    replay.admit(digest(8))
+    expect(replay.beginConnection().get('Last-Event-ID')).toBe(`g:${E1}:8`)
   })
 
-  it('全局域非法形态 → null（多余段/epoch 非 16hex/seq 非十进制/超精度）', () => {
-    expect(parseSseReplayId(`g:${E1}:1:2`)).toBeNull() // 四段
-    expect(parseSseReplayId(`g:${E1}`)).toBeNull() // 两段
-    expect(parseSseReplayId(`g:short:1`)).toBeNull() // epoch 不足 16
-    expect(parseSseReplayId(`g:0123456789abcdef0:1`)).toBeNull() // epoch 超 16
-    expect(parseSseReplayId(`g:0123456789ABCDEF:1`)).toBeNull() // 大写 hex
-    expect(parseSseReplayId(`g:${E1}:xyz`)).toBeNull()
-    expect(parseSseReplayId(`g:${E1}:-1`)).toBeNull()
-    expect(parseSseReplayId(`g:${E1}:1.5`)).toBeNull()
-    expect(parseSseReplayId(`g:${E1}:99999999999999999999`)).toBeNull() // 超 MAX_SAFE
+  it('deduplicates within an epoch and accepts low seq after epoch change', () => {
+    const replay = createReplayStateMachine({ scope: 'global' })
+    replay.beginConnection()
+    replay.admit(meta())
+    expect(replay.admit(digest(9)).kind).toBe('accepted')
+    expect(replay.admit(digest(9)).kind).toBe('duplicate')
+    expect(replay.admit(digest(8)).kind).toBe('duplicate')
+
+    replay.beginConnection()
+    replay.admit(meta(E2))
+    expect(replay.admit(digest(1, E2)).kind).toBe('accepted')
+    expect(replay.lastAppliedSeq).toBe(1)
   })
 
-  it('token 域：t:<sid>:<epoch>:<seq> → sid rsplit 语义（可含冒号）', () => {
-    expect(parseSseReplayId(`t:sess-1:${E1}:7`)).toEqual({ scope: 'token', sid: 'sess-1', epoch: E1, seq: 7 })
-    expect(parseSseReplayId(`t:a:b:c:${E1}:9`)).toEqual({ scope: 'token', sid: 'a:b:c', epoch: E1, seq: 9 })
-    expect(parseSseReplayId(`t:weird:id:${E2}:12`)).toEqual({ scope: 'token', sid: 'weird:id', epoch: E2, seq: 12 })
+  it('clears the private cursor exactly once for repeated continuity resync', () => {
+    const replay = createReplayStateMachine({ scope: 'global' })
+    replay.beginConnection()
+    replay.admit(meta())
+    replay.admit(digest(5))
+
+    expect(replay.admit(resync())).toMatchObject({ kind: 'accepted', cursorCleared: true })
+    expect(replay.admit(resync())).toMatchObject({ kind: 'accepted', cursorCleared: false })
+    expect(replay.beginConnection().has('Last-Event-ID')).toBe(false)
   })
 
-  it('token 域非法形态 → null（空 sid / 段数不足 / epoch/seq 同全局域规）', () => {
-    expect(parseSseReplayId(`t::${E1}:1`)).toBeNull() // 空 sid
-    expect(parseSseReplayId(`t:sess-1:${E1}`)).toBeNull() // 三段
-    expect(parseSseReplayId(`t:sess-1:bad:1`)).toBeNull()
-    expect(parseSseReplayId(`t:sess-1:${E1}:nope`)).toBeNull()
+  it('advances to an id arriving after resync in the same connection', () => {
+    const replay = createReplayStateMachine({ scope: 'global' })
+    replay.beginConnection()
+    replay.admit(meta())
+    replay.admit(digest(5))
+    replay.admit(resync())
+    replay.admit(digest(6))
+    expect(replay.beginConnection().get('Last-Event-ID')).toBe(`g:${E1}:6`)
   })
 
-  it('未知域标签 / 空串 → null', () => {
-    expect(parseSseReplayId('x:1:2:3')).toBeNull()
-    expect(parseSseReplayId('')).toBeNull()
-    expect(parseSseReplayId('g:')).toBeNull()
-  })
-})
+  it('requires meta first and rejects malformed/cross-scope ids', () => {
+    const global = createReplayStateMachine({ scope: 'global' })
+    global.beginConnection()
+    expect(() => global.admit(digest(1))).toThrow('first v4 SSE frame')
 
-describe('createSseReplayDedup', () => {
-  it('同 (scope,epoch)：等值（重放已见）与回退（乱序）一律抑制，严格单调推进', () => {
-    const d = createSseReplayDedup('global')
-    expect(d.admit(frame(`g:${E1}:1`))).toBe(true)
-    expect(d.admit(frame(`g:${E1}:2`))).toBe(true)
-    expect(d.admit(frame(`g:${E1}:2`))).toBe(false) // 等值 = 重放已见帧
-    expect(d.admit(frame(`g:${E1}:1`))).toBe(false) // 回退
-    expect(d.admit(frame(`g:${E1}:5`))).toBe(true) // 单调推进（允许跳号——缺口帧）
-    expect(d.lastAppliedSeq).toBe(5)
-    expect(d.admit(frame(`g:${E1}:4`))).toBe(false)
+    const token = createReplayStateMachine({ scope: 'token', sessionID: 'ses-a' })
+    token.beginConnection()
+    token.admit(meta(E1, true))
+    expect(() => token.admit({
+      event: 'message.part.delta',
+      id: `t:ses-b:${E1}:1`,
+      data: '{}',
+    })).toThrow('does not match the subscribed session')
   })
 
-  it('epoch 变化（meta 观察）→ 重置序号世界：seq 归零/变小不误抑制', () => {
-    const d = createSseReplayDedup('global')
-    expect(d.admit(meta(JSON.stringify({ capabilities: { sseReplay: true }, epoch: E1, seqBase: 0 })))).toBe(true)
-    expect(d.admit(frame(`g:${E1}:10`))).toBe(true)
-    // 服务端重启（新 epoch）：meta 先行切换世界。
-    expect(d.admit(meta(JSON.stringify({ epoch: E2, seqBase: 0 })))).toBe(true)
-    expect(d.epoch).toBe(E2)
-    expect(d.admit(frame(`g:${E2}:1`))).toBe(true) // 归零不误抑制
-    expect(d.admit(frame(`g:${E2}:1`))).toBe(false) // 新世界内等值仍抑制
+  it('rejects id-less business frames and token payload/id sequence mismatch', () => {
+    const global = createReplayStateMachine({ scope: 'global' })
+    global.beginConnection()
+    global.admit(meta())
+    expect(() => global.admit({ event: 'session.digest', data: '{}' })).toThrow('missing its v4 SSE id')
+
+    const token = createReplayStateMachine({ scope: 'token', sessionID: 'ses-a' })
+    token.beginConnection()
+    token.admit(meta(E1, true))
+    expect(() => token.admit({
+      event: 'message.part.delta',
+      id: `t:ses-a:${E1}:4`,
+      data: JSON.stringify({ sessionID: 'ses-a', messageID: 'm', partID: 'p', text: 'x', seq: 3 }),
+    })).toThrow('must equal its SSE id sequence')
   })
 
-  it('ID 内 epoch 变更（meta 未及观察的防御路径）→ 切换世界后投放', () => {
-    const d = createSseReplayDedup('global')
-    expect(d.admit(frame(`g:${E1}:10`))).toBe(true)
-    // 未发 meta，ID 直接带新 epoch：切世界 + 投放；旧 epoch 低 seq 不再抑制新世界。
-    expect(d.admit(frame(`g:${E2}:2`))).toBe(true)
-    expect(d.epoch).toBe(E2)
-    expect(d.admit(frame(`g:${E2}:2`))).toBe(false)
-    // 旧 epoch 帧迟到一个（跨世界乱序）：epoch 不同 → 切回旧世界投放（fail-safe
-    // 宽松：不丢弃，语义校验归业务层）。
-    expect(d.admit(frame(`g:${E1}:9`))).toBe(true)
+  it('does not advance cursor when pre-commit payload decoding rejects a frame', () => {
+    const replay = createReplayStateMachine({ scope: 'global' })
+    replay.beginConnection()
+    replay.admit(meta())
+    replay.admit(digest(1))
+    expect(() => replay.admit(digest(2), () => {
+      throw new Error('bad payload')
+    })).toThrow('bad payload')
+    expect(replay.beginConnection().get('Last-Event-ID')).toBe(`g:${E1}:1`)
   })
 
-  it('meta：同 epoch 不重置；畸形 meta（非 JSON/无 epoch/格式错）容忍且不重置', () => {
-    const d = createSseReplayDedup('global')
-    expect(d.admit(frame(`g:${E1}:10`))).toBe(true)
-    expect(d.admit(meta('not json'))).toBe(true)
-    expect(d.admit(meta(JSON.stringify({ subscriberId: 'x' })))).toBe(true) // v3 形 meta 无 epoch
-    expect(d.admit(meta(JSON.stringify({ epoch: 'nothex' })))).toBe(true)
-    expect(d.admit(meta(JSON.stringify({ epoch: 42 })))).toBe(true)
-    expect(d.epoch).toBe(E1) // 未被畸形 meta 干扰
-    // 同 epoch meta（重连首帧）→ 不重置：已见 seq 仍抑制（重放去重语义核心）。
-    expect(d.admit(meta(JSON.stringify({ epoch: E1 })))).toBe(true)
-    expect(d.admit(frame(`g:${E1}:10`))).toBe(false)
-    expect(d.admit(meta(JSON.stringify([1, 2])))).toBe(true) // JSON 数组容忍
+  it('does not clear the cursor for token_memory_limit business resync', () => {
+    const replay = createReplayStateMachine({ scope: 'token', sessionID: 'ses-a' })
+    replay.beginConnection()
+    replay.admit(meta(E1, true))
+    replay.admit({
+      event: 'resync',
+      id: `t:ses-a:${E1}:2`,
+      data: JSON.stringify({ reason: 'token_memory_limit', sessionID: 'ses-a', seq: 2 }),
+    })
+    expect(replay.beginConnection().get('Last-Event-ID')).toBe(`t:ses-a:${E1}:2`)
   })
 
-  it('双流隔离（REPLAY-011）：global/token 各自实例同 (epoch,seq) 互不干扰', () => {
-    const g = createSseReplayDedup('global')
-    const t = createSseReplayDedup('token', { expectedSid: () => 'sess-1' })
-    expect(g.admit(frame(`g:${E1}:5`))).toBe(true)
-    expect(t.admit(frame(`t:sess-1:${E1}:5`))).toBe(true) // token 流 seq 5 与全局流无关
-    expect(g.admit(frame(`g:${E1}:5`))).toBe(false)
-    expect(t.admit(frame(`t:sess-1:${E1}:5`))).toBe(false)
-    expect(g.lastAppliedSeq).toBe(5)
-    expect(t.lastAppliedSeq).toBe(5)
-    // 跨 scope ID 抵达对方流：fail-safe 投放（不参与去重），且不污染状态——
-    // 全局流收 t:… 后 g:5 依旧抑制，反之亦然。
-    expect(g.admit(frame(`t:sess-1:${E1}:9`))).toBe(true)
-    expect(t.admit(frame(`g:${E1}:9`))).toBe(true)
-    expect(g.admit(frame(`g:${E1}:5`))).toBe(false)
-    expect(t.admit(frame(`t:sess-1:${E1}:5`))).toBe(false)
-  })
-
-  it('token 域 expectedSid：跨 sid ID fail-safe 投放且不推进本流状态', () => {
-    const t = createSseReplayDedup('token', { expectedSid: () => 'sess-1' })
-    expect(t.admit(frame(`t:sess-1:${E1}:3`))).toBe(true)
-    expect(t.admit(frame(`t:sess-other:${E1}:99`))).toBe(true) // 跨 sid：投放
-    expect(t.lastAppliedSeq).toBe(3) // 未被 sess-other 的 99 推进
-    expect(t.admit(frame(`t:sess-1:${E1}:3`))).toBe(false) // 本流抑制照常
-    // expectedSid 返回 null（当前无会话）→ 跳过域校验（宽松投放）。
-    const t2 = createSseReplayDedup('token', { expectedSid: () => null })
-    expect(t2.admit(frame(`t:any:${E1}:1`))).toBe(true)
-  })
-
-  it('解析失败 / 无 id 帧恒投放（fail-safe）', () => {
-    const d = createSseReplayDedup('global')
-    expect(d.admit(frame(undefined))).toBe(true) // meta/resync/heartbeat 无 id
-    expect(d.admit(frame('g:oops'))).toBe(true) // 解析失败
-    expect(d.admit(frame('legacy-opaque-id'))).toBe(true)
-    expect(d.lastAppliedSeq).toBeNull() // 全部未参与去重
-  })
-
-  it('reset：清空世界与水位（token 流会话切换语义）', () => {
-    const d = createSseReplayDedup('token', { expectedSid: () => 'sess-1' })
-    expect(d.admit(meta(JSON.stringify({ epoch: E1 })))).toBe(true)
-    expect(d.admit(frame(`t:sess-1:${E1}:8`))).toBe(true)
-    d.reset()
-    expect(d.epoch).toBeNull()
-    expect(d.lastAppliedSeq).toBeNull()
-    // 重置后同帧再投放（新会话序号世界从零开始）。
-    expect(d.admit(frame(`t:sess-1:${E1}:1`))).toBe(true)
+  it('rejects ids on heartbeat and continuity-control resync frames', () => {
+    const replay = createReplayStateMachine({ scope: 'global' })
+    replay.beginConnection()
+    replay.admit(meta())
+    expect(() => replay.admit({
+      event: 'server.heartbeat', id: `g:${E1}:1`, data: '{}',
+    })).toThrow('heartbeat control frames must not carry an SSE id')
+    expect(() => replay.admit({
+      event: 'resync', id: `g:${E1}:1`, data: JSON.stringify({ reason: 'replay_gap' }),
+    })).toThrow('continuity resync control frames must not carry an SSE id')
   })
 })

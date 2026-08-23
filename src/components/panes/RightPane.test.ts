@@ -4,6 +4,27 @@ import { mount } from '@vue/test-utils'
 import RightPane from './RightPane.vue'
 import { useRightPane } from '../../composables/useRightPane'
 import { directoryColor } from '../../composables/useDirectoryColor'
+import type { SessionSkeletonV4 } from '../../api/contracts'
+
+const mockSession: SessionSkeletonV4 = {
+  id: 'sess-1',
+  directory: '/work',
+  parentID: null,
+  projectID: null,
+  title: '测试会话',
+  agent: null,
+  model: null,
+  time: { created: 1, updated: 1, archived: null },
+  summary: null,
+  tokens_input: null,
+  tokens_output: null,
+  tokens_reasoning: null,
+  tokens_cache_read: null,
+  tokens_cache_write: null,
+  revert: null,
+  partial: false,
+  degraded: false,
+}
 
 function mountPane() {
   return mount(RightPane, {
@@ -11,7 +32,7 @@ function mountPane() {
       sessionId: 'sess-1',
       directory: '/work',
       wireVersion: 3,
-      session: { id: 'sess-1', directory: '/work' },
+      session: mockSession,
       messages: [],
       contextMessages: [],
       providers: [],
@@ -101,7 +122,7 @@ describe('RightPane：ContextTab toast 双参转发（T2-C4）', () => {
       props: {
         sessionId: 'sess-1',
         directory: '/work',
-        session: { id: 'sess-1', directory: '/work' },
+        session: mockSession,
         messages: [],
         contextMessages: [],
         providers: [],
@@ -136,7 +157,7 @@ describe('RightPane：pin 按钮（B2）', () => {
       props: {
         sessionId: 'sess-1',
         directory: '/work',
-        session: { id: 'sess-1', directory: '/work' },
+        session: mockSession,
         messages: [],
         contextMessages: [],
         providers: [],

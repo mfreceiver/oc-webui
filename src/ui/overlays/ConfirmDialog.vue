@@ -17,7 +17,7 @@ const props = withDefaults(
     /** 危险确认：主按钮换 error 实底。 */
     danger?: boolean
   }>(),
-  { body: undefined, confirmText: '确认', cancelText: '取消', danger: false },
+  { confirmText: '确认', cancelText: '取消', danger: false },
 )
 
 const emit = defineEmits<{

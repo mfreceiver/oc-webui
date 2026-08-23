@@ -19,7 +19,7 @@ const props = withDefaults(
     /** 语义角色：普通对话框或警告框（ConfirmDialog 等用 alertdialog）。 */
     role?: 'dialog' | 'alertdialog'
   }>(),
-  { title: undefined, maxWidth: 420, role: 'dialog' },
+  { maxWidth: 420, role: 'dialog' },
 )
 
 const emit = defineEmits<{
