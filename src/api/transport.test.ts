@@ -64,6 +64,49 @@ describe('request transport', () => {
     expect((error as ApiError).detail).toMatchObject({ kind: 'http', status: 503, body: 'down' })
   })
 
+  it('preserves delta-seconds Retry-After on HTTP failures', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response('down', {
+      status: 503,
+      headers: { 'Retry-After': '7' },
+    })))
+
+    const error = await request(jsonSpec()).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).detail).toMatchObject({ kind: 'http', retryAfterSeconds: 7 })
+  })
+
+  it('converts HTTP-date Retry-After to rounded-up relative seconds on envelopes', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-23T12:00:00.250Z'))
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      JSON.stringify({ code: 'upstream_unavailable' }),
+      {
+        status: 503,
+        headers: {
+          'Content-Type': 'application/json',
+          'Retry-After': 'Sun, 23 Aug 2026 12:00:02 GMT',
+        },
+      },
+    )))
+
+    const error = await request(jsonSpec()).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).detail).toMatchObject({ kind: 'envelope', retryAfterSeconds: 2 })
+  })
+
+  it('omits malformed Retry-After values', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response('down', {
+      status: 503,
+      headers: { 'Retry-After': 'later' },
+    })))
+
+    const error = await request(jsonSpec()).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).detail).not.toHaveProperty('retryAfterSeconds')
+  })
+
   it('maps coded error envelopes separately from HTTP failures', async () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response(
       JSON.stringify({ code: 'invalid_selector', message: 'bad v' }),

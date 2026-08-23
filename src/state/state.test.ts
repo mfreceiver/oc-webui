@@ -7,6 +7,7 @@ import type {
   PermissionEntry,
   QuestionEntry,
 } from '../api/contracts'
+import { ApiError } from '../api/transport'
 import type { ControlEvent } from '../sse2'
 import {
   MessageSyncCoordinator,
@@ -548,6 +549,25 @@ describe('MessageSyncCoordinator', () => {
     await vi.advanceTimersByTimeAsync(101)
     expect(read).toHaveBeenCalledTimes(2)
     expect(store.snapshot.value.order).toEqual(['m1'])
+    sync.dispose()
+  })
+
+  it('uses ApiError Retry-After instead of the default 30-second 503 circuit', async () => {
+    const read = vi.fn().mockRejectedValue(new ApiError({
+      kind: 'http',
+      endpoint: { method: 'GET', path: '/slimapi/session/s1/messages', url: '/slimapi/session/s1/messages?v=4' },
+      status: 503,
+      statusText: 'Service Unavailable',
+      retryAfterSeconds: 7,
+    }))
+    const sync = new MessageSyncCoordinator(new SessionMessageStore('/work', 's1'), {
+      read,
+      now: () => 1_000,
+    })
+
+    await expect(sync.readAuthorityPage({ operation: 'refresh' })).rejects.toBeInstanceOf(ApiError)
+
+    expect(sync.retryAt).toBe(8_000)
     sync.dispose()
   })
 

@@ -34,7 +34,14 @@ export type CachePolicy = 'none' | 'etag'
 
 export type ApiErrorDetail =
   | { kind: 'network'; endpoint: EndpointContext; cause: unknown }
-  | { kind: 'http'; endpoint: EndpointContext; status: number; statusText: string; body?: string }
+  | {
+      kind: 'http'
+      endpoint: EndpointContext
+      status: number
+      statusText: string
+      body?: string
+      retryAfterSeconds?: number
+    }
   | {
       kind: 'envelope'
       endpoint: EndpointContext
@@ -42,6 +49,7 @@ export type ApiErrorDetail =
       code: string
       message?: string
       envelope: Record<string, unknown>
+      retryAfterSeconds?: number
     }
   | { kind: 'decode'; endpoint: EndpointContext; issue: string; cause?: unknown }
 
@@ -139,8 +147,24 @@ function shouldRetryStatus(policy: RetryPolicy, attempt: number, status: number)
   return policy.kind === 'retry' && attempt < policy.maxAttempts && policy.statuses.includes(status)
 }
 
+function parseRetryAfterSeconds(raw: string | null): number | undefined {
+  if (raw === null) return undefined
+  const value = raw.trim()
+  if (value === '') return undefined
+  if (/^\d+$/.test(value)) {
+    const seconds = Number(value)
+    return Number.isSafeInteger(seconds) ? seconds : undefined
+  }
+  if (/^[+-]/.test(value) || /^\d/.test(value)) return undefined
+  const timestamp = Date.parse(value)
+  if (Number.isNaN(timestamp)) return undefined
+  const delayMs = timestamp - Date.now()
+  return delayMs < 0 ? undefined : Math.ceil(delayMs / 1_000)
+}
+
 async function decodeErrorResponse(response: Response, endpoint: EndpointContext): Promise<ApiError> {
   const body = await response.text()
+  const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('Retry-After'))
   if (body !== '') {
     try {
       const parsed: unknown = JSON.parse(body)
@@ -155,6 +179,7 @@ async function decodeErrorResponse(response: Response, endpoint: EndpointContext
             envelope,
           }
           if (typeof envelope['message'] === 'string') detail.message = envelope['message']
+          if (retryAfterSeconds !== undefined) detail.retryAfterSeconds = retryAfterSeconds
           return new ApiError(detail)
         }
       }
@@ -169,6 +194,7 @@ async function decodeErrorResponse(response: Response, endpoint: EndpointContext
     statusText: response.statusText,
   }
   if (body !== '') detail.body = body
+  if (retryAfterSeconds !== undefined) detail.retryAfterSeconds = retryAfterSeconds
   return new ApiError(detail)
 }
 

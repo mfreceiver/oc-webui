@@ -1,6 +1,7 @@
 import type { MessageSkeleton, MessagesQuery, MessagesResult } from '../api/contracts'
 import { getMessageFull, listMessages } from '../api/resources/messages'
 import type { DirectoryRequestOptions } from '../api/resources/sessions'
+import { ApiError } from '../api/transport'
 import type { AuthorityCommitPolicy, AuthorityOperation } from './domain'
 import { normalizeAuthorityMessage, normalizeMessagesResult, normalizeTransportFailure } from './normalizer'
 import type { SessionMessageStore } from './SessionMessageStore'
@@ -91,6 +92,16 @@ function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
+function authorityTransportFailure(error: unknown): ReturnType<typeof normalizeTransportFailure> {
+  if (error instanceof ApiError && (error.detail.kind === 'http' || error.detail.kind === 'envelope')) {
+    const retryAfterSeconds = error.detail.retryAfterSeconds
+    if (retryAfterSeconds !== undefined) {
+      return { abort: false, retryDelayMs: retryAfterSeconds * 1_000 }
+    }
+  }
+  return normalizeTransportFailure(error)
+}
+
 export class MessageSyncCoordinator {
   readonly store: SessionMessageStore
   private readonly controllers = new Map<AuthorityOperation, AbortController>()
@@ -138,7 +149,7 @@ export class MessageSyncCoordinator {
       this.circuitUntil = 0
       return { intent, requestClock, result }
     } catch (error) {
-      const delay = normalizeTransportFailure(error).retryDelayMs
+      const delay = authorityTransportFailure(error).retryDelayMs
       if (delay !== null) this.circuitUntil = Math.max(this.circuitUntil, this.now() + delay)
       throw error
     } finally {
@@ -174,7 +185,7 @@ export class MessageSyncCoordinator {
       this.circuitUntil = 0
       return { messageID, requestClock, result }
     } catch (error) {
-      const delay = normalizeTransportFailure(error).retryDelayMs
+      const delay = authorityTransportFailure(error).retryDelayMs
       if (delay !== null) this.circuitUntil = Math.max(this.circuitUntil, this.now() + delay)
       throw error
     } finally {
@@ -195,7 +206,7 @@ export class MessageSyncCoordinator {
       const read = await this.readAuthorityMessage(messageID)
       return { status: 'committed', changed: this.commitAuthorityMessage(read), read }
     } catch (error) {
-      if (!normalizeTransportFailure(error).abort) this.enqueueTrailingMessage(messageID)
+      if (!authorityTransportFailure(error).abort) this.enqueueTrailingMessage(messageID)
       return { status: 'failed', error, retryAt: this.retryAt }
     }
   }
@@ -205,7 +216,7 @@ export class MessageSyncCoordinator {
       const read = await this.readAuthorityPage(intent)
       return { status: 'committed', changed: this.commitAuthoritySnapshot(read, policy), read }
     } catch (error) {
-      if (!normalizeTransportFailure(error).abort) this.enqueueTrailing(intent, policy)
+      if (!authorityTransportFailure(error).abort) this.enqueueTrailing(intent, policy)
       return { status: 'failed', error, retryAt: this.retryAt }
     }
   }
