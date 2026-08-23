@@ -1311,4 +1311,53 @@ describe('useTokenStream β（终态收口：adoptFinalParts / streamOwned 解�
     expect(bundle.stream.adoptFinalParts('other', [{ partID: 'p1', text: 'x' }])).toBe(false)
     expect(bundle.stream.liveMessageID.value).toBe('m1')
   })
+
+  // β 门控 BLOCK-1：truncated（1MiB drop）只清文本、禁后续流帧——**所有权
+  // 不解除**（独立 streamOwnedParts 账本，不以保留文本的 liveParts 兼任）。
+  // 被drop 的唯一 part 仍是未完成 streamOwned → revision 对账照发 /full，
+  // time.end 终态可收口（修订六「1MiB drop-part 同样经 revision→/full 收口」）。
+  it('BLOCK-1：唯一 part truncated → 所有权保留（hasUnfinishedStreamParts=true）→ /full 收口恢复终稿', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '超长流式' }))
+    await vi.advanceTimersByTimeAsync(0)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', truncated: true }))
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 文本被清，但所有权在账本——仍是未完成 streamOwned
+    expect(bundle.stream.liveText.value).toBe('')
+    expect(bundle.stream.liveMessageID.value).toBe('m1')
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+
+    // orphan delta 丢弃（disabled），所有权不受影响
+    h.push(frame('message.part.delta', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '（迟到）' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('')
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+
+    // /full time.end 终态收口：终稿恢复 + 全收口
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: 'REST 终稿' }])).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('REST 终稿')
+    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
+  })
+
+  // β 门控 BLOCK-2：终态采用与当前 outstanding streamOwned ID 求交集——
+  // 历史/REST-only part（对账响应中同消息的旧 part）忽略，不进 live 行。
+  it('BLOCK-2：adoptFinalParts 按流所有权交集过滤——未知 part 忽略、不污染 live 文本', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式中' }))
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 纯未知 part（历史 pOld 带 time.end 终稿）→ 整体 no-op
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'pOld', text: '历史段终稿' }])).toBe(false)
+    expect(bundle.stream.liveText.value).toBe('流式中')
+    expect(bundle.stream.liveDone.value).toBe(false)
+
+    // 混合：pOld 忽略 + p1（streamOwned）收口——无追加污染
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'pOld', text: '历史段终稿' }, { partID: 'p1', text: '终稿' }])).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('终稿')
+    expect(bundle.stream.liveDone.value).toBe(true)
+  })
 })

@@ -1297,36 +1297,73 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     await fetchAndSwapFull(mid, dir)
   }
 
-  /** β 在途合并标志：同一时刻至多一个 /full 收口读（触发面已被 digest 节流
-   *  天然限频；并发触发丢弃，下轮 revision 对账自然重试）。 */
-  let liveClosureInFlight = false
+  /** β /full 收口读的合并键：会话代次 + 消息（隔离不同 live 消息的触发）。 */
+  interface LiveClosureKey {
+    epoch: number
+    messageID: string
+  }
+  /** β 门控 BLOCK-3：在途 /full 收口读 owner（null = 空闲）。 */
+  let liveClosureFlight: LiveClosureKey | null = null
+  /** 在途期间到达的尾随触发（最新者胜；结算后自动补发一次）。 */
+  let liveClosureTrailing: (LiveClosureKey & { resolve: (r: MessageSkeleton | null) => void }) | null = null
+
+  /** 实际执行一次 /full 收口读（owner 持有 + 结算接续 trailing）。 */
+  async function runLiveClosureRead(mine: LiveClosureKey): Promise<MessageSkeleton | null> {
+    liveClosureFlight = mine
+    try {
+      try {
+        const full = await getMessageFull(sessionId.value, mine.messageID, resolveDirectory())
+        return mine.epoch === epoch ? full : null // 会话代际漂移：整包作废
+      } catch {
+        return null // 失败静默：下轮 revision 对账自然重试
+      }
+    } finally {
+      // owner token：仅当前 owner 接管结算——被废止的旧请求 finally 不触碰
+      // 新 owner 的 flight/trailing。结算后补发最新尾随触发（其结果经 Promise
+      // 回送原调用方——R1 无终态返回 + R2 终态在途触发 → R2 必然被读到）。
+      if (liveClosureFlight === mine) {
+        liveClosureFlight = null
+        const trailing = liveClosureTrailing
+        liveClosureTrailing = null
+        if (trailing !== null) {
+          if (trailing.epoch === epoch) {
+            void runLiveClosureRead(trailing).then(
+              (r) => trailing.resolve(r),
+              () => trailing.resolve(null),
+            )
+          } else {
+            trailing.resolve(null) // 旧 epoch 触发：废止（新会话由自身权威流重触发）
+          }
+        }
+      }
+    }
+  }
 
   /**
    * β（4.12.0 修订六 §7.7 终态收口五步·步骤 3）：live 消息的 /full 对账读。
    * 触发条件由消费侧判定（onAuthorityItems → ChatView：响应含 live 消息且其
-   * 仍有未完成 streamOwned part——skeleton 结构性无 part time，缺席不得推断
-   * 未完成，判据仅本读携带）。本层职责 = **带代次防护的受控读**：在途合并
-   * （true 期间后到触发直接丢弃）、会话代际闸（epoch 漂移整包丢弃）、失败
-   * 静默（下一轮 revision 对账自然重试——五步闭环出口）。
+   * 仍有未完成 streamOwned part——skeleton 结构性不含 part time，缺席不得推断
+   * 未完成，判据仅本读携带）。本层职责 = **带代次防护的受控读**：
+   *  - BLOCK-3 trailing coalescer：按 (epoch, messageID) 隔离——在途期间新触发
+   *    **不丢弃**（记 pending，当前读结算后自动补发最新触发，结果回送原调用方；
+   *    旧消息的慢请求不再压住新消息的唯一终态触发）；owner token 废止旧请求
+   *    的结算权（旧 finally 不清新 owner 的 pending）。
+   *  - 会话代际闸（epoch 漂移整包丢弃）、失败静默（下一轮 revision 对账自然
+   *    重试——五步闭环出口）。
    *
    * 不 bump 代次、不写列表：响应仅供 live 收口判定（time.end 窄化在
    * protocol.finalizedPartsOf，步骤 4 判据）；列表行照常走既有 skeleton 合并
    * 流，/full 终态后的列表终稿由消息层 completeAuthorityRefresh 的
    * refreshImmediate 落地（C2：一切收口路径走既有状态机，不旁路）。
    */
-  async function fetchFullForLiveClosure(mid: string): Promise<MessageSkeleton | null> {
-    if (liveClosureInFlight) return null
-    const gen = epoch
-    liveClosureInFlight = true
-    try {
-      const full = await getMessageFull(sessionId.value, mid, resolveDirectory())
-      if (gen !== epoch) return null // 会话代际漂移：整包丢弃
-      return full
-    } catch {
-      return null // 失败静默：下轮 digest 对账自然重试
-    } finally {
-      liveClosureInFlight = false
-    }
+  function fetchFullForLiveClosure(mid: string): Promise<MessageSkeleton | null> {
+    const mine: LiveClosureKey = { epoch, messageID: mid }
+    if (liveClosureFlight === null) return runLiveClosureRead(mine)
+    // 在途：合并为一次尾随读（最新者胜——被替换的旧 trailing 触发已过期，null 结算）。
+    if (liveClosureTrailing !== null) liveClosureTrailing.resolve(null)
+    return new Promise((resolve) => {
+      liveClosureTrailing = { ...mine, resolve }
+    })
   }
 
   /**

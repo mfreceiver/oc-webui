@@ -1342,17 +1342,30 @@ function beginAuthorityRefreshGate(messageID: string): void {
  * 步骤 2/3：对账响应（since 差分/首页/refresh）定位 live 消息。skeleton 结构性
  * 无 part time——time.end 缺席不得推断未完成；未完成判定 = 本地流式追踪
  * （token.hasUnfinishedStreamParts）。
- * 步骤 4 判据通道：(a) 对账响应自带同 part 非空 time.end（罕见防御面）→ 直接收口，
- * 不发 /full；(b) 否则 /full 对账读（fetchFullForLiveClosure，代次防护+在途合并）→
- * 非空 time.end → token.adoptFinalParts 覆盖终稿+标记完成+解除 streamOwned；
- * 无 time.end → 保留 live 继续流。REST 非权威：普通 GET/delta 的 part 文本永不
- * 触碰 live——唯一合法 REST→live 覆盖通道是本回调的 time.end 终态收口。
+ * 步骤 4 判据通道：(a) 对账响应自带 time.end → 按 streamOwned 交集过滤后收口
+ * （adoptFinalParts 忽略无关 part），**过滤后重查未完成集合**：仍有未完成
+ * streamOwned part → 必须继续发 /full（无关终态 part 不得跳过必需读）；
+ * (b) /full 对账读（fetchFullForLiveClosure，代次防护 + trailing coalescer）→
+ * 非空 time.end（同 part 交集）→ token.adoptFinalParts 覆盖终稿+标记完成+解除
+ * streamOwned；无 time.end → 保留 live 继续流。REST 非权威：普通 GET/delta 的
+ * part 文本永不触碰 live——唯一合法 REST→live 覆盖通道是本回调的 time.end
+ * 终态收口。
  * 步骤 5：message.updated 等任何 revision 事件只是本回调的触发面之一，其自身
  * 不构成终态判据。
  * 全 part 收口（liveDone=true）→ beginAuthorityRefreshGate 馈电既有交接门，
  * liveHandover 合成成立后既有 watch 接管 clearLive（门谓词 C1 不动）。
+ *
+ * 门控 重要-4：本回调由 publishAuthorityWrite 在权威写调用栈内**同步**触发——
+ * 若此处同步 adopt → beginAuthorityRefreshGate → refreshImmediate → bumpSeq，
+ * 会作废仍在写列表/游标/token 的当前权威请求（重入窗口）。故收口编排整体
+ * 延迟到微任务：publish 后的余下状态写入（messages/nextCursor/adoptToken/
+ * 加载闸）均为同步代码，微任务启动时当前权威写已完整落地。
  */
 function onAuthorityItems(items: MessageSkeleton[]): void {
+  queueMicrotask(() => runLiveClosureCheck(items))
+}
+
+function runLiveClosureCheck(items: MessageSkeleton[]): void {
   const messageID = token.liveMessageID.value
   if (messageID === null || token.liveDone.value) return
   if (!token.hasUnfinishedStreamParts()) return
@@ -1360,12 +1373,14 @@ function onAuthorityItems(items: MessageSkeleton[]): void {
   if (!item) return
   const finals = finalizedPartsOf(item)
   if (finals.length > 0) {
-    adoptLiveClosure(messageID, finals)
-    return
+    adoptLiveClosure(messageID, finals) // 内部按 streamOwned 交集过滤（BLOCK-2）
+    // BLOCK-2：过滤后重查——无关终态 part 不构成「已收口」；仍有未完成
+    // streamOwned part 时必须发 /full 补齐（不 return）。
+    if (!token.hasUnfinishedStreamParts()) return
   }
   void (async () => {
     const full = await fetchFullForLiveClosure(messageID)
-    // null = 丢弃/失败：下轮 revision 对账自然重试（五步闭环出口）
+    // null = 丢弃/失败/被更新触发取代：下轮 revision 对账自然重试（五步闭环出口）
     if (full === null) return
     if (token.liveMessageID.value !== messageID) return
     const closure = finalizedPartsOf(full)
