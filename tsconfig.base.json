@@ -1,0 +1,20 @@
+{
+  "extends": "@vue/tsconfig/tsconfig.json",
+  "compilerOptions": {
+    /* Strictness（v5 重写基线）：
+       exactOptionalPropertyTypes / noUncheckedIndexedAccess 会让存量代码在
+       vue-tsc 下出现新错误——这是有意为之：旧代码将在重写后续 wave 被删除，
+       终验统一清理（见 docs/REWRITE-NOTES.md），不要在基座 wave 修存量错误。 */
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    // skipLibCheck：终验阶段移除 @types/markdown-it 后再试关。
+    "skipLibCheck": true,
+
+    /* Linting（原 tsconfig.app.json / tsconfig.node.json 重复项上收） */
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "erasableSyntaxOnly": true,
+    "noFallthroughCasesInSwitch": true
+  }
+}

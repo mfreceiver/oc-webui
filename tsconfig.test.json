@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo",
+    /* types 只需 node + vite/client：
+       - vitest 不列：现有 92/92 个测试文件均显式 import vitest API，无需其全局类型；
+       - vite/client 必列：被测源码（如 src/markdown/renderer.ts 的
+         import.meta.env.VITE_ENABLE_FILE_LINKS）会被传递拉入本工程。 */
+    "types": ["node", "vite/client"],
+
+    /* 组件测试经 @vue/test-utils 挂载，需 DOM lib（运行时环境为 happy-dom）。 */
+    "lib": ["ES2022", "DOM", "DOM.Iterable"]
+  },
+  "include": ["src/**/*.test.ts"]
+}
