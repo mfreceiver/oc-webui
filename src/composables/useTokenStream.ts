@@ -343,13 +343,21 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
             // 使命终结，立即清冻。
             frozenLive.value = null
           }
+          // β 二轮 BLOCK-B1：REST-owned（/full time.end 已收口）守卫前置——
+          // 迟到 truncated snapshot 也不得删 REST 终稿/置截断态（收口不可被
+          // 流帧逆转），也不重新建立所有权。
+          if (restOwnedParts.has(pid)) return
           // N1（rev-4，hub.py:1339-1345/1427-1450）：truncated:true（done 真假
           // 同规）→ 清该 part 累积 + disabled；服务端 oversized 路径保留
           // LivePart 会继续发 orphan delta——disabled 后全部丢弃。
           // β BLOCK-1：truncated **只清文本、禁后续流帧写该 part**——所有权
           // 不解除（1MiB drop part 仍是未完成 streamOwned，终态经 /full 收口）。
+          // 二轮 BLOCK-B2：新登记的 streamOwned part 统一令 liveDone 回落
+          // false（不依赖 text——未完成集合增长时不得停留终态）。
           if (payload.truncated === true) {
+            const isNew = !streamOwnedParts.has(pid)
             streamOwnedParts.add(pid)
+            if (isNew) liveDone.value = false // 新 part 开流（首帧即 truncated）
             truncatedParts.add(pid)
             liveTruncated.value = true
             liveParts.delete(pid)
@@ -357,10 +365,10 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
             return
           }
           if (truncatedParts.has(pid)) return // disabled part：后续快照不再累计
-          // β：REST-owned part（/full time.end 已收口）——流帧防御性丢弃，
-          // 也不重新建立所有权（收口不可被流帧逆转）。
-          if (restOwnedParts.has(pid)) return
-          streamOwnedParts.add(pid) // 所有权账本登记（业务帧即开流）
+          if (!streamOwnedParts.has(pid)) {
+            streamOwnedParts.add(pid) // 所有权账本登记（业务帧即开流）
+            liveDone.value = false // 二轮 BLOCK-B2：新 part 开流即回落（不依赖 text）
+          }
           // 有 text = 完整快照（重置该 part 文本）；无 text 的 done 标记
           // （lever 1）是 part 级终态，不作 generation 判据（F2 rev-4）。
           if (typeof payload.text === 'string') {
@@ -382,7 +390,10 @@ export function useTokenStream(sessionId: Ref<string | null>, opts: UseTokenStre
           // β：REST-owned part（/full time.end 已收口）——流帧防御性丢弃，
           // 也不重新建立所有权（收口不可被流帧逆转）。
           if (restOwnedParts.has(pid)) return
-          streamOwnedParts.add(pid) // 所有权账本登记（业务帧即开流）
+          if (!streamOwnedParts.has(pid)) {
+            streamOwnedParts.add(pid) // 所有权账本登记（业务帧即开流）
+            liveDone.value = false // 二轮 BLOCK-B2：新 part 开流即回落（不依赖 text）
+          }
           if (typeof payload.text === 'string') {
             liveParts.set(pid, (liveParts.get(pid) ?? '') + payload.text)
             liveDone.value = false // 新内容到达 → generation 终态回落

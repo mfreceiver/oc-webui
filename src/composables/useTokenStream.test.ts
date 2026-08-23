@@ -1360,4 +1360,56 @@ describe('useTokenStream β（终态收口：adoptFinalParts / streamOwned 解�
     expect(bundle.stream.liveText.value).toBe('终稿')
     expect(bundle.stream.liveDone.value).toBe(true)
   })
+
+  // β 二轮 BLOCK-B1：restOwned 守卫前置——已收口 part 的迟到 truncated
+  // snapshot 整帧丢弃（不删 REST 终稿、不置截断态、不重建所有权、不回落 liveDone）。
+  it('二轮 BLOCK-B1：收口后迟到 truncated snapshot 不改变终稿与 liveDone', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '流式中' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: 'REST 终稿' }])).toBe(true)
+    expect(bundle.stream.liveDone.value).toBe(true)
+
+    // 迟到 truncated snapshot（服务端拦截遗漏的尾帧）：restOwned 守卫前置 → 整帧丢弃
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', truncated: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveText.value).toBe('REST 终稿')
+    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
+    expect(bundle.stream.liveTruncated.value).toBe(false) // 截断态未置
+  })
+
+  // β 二轮 BLOCK-B2：新 streamOwned part 登记（无文本 snapshot/delta 或首帧
+  // truncated）统一令 liveDone 回落 false——未完成集合增长时不得停留终态
+  //（否则 ChatView 收口检查被 liveDone=true 短路，可能提前 handover）。
+  it('二轮 BLOCK-B2：全收口后新增无文本/truncated part → liveDone=false 且 outstanding=true', async () => {
+    bundle = setup()
+    const h = await openFirst(bundle)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p1', text: '第一段' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p1', text: '第一段终稿' }])).toBe(true)
+    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
+
+    // 无文本 snapshot（done 标记帧）开新 part → 登记 + liveDone 回落
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p2', done: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(false)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+    expect(bundle.stream.liveText.value).toBe('第一段终稿') // p2 无文本不置空
+
+    // 首帧即 truncated 的新 part → 同样登记 + 回落（1MiB drop 前置收口防御）
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p2', text: '第二段终稿' }])).toBe(true)
+    expect(bundle.stream.liveDone.value).toBe(true)
+    h.push(frame('message.part.snapshot', { sessionID: 'sess-1', messageID: 'm1', partID: 'p3', truncated: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bundle.stream.liveDone.value).toBe(false)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(true)
+
+    // 补齐收口 p3 → 回到全收口终态
+    expect(bundle.stream.adoptFinalParts('m1', [{ partID: 'p3', text: null }])).toBe(true)
+    expect(bundle.stream.liveDone.value).toBe(true)
+    expect(bundle.stream.hasUnfinishedStreamParts()).toBe(false)
+  })
 })

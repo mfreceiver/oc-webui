@@ -1318,7 +1318,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
         return null // 失败静默：下轮 revision 对账自然重试
       }
     } finally {
-      // owner token：仅当前 owner 接管结算——被废止的旧请求 finally 不触碰
+      // owner token：仅当前 owner 接管结算——被取代/废止的旧请求 finally 零触碰
       // 新 owner 的 flight/trailing。结算后补发最新尾随触发（其结果经 Promise
       // 回送原调用方——R1 无终态返回 + R2 终态在途触发 → R2 必然被读到）。
       if (liveClosureFlight === mine) {
@@ -1339,15 +1339,28 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     }
   }
 
+  /** 二轮 BLOCK-A：会话 reset/作用域终结 → 废止在途 owner 与尾随触发。 */
+  function cancelLiveClosure(): void {
+    const trailing = liveClosureTrailing
+    liveClosureTrailing = null
+    if (trailing !== null) trailing.resolve(null)
+    // 旧请求仍可能晚归：identity 检查（liveClosureFlight === mine）已零触碰；
+    // 置空让新会话域立即可发新读。
+    liveClosureFlight = null
+  }
+
   /**
    * β（4.12.0 修订六 §7.7 终态收口五步·步骤 3）：live 消息的 /full 对账读。
    * 触发条件由消费侧判定（onAuthorityItems → ChatView：响应含 live 消息且其
    * 仍有未完成 streamOwned part——skeleton 结构性不含 part time，缺席不得推断
    * 未完成，判据仅本读携带）。本层职责 = **带代次防护的受控读**：
-   *  - BLOCK-3 trailing coalescer：按 (epoch, messageID) 隔离——在途期间新触发
-   *    **不丢弃**（记 pending，当前读结算后自动补发最新触发，结果回送原调用方；
-   *    旧消息的慢请求不再压住新消息的唯一终态触发）；owner token 废止旧请求
-   *    的结算权（旧 finally 不清新 owner 的 pending）。
+   *  - BLOCK-3 trailing coalescer：**同 key**（epoch+messageID）在途期间新触发
+   *    不丢弃（记 pending，当前读结算后自动补发最新触发，结果回送原调用方）。
+   *  - 二轮 BLOCK-A 跨消息/会话隔离：**不同 key 的新触发立即逻辑取代旧 owner
+   *    并启动新读**（M1 挂起时切到 M2 → M2 的唯一 /full 即刻发出，不被 M1
+   *    压死）；旧请求结算时靠 identity token 零触碰新 owner 状态；被取代的
+   *    旧尾随触发 resolve(null) 作废。会话 reset/ dispose 经 cancelLiveClosure
+   *    清理（resetForNewSession / onScopeDispose）。
    *  - 会话代际闸（epoch 漂移整包丢弃）、失败静默（下一轮 revision 对账自然
    *    重试——五步闭环出口）。
    *
@@ -1358,12 +1371,21 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
    */
   function fetchFullForLiveClosure(mid: string): Promise<MessageSkeleton | null> {
     const mine: LiveClosureKey = { epoch, messageID: mid }
-    if (liveClosureFlight === null) return runLiveClosureRead(mine)
-    // 在途：合并为一次尾随读（最新者胜——被替换的旧 trailing 触发已过期，null 结算）。
-    if (liveClosureTrailing !== null) liveClosureTrailing.resolve(null)
-    return new Promise((resolve) => {
-      liveClosureTrailing = { ...mine, resolve }
-    })
+    const flight = liveClosureFlight
+    if (flight !== null && flight.epoch === mine.epoch && flight.messageID === mine.messageID) {
+      // 同 key 在途：合并为一次尾随读（最新者胜——被替换的旧触发已过期，null 结算）。
+      if (liveClosureTrailing !== null) liveClosureTrailing.resolve(null)
+      return new Promise((resolve) => {
+        liveClosureTrailing = { ...mine, resolve }
+      })
+    }
+    // 不同 key（新消息/新会话域）：立即取代旧 owner 启动新读；旧尾随触发作废。
+    if (liveClosureTrailing !== null) {
+      const superseded = liveClosureTrailing
+      liveClosureTrailing = null
+      superseded.resolve(null)
+    }
+    return runLiveClosureRead(mine)
   }
 
   /**
@@ -1816,6 +1838,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     epoch += 1
     cancelDigestTimer()
     stopCatchUp() // T5：会话切换 → 清兜底对账 interval
+    cancelLiveClosure() // β 二轮 BLOCK-A：/full 收口读随会话域废止（尾随触发 resolve(null)）
     pendingDigest = false
     pendingAction = null
     pendingResyncGen = 0
@@ -1864,6 +1887,7 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
   onScopeDispose(() => {
     cancelDigestTimer()
     stopCatchUp() // T5：组件卸载 → 清兜底对账 interval
+    cancelLiveClosure() // β 二轮 BLOCK-A：作用域终结 → 废止 /full 收口读与尾随触发
     // Q3：排队的即时恢复分发弃用。
     scopeDisposed = true
     // Q1：barrier 状态随作用域终结（在途链由 barrierChain/epoch 双校验终止）。
