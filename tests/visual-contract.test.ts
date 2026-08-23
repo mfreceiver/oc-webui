@@ -102,10 +102,10 @@ describe('Task 1: Semantic Tokens, Type Scale, and Numeric Typography', () => {
 })
 
 describe('visual token contracts', () => {
-  it('defines synchronized toast tokens in each theme and consumes base tokens in the shell toast', async () => {
-    const [css, shell] = await Promise.all([
+  it('defines synchronized toast tokens in each theme and consumes base tokens in ToastHost', async () => {
+    const [css, toastHost] = await Promise.all([
       globalCss(),
-      source('../src/views/MainShell.vue'),
+      source('../src/ui/feedback/ToastHost.vue'),
     ])
     const light = declarations(css.match(/:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\s*\}/)?.[1] ?? '')
     const dark = declarations(css.match(/:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\s*\}/)?.[1] ?? '')
@@ -120,9 +120,9 @@ describe('visual token contracts', () => {
       }))
     }
     expect(css).not.toContain('prefers-color-scheme')
-    expect(shell).toMatch(/\.shell__toast[\s\S]*?z-index:\s*var\(--z-toast\)/)
-    expect(shell).toMatch(/\.shell__toast[\s\S]*?background:\s*var\(--toast-bg\)/)
-    expect(shell).toMatch(/\.shell__toast[\s\S]*?color:\s*var\(--toast-fg\)/)
+    expect(toastHost).toMatch(/\.toast-host\s*\{[\s\S]*?z-index:\s*var\(--z-toast\)/)
+    expect(toastHost).toMatch(/\.toast-host__item\s*\{[\s\S]*?background:\s*var\(--toast-bg\)/)
+    expect(toastHost).toMatch(/\.toast-host__item\s*\{[\s\S]*?color:\s*var\(--toast-fg\)/)
   })
 
   it('leaves the composer input row as its only local focus ring', async () => {

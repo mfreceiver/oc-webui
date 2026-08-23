@@ -5,7 +5,7 @@
  * + 固定 V 迭代收敛（无往复）+ 宽度分配优先级（中栏下限 > dock 最小宽 > 帽 >
  * R 生长 +80 > L 生长 +100 > gutter）+ want/pin localStorage 持久化 +
  * usePaneSpace 响应式封装（转换表 / Esc / pin 交互 / 断档 / scope 销毁）+
- * MainShell CSS 镜像同步契约（变量驱动统一模板）。
+ * WorkspaceLayout CSS 镜像同步契约（变量驱动统一模板）。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, type ComputedRef, type Ref } from 'vue'
@@ -37,7 +37,7 @@ import {
   type RailHist,
   type RailTier,
 } from './usePaneState'
-import mainShellSource from '../views/MainShell.vue?raw'
+import workspaceLayoutSource from '../layouts/WorkspaceLayout.vue?raw'
 
 const FF = { left: false, right: false } // hist：上一帧双侧未 dock（升窗/新鲜评估侧）
 const TT = { left: true, right: true } // hist：上一帧双侧 dock（保持侧）
@@ -785,37 +785,40 @@ describe('B4 usePaneSpace 拖拽宽度集成', () => {
 })
 
 /* ------------------------------------------------------------------------- *
- * MainShell CSS 镜像同步契约（B2：变量驱动统一 desktop 模板）
+ * WorkspaceLayout CSS 镜像同步契约（B2：变量驱动统一 desktop 模板）
  * ------------------------------------------------------------------------- */
 
-describe('MainShell CSS 镜像同步契约', () => {
-  it('轨道宽由求解结果 inline 注入（--shell-left-w / --shell-right-w / 浮窗宽常量）', () => {
-    expect(mainShellSource).toContain(`'--shell-left-w'`)
-    expect(mainShellSource).toContain(`'--shell-right-w'`)
-    expect(mainShellSource).toContain(`L_MAX}px`)
-    expect(mainShellSource).toContain(`R_MAX}px`)
+describe('WorkspaceLayout CSS 镜像同步契约', () => {
+  it('轨道宽由求解结果 inline 注入并传入语义化拖拽边界', () => {
+    expect(workspaceLayoutSource).toContain(`'--workspace-left'`)
+    expect(workspaceLayoutSource).toContain(`'--workspace-right'`)
+    expect(workspaceLayoutSource).toContain(':min="leftMin"')
+    expect(workspaceLayoutSource).toContain(':max="rightMax"')
   })
 
-  it('B2 统一模板：desktop 三轨变量驱动（0px 兜底即轨道释放），one 单列', () => {
-    expect(mainShellSource).toMatch(
-      /\.shell--desktop\)\s*\{[^}]*grid-template-columns:\s*var\(--shell-left-w,\s*0px\)\s+minmax\(0,\s*1fr\)\s+var\(--shell-right-w,\s*0px\)/,
+  it('B2 统一模板：desktop 三轨变量驱动（0px 即轨道释放），compact 单列', () => {
+    expect(workspaceLayoutSource).toMatch(
+      /\.workspace-layout\s*\{[^}]*grid-template-columns:\s*var\(--workspace-left\)\s+minmax\(0,\s*1fr\)\s+var\(--workspace-right\)/,
     )
-    expect(mainShellSource).toMatch(/\.shell--one\)\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/)
+    expect(workspaceLayoutSource).toMatch(/\.workspace-layout--compact\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/)
   })
 
   it('旧机制清除：无 three/two 模板区分、无 no-* 模板覆写、无 release-*', () => {
-    expect(mainShellSource).not.toMatch(/shell--three/)
-    expect(mainShellSource).not.toMatch(/shell--two/)
-    expect(mainShellSource).not.toMatch(/shell--release-(?:left|right)/)
-    expect(mainShellSource).not.toMatch(/no-(?:left|right)[^{]*\{[^}]*grid-template-columns/)
+    expect(workspaceLayoutSource).not.toMatch(/shell--three/)
+    expect(workspaceLayoutSource).not.toMatch(/shell--two/)
+    expect(workspaceLayoutSource).not.toMatch(/shell--release-(?:left|right)/)
+    expect(workspaceLayoutSource).not.toMatch(/no-(?:left|right)[^{]*\{[^}]*grid-template-columns/)
   })
 
-  it('列位与收起：desktop 左1/中2/右3；is-collapsed display:none；center min-width:0', () => {
-    expect(mainShellSource).toMatch(/\.shell--desktop \.shell__left\)\s*\{[^}]*grid-column:\s*1/)
-    expect(mainShellSource).toMatch(/\.shell--desktop \.shell__center\)\s*\{[^}]*grid-column:\s*2/)
-    expect(mainShellSource).toMatch(/\.shell--desktop \.shell__right\)\s*\{[^}]*grid-column:\s*3/)
-    expect(mainShellSource).toMatch(/\.shell--desktop \.shell__left\.is-collapsed[^{]*\{[^}]*display:\s*none/)
-    expect(mainShellSource).toMatch(/\.shell--desktop \.shell__right\.is-collapsed[^{]*\{[^}]*display:\s*none/)
-    expect(mainShellSource).toMatch(/\.shell__center\)\s*\{[\s\S]*?min-width:\s*0[\s\S]*?overflow-x:\s*hidden/)
+  it('列位与收起：desktop 左/中/右 DOM 顺序稳定；main 保持 min-width:0', () => {
+    const left = workspaceLayoutSource.indexOf('class="workspace-layout__left"')
+    const main = workspaceLayoutSource.indexOf('class="workspace-layout__main"')
+    const right = workspaceLayoutSource.indexOf('class="workspace-layout__right"')
+    expect(left).toBeGreaterThan(-1)
+    expect(main).toBeGreaterThan(left)
+    expect(right).toBeGreaterThan(main)
+    expect(workspaceLayoutSource).toContain('v-if="!compact && leftVisible"')
+    expect(workspaceLayoutSource).toContain('v-if="!compact && rightVisible"')
+    expect(workspaceLayoutSource).toMatch(/\.workspace-layout__main\s*\{[^}]*min-width:\s*0[^}]*overflow:\s*hidden/)
   })
 })

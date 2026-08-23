@@ -1,0 +1,74 @@
+import { describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
+import { normalizeMessagesResult } from '../../../state/normalizer'
+import { SessionMessageStore } from '../../../state/SessionMessageStore'
+import { createChatSessionController } from './useChatSessionController'
+
+describe('createChatSessionController', () => {
+  it('runs a delayed authority catch-up when terminal live full revalidation fails', async () => {
+    const store = new SessionMessageStore('/repo', 's1')
+    expect(store.snapshot.value).toBeDefined()
+    store.dispatch({ type: 'stream.snapshot', directory: '/repo', sessionID: 's1', messageID: 'm1', partID: 'p1', phase: 'active', text: 'hi' })
+    const callbacks: Array<() => void> = []
+    const syncAuthorityMessage = vi.fn().mockResolvedValue({ status: 'failed', error: new Error('offline'), retryAt: null })
+    const sync = vi.fn().mockResolvedValue({ status: 'committed', changed: false })
+    const controller = createChatSessionController({
+      directory: '/repo', sessionID: 's1', store,
+      sync: { syncAuthorityMessage, sync, dispose: vi.fn() } as never,
+      recovery: { resync: vi.fn() },
+      schedule: (callback) => { callbacks.push(callback); return 1 },
+      cancelSchedule: vi.fn(),
+    })
+
+    store.dispatch({ type: 'stream.snapshot', directory: '/repo', sessionID: 's1', messageID: 'm1', partID: 'p1', phase: 'done', text: 'hi' })
+    expect(store.snapshot.value.generation?.phase).toBe('done')
+    await nextTick()
+    await Promise.resolve()
+
+    expect(syncAuthorityMessage).toHaveBeenCalledWith('m1')
+    expect(callbacks).toHaveLength(1)
+    callbacks[0]!()
+    expect(sync).toHaveBeenCalledWith({ operation: 'refresh' })
+    controller.dispose()
+  })
+
+  it('keeps revert and fork mutually exclusive and restores idle state', async () => {
+    let finish!: () => void
+    const revert = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+    const fork = vi.fn().mockResolvedValue(undefined)
+    const controller = createChatSessionController({
+      directory: '/repo', sessionID: 's1',
+      commands: { revert, fork } as never,
+    })
+
+    const reverting = controller.revert('m1')
+    expect(controller.mutation.value).toBe('reverting')
+    await expect(controller.fork('m1')).resolves.toBe(false)
+    expect(fork).not.toHaveBeenCalled()
+    finish()
+    await reverting
+    expect(controller.mutation.value).toBe('idle')
+    controller.dispose()
+  })
+
+  it('projects canonical authority messages for read-only pane consumers', () => {
+    const store = new SessionMessageStore('/repo', 's1')
+    store.dispatch(normalizeMessagesResult({
+      kind: 'full',
+      items: [{
+        info: { id: 'm1', sessionID: 's1', role: 'assistant', time: { created: 1 } },
+        parts: [{ id: 'p1', sessionID: 's1', messageID: 'm1', type: 'text', text: 'hello' }],
+      }],
+      nextCursor: null,
+    }, {
+      directory: '/repo', sessionID: 's1', operation: 'initial', requestClock: 0, policy: 'replace',
+    }))
+    const controller = createChatSessionController({ directory: '/repo', sessionID: 's1', store })
+
+    expect(controller.authorityMessages.value).toEqual([{
+      info: { id: 'm1', sessionID: 's1', role: 'assistant', time: { created: 1 } },
+      parts: [{ id: 'p1', sessionID: 's1', messageID: 'm1', type: 'text', text: 'hello' }],
+    }])
+    controller.dispose()
+  })
+})
