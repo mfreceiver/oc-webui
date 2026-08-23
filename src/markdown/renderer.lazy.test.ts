@@ -1,79 +1,78 @@
-// src/markdown/renderer.lazy.test.ts
-//
-// F-040（审计整改 B6）专项：shiki 动态加载时序契约。
-//   - 普通文本/无语言 fence/未知语言 fence → 零 loader 调用
-//   - 首遇可高亮代码块 → 恰一次 loader 调用；后续代码块不重复加载
-//   - 加载前降级纯文本（language-* class 转义输出），就绪后重渲染出 shiki 双主题结构
-//   - onHighlighterReady 订阅语义：未就绪注册不回调、加载完成回调 true、
-//     已就绪注册即回调、offHighlighterReady 摘除
-//
-// 用 vi.resetModules() 取新鲜 renderer 模块实例（loader 计数从 0 起算，不受其它
-// 测试文件/本文件先行用例的模块级 memoization 影响）。加载为真实动态 import
-// （vitest 下解析到项目内 node_modules，非裸 npx——工具链约束满足）。
 import { describe, expect, it, vi } from 'vitest'
 
-async function freshRenderer() {
+async function freshModules() {
   vi.resetModules()
-  return await import('./renderer')
+  const renderer = await import('./renderer')
+  const highlighter = await import('./highlighter')
+  return { renderer, highlighter }
 }
 
-describe('F-040 shiki 懒加载时序', () => {
-  it('普通文本零 loader 调用；无语言/未知语言 fence 不触发；文本内容正常渲染', async () => {
-    const r = await freshRenderer()
-    expect(r.shikiLoadCalls()).toBe(0)
-
-    expect(r.renderMarkdown('普通文本 **加粗** [链接](https://example.com)')).toContain('<strong>加粗</strong>')
-    expect(r.renderMarkdown('```plain\nconst noLang = 1\n```')).toContain('class="language-plain"')
-    expect(r.renderMarkdown('```rust\nfn main() {}\n```')).toContain('class="language-rust"')
-    expect(r.shikiLoadCalls()).toBe(0)
+describe('F-040 Shiki language-granular lazy loading', () => {
+  it('plain text, language-less fences, and unknown fences trigger no grammar import', async () => {
+    const { renderer } = await freshModules()
+    expect(renderer.renderMarkdown('普通文本 **加粗**')).toContain('<strong>加粗</strong>')
+    expect(renderer.renderMarkdown('```plain\nconst x = 1\n```')).toContain('class="language-plain"')
+    expect(renderer.renderMarkdown('```rust\nfn main() {}\n```')).toContain('class="language-rust"')
+    expect(renderer.shikiLoadCalls()).toBe(0)
   })
 
-  it('首遇可高亮代码块触发一次加载；重复代码块不重复加载；降级→就绪重渲染', async () => {
-    const r = await freshRenderer()
+  it('imports each requested grammar once and replaces fallback output after settlement', async () => {
+    const { renderer } = await freshModules()
+    const typescriptFallback = renderer.renderMarkdown('```ts\nconst a = "<b>"\n```')
+    expect(typescriptFallback).toContain('<code class="language-ts">')
+    expect(typescriptFallback).not.toContain('class="shiki')
+    expect(renderer.shikiLoadCalls()).toBe(1)
 
-    // 未就绪：降级纯文本（转义 + language-* class，无 shiki 结构）
-    const degraded = r.renderMarkdown('```ts\nconst a = "<b>"\n```')
-    expect(degraded).toContain('<code class="language-ts">')
-    expect(degraded).toContain('const a = "&lt;b&gt;"')
-    expect(degraded).not.toContain('class="shiki')
-    expect(r.shikiLoadCalls()).toBe(1)
+    renderer.renderMarkdown('```ts\nconst b = 2\n```')
+    expect(renderer.shikiLoadCalls()).toBe(1)
+    renderer.renderMarkdown('```js\nconst c = 3\n```')
+    expect(renderer.shikiLoadCalls()).toBe(2)
 
-    // 第二个代码块：加载已在途（promise memoized）→ 不再发起
-    r.renderMarkdown('```js\nconst b = 2\n```')
-    expect(r.shikiLoadCalls()).toBe(1)
-
-    // 就绪后：同输入重渲染出 shiki 双主题结构
-    expect(await r.ensureHighlighter()).toBe(true)
-    expect(r.isHighlighterReady()).toBe(true)
-    const ready = r.renderMarkdown('```ts\nconst a = "<b>"\n```')
-    expect(ready).toContain('class="shiki shiki-themes github-light github-dark"')
-    // 就绪后再渲染新代码块也不重复加载
-    r.renderMarkdown('```python\nx = 1\n```')
-    expect(r.shikiLoadCalls()).toBe(1)
+    expect(await renderer.ensureHighlighter()).toBe(true)
+    expect(renderer.renderMarkdown('```ts\nconst a = 1\n```')).toContain(
+      'class="shiki shiki-themes github-light github-dark"',
+    )
+    expect(renderer.renderMarkdown('```js\nconst c = 3\n```')).toContain('class="shiki')
+    expect(renderer.shikiLoadCalls()).toBe(2)
   })
 
-  it('onHighlighterReady 订阅：未就绪不回调、加载完成回调 true、已就绪即回调、off 摘除', async () => {
-    const r = await freshRenderer()
+  it('notifies for every newly loaded grammar by toggling the historical boolean token', async () => {
+    const { renderer } = await freshModules()
     const seen: boolean[] = []
-    const cb = (ready: boolean) => {
-      seen.push(ready)
-    }
-    r.onHighlighterReady(cb)
-    expect(seen).toEqual([]) // 未就绪注册：不回调
+    const callback = (ready: boolean) => { seen.push(ready) }
+    renderer.onHighlighterReady(callback)
 
-    r.renderMarkdown('```ts\nconst a = 1\n```') // 触发加载
-    await r.ensureHighlighter()
-    expect(seen).toEqual([true]) // 加载完成回调一次
+    renderer.renderMarkdown('```ts\nconst a = 1\n```')
+    await renderer.ensureHighlighter()
+    expect(seen).toEqual([true])
 
-    const seenLate: boolean[] = []
-    const lateCb = (ready: boolean) => {
-      seenLate.push(ready)
-    }
-    r.onHighlighterReady(lateCb)
-    expect(seenLate).toEqual([true]) // 已就绪：注册即回调
+    renderer.renderMarkdown('```python\nx = 1\n```')
+    await renderer.ensureHighlighter()
+    expect(seen).toEqual([true, false])
 
-    r.offHighlighterReady(cb)
-    r.offHighlighterReady(lateCb)
-    // 摘除后再无回调途径（无事件源）；主要验证不抛错与集合语义
+    const lateSeen: boolean[] = []
+    const lateCallback = (ready: boolean) => { lateSeen.push(ready) }
+    renderer.onHighlighterReady(lateCallback)
+    expect(lateSeen).toEqual([false])
+    renderer.offHighlighterReady(callback)
+    renderer.offHighlighterReady(lateCallback)
+  })
+
+  it('does not memoize a failed grammar load and retries on the next render', async () => {
+    const { renderer, highlighter } = await freshModules()
+    const restore = highlighter.setLanguageLoaderForTests('typescript', () =>
+      Promise.reject(new Error('transient grammar failure')),
+    )
+
+    renderer.renderMarkdown('```ts\nconst failed = true\n```')
+    expect(await renderer.ensureHighlighter()).toBe(false)
+    expect(renderer.shikiLoadCalls()).toBe(1)
+    restore()
+
+    const retryFallback = renderer.renderMarkdown('```ts\nconst retried = true\n```')
+    expect(retryFallback).not.toContain('class="shiki')
+    expect(renderer.shikiLoadCalls()).toBe(2)
+    expect(await renderer.ensureHighlighter()).toBe(true)
+    expect(renderer.renderMarkdown('```ts\nconst retried = true\n```')).toContain('class="shiki')
   })
 })

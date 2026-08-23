@@ -596,11 +596,6 @@ describe('ContextTab 复制会话 ID 按钮（需求⑤b）', () => {
         writeText: vi.fn().mockRejectedValue(new Error('denied')),
       },
     })
-    // execCommand 也失败
-    Object.defineProperty(document, 'execCommand', {
-      configurable: true,
-      value: vi.fn(() => false),
-    })
     const w = mountWithSession(baseSession)
     await w.get('[data-testid="context-session-id-copy"]').trigger('click')
     await flushPromises()

@@ -1,4 +1,4 @@
-// src/markdown/renderer.test.ts
+// src/markdown/sanitizer.test.ts
 //
 // R8/R10 恶意样本矩阵逐项落测（docs/archive/mvp-plan.md §7）。
 // 结构性断言走 happy-dom 解析输出（querySelector/attribute），不依赖字符串巧合。
@@ -64,7 +64,7 @@ function inspectScheme(url: string): string | null {
     '',
   )
   const m = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(compact)
-  return m ? m[1].toLowerCase() : null
+  return m?.[1]?.toLowerCase() ?? null
 }
 
 /** R8 核心：输出中每个 <a href> 的 scheme 只能是 http/https（或无 scheme 相对链接） */
@@ -134,6 +134,7 @@ describe('基本渲染', () => {
   })
 
   it('高亮器就绪后输出 Shiki 双主题结构', async () => {
+    renderMarkdown('```ts\nconst answer: number = 42\n```')
     expect(await ensureHighlighter()).toBe(true)
     expect(isHighlighterReady()).toBe(true)
 
@@ -145,6 +146,7 @@ describe('基本渲染', () => {
   })
 
   it('N1：markdown fence 的 link/strikethrough token 真实 Shiki 输出不被白名单误剥', async () => {
+    renderMarkdown('```markdown\n[link](https://example.com) and ~~gone~~\n```')
     await ensureHighlighter()
     // github-light/dark 双主题模式：underline/strikethrough token 以 CSS 变量输出——
     // `--shiki-light-text-decoration:underline;--shiki-dark-text-decoration:underline`
@@ -160,6 +162,9 @@ describe('基本渲染', () => {
   })
 
   it('高亮器就绪后支持语言别名，纯文本和未知语言安全降级', async () => {
+    renderMarkdown('```js\nconst x = 1\n```')
+    renderMarkdown('```tsx\nconst x = 1\n```')
+    renderMarkdown('```shell\necho ok\n```')
     await ensureHighlighter()
 
     expect(renderMarkdown('```js\nconst x = 1\n```')).toContain('class="shiki')
@@ -181,6 +186,7 @@ describe('基本渲染', () => {
   })
 
   it('F2：style 属性 fail-closed 白名单——白名单内声明保留，恶意声明整属性剥离', async () => {
+    renderMarkdown('```ts\nconst answer: number = 42\n```')
     await ensureHighlighter()
 
     // 正常 Shiki 双主题输出（--shiki-* CSS 变量 + 颜色声明）完整保留

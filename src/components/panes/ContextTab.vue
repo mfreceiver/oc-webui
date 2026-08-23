@@ -261,10 +261,14 @@ const requestProviderModelText = computed(() => {
 async function handleCopySessionId(): Promise<void> {
   const id = props.session?.id
   if (!id) return
-  const ok = await copyText(id)
   // T2（#12）：复制结果带 variant（MainShell toast 配色）。
-  if (ok) emit('toast', '会话 ID 已复制', 'success')
-  else emit('toast', '复制失败', 'error')
+  // copyText 失败上抛（v5 契约，无 execCommand 回退），此处就地转 toast。
+  try {
+    await copyText(id)
+    emit('toast', '会话 ID 已复制', 'success')
+  } catch {
+    emit('toast', '复制失败', 'error')
+  }
 }
 
 /* ------------------------------------------------------------------------- *

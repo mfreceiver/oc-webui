@@ -1,10 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { copyText } from './clipboard'
-
-beforeEach(() => {
-  vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn() } })
-  Object.defineProperty(document, 'execCommand', { configurable: true, value: vi.fn(() => true) })
-})
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -12,34 +7,28 @@ afterEach(() => {
 })
 
 describe('copyText', () => {
-  it('clipboard API 成功时返回 true', async () => {
-    vi.mocked(navigator.clipboard.writeText).mockResolvedValue(undefined)
-    const result = await copyText('hello')
-    expect(result).toBe(true)
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('hello')
+  it('writes the exact text through the Chromium Clipboard API and returns true', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+
+    await expect(copyText('hello')).resolves.toBe(true)
+    expect(writeText).toHaveBeenCalledWith('hello')
   })
 
-  it('clipboard API 失败时使用 textarea + execCommand fallback', async () => {
-    vi.mocked(navigator.clipboard.writeText).mockRejectedValue(new Error('denied'))
-    const execCommand = vi.mocked(document.execCommand)
-    const result = await copyText('fallback-text')
-    expect(result).toBe(true)
-    expect(execCommand).toHaveBeenCalledWith('copy')
-    // fallback textarea 已被移除
+  it('propagates Clipboard API rejection without creating a DOM fallback', async () => {
+    const denied = new Error('denied')
+    const writeText = vi.fn().mockRejectedValue(denied)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+
+    await expect(copyText('blocked')).rejects.toBe(denied)
     expect(document.body.querySelector('textarea[data-copy-fallback]')).toBeNull()
   })
 
-  it('clipboard API 失败且 execCommand 也失败时返回 false', async () => {
-    vi.mocked(navigator.clipboard.writeText).mockRejectedValue(new Error('denied'))
-    vi.mocked(document.execCommand).mockReturnValue(false)
-    const result = await copyText('fail')
-    expect(result).toBe(false)
-  })
+  it('propagates a synchronous Clipboard API error', async () => {
+    const failure = new Error('sync failure')
+    const writeText = vi.fn(() => { throw failure })
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
 
-  it('clipboard API 失败且 execCommand 抛出异常时返回 false', async () => {
-    vi.mocked(navigator.clipboard.writeText).mockRejectedValue(new Error('denied'))
-    vi.mocked(document.execCommand).mockImplementation(() => { throw new Error('exec error') })
-    const result = await copyText('error')
-    expect(result).toBe(false)
+    await expect(copyText('error')).rejects.toBe(failure)
   })
 })

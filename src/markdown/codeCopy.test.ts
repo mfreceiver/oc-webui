@@ -36,10 +36,8 @@ function buildBlock(codeText: string, language = 'ts'): { block: HTMLElement; bu
 
 describe('handleCodeCopyClick', () => {
   let origClipboard: unknown
-  let origExecDesc: PropertyDescriptor | undefined
   beforeEach(() => {
     origClipboard = (navigator as unknown as { clipboard?: unknown }).clipboard
-    origExecDesc = Object.getOwnPropertyDescriptor(document, 'execCommand')
   })
   afterEach(() => {
     document.body.innerHTML = ''
@@ -50,11 +48,6 @@ describe('handleCodeCopyClick', () => {
       delete navigator.clipboard
     } else {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
-    }
-    if (origExecDesc) {
-      Object.defineProperty(document, 'execCommand', origExecDesc)
-    } else {
-      delete (document as unknown as { execCommand?: unknown }).execCommand
     }
   })
   it('copy success sends exact code textContent and reports 已复制', async () => {
@@ -88,8 +81,6 @@ describe('handleCodeCopyClick', () => {
     block.addEventListener('click', handleCodeCopyClick as unknown as EventListener)
     const writeText = vi.fn(() => { throw new Error('sync boom') })
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
-    const execSpy = vi.fn((): boolean => false)
-    ;(document as unknown as { execCommand: unknown }).execCommand = execSpy
     button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     await flushMicrotasks()
     expect(feedback.textContent).toBe('复制代码失败，请手动选择复制')
@@ -105,47 +96,32 @@ describe('handleCodeCopyClick', () => {
     const { button, feedback } = buildBlock('x')
     const writeText = vi.fn(() => { throw new Error('sync') })
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
-    const execSpy = vi.fn((): boolean => false)
-    ;(document as unknown as { execCommand: unknown }).execCommand = execSpy
     const event = new MouseEvent('click', { bubbles: true, cancelable: true })
     Object.defineProperty(event, 'target', { value: button })
     expect(handleCodeCopyClick(event)).toBe(true)
     await flushMicrotasks()
     expect(feedback.textContent).toBe('复制代码失败，请手动选择复制')
   })
-  // F-028：clipboard 不可用/缺 writeText 时经 copyText 走 textarea + execCommand
-  // 降级分支（happy-dom 模拟）——execCommand 成败决定反馈文案。
-  it('F-028 missing clipboard falls back to textarea branch and succeeds via execCommand', async () => {
+  it('missing clipboard reports failure without creating a textarea fallback', async () => {
     const { button, feedback } = buildBlock('hello')
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
-    const seen: string[] = []
-    const execSpy = vi.fn((): boolean => {
-      const fallback = document.querySelector<HTMLTextAreaElement>('textarea[data-copy-fallback]')
-      seen.push(fallback !== null && fallback.value === 'hello' ? 'textarea-ok' : 'no-textarea')
-      return true
-    })
-    ;(document as unknown as { execCommand: unknown }).execCommand = execSpy
     const event = new MouseEvent('click', { bubbles: true, cancelable: true })
     Object.defineProperty(event, 'target', { value: button })
     expect(handleCodeCopyClick(event)).toBe(true)
     await flushPromises()
-    expect(execSpy).toHaveBeenCalledWith('copy')
-    expect(seen).toEqual(['textarea-ok'])
-    expect(feedback.textContent).toBe('已复制')
-  })
-  it('F-028 missing writeText property falls back; execCommand false reports failure', async () => {
-    const { button, feedback } = buildBlock('hello')
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {} })
-    const execSpy = vi.fn((): boolean => false)
-    ;(document as unknown as { execCommand: unknown }).execCommand = execSpy
-    const event = new MouseEvent('click', { bubbles: true, cancelable: true })
-    Object.defineProperty(event, 'target', { value: button })
-    expect(handleCodeCopyClick(event)).toBe(true)
-    await flushPromises()
-    expect(execSpy).toHaveBeenCalledWith('copy')
+    expect(document.body.querySelector('textarea[data-copy-fallback]')).toBeNull()
     expect(feedback.textContent).toBe('复制代码失败，请手动选择复制')
   })
-  it('F-028 clipboard rejection falls back to textarea branch (execCommand success)', async () => {
+  it('missing writeText reports failure without a legacy fallback', async () => {
+    const { button, feedback } = buildBlock('hello')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {} })
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'target', { value: button })
+    expect(handleCodeCopyClick(event)).toBe(true)
+    await flushPromises()
+    expect(feedback.textContent).toBe('复制代码失败，请手动选择复制')
+  })
+  it('clipboard rejection reports failure and never calls execCommand', async () => {
     const { button, feedback } = buildBlock('hello')
     const writeText = vi.fn().mockRejectedValue(new Error('denied'))
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -156,20 +132,7 @@ describe('handleCodeCopyClick', () => {
     expect(handleCodeCopyClick(event)).toBe(true)
     await flushPromises()
     expect(writeText).toHaveBeenCalledWith('hello')
-    expect(execSpy).toHaveBeenCalledWith('copy')
-    expect(feedback.textContent).toBe('已复制')
-  })
-  it('F-028 clipboard rejection + fallback failure reports failure verbatim', async () => {
-    const { button, feedback } = buildBlock('hello')
-    const writeText = vi.fn().mockRejectedValue(new Error('x'))
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
-    const execSpy = vi.fn((): boolean => false)
-    ;(document as unknown as { execCommand: unknown }).execCommand = execSpy
-    const event = new MouseEvent('click', { bubbles: true, cancelable: true })
-    Object.defineProperty(event, 'target', { value: button })
-    handleCodeCopyClick(event)
-    await flushPromises()
-    expect(execSpy).toHaveBeenCalledWith('copy')
+    expect(execSpy).not.toHaveBeenCalled()
     expect(feedback.textContent).toBe('复制代码失败，请手动选择复制')
   })
   it('empty code calls writeText with empty string', async () => {
@@ -282,7 +245,7 @@ describe('handleCodeCopyClick', () => {
     expect(handleCodeCopyClick(event)).toBe(false)
     expect(writeText).not.toHaveBeenCalled()
   })
-  it('F-028 fallback via execCommand is attempted on sync clipboard throw', async () => {
+  it('sync clipboard throw reports failure without execCommand fallback', async () => {
     const { button, feedback } = buildBlock('hello')
     const writeText = vi.fn(() => { throw new Error('sync') })
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -292,8 +255,8 @@ describe('handleCodeCopyClick', () => {
     Object.defineProperty(event, 'target', { value: button })
     handleCodeCopyClick(event)
     await flushPromises()
-    expect(execSpy).toHaveBeenCalledWith('copy')
-    expect(feedback.textContent).toBe('已复制')
+    expect(execSpy).not.toHaveBeenCalled()
+    expect(feedback.textContent).toBe('复制代码失败，请手动选择复制')
   })
   it('generation: A pending, B later success wins over A late failure (same button)', async () => {
     vi.useFakeTimers()
@@ -354,9 +317,7 @@ describe('handleCodeCopyClick', () => {
     const eA = new MouseEvent('click', { bubbles: true, cancelable: true })
     Object.defineProperty(eA, 'target', { value: button })
     handleCodeCopyClick(eA)
-    // second click with missing API → copyText 同步进入 textarea 回退（execCommand 失败）
-    const execSpy = vi.fn((): boolean => false)
-    ;(document as unknown as { execCommand: unknown }).execCommand = execSpy
+    // second click with missing API fails immediately; no legacy fallback exists.
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
     const eB = new MouseEvent('click', { bubbles: true, cancelable: true })
     Object.defineProperty(eB, 'target', { value: button })
@@ -380,8 +341,6 @@ describe('handleCodeCopyClick', () => {
     handleCodeCopyClick(eA)
     const writeTextThrow = vi.fn(() => { throw new Error('sync') })
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: writeTextThrow } })
-    const execSpy = vi.fn((): boolean => false)
-    ;(document as unknown as { execCommand: unknown }).execCommand = execSpy
     const eB = new MouseEvent('click', { bubbles: true, cancelable: true })
     Object.defineProperty(eB, 'target', { value: button })
     handleCodeCopyClick(eB)
