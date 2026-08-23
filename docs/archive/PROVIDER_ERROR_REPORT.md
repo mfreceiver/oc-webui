@@ -1,6 +1,6 @@
 # Provider/Model 错误链路调研报告
 
-> **[ARCHIVED @ 2026-08-23]** errorCopy 8 码与 ProviderErrorCard/Shape 已实现；遗留 2 未竟项（ChatView.vue:908 类型保留、DigestPayload.lastError 展示）已转记 docs/HANDOFF.md。原路径 PROVIDER_ERROR_REPORT.md。
+> **[ARCHIVED @ 2026-08-23]** errorCopy 8 码与 ProviderErrorCard/Shape 已实现；遗留 2 未竟项（ChatView.vue:908 类型保留、DigestPayload.lastError 展示）已转记项目待办（todo）。原路径 PROVIDER_ERROR_REPORT.md。
 > 只读调研，2026-08-21
 
 ---

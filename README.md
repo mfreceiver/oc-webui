@@ -3,7 +3,7 @@
 [oc-slimapi](https://git.vectory.cn:18443/mfreceiver/oc-slimapi) 的 Web 前端——通过 tailscale serve 在私有 tailnet 内访问 opencode 会话，零本地安装、零证书导入、slimapi 零改动。
 
 - **入口**：`https://mar-ubuntu.taild4b3b5.ts.net/`（需已加入 tailnet 的设备）
-- **状态**：v4-only 生产运行中（M0–M4 历史阶段见 docs/HANDOFF.md；当前版本见 CHANGELOG）
+- **状态**：v4-only 生产运行中（历史阶段见 docs/archive/；当前版本见 CHANGELOG）
 
 ## 功能
 
@@ -54,6 +54,5 @@ src/
 | 文档 | 内容 |
 |---|---|
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 部署与运维（serve 配置、发布流程、验收清单、故障排查） |
-| [docs/HANDOFF.md](docs/HANDOFF.md) | 开发交接（决策记录 D1–D12、源码级事实、M0–M4 执行与评审记录；历史快照） |
 | [docs/archive/v4-pending.md](docs/archive/v4-pending.md) | v4 契约消费台账（修订跟踪/基址探测/退役项销账） |
 | [docs/archive/mvp-plan.md](docs/archive/mvp-plan.md) | MVP 方案（架构 E3、风险表 R1–R10；历史文档） |

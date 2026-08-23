@@ -1,6 +1,6 @@
 # OC-WebUI 设计体系审计报告（第二轮）
 
-> **[ARCHIVED @ 2026-08-23]** 整改 ~85%：①-⑥⑧⑨⑩ 已落地；余 ⑦ time.ts formatCompactRelative 英文单位、⑪ style.css 两条 body 抗锯齿规则并存（P3 随手级）——未竟项已转记 docs/HANDOFF.md。原路径 docs/design-audit-2026-08-22.md。
+> **[ARCHIVED @ 2026-08-23]** 整改 ~85%：①-⑥⑧⑨⑩ 已落地；余 ⑦ time.ts formatCompactRelative 英文单位、⑪ style.css 两条 body 抗锯齿规则并存（P3 随手级）——未竟项已转记项目待办（todo）。原路径 docs/design-audit-2026-08-22.md。
 > 2026-08-22 · 五维并行探索（令牌体系与主题架构 / 字体排印 / 颜色与对比度 / 组件样式重复与硬编码 / i18n 文案）+ 编排者逐项复核。
 > 本轮为 design-audit.md（2026-08-20，B1-B6 整改前基线）之后的全量复审；上轮 P0 项（--vp-* 旧变量、焦点系统、Markdown 视觉层、四套模态）已确认整改到位，不在本轮清单。
 

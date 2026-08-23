@@ -135,7 +135,7 @@ print(Counter(r['bucket'] for r in ui), f'{sum(r[\"downOut\"] for r in ui)/1024:
 
 ## 7. 变更拓扑时的联动项
 
-- **启用 /file（未来）**：加 `tailscale serve --bg --set-path=/file http://127.0.0.1:4097/file` **之外**，还需：解除 renderer `/file` 前缀拒（src/markdown/renderer.ts L3）、mvp-plan §9 合法集修订、安全评审（见 HANDOFF §6 待确认项）。
+- **启用 /file（未来）**：加 `tailscale serve --bg --set-path=/file http://127.0.0.1:4097/file` **之外**，还需：解除 renderer `/file` 前缀拒（src/markdown/renderer.ts L3）、mvp-plan §9 合法集修订、前置安全评审。
 - **slimapi 端口变更**：5 条 proxy mount 全部重配；slimapi 监听 0.0.0.0:4097 为稳态约定，勿单方改动。
 - **UI 协议版本升级**：src/api/protocol.ts `SLIMAPI_PROTOCOL_VERSION` 常量+versions 探测逻辑（双模设计见 mvp-plan §6.2）。
 
