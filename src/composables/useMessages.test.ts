@@ -3617,6 +3617,89 @@ describe('useMessages rev-1 门控修复（Q3：resync 接管在途初始请求 
 })
 
 /* =========================================================================
+ * OBS-1（Task 1 characterization）：liveClosure coalescer 公共契约——
+ * 提取前在旧实现上冻结的三项边界行为，提取后必须原样通过（不改断言）。
+ * ======================================================================= */
+describe('useMessages liveClosure coalescer 公共契约', () => {
+  it('同 key 在途只保留最新 trailing：旧 trailing 结算 null，首读后仅补发一次', async () => {
+    const first = deferred<MessageSkeleton>()
+    const trailing = deferred<MessageSkeleton>()
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => trailing.promise)
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    const owner = list.fetchFullForLiveClosure('lm1')
+    const superseded = list.fetchFullForLiveClosure('lm1')
+    const latest = list.fetchFullForLiveClosure('lm1')
+
+    await expect(superseded).resolves.toBeNull()
+    expect(getMessageFull).toHaveBeenCalledTimes(1)
+
+    first.resolve(textMsg('lm1', '第一读'))
+    await expect(owner).resolves.toEqual(textMsg('lm1', '第一读'))
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+
+    trailing.resolve(textMsg('lm1', '尾随读'))
+    await expect(latest).resolves.toEqual(textMsg('lm1', '尾随读'))
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+  })
+
+  it('跨 MID 即时取代；旧 owner 晚归不清新 owner，同 M2 后续触发仍为 trailing', async () => {
+    const m1 = deferred<MessageSkeleton>()
+    const m2 = deferred<MessageSkeleton>()
+    const m2Trailing = deferred<MessageSkeleton>()
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementationOnce(() => m1.promise)
+      .mockImplementationOnce(() => m2.promise)
+      .mockImplementationOnce(() => m2Trailing.promise)
+    const { list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    const oldOwner = list.fetchFullForLiveClosure('lm1')
+    const newOwner = list.fetchFullForLiveClosure('lm2')
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+
+    m1.resolve(textMsg('lm1', 'M1 迟到终稿'))
+    await expect(oldOwner).resolves.toEqual(textMsg('lm1', 'M1 迟到终稿'))
+
+    const queuedForM2 = list.fetchFullForLiveClosure('lm2')
+    expect(getMessageFull).toHaveBeenCalledTimes(2)
+    m2.resolve(textMsg('lm2', 'M2 首读'))
+    await expect(newOwner).resolves.toEqual(textMsg('lm2', 'M2 首读'))
+    expect(getMessageFull).toHaveBeenCalledTimes(3)
+
+    m2Trailing.resolve(textMsg('lm2', 'M2 尾随'))
+    await expect(queuedForM2).resolves.toEqual(textMsg('lm2', 'M2 尾随'))
+  })
+
+  it('session reset 作废旧 owner 与 trailing，新 session 可立即发新读', async () => {
+    const old = deferred<MessageSkeleton>()
+    vi.mocked(getMessageFull)
+      .mockReset()
+      .mockImplementationOnce(() => old.promise)
+      .mockResolvedValueOnce(textMsg('lm2', '新会话终稿'))
+    const { sidRef, list } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+
+    const owner = list.fetchFullForLiveClosure('lm1')
+    const trailing = list.fetchFullForLiveClosure('lm1')
+    sidRef.value = 'sess-2'
+    await vi.advanceTimersByTimeAsync(0)
+
+    await expect(trailing).resolves.toBeNull()
+    old.resolve(textMsg('lm1', '旧会话迟到'))
+    await expect(owner).resolves.toBeNull()
+
+    await expect(list.fetchFullForLiveClosure('lm2')).resolves.toEqual(textMsg('lm2', '新会话终稿'))
+    expect(getMessageFull).toHaveBeenLastCalledWith('sess-2', 'lm2', '/work')
+  })
+})
+
+/* =========================================================================
  * CQ-003：adoptLiveClosureFull（handover 前把 closure /full 终稿原位替换进列表）
  * 极窄 API：仅替换已存在且 ID 匹配的列表项；不动 cursor/token/pagination。
  * ======================================================================= */

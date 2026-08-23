@@ -79,6 +79,7 @@ import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import { ApiError } from '../api/client'
 import { getMessageFull, getMessages, type MessagesQuery } from '../api/endpoints'
 import type { DigestPayload, MessageSkeleton, MessagesPage, Page } from '../api/protocol'
+import { useLiveClosure } from './useLiveClosure'
 
 const PAGE_LIMIT = 50
 /** 首开分页：loadInitial 首屏一次取 100 条（服务端 messages limit 上限 200，
@@ -1300,96 +1301,17 @@ export function useMessages(sessionId: Ref<string>, opts?: UseMessagesOptions): 
     await fetchAndSwapFull(mid, dir)
   }
 
-  /** β /full 收口读的合并键：会话代次 + 消息（隔离不同 live 消息的触发）。 */
-  interface LiveClosureKey {
-    epoch: number
-    messageID: string
-  }
-  /** β 门控 BLOCK-3：在途 /full 收口读 owner（null = 空闲）。 */
-  let liveClosureFlight: LiveClosureKey | null = null
-  /** 在途期间到达的尾随触发（最新者胜；结算后自动补发一次）。 */
-  let liveClosureTrailing: (LiveClosureKey & { resolve: (r: MessageSkeleton | null) => void }) | null = null
-
-  /** 实际执行一次 /full 收口读（owner 持有 + 结算接续 trailing）。 */
-  async function runLiveClosureRead(mine: LiveClosureKey): Promise<MessageSkeleton | null> {
-    liveClosureFlight = mine
-    try {
-      try {
-        const full = await getMessageFull(sessionId.value, mine.messageID, resolveDirectory())
-        return mine.epoch === epoch ? full : null // 会话代际漂移：整包作废
-      } catch {
-        return null // 失败静默：下轮 revision 对账自然重试
-      }
-    } finally {
-      // owner token：仅当前 owner 接管结算——被取代/废止的旧请求 finally 零触碰
-      // 新 owner 的 flight/trailing。结算后补发最新尾随触发（其结果经 Promise
-      // 回送原调用方——R1 无终态返回 + R2 终态在途触发 → R2 必然被读到）。
-      if (liveClosureFlight === mine) {
-        liveClosureFlight = null
-        const trailing = liveClosureTrailing
-        liveClosureTrailing = null
-        if (trailing !== null) {
-          if (trailing.epoch === epoch) {
-            void runLiveClosureRead(trailing).then(
-              (r) => trailing.resolve(r),
-              () => trailing.resolve(null),
-            )
-          } else {
-            trailing.resolve(null) // 旧 epoch 触发：废止（新会话由自身权威流重触发）
-          }
-        }
-      }
-    }
-  }
-
-  /** 二轮 BLOCK-A：会话 reset/作用域终结 → 废止在途 owner 与尾随触发。 */
-  function cancelLiveClosure(): void {
-    const trailing = liveClosureTrailing
-    liveClosureTrailing = null
-    if (trailing !== null) trailing.resolve(null)
-    // 旧请求仍可能晚归：identity 检查（liveClosureFlight === mine）已零触碰；
-    // 置空让新会话域立即可发新读。
-    liveClosureFlight = null
-  }
-
-  /**
-   * β（4.12.0 修订六 §7.7 终态收口五步·步骤 3）：live 消息的 /full 对账读。
-   * 触发条件由消费侧判定（onAuthorityItems → ChatView：响应含 live 消息且其
-   * 仍有未完成 streamOwned part——skeleton 结构性不含 part time，缺席不得推断
-   * 未完成，判据仅本读携带）。本层职责 = **带代次防护的受控读**：
-   *  - BLOCK-3 trailing coalescer：**同 key**（epoch+messageID）在途期间新触发
-   *    不丢弃（记 pending，当前读结算后自动补发最新触发，结果回送原调用方）。
-   *  - 二轮 BLOCK-A 跨消息/会话隔离：**不同 key 的新触发立即逻辑取代旧 owner
-   *    并启动新读**（M1 挂起时切到 M2 → M2 的唯一 /full 即刻发出，不被 M1
-   *    压死）；旧请求结算时靠 identity token 零触碰新 owner 状态；被取代的
-   *    旧尾随触发 resolve(null) 作废。会话 reset/ dispose 经 cancelLiveClosure
-   *    清理（resetForNewSession / onScopeDispose）。
-   *  - 会话代际闸（epoch 漂移整包丢弃）、失败静默（下一轮 revision 对账自然
-   *    重试——五步闭环出口）。
-   *
-   * 不 bump 代次、不写列表：响应仅供 live 收口判定（time.end 窄化在
-   * protocol.finalizedPartsOf，步骤 4 判据）；列表行照常走既有 skeleton 合并
-   * 流，/full 终态后的列表终稿由消息层 completeAuthorityRefresh 的
-   * refreshImmediate 落地（C2：一切收口路径走既有状态机，不旁路）。
-   */
-  function fetchFullForLiveClosure(mid: string): Promise<MessageSkeleton | null> {
-    const mine: LiveClosureKey = { epoch, messageID: mid }
-    const flight = liveClosureFlight
-    if (flight !== null && flight.epoch === mine.epoch && flight.messageID === mine.messageID) {
-      // 同 key 在途：合并为一次尾随读（最新者胜——被替换的旧触发已过期，null 结算）。
-      if (liveClosureTrailing !== null) liveClosureTrailing.resolve(null)
-      return new Promise((resolve) => {
-        liveClosureTrailing = { ...mine, resolve }
-      })
-    }
-    // 不同 key（新消息/新会话域）：立即取代旧 owner 启动新读；旧尾随触发作废。
-    if (liveClosureTrailing !== null) {
-      const superseded = liveClosureTrailing
-      liveClosureTrailing = null
-      superseded.resolve(null)
-    }
-    return runLiveClosureRead(mine)
-  }
+  /* OBS-1：liveClosure /full coalescer 已提取为独立模块 useLiveClosure。
+   * same-key trailing 合并 / cross-key 即时取代 / epoch 闸 / cancel 语义与
+   * 提取前完全一致（characterization 见 useMessages.test.ts 公共契约 describe）；
+   * session/directory 在真正发读时读取（不在触发时快照）。本层保留
+   * adoptLiveClosureFull 落地语义与 reset/dispose 生命周期调用顺序。 */
+  const { fetchFullForLiveClosure, cancelLiveClosure } = useLiveClosure({
+    currentEpoch: () => epoch,
+    currentSessionID: () => sessionId.value,
+    resolveDirectory,
+    readFull: getMessageFull,
+  })
 
   /**
    * CQ-003：handover 前把 closure /full 终稿**原位替换**进消息列表。用途极窄：
