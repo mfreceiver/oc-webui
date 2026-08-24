@@ -3,6 +3,7 @@ import { computed, nextTick, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { ErrorStore, SessionMessageStore } from '../../state'
 import { WorkflowStore } from '../../state/WorkflowStore'
+import { directoryColor } from '../../composables/useDirectoryColor'
 import { WORKSPACE_CONTROLLERS } from '../workspace/useWorkspaceControllers'
 import ChatSessionView from './ChatSessionView.vue'
 
@@ -36,7 +37,8 @@ describe('ChatSessionView parity wiring', () => {
     const controller = {
       directory: '/repo', sessionID: 's1', snapshot: store.snapshot,
       draft: ref(''), loading: ref(false), error: ref(null), mutation: ref('idle'),
-      sessionTitle: ref<string | null>('真实会话标题'), contextUsage: computed(() => null),
+      sessionTitle: ref<string | null>('真实会话标题'),
+      contextUsage: computed(() => ({ tokens: { total: 32_000 }, limit: 128_000, estimated: false })),
       lastRequestTokens: computed(() => null), todos: computed(() => null),
       selectedAgent: ref(null), selectedModel: ref(null),
       expandedMessageIDs: computed(() => []), authorityMessages: computed(() => []),
@@ -50,8 +52,8 @@ describe('ChatSessionView parity wiring', () => {
         provide: { [WORKSPACE_CONTROLLERS as symbol]: workspace },
         stubs: {
           WorkspacePaneToolbar: {
-            props: ['title', 'fullTitle'],
-            template: '<div data-testid="toolbar">{{ title }}|{{ fullTitle }}</div>',
+            props: ['title', 'fullTitle', 'contextUsage'],
+            template: '<div data-testid="toolbar">{{ title }}|{{ fullTitle }}<span data-testid="toolbar-usage">{{ contextUsage?.tokens?.total }}|{{ contextUsage?.limit }}</span></div>',
           },
           MessageTimeline: { template: '<div data-testid="timeline" />' },
           ChatComposer: { template: '<div data-testid="composer" />' },
@@ -64,7 +66,13 @@ describe('ChatSessionView parity wiring', () => {
     expect(wrapper.get('[data-testid="provider-error-banner"]').text()).toContain('openai')
     expect(wrapper.get('[data-testid="provider-error-banner"]').text()).toContain('Quota exhausted')
     expect(wrapper.get('[data-testid="toolbar"]').text()).toContain('真实会话标题')
-    expect(wrapper.get('[data-testid="chat-session-id-short"]').text()).toBe('s1')
+    expect(wrapper.get('[data-testid="toolbar-usage"]').text()).toBe('32000|128000')
+    expect(wrapper.find('[data-testid="chat-session-id-short"]').exists()).toBe(false)
+    const watermark = wrapper.get('[data-testid="chat-directory-watermark"]')
+    expect(watermark.text()).toBe('repo')
+    expect(watermark.attributes('aria-hidden')).toBe('true')
+    expect(watermark.attributes('style')).toContain(`color: ${directoryColor('/repo')}26`)
+    expect(watermark.attributes('style')).toContain('--wm-size: var(--fs-display)')
 
     controller.sessionTitle.value = null
     await nextTick()
