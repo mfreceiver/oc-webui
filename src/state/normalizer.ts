@@ -60,8 +60,82 @@ function partKind(type: string): PartKind {
   if (type === 'text' || type === 'reasoning' || type === 'patch' || type === 'question' || type === 'step') {
     return type
   }
-  if (type === 'tool' || type.startsWith('tool.')) return 'tool'
+  if (type === 'tool' || type.startsWith('tool.') || type === 'task' || type === 'delegate' || type === 'agent') return 'tool'
   return 'unknown'
+}
+
+export type ToolCardStatus = 'success' | 'error' | 'running' | 'pending'
+
+export function normalizeToolStatus(value: unknown): ToolCardStatus {
+  if (typeof value !== 'string') return 'pending'
+  switch (value.toLowerCase()) {
+    case 'success':
+    case 'completed':
+    case 'complete':
+    case 'done':
+      return 'success'
+    case 'error':
+    case 'failed':
+    case 'failure':
+    case 'cancelled':
+    case 'canceled':
+      return 'error'
+    case 'running':
+    case 'active':
+    case 'in_progress':
+      return 'running'
+    default:
+      return 'pending'
+  }
+}
+
+function finiteNumber(...values: unknown[]): number | null {
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value
+  }
+  return null
+}
+
+function xmlText(source: string | null, tag: string): string | null {
+  if (source === null) return null
+  const match = source.match(new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`))
+  return match?.[1]?.trim() || null
+}
+
+function firstLine(value: string | null): string | null {
+  return value?.split('\n').map((line) => line.trim()).find(Boolean) ?? null
+}
+
+export interface NormalizedSubagentPart {
+  agentName: string
+  description: string
+  sessionID: string | null
+  status: ToolCardStatus
+  summary: string
+  result: string
+  durationMs: number | null
+}
+
+/** Defensive semantic extraction for task/delegate/agent tools. */
+export function normalizeSubagentPart(part: PartEntity): NormalizedSubagentPart | null {
+  const toolName = part.toolName?.toLowerCase() ?? ''
+  if (!toolName.includes('task') && !toolName.includes('delegate') && !toolName.includes('agent')) return null
+  const state = record(part.state) ?? {}
+  const input = record(state['input']) ?? {}
+  const metadata = record(state['metadata']) ?? {}
+  const output = typeof state['output'] === 'string' ? state['output'] : null
+  const sessionFromXml = output?.match(/<task\b[^>]*\bid="([^"]+)"/)?.[1] ?? null
+  const summary = stringValue(metadata, 'summary') ?? xmlText(output, 'summary') ?? firstLine(output) ?? ''
+  const result = xmlText(output, 'task_result') ?? (output?.startsWith('<task') ? '' : output ?? '')
+  return {
+    agentName: stringValue(input, 'subagent_type') ?? stringValue(input, 'agent') ?? 'subagent',
+    description: stringValue(input, 'description') ?? stringValue(input, 'prompt') ?? '',
+    sessionID: stringValue(metadata, 'sessionId') ?? stringValue(metadata, 'sessionID') ?? sessionFromXml,
+    status: normalizeToolStatus(state['status']),
+    summary,
+    result,
+    durationMs: finiteNumber(metadata['durationMs'], metadata['duration_ms'], metadata['duration'], state['durationMs'], state['duration_ms']),
+  }
 }
 
 function category(toolName: string | null): ToolCategory | null {
@@ -83,6 +157,7 @@ export function normalizePart(part: MessagePart, ownership: 'rest' | 'stream' = 
   const toolName = stringValue(partRecord, 'tool')
     ?? (stateRecord === null ? null : stringValue(stateRecord, 'tool') ?? stringValue(stateRecord, 'name'))
     ?? (part.type.startsWith('tool.') ? part.type.slice(5) : null)
+    ?? (part.type === 'task' || part.type === 'delegate' || part.type === 'agent' ? part.type : null)
   return {
     id: part.id,
     sessionID: part.sessionID,

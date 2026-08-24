@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // @ts-ignore - source-contract checks run in Vitest's Node environment.
 import { readFileSync } from 'node:fs'
-import type { StepUiPart, TextUiPart } from '../../../state/blocks'
+import type { StepUiPart, TextUiPart, UiPart } from '../../../state/blocks'
 import PartRenderer from './PartRenderer.vue'
 
 const partRendererSource = readFileSync('src/features/chat/parts/PartRenderer.vue', 'utf8')
@@ -91,5 +91,36 @@ describe('PartRenderer markdown parity', () => {
 
     expect(wrapper.text()).toBe('')
     expect(wrapper.html()).not.toContain('Unsupported part')
+  })
+
+  it('renders subagent identity and completion summary and emits child-session navigation', async () => {
+    const subagent = {
+      id: 'task-1', messageID: 'm1', phase: 'settled', kind: 'subagent',
+      agentName: 'reviewer', description: 'Review the timeline', sessionID: 'ses_child',
+      status: 'success', summary: 'Review complete', result: 'All checks passed.', durationMs: 1250,
+    } as unknown as UiPart
+    const wrapper = mount(PartRenderer, { props: { part: subagent } })
+
+    expect(wrapper.get('[data-testid="subagent-card"]').text()).toContain('reviewer')
+    expect(wrapper.get('[data-testid="subagent-card"]').text()).toContain('Review complete')
+    await wrapper.get('[data-testid="subagent-card"] button').trigger('click')
+
+    expect(wrapper.emitted('navigateSubagent')).toEqual([['ses_child']])
+  })
+
+  it('renders framework notices with a one-line summary and expandable task result', async () => {
+    const notice = {
+      id: 'notice-1', messageID: 'm1', phase: 'settled', kind: 'frameworkNotice',
+      noticeKind: 'task', refID: 'ses_child', status: 'success', title: 'task complete',
+      subtitle: 'Review complete', body: '**Detailed** task result', timestamp: null,
+    } as unknown as UiPart
+    const wrapper = mount(PartRenderer, { props: { part: notice } })
+
+    expect(wrapper.get('[data-testid="framework-notice-card"]').text()).toContain('Review complete')
+    expect(wrapper.text()).not.toContain('Detailed task result')
+    await wrapper.get('[data-testid="framework-notice-card"] button').trigger('click')
+
+    expect(wrapper.text()).toContain('Detailed task result')
+    expect(wrapper.get('[data-testid="framework-notice-body"] strong').text()).toBe('Detailed')
   })
 })

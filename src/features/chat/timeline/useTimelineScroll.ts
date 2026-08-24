@@ -10,6 +10,7 @@ export interface TimelineScroll {
   jumpFading: Ref<boolean>
   onScroll(): void
   scrollToBottom(behavior?: ScrollBehavior): void
+  followContentGrowth(): void
 }
 
 const AT_BOTTOM_THRESHOLD = 80
@@ -87,6 +88,12 @@ export function useTimelineScroll(revision: Ref<number>, itemCount: Ref<number>,
     bottomSentinel.value?.scrollIntoView({ block: 'end', behavior })
   }
 
+  async function followContentGrowth(): Promise<void> {
+    if (!initialized || !atBottom.value || prependAnchor !== null) return
+    await nextTick()
+    if (initialized && atBottom.value && prependAnchor === null) scrollToBottom()
+  }
+
   function requestOlderMessages(): void {
     const root = container.value
     if (root === null || prependAnchor !== null) return
@@ -149,5 +156,6 @@ export function useTimelineScroll(revision: Ref<number>, itemCount: Ref<number>,
     jumpFading,
     onScroll,
     scrollToBottom,
+    followContentGrowth,
   }
 }

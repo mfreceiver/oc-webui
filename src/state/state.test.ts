@@ -19,6 +19,7 @@ import {
   createDomainEventNormalizer,
   createMessageRecovery,
   normalizeAuthorityMessage,
+  normalizePart,
   normalizeMessagesResult,
   workflowKey,
 } from './index'
@@ -982,6 +983,78 @@ describe('WorkflowStore', () => {
 })
 
 describe('buildBlocks pure semantic projection', () => {
+  it('projects task tools into subagent cards with normalized identity, session, summary, and four-state status', () => {
+    const statuses = [
+      ['pending', 'pending'],
+      ['running', 'running'],
+      ['completed', 'success'],
+      ['failed', 'error'],
+    ] as const
+
+    for (const [wireStatus, expectedStatus] of statuses) {
+      const part = normalizePart({
+        id: `task-${wireStatus}`,
+        sessionID: 's1',
+        messageID: 'm1',
+        type: 'tool',
+        state: {
+          status: wireStatus,
+          input: { subagent_type: 'reviewer', description: 'Review the timeline' },
+          metadata: { sessionId: 'ses_child', duration: 1250 },
+          output: '<task id="ses_child" state="completed"><summary>Review complete</summary><task_result>All checks passed.</task_result></task>',
+        },
+        tool: 'task',
+      } as unknown as MessageSkeleton['parts'][number])
+
+      expect(buildBlocks([part], 'settled', 'assistant')).toMatchObject([{
+        kind: 'subagent',
+        agentName: 'reviewer',
+        description: 'Review the timeline',
+        sessionID: 'ses_child',
+        status: expectedStatus,
+        summary: 'Review complete',
+        result: 'All checks passed.',
+        durationMs: 1250,
+      }])
+    }
+  })
+
+  it('strictly parses task XML and session notifications only in user text parts', () => {
+    const task = normalizePart({
+      id: 'notice-task', sessionID: 's1', messageID: 'm1', type: 'text',
+      text: '<task id="ses_child" state="completed"><summary>Child complete\nextra</summary><task_result>Detailed result</task_result></task>',
+    })
+    const notify = normalizePart({
+      id: 'notice-notify', sessionID: 's1', messageID: 'm1', type: 'text',
+      text: '[session_notify v=1 from=ses_sender ts=2026-08-24T00:00:00Z]\nCross-session result\nmore',
+    })
+
+    expect(buildBlocks([task], 'settled', 'user')).toMatchObject([{
+      kind: 'frameworkNotice', noticeKind: 'task', title: 'task complete',
+      subtitle: 'Child complete', body: 'Detailed result', refID: 'ses_child', status: 'success',
+    }])
+    expect(buildBlocks([notify], 'settled', 'user')).toMatchObject([{
+      kind: 'frameworkNotice', noticeKind: 'notify', title: '跨会话通知',
+      subtitle: 'Cross-session result', body: 'Cross-session result\nmore', refID: 'ses_sender',
+    }])
+    expect(buildBlocks([task], 'settled', 'assistant')[0]?.kind).toBe('text')
+  })
+
+  it('fails closed for malformed or truncated task protocol text', () => {
+    const malformed = [
+      '<task id="ses_child"><summary>missing state</summary></task>',
+      '<task state="completed"><summary>missing id</summary></task>',
+      '<task id="ses_child" state="completed"><summary>truncated',
+      'prefix <task id="ses_child" state="completed"></task>',
+      '[session_notify from=ses_sender ts=now]\nmissing version',
+    ]
+
+    for (const [index, text] of malformed.entries()) {
+      const part = normalizePart({ id: `bad-${index}`, sessionID: 's1', messageID: 'm1', type: 'text', text })
+      expect(buildBlocks([part], 'settled', 'user')[0]?.kind).toBe('text')
+    }
+  })
+
   it('prefers a top-level wire tool name and classifies its presenter category', () => {
     const store = new SessionMessageStore('/work', 's1')
     const wire = {

@@ -5,6 +5,7 @@ import { nextTick } from 'vue'
 import { readFileSync } from 'node:fs'
 import type { SessionSnapshot } from '../../../state/domain'
 import { SessionMessageStore } from '../../../state/SessionMessageStore'
+import { normalizePart } from '../../../state/normalizer'
 import MessageTimeline from './MessageTimeline.vue'
 
 const timelineSource = readFileSync('src/features/chat/timeline/MessageTimeline.vue', 'utf8')
@@ -56,16 +57,113 @@ afterEach(() => {
 })
 
 describe('MessageTimeline', () => {
-  it('shows a live watermark only while the assistant generation is active', async () => {
+  it('bubbles subagent navigation to the ChatSessionView boundary', async () => {
+    stubIntersectionObserver()
+    stubScrollIntoView()
+    const store = messageStore()
+    const current = store.snapshot.value.entities['m1']!
+    const task = normalizePart({
+      id: 'task-1', sessionID: 's1', messageID: 'm1', type: 'tool', tool: 'task',
+      state: {
+        status: 'completed', input: { subagent_type: 'reviewer', description: 'Review timeline' },
+        metadata: { sessionId: 'ses_child' }, output: 'Review complete',
+      },
+    } as never)
+    const snapshot: SessionSnapshot = {
+      ...store.snapshot.value,
+      entities: {
+        ...store.snapshot.value.entities,
+        m1: { ...current, parts: { 'task-1': task }, partOrder: ['task-1'] },
+      },
+    }
+    const wrapper = mount(MessageTimeline, { props: { snapshot, loading: false, error: null } })
+
+    await wrapper.get('[data-testid="subagent-card"] button').trigger('click')
+
+    expect(wrapper.emitted('navigateSubagent')).toEqual([['ses_child']])
+  })
+
+  it('shows a generation status only while the assistant generation is active', async () => {
     const store = new SessionMessageStore('/repo', 's1')
     store.dispatch({ type: 'stream.snapshot', directory: '/repo', sessionID: 's1', messageID: 'm1', partID: 'p1', phase: 'active', text: 'hello' })
     const wrapper = mount(MessageTimeline, { props: { snapshot: store.snapshot.value, loading: false, error: null } })
 
-    expect(wrapper.get('[data-testid="live-watermark"]').text()).toBe('Live')
+    expect(wrapper.get('[data-testid="generation-status"]').text()).toContain('Generating')
 
     store.dispatch({ type: 'stream.snapshot', directory: '/repo', sessionID: 's1', messageID: 'm1', partID: 'p1', phase: 'done', text: 'hello' })
     await wrapper.setProps({ snapshot: store.snapshot.value })
-    expect(wrapper.find('[data-testid="live-watermark"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="generation-status"]').exists()).toBe(false)
+  })
+
+  it('shows generating, truncated, and reconnecting generation states', async () => {
+    stubIntersectionObserver()
+    stubScrollIntoView()
+    const store = messageStore()
+    const wrapper = mount(MessageTimeline, { props: { snapshot: store.snapshot.value, loading: false, error: null } })
+
+    expect(wrapper.get('[data-testid="generation-status"]').text()).toContain('Generating')
+    expect(wrapper.find('.message__spinner').exists()).toBe(true)
+
+    const truncated: SessionSnapshot = {
+      ...store.snapshot.value,
+      generation: { ...store.snapshot.value.generation!, phase: 'truncated' },
+    }
+    await wrapper.setProps({ snapshot: truncated })
+    expect(wrapper.get('[data-testid="generation-status"]').text()).toContain('truncated')
+    expect(wrapper.find('.message__spinner').exists()).toBe(false)
+
+    const reconnecting: SessionSnapshot = {
+      ...store.snapshot.value,
+      needsResync: true,
+    }
+    await wrapper.setProps({ snapshot: reconnecting })
+    expect(wrapper.get('[data-testid="generation-status"]').text()).toContain('Reconnecting')
+    expect(wrapper.find('.message__spinner').exists()).toBe(true)
+  })
+
+  it('does not follow delayed paced text growth while the reader is away from the bottom', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000)
+    stubIntersectionObserver()
+    const scrollIntoView = stubScrollIntoView()
+    const store = messageStore()
+    const wrapper = mount(MessageTimeline, { props: { snapshot: store.snapshot.value, loading: false, error: null }, attachTo: document.body })
+    await nextTick()
+    scrollIntoView.mockClear()
+    const timeline = wrapper.get('.timeline').element as HTMLElement
+    setScrollLayout(timeline, { clientHeight: 400, scrollHeight: 1000, scrollTop: 400 })
+    await wrapper.get('.timeline').trigger('scroll')
+
+    store.dispatch({ type: 'stream.delta', directory: '/repo', sessionID: 's1', messageID: 'm1', partID: 'p-m1', text: ' paced', partEventRevision: 1 })
+    await wrapper.setProps({ snapshot: store.snapshot.value })
+    await vi.advanceTimersByTimeAsync(150)
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="streaming-plain"]').text()).toContain('paced')
+    expect(scrollIntoView).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('follows delayed paced text growth while bottom-locked', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000)
+    stubIntersectionObserver()
+    const scrollIntoView = stubScrollIntoView()
+    const store = messageStore()
+    const wrapper = mount(MessageTimeline, { props: { snapshot: store.snapshot.value, loading: false, error: null }, attachTo: document.body })
+    await nextTick()
+    scrollIntoView.mockClear()
+
+    store.dispatch({ type: 'stream.delta', directory: '/repo', sessionID: 's1', messageID: 'm1', partID: 'p-m1', text: ' paced', partEventRevision: 1 })
+    await wrapper.setProps({ snapshot: store.snapshot.value })
+    await nextTick()
+    const revisionFollowCalls = scrollIntoView.mock.calls.length
+    await vi.advanceTimersByTimeAsync(150)
+    await nextTick()
+
+    expect(revisionFollowCalls).toBeGreaterThan(0)
+    expect(scrollIntoView.mock.calls.length).toBeGreaterThan(revisionFollowCalls)
+    wrapper.unmount()
   })
 
   it('anchors an already populated keyed timeline at the latest message on mount', async () => {

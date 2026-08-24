@@ -3,13 +3,20 @@ import { computed, onBeforeUnmount, ref, type Component } from 'vue'
 import { handleCodeCopyClick } from '../../../markdown/codeCopy'
 import { offHighlighterReady, onHighlighterReady, renderMarkdown } from '../../../markdown/renderer'
 import type { UiPart } from '../../../state/blocks'
+import FrameworkNoticeCard from './FrameworkNoticeCard.vue'
 import GenericPartCard from './GenericPartCard.vue'
+import StreamingText from './StreamingText.vue'
+import SubAgentCard from './SubAgentCard.vue'
 import ToolPartCard from './ToolPartCard.vue'
 import UnknownPartCard from './UnknownPartCard.vue'
 import { TOOL_PRESENTERS } from './presenters'
 
 const props = defineProps<{ part: UiPart }>()
-const emit = defineEmits<{ expanded: [payload: { partID: string; expanded: boolean }] }>()
+const emit = defineEmits<{
+  expanded: [payload: { partID: string; expanded: boolean }]
+  navigateSubagent: [sessionID: string]
+  streamUpdated: []
+}>()
 
 const presenter = computed<Component | null>(() => {
   if (props.part.kind !== 'tool') return null
@@ -17,11 +24,13 @@ const presenter = computed<Component | null>(() => {
 })
 const highlighterReady = ref(false)
 const handleHighlighterReady = (ready: boolean): void => { highlighterReady.value = ready }
-if (props.part.kind === 'text' || props.part.kind === 'reasoning') onHighlighterReady(handleHighlighterReady)
-onBeforeUnmount(() => offHighlighterReady(handleHighlighterReady))
+if (props.part.kind === 'reasoning') onHighlighterReady(handleHighlighterReady)
+onBeforeUnmount(() => {
+  if (props.part.kind === 'reasoning') offHighlighterReady(handleHighlighterReady)
+})
 const markdown = computed(() => {
   void highlighterReady.value
-  return props.part.kind === 'text' || props.part.kind === 'reasoning' ? renderMarkdown(props.part.text) : ''
+  return props.part.kind === 'reasoning' ? renderMarkdown(props.part.text) : ''
 })
 function reportExpanded(expanded: boolean): void {
   emit('expanded', { partID: props.part.id, expanded })
@@ -35,14 +44,15 @@ function handleMarkdownClick(event: MouseEvent): void {
 </script>
 
 <template>
-  <p v-if="part.kind === 'text' && part.phase === 'live'" class="part-text">{{ part.text }}</p>
-  <div v-else-if="part.kind === 'text'" class="part-markdown markdown-content" v-html="markdown" @click="handleMarkdownClick" />
+  <StreamingText v-if="part.kind === 'text'" :text="part.text" :done="part.phase === 'settled'" @display-change="emit('streamUpdated')" />
   <details v-else-if="part.kind === 'reasoning'" class="part-reasoning" @toggle="reportDetails">
     <summary>Reasoning</summary>
     <p v-if="part.phase === 'live'">{{ part.text }}</p>
     <div v-else class="part-markdown markdown-content" v-html="markdown" @click="handleMarkdownClick" />
   </details>
   <component :is="presenter" v-else-if="presenter" :part="part" @update:expanded="reportExpanded" />
+  <SubAgentCard v-else-if="part.kind === 'subagent'" :part="part" @select="emit('navigateSubagent', $event)" />
+  <FrameworkNoticeCard v-else-if="part.kind === 'frameworkNotice'" :part="part" @update:expanded="reportExpanded" />
   <template v-else-if="part.kind === 'step'"></template>
   <GenericPartCard v-else-if="part.kind === 'patch' || part.kind === 'question'" :part="part" @update:expanded="reportExpanded" />
   <UnknownPartCard v-else :part="part" />

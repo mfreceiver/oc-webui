@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, provide } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useToast } from '../../ui/feedback/useToast'
 import ChatComposer from './composer/ChatComposer.vue'
 import { CHAT_SESSION_CONTROLLER } from './controllers/useChatSessionController'
@@ -10,8 +10,10 @@ import WorkspacePaneToolbar from '../workspace/WorkspacePaneToolbar.vue'
 import ProviderErrorBanner from './ProviderErrorBanner.vue'
 import PermissionCardView from './workflow/PermissionCardView.vue'
 import QuestionCardView from './workflow/QuestionCardView.vue'
+import { directoryColor } from '../../composables/useDirectoryColor'
 
 const route = useRoute()
+const router = useRouter()
 const workspace = inject(WORKSPACE_CONTROLLERS)
 if (workspace === undefined) throw new Error('ChatSessionView requires WorkspaceControllers')
 const directory = typeof route.query.directory === 'string' ? route.query.directory : ''
@@ -29,6 +31,9 @@ const workflowRequests = computed(() => workspace.workflow.snapshot.value.visibl
 }))
 
 onMounted(() => { void controller.loadInitial() })
+function navigateSubagent(subagentSessionID: string): void {
+  void router.push({ path: `/s/${subagentSessionID}`, query: { directory } })
+}
 async function send(): Promise<void> { if (!await controller.send() && controller.error.value !== null) toast.push(controller.error.value, { kind: 'error' }) }
 async function revert(messageID: string): Promise<void> { if (!await controller.revert(messageID) && controller.error.value !== null) toast.push(controller.error.value, { kind: 'error' }) }
 async function fork(messageID: string): Promise<void> { if (await controller.fork(messageID)) toast.push('Fork created', { kind: 'success' }); else if (controller.error.value !== null) toast.push(controller.error.value, { kind: 'error' }) }
@@ -40,8 +45,8 @@ async function fork(messageID: string): Promise<void> { if (await controller.for
       <WorkspacePaneToolbar :title="toolbarTitle" :full-title="sessionID" />
       <span v-if="sessionTitle !== null" class="chat-session-view__session-id" data-testid="chat-session-id-short">{{ sessionShort }}</span>
     </div>
-    <MessageTimeline :snapshot="controller.snapshot.value" :loading="controller.loading.value" :error="controller.error.value" @load-more="controller.loadMore" @retry="controller.loadInitial" @revert="revert" @fork="fork" @expanded="controller.setExpanded" />
-    <div class="chat-session-view__composer">
+    <MessageTimeline :snapshot="controller.snapshot.value" :loading="controller.loading.value" :error="controller.error.value" @load-more="controller.loadMore" @retry="controller.loadInitial" @revert="revert" @fork="fork" @expanded="controller.setExpanded" @navigate-subagent="navigateSubagent" />
+    <div class="chat-session-view__composer" :style="{ '--directory-accent': directoryColor(directory || '/') }">
       <ProviderErrorBanner v-if="providerError" :error="providerError" :retrying="controller.loading.value" @retry="controller.retryProviderError" />
       <div v-if="workflowRequests.length > 0" class="chat-session-view__workflow" aria-label="待处理请求">
         <template v-for="request in workflowRequests" :key="request.key">

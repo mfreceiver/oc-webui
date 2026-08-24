@@ -7,7 +7,14 @@ import PartRenderer from '../parts/PartRenderer.vue'
 import { useTimelineScroll } from './useTimelineScroll'
 
 const props = defineProps<{ snapshot: SessionSnapshot; loading: boolean; error: string | null }>()
-const emit = defineEmits<{ loadMore: []; retry: []; revert: [messageID: string]; fork: [messageID: string]; expanded: [messageID: string, expanded: boolean] }>()
+const emit = defineEmits<{
+  loadMore: []
+  retry: []
+  revert: [messageID: string]
+  fork: [messageID: string]
+  expanded: [messageID: string, expanded: boolean]
+  navigateSubagent: [sessionID: string]
+}>()
 const revision = computed(() => props.snapshot.clock)
 const status = computed(() => props.error !== null ? 'error' : props.loading && props.snapshot.order.length === 0 ? 'loading' : props.snapshot.order.length === 0 ? 'empty' : 'ready')
 const messages = computed(() => props.snapshot.order.map((id) => props.snapshot.entities[id]).filter((item) => item !== undefined))
@@ -35,10 +42,16 @@ function blocks(messageID: string) {
   if (entity === undefined) return []
   const parts = entity.partOrder.map((id) => entity.parts[id]).filter((part) => part !== undefined)
   const phase = props.snapshot.generation?.messageID === messageID && props.snapshot.generation.phase === 'streaming' ? 'live' : 'settled'
-  return buildBlocks(parts, phase)
+  return buildBlocks(parts, phase, entity.info.role)
 }
-function isLive(messageID: string): boolean {
-  return props.snapshot.generation?.messageID === messageID && props.snapshot.generation.phase === 'streaming'
+type GenerationStatus = { label: string; spinning: boolean } | null
+function generationStatus(messageID: string): GenerationStatus {
+  const generation = props.snapshot.generation
+  if (generation?.messageID !== messageID) return null
+  if (props.snapshot.needsResync && generation.phase === 'streaming') return { label: 'Reconnecting…', spinning: true }
+  if (generation.phase === 'streaming') return { label: 'Generating…', spinning: true }
+  if (generation.phase === 'truncated') return { label: 'Response truncated', spinning: false }
+  return null
 }
 const expandedParts = new Map<string, Set<string>>()
 function setPartExpanded(messageID: string, partID: string, expanded: boolean): void {
@@ -61,14 +74,17 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
         <header class="message__head">
           <span class="message__author">
             <strong>{{ message.info.role === 'user' ? 'You' : 'Assistant' }}</strong>
-            <span v-if="isLive(message.id)" class="message__live" data-testid="live-watermark">Live</span>
+            <span v-if="generationStatus(message.id)" class="message__generation" data-testid="generation-status">
+              <span v-if="generationStatus(message.id)?.spinning" class="message__spinner" aria-hidden="true" />
+              {{ generationStatus(message.id)?.label }}
+            </span>
           </span>
           <span class="message__actions">
             <button v-if="message.info.role === 'user'" type="button" @click="emit('revert', message.id)">Revert</button>
             <button type="button" @click="emit('fork', message.id)">Fork</button>
           </span>
         </header>
-        <div class="message__parts"><PartRenderer v-for="part in blocks(message.id)" :key="part.id" :part="part" @expanded="setPartExpanded(message.id, $event.partID, $event.expanded)" /></div>
+        <div class="message__parts"><PartRenderer v-for="part in blocks(message.id)" :key="part.id" :part="part" @expanded="setPartExpanded(message.id, $event.partID, $event.expanded)" @navigate-subagent="emit('navigateSubagent', $event)" @stream-updated="timelineScroll.followContentGrowth" /></div>
       </article>
     </AsyncState>
     <div :ref="setBottomSentinel" class="timeline__sentinel" aria-hidden="true" />
@@ -123,7 +139,9 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
 .message--user { padding: var(--sp-3); border-radius: var(--r-lg); background: var(--surface-c); }
 .message__head { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); font-size: var(--fs-small); }
 .message__author { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.message__live { color: var(--primary); font-size: var(--fs-tiny); font-weight: 600; }
+.message__generation { display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--primary); font-size: var(--fs-tiny); font-weight: 600; }
+.message__spinner { width: 12px; height: 12px; border: 2px solid color-mix(in srgb, var(--primary) 28%, transparent); border-top-color: var(--primary); border-radius: var(--r-pill); animation: generation-spin 800ms linear infinite; }
+@keyframes generation-spin { to { transform: rotate(360deg); } }
 .message__actions { display: flex; gap: var(--sp-1); }
 .message__actions button { border: 0; background: transparent; color: var(--primary); cursor: pointer; font: inherit; }
 .message__parts { display: grid; min-width: 0; gap: var(--sp-2); }

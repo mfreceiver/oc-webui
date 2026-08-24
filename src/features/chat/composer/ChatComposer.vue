@@ -51,27 +51,39 @@ function submit(): void {
 
 <template>
   <form class="composer" :class="{ 'composer--busy': mutation !== 'idle' }" @submit.prevent="submit">
-    <div class="composer__selectors">
+    <div class="composer__meta">
       <MenuRoot :open="agentOpen" @update:open="agentOpen = $event">
         <template #trigger>
           <button
             type="button"
             class="composer__selector"
-            :class="{ 'composer__selector--open': agentOpen }"
+            :class="{ 'composer__selector--open': agentOpen, 'composer__selector--active': agentName !== null }"
             data-testid="agent-trigger"
             :aria-expanded="agentOpen"
+            :title="agentName || '默认 Agent'"
             @click="agentOpen = !agentOpen"
           >
+            <svg class="composer__selector-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z" />
+            </svg>
             <span class="composer__selector-label">{{ agentName || 'Agent' }}</span>
             <svg class="composer__selector-chevron" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z" />
             </svg>
           </button>
         </template>
-        <MenuItem data-testid="agent-option-default" @select="emit('select-agent', null); agentOpen = false">默认 Agent</MenuItem>
+        <MenuItem data-testid="agent-option-default" @select="emit('select-agent', null); agentOpen = false">
+          <span class="composer__menu-option">
+            <span>默认 Agent</span>
+            <svg v-if="agentName === null" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
+          </span>
+        </MenuItem>
         <MenuItem v-for="agent in catalogs.agents.value" :key="agent.name" :data-testid="`agent-option-${agent.name}`" @select="emit('select-agent', agent.name); agentOpen = false">
-          <span class="composer__menu-copy">
-            <span>{{ agent.name }}</span><small v-if="agent.description">{{ agent.description }}</small>
+          <span class="composer__menu-option">
+            <span class="composer__menu-copy">
+              <span>{{ agent.name }}</span><small v-if="agent.description">{{ agent.description }}</small>
+            </span>
+            <svg v-if="agentName === agent.name" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
           </span>
         </MenuItem>
       </MenuRoot>
@@ -80,24 +92,44 @@ function submit(): void {
           <button
             type="button"
             class="composer__selector"
-            :class="{ 'composer__selector--open': modelOpen }"
+            :class="{ 'composer__selector--open': modelOpen, 'composer__selector--active': selectedModel !== null }"
             data-testid="model-trigger"
             :aria-expanded="modelOpen"
+            :title="selectedModelLabel"
             @click="modelOpen = !modelOpen"
           >
+            <svg class="composer__selector-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7c0-1.1-.9-2-2-2h-2V3h-2v2h-2V3H9v2H7c-1.1 0-2 .9-2 2v2H3v2h2v2H3v2h2v2c0 1.1.9 2 2 2h2v2h2v-2h2v2h2v-2h2c1.1 0 2-.9 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z" />
+            </svg>
             <span class="composer__selector-label">{{ selectedModelLabel }}</span>
             <svg class="composer__selector-chevron" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z" />
             </svg>
           </button>
         </template>
-        <MenuItem data-testid="model-option-default" @select="emit('select-model', null); modelOpen = false">默认模型</MenuItem>
+        <MenuItem data-testid="model-option-default" @select="emit('select-model', null); modelOpen = false">
+          <span class="composer__menu-option">
+            <span>默认模型</span>
+            <svg v-if="selectedModel === null" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
+          </span>
+        </MenuItem>
         <template v-for="provider in modelCatalog.providers.value" :key="provider.id">
+          <span class="composer__menu-group" role="presentation">{{ provider.name }}</span>
           <MenuItem v-for="entry in provider.models" :key="`${provider.id}:${entry.id}`" :data-testid="`model-option-${provider.id}-${entry.id}`" @select="emit('select-model', { providerID: provider.id, modelID: entry.id }); modelOpen = false">
-            <span class="composer__menu-copy">{{ provider.name }} · {{ entry.name }}</span>
+            <span class="composer__menu-option">
+              <span class="composer__menu-copy">
+                <span>{{ entry.name }}</span><small>{{ provider.name }}</small>
+              </span>
+              <svg v-if="selectedModel?.providerID === provider.id && selectedModel?.modelID === entry.id" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
+            </span>
           </MenuItem>
         </template>
       </MenuRoot>
+
+      <span v-if="mutation !== 'idle'" class="composer__activity" aria-live="polite">
+        <span class="composer__activity-dot" aria-hidden="true" />
+        {{ mutation === 'aborting' ? '正在停止' : '正在生成 · 可停止' }}
+      </span>
     </div>
 
     <div class="composer__input-shell">
@@ -107,7 +139,7 @@ function submit(): void {
             v-model="model"
             class="composer__textarea"
             rows="1"
-            placeholder="Message…"
+            :placeholder="mutation === 'aborting' ? '正在停止生成…' : mutation !== 'idle' ? '正在生成…' : 'Message…'"
             aria-label="Message"
             :disabled="mutation === 'aborting'"
             @keydown.esc="commandOpen = false"
@@ -115,8 +147,10 @@ function submit(): void {
         </template>
         <template v-if="commandOpen">
           <MenuItem v-for="command in commandMatches" :key="command.name" :data-testid="`command-option-${command.name}`" @select="chooseCommand(command.name)">
-            <span class="composer__menu-copy">
-              <span>/{{ command.name }}</span><small v-if="command.description">{{ command.description }}</small>
+            <span class="composer__menu-option">
+              <span class="composer__menu-copy">
+                <span>/{{ command.name }}</span><small v-if="command.description">{{ command.description }}</small>
+              </span>
             </span>
           </MenuItem>
         </template>
@@ -160,34 +194,20 @@ function submit(): void {
 
 <style scoped>
 .composer {
+  --composer-accent: var(--directory-accent, var(--composer-accent-default, var(--primary)));
+  --composer-accent-foreground: var(--directory-accent-foreground, var(--on-primary));
+
   width: min(860px, calc(100% - var(--sp-6)));
   margin: 0 auto var(--sp-3);
-  padding: var(--sp-2);
-  border: 1px solid var(--outline-variant);
-  border-radius: var(--r-xl);
-  background: linear-gradient(145deg, var(--surface-raised), var(--surface-c-low));
-  box-shadow: var(--elev-1);
-  transition:
-    border-color var(--dur-quick) var(--ease-out),
-    box-shadow var(--dur-quick) var(--ease-out),
-    background-color var(--dur-quick) var(--ease-out);
 }
 
-.composer:hover {
-  border-color: var(--outline);
-}
-
-.composer:focus-within {
-  border-color: var(--primary);
-  box-shadow: var(--elev-1), 0 0 0 3px var(--focus-ring-color);
-}
-
-.composer__selectors {
+.composer__meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-1);
-  padding: var(--sp-1);
+  gap: var(--sp-2);
+  min-height: var(--control-height);
+  padding: 0 var(--sp-1) var(--sp-1);
 }
 
 .composer__selector {
@@ -195,11 +215,12 @@ function submit(): void {
   align-items: center;
   gap: var(--sp-1);
   min-width: 0;
-  min-height: 28px;
-  padding: 0 var(--sp-2) 0 var(--sp-3);
+  max-width: min(100%, 18rem);
+  min-height: var(--control-height);
+  padding: 0 var(--sp-2);
   border: 1px solid transparent;
   border-radius: var(--r-pill);
-  background: var(--surface-c);
+  background: transparent;
   color: var(--on-surface-variant);
   font: inherit;
   font-size: var(--fs-small);
@@ -215,9 +236,23 @@ function submit(): void {
 
 .composer__selector:hover,
 .composer__selector--open {
-  border-color: var(--outline-variant);
-  background: var(--surface-c-high);
+  background: var(--surface-c-low);
   color: var(--on-surface);
+}
+
+.composer__selector--active {
+  background: color-mix(in srgb, var(--composer-accent) 10%, transparent);
+  color: var(--composer-accent);
+}
+
+.composer__selector--active:hover,
+.composer__selector--active.composer__selector--open {
+  background: color-mix(in srgb, var(--composer-accent) 16%, var(--surface-c-low));
+  color: var(--composer-accent);
+}
+
+.composer--busy .composer__selector:not(.composer__selector--open) {
+  opacity: 0.68;
 }
 
 .composer__selector:active { transform: scale(0.97); }
@@ -233,6 +268,7 @@ function submit(): void {
   white-space: nowrap;
 }
 
+.composer__selector-icon,
 .composer__selector-chevron {
   flex: none;
   width: var(--icon-xs);
@@ -242,6 +278,27 @@ function submit(): void {
 }
 
 .composer__selector--open .composer__selector-chevron { transform: rotate(180deg); }
+
+.composer__activity {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--control-height);
+  margin-left: auto;
+  color: var(--on-surface-variant);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+
+.composer__activity-dot {
+  width: var(--sp-2);
+  height: var(--sp-2);
+  border-radius: var(--r-pill);
+  background: var(--composer-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--composer-accent) 16%, transparent);
+  animation: composer-activity 1400ms var(--ease-out) infinite;
+}
 
 .composer__menu-copy {
   display: grid;
@@ -255,23 +312,53 @@ function submit(): void {
   line-height: var(--lh-tight);
 }
 
+.composer__menu-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-width: 0;
+  gap: var(--sp-3);
+}
+
+.composer__menu-check {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  fill: var(--composer-accent);
+}
+
+.composer__menu-group {
+  display: block;
+  padding: var(--sp-2) var(--sp-2) 0;
+  color: var(--on-surface-variant);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .composer__input-shell {
   display: flex;
   align-items: flex-end;
   gap: var(--sp-2);
   min-width: 0;
   padding: var(--sp-0) var(--sp-0) var(--sp-0) var(--sp-3);
-  border: 1px solid transparent;
+  border: 1px solid var(--outline-variant);
   border-radius: var(--r-lg);
   background: var(--surface-c);
   transition:
     background-color var(--dur-quick) var(--ease-out),
-    border-color var(--dur-quick) var(--ease-out);
+    border-color var(--dur-quick) var(--ease-out),
+    box-shadow var(--dur-quick) var(--ease-out);
 }
 
+.composer__input-shell:hover { border-color: var(--outline); }
+
 .composer__input-shell:focus-within {
-  border-color: color-mix(in srgb, var(--primary) 40%, var(--outline-variant));
+  border-color: var(--composer-accent);
   background: var(--surface);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--composer-accent) 32%, transparent);
 }
 
 .composer--busy .composer__input-shell { background: var(--surface-c-low); }
@@ -284,7 +371,7 @@ function submit(): void {
   display: block;
   width: 100%;
   min-height: var(--control-height);
-  max-height: min(35vh, 280px);
+  max-height: 84px;
   padding: var(--sp-2) 0;
   resize: none;
   border: 0;
@@ -294,6 +381,7 @@ function submit(): void {
   font: inherit;
   font-size: var(--fs-body);
   line-height: var(--lh-body);
+  overflow-y: auto;
 }
 
 .composer__textarea::placeholder {
@@ -336,12 +424,14 @@ function submit(): void {
 }
 
 .composer__action--send {
-  background: var(--primary);
-  color: var(--on-primary);
+  background: var(--composer-accent);
+  color: var(--composer-accent-foreground);
 }
 
+.composer__action--send svg { transform: rotate(-45deg); }
+
 .composer__action--send:not(:disabled):hover {
-  background: color-mix(in srgb, var(--primary) 86%, black);
+  background: color-mix(in srgb, var(--composer-accent) 86%, black);
   box-shadow: var(--elev-2);
   transform: translateY(-1px);
 }
@@ -387,19 +477,30 @@ function submit(): void {
 }
 
 @keyframes composer-stopping { to { transform: rotate(360deg); } }
+@keyframes composer-activity {
+  50% { transform: scale(0.7); opacity: 0.55; }
+}
 
 @media (max-width: 560px) {
   .composer {
     width: min(860px, calc(100% - var(--sp-4)));
-    padding: var(--sp-1);
   }
 
-  .composer__selectors { padding: var(--sp-1); }
+  .composer__meta {
+    gap: var(--sp-1);
+    padding-inline: 0;
+  }
 
   .composer__selector {
     flex: 1 1 auto;
     justify-content: space-between;
-    max-width: 100%;
+    max-width: calc(50% - var(--sp-1));
+  }
+
+  .composer__activity {
+    flex-basis: 100%;
+    min-height: 0;
+    margin: 0 var(--sp-2) var(--sp-1);
   }
 
   .composer__input-shell { padding-left: var(--sp-2); }
