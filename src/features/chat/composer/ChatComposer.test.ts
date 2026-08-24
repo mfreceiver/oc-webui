@@ -280,10 +280,10 @@ describe('ChatComposer 子代理计数 / busy 指示 / 强制中止', () => {
   it('selfBusy：显示运行中指示、占位符切换、composer--busy，且仍可发送（下一 turn 排队消费）', async () => {
     const session = { selfBusy: ref(true), busyChildCount: ref(0) }
     const wrapper = mountWithSession(session)
-    expect(wrapper.get('.composer__activity').text()).toBe('运行中 · 可停止')
+    expect(wrapper.get('.composer__activity').text()).toBe('运行中')
     expect(wrapper.get('.composer__textarea').attributes('placeholder')).toBe('正在生成…')
     expect(wrapper.classes()).toContain('composer--busy')
-    // busy 不再拦截发送：发送与停止并列
+    // busy 不再拦截发送：发送钮照常可用，停止钮在上方 live 行
     expect(wrapper.find('[data-testid="composer-send"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="composer-stop"]').exists()).toBe(true)
     await wrapper.get('.composer__textarea').setValue('hi')
@@ -295,12 +295,30 @@ describe('ChatComposer 子代理计数 / busy 指示 / 强制中止', () => {
     expect(wrapper.emitted('submit')).toHaveLength(2)
   })
 
-  it('发送钮可见性：sending/selfBusy 下可见（可续发），仅 aborting 隐藏', () => {
+  it('停止钮迁移：位于输入框上方 live 行（activity 旁小钮），输入框 actions 区仅剩发送钮', () => {
+    const session = { selfBusy: ref(true), busyChildCount: ref(0) }
+    const wrapper = mountWithSession(session)
+    // 停止钮在 live 行内，不在输入框 actions 区
+    expect(wrapper.find('.composer__live [data-testid="composer-stop"]').exists()).toBe(true)
+    expect(wrapper.find('.composer__actions [data-testid="composer-stop"]').exists()).toBe(false)
+    // actions 区只有一个按钮，且是发送
+    const actionButtons = wrapper.findAll('.composer__actions button')
+    expect(actionButtons).toHaveLength(1)
+    expect(actionButtons[0]!.attributes('data-testid')).toBe('composer-send')
+    // 小钮形态（源码契约）：独立的 .composer__stop 小按钮样式，旧的大号 --stop 变体已清理
+    expect(chatComposerSource).toContain('.composer__stop')
+    expect(chatComposerSource).not.toContain('composer__action--stop')
+  })
+
+  it('发送钮可见性：sending/selfBusy 下可见（可续发），仅 aborting 隐藏（live 行显示停止指示）', () => {
     const sending = mountWithSession(null, { mutation: 'sending' })
     expect(sending.find('[data-testid="composer-send"]').exists()).toBe(true)
     const aborting = mountWithSession(null, { mutation: 'aborting' })
     expect(aborting.find('[data-testid="composer-send"]').exists()).toBe(false)
     expect(aborting.find('[data-testid="composer-stop"]').exists()).toBe(false)
+    // aborting：live 行内显示旋转停止指示替代停止钮
+    expect(aborting.find('.composer__live .composer__stopping-indicator').exists()).toBe(true)
+    expect(aborting.get('.composer__activity').text()).toBe('正在停止')
   })
 
   it('强制中止：停止钮 → danger 确认弹窗 → confirm 后 emit abort', async () => {
@@ -326,11 +344,11 @@ describe('ChatComposer 子代理计数 / busy 指示 / 强制中止', () => {
     expect(wrapper.findComponent(ConfirmDialog).props('open')).toBe(false)
   })
 
-  it('idle root + busy children：send 与停止钮并列（强制中止可达）', () => {
+  it('idle root + busy children：发送钮照常，停止钮在 live 行（强制中止可达）', () => {
     const session = { selfBusy: ref(false), busyChildCount: ref(2) }
     const wrapper = mountWithSession(session)
     expect(wrapper.find('[data-testid="composer-send"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="composer-stop"]').exists()).toBe(true)
+    expect(wrapper.find('.composer__live [data-testid="composer-stop"]').exists()).toBe(true)
     expect(wrapper.find('.composer__activity').exists()).toBe(false)
   })
 

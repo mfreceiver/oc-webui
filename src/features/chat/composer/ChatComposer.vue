@@ -233,8 +233,21 @@ function onTextareaKeydown(event: KeyboardEvent): void {
         </span>
         <span v-if="busy" class="composer__activity" aria-live="polite">
           <span class="composer__activity-dot" aria-hidden="true" />
-          {{ mutation === 'aborting' ? '正在停止' : mutation !== 'idle' ? '正在生成 · 可停止' : '运行中 · 可停止' }}
+          {{ mutation === 'aborting' ? '正在停止' : mutation !== 'idle' ? '正在生成' : '运行中' }}
         </span>
+        <!-- 停止钮为 live 行内小钮（输入框 actions 区只保留发送） -->
+        <button
+          v-if="showStop"
+          type="button"
+          class="composer__stop"
+          data-testid="composer-stop"
+          aria-label="Stop generation"
+          title="Stop generation"
+          @click="requestAbort"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6z" /></svg>
+        </button>
+        <span v-if="mutation === 'aborting'" class="composer__stopping-indicator" aria-hidden="true" />
       </div>
     </div>
 
@@ -298,27 +311,6 @@ function onTextareaKeydown(event: KeyboardEvent): void {
             title="Send message"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" /></svg>
-          </button>
-          <button
-            v-if="showStop"
-            type="button"
-            class="composer__action composer__action--stop"
-            data-testid="composer-stop"
-            aria-label="Stop generation"
-            title="Stop generation"
-            @click="requestAbort"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6z" /></svg>
-          </button>
-          <button
-            v-if="mutation === 'aborting'"
-            type="button"
-            class="composer__action composer__action--stop composer__action--stopping"
-            disabled
-            aria-label="Stopping generation"
-            title="Stopping generation"
-          >
-            <span class="composer__stopping-indicator" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -478,6 +470,44 @@ function onTextareaKeydown(event: KeyboardEvent): void {
   background: var(--composer-accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--composer-accent) 16%, transparent);
   animation: composer-activity 1400ms var(--ease-out) infinite;
+}
+
+/* 停止：live 行内的小图标钮（28px，对齐 user-timeline-row__actions 小钮先例）；
+   输入框 actions 区只保留发送。静默态融入文案，hover 才显 error 语义。 */
+.composer__stop {
+  display: grid;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--on-surface-variant);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+.composer__stop svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  fill: currentColor;
+}
+
+.composer__stop:hover {
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+  color: var(--error);
+}
+
+.composer__stop:active { transform: scale(0.92); }
+
+.composer__stop:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
 
 /* 仅命令面板（/ 补全）仍在用：主行 + 描述副行的两行布局。
@@ -657,19 +687,6 @@ function onTextareaKeydown(event: KeyboardEvent): void {
   transform: scale(0.92);
 }
 
-.composer__action--stop {
-  background: var(--error);
-  color: var(--on-error);
-}
-
-.composer__action--stop:not(:disabled):hover {
-  box-shadow: var(--elev-2);
-  filter: brightness(1.06);
-  transform: translateY(-1px);
-}
-
-.composer__action--stop:not(:disabled):active { transform: scale(0.92); }
-
 .composer__action:focus-visible {
   outline: none;
   box-shadow: var(--elev-1), 0 0 0 2px var(--focus-ring-color);
@@ -682,9 +699,9 @@ function onTextareaKeydown(event: KeyboardEvent): void {
   cursor: default;
 }
 
-.composer__action--stopping { position: relative; }
-
+/* aborting 时替代停止钮的内联旋转指示（live 行内）。 */
 .composer__stopping-indicator {
+  flex: none;
   width: var(--icon-sm);
   height: var(--icon-sm);
   border: 2px solid currentColor;
