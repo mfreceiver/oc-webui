@@ -5,6 +5,117 @@ import { ErrorStore, SessionMessageStore } from '../../state'
 import { createWorkspaceEventDispatcher } from './useWorkspaceEventBridge'
 
 describe('createWorkspaceEventDispatcher', () => {
+  it('recovery 拒绝后有界退避重试且不产生 unhandledRejection', async () => {
+    vi.useFakeTimers()
+    const store = new SessionMessageStore('/repo', 's1')
+    const failure = new Error('recovery unavailable')
+    const recovery = { resync: vi.fn().mockRejectedValue(failure) }
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    const dispatch = createWorkspaceEventDispatcher({
+      fallbackDirectory: () => '/repo',
+      resolveSession: () => ({
+        store,
+        sync: { schedule: vi.fn() },
+        recovery,
+        expandedMessageIDs: new Set(),
+      }),
+      workflow: { applyEvent: vi.fn() },
+      errors: new ErrorStore(),
+    })
+
+    try {
+      dispatch({ type: 'token.resync', reason: 'replay_gap', sessionID: 's1' })
+      await vi.runAllTimersAsync()
+
+      expect(recovery.resync).toHaveBeenCalledTimes(4)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      dispatch.dispose()
+      process.off('unhandledRejection', unhandled)
+      vi.useRealTimers()
+    }
+  })
+
+  it('recovery owner 对 in-flight/retry 事件去重，并在会话替换时取消旧重试', async () => {
+    vi.useFakeTimers()
+    const oldStore = new SessionMessageStore('/repo', 's1')
+    const newStore = new SessionMessageStore('/repo', 's1')
+    // 显式联合类型初始值阻断 CFA 将 rejectOld 窄化为 null（赋值发生在闭包内，不参与外层流分析）
+    let rejectOld = null as ((reason?: unknown) => void) | null
+    const oldRecovery = {
+      resync: vi.fn(() => new Promise<never>((_resolve, reject) => { rejectOld = reject })),
+    }
+    const newRecovery = { resync: vi.fn().mockResolvedValue(undefined) }
+    let current = {
+      store: oldStore,
+      sync: { schedule: vi.fn() },
+      recovery: oldRecovery,
+      expandedMessageIDs: new Set<string>(),
+    }
+    const dispatch = createWorkspaceEventDispatcher({
+      fallbackDirectory: () => '/repo',
+      resolveSession: () => current,
+      workflow: { applyEvent: vi.fn() },
+      errors: new ErrorStore(),
+    })
+
+    try {
+      dispatch({ type: 'token.resync', reason: 'replay_gap', sessionID: 's1' })
+      dispatch({ type: 'token.resync', reason: 'replay_gap', sessionID: 's1' })
+      expect(oldRecovery.resync).toHaveBeenCalledTimes(1)
+
+      rejectOld?.(new Error('old session failed'))
+      await Promise.resolve()
+      dispatch({ type: 'token.resync', reason: 'replay_gap', sessionID: 's1' })
+      expect(oldRecovery.resync).toHaveBeenCalledTimes(1)
+
+      current = {
+        store: newStore,
+        sync: { schedule: vi.fn() },
+        recovery: newRecovery,
+        expandedMessageIDs: new Set<string>(),
+      }
+      dispatch({ type: 'token.resync', reason: 'replay_gap', sessionID: 's1' })
+      await vi.runAllTimersAsync()
+
+      expect(oldRecovery.resync).toHaveBeenCalledTimes(1)
+      expect(newRecovery.resync).toHaveBeenCalledTimes(1)
+    } finally {
+      dispatch.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('dispose 会取消 recovery 的待重试 timer', async () => {
+    vi.useFakeTimers()
+    const store = new SessionMessageStore('/repo', 's1')
+    const recovery = { resync: vi.fn().mockRejectedValue(new Error('offline')) }
+    const dispatch = createWorkspaceEventDispatcher({
+      fallbackDirectory: () => '/repo',
+      resolveSession: () => ({
+        store,
+        sync: { schedule: vi.fn() },
+        recovery,
+        expandedMessageIDs: new Set(),
+      }),
+      workflow: { applyEvent: vi.fn() },
+      errors: new ErrorStore(),
+    })
+
+    try {
+      dispatch({ type: 'token.resync', reason: 'replay_gap', sessionID: 's1' })
+      await Promise.resolve()
+      dispatch.dispose()
+      await vi.runAllTimersAsync()
+
+      expect(recovery.resync).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('digest→sync、qp→WorkflowStore、resync/needsResync→recovery（携 expanded IDs）', async () => {
     const store = new SessionMessageStore('/repo', 's1')
     const sync = { schedule: vi.fn() }

@@ -1,7 +1,10 @@
 import { watch, type WatchStopHandle } from 'vue'
 import type { ControlEvent, SseAdapter } from '../../sse'
-import { createDomainEventNormalizer, type MessageRecovery, type SessionMessageStore } from '../../state'
+import { createDomainEventNormalizer, sessionKey, type MessageRecovery, type SessionMessageStore } from '../../state'
 import type { ErrorStore, MessageSyncCoordinator, WorkflowStore } from '../../state'
+
+const RECOVERY_RETRY_DELAYS_MS = [250, 500, 1_000] as const
+type TimerHandle = ReturnType<typeof setTimeout>
 
 export interface BridgeSessionTarget {
   store: SessionMessageStore
@@ -23,18 +26,72 @@ export interface WorkspaceEventDispatcher {
 }
 
 export function createWorkspaceEventDispatcher(dependencies: WorkspaceEventDispatcherDependencies): WorkspaceEventDispatcher {
-  const normalizer = createDomainEventNormalizer()
-  const observed = new Map<SessionMessageStore, WatchStopHandle>()
-  const recoveryInFlight = new Set<SessionMessageStore>()
-  let disposed = false
-  function recover(target: BridgeSessionTarget): void {
-    if (recoveryInFlight.has(target.store)) return
-    recoveryInFlight.add(target.store)
-    void target.recovery.resync({ revalidateMessageIDs: [...target.expandedMessageIDs] }).finally(() => recoveryInFlight.delete(target.store))
+  interface RecoveryOwner {
+    failures: number
+    timer: TimerHandle | null
   }
-  function observe(target: BridgeSessionTarget): void {
-    if (observed.has(target.store)) return
-    observed.set(target.store, watch(() => target.store.snapshot.value.needsResync, (value) => { if (value) recover(target) }, { flush: 'sync' }))
+  interface ObservedSession {
+    target: BridgeSessionTarget
+    stop: WatchStopHandle
+    owner: RecoveryOwner | null
+  }
+
+  const normalizer = createDomainEventNormalizer()
+  const observed = new Map<string, ObservedSession>()
+  let disposed = false
+
+  function cancelRecovery(session: ObservedSession): void {
+    const timer = session.owner?.timer
+    if (timer !== null && timer !== undefined) clearTimeout(timer)
+    session.owner = null
+  }
+
+  function runRecovery(session: ObservedSession, owner: RecoveryOwner): void {
+    if (disposed || session.owner !== owner) return
+    owner.timer = null
+    void session.target.recovery.resync({ revalidateMessageIDs: [...session.target.expandedMessageIDs] })
+      .then(() => {
+        if (session.owner === owner) cancelRecovery(session)
+      })
+      .catch(() => {
+        if (disposed || session.owner !== owner) return
+        const delay = RECOVERY_RETRY_DELAYS_MS[owner.failures]
+        if (delay === undefined) {
+          session.owner = null
+          return
+        }
+        owner.failures += 1
+        owner.timer = setTimeout(() => runRecovery(session, owner), delay)
+      })
+  }
+
+  function recover(session: ObservedSession): void {
+    if (session.owner !== null) return
+    const owner: RecoveryOwner = { failures: 0, timer: null }
+    session.owner = owner
+    runRecovery(session, owner)
+  }
+
+  function observe(key: string, target: BridgeSessionTarget): ObservedSession {
+    const existing = observed.get(key)
+    if (existing !== undefined) {
+      if (existing.target.store === target.store && existing.target.recovery === target.recovery) {
+        existing.target = target
+        return existing
+      }
+      cancelRecovery(existing)
+      existing.stop()
+    }
+
+    let session: ObservedSession
+    const stop = watch(
+      () => target.store.snapshot.value.needsResync,
+      (value) => { if (value) recover(session) },
+      { flush: 'sync' },
+    )
+    session = { target, stop, owner: null }
+    observed.set(key, session)
+    return session
   }
   const dispatch = ((event: ControlEvent) => {
     if (disposed) return
@@ -50,17 +107,19 @@ export function createWorkspaceEventDispatcher(dependencies: WorkspaceEventDispa
     if (!('sessionID' in domain) || domain.sessionID === null) return
     const target = dependencies.resolveSession(domain.directory, domain.sessionID)
     if (target === null) return
-    observe(target)
+    const session = observe(sessionKey(domain.directory, domain.sessionID), target)
     if (domain.type === 'session.digest') { target.store.dispatch(domain); target.sync.schedule({ operation: 'delta' }); return }
     target.store.dispatch(domain)
-    if (domain.type === 'session.resync') recover(target)
+    if (domain.type === 'session.resync') recover(session)
   }) as WorkspaceEventDispatcher
   dispatch.dispose = () => {
     if (disposed) return
     disposed = true
-    for (const stop of observed.values()) stop()
+    for (const session of observed.values()) {
+      cancelRecovery(session)
+      session.stop()
+    }
     observed.clear()
-    recoveryInFlight.clear()
   }
   return dispatch
 }

@@ -90,6 +90,7 @@ export function createChatSessionController(options: ChatSessionControllerOption
     return [message]
   }))
   let disposed = false
+  let initialLoadGeneration = 0
 
   scope.run(() => {
     watch(draft, (value) => drafts.save(options.directory, options.sessionID, value), { flush: 'sync' })
@@ -113,10 +114,12 @@ export function createChatSessionController(options: ChatSessionControllerOption
   })
 
   async function loadInitial(): Promise<void> {
+    const generation = ++initialLoadGeneration
     loading.value = true; error.value = null
     const result = await sync.sync({ operation: 'initial' })
+    if (disposed || generation !== initialLoadGeneration) return
     loading.value = false
-    if (result.status === 'failed') error.value = message(result.error)
+    error.value = result.status === 'failed' ? message(result.error) : null
   }
 
   async function loadMore(): Promise<void> {

@@ -796,6 +796,55 @@ function emptyPermissions(): PendingResult<PermissionEntry> {
 }
 
 describe('WorkflowStore', () => {
+  it('keeps a terminal question resolution when its retired HTTP write rejects late', async () => {
+    let failWrite!: (reason?: unknown) => void
+    const reply = new Promise<void>((_resolve, reject) => { failWrite = reject })
+    const store = new WorkflowStore({
+      getQuestions: async () => ({
+        items: [question('q1')],
+        errors: [],
+        authoritativeDirectories: null,
+        discoveryComplete: true,
+      }),
+      getPermissions: async () => emptyPermissions(),
+      replyQuestion: async () => reply,
+      rejectQuestion: async () => undefined,
+      replyPermission: async () => undefined,
+    })
+    store.adoptQuestions({
+      items: [question('q1')],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+    })
+    const key = workflowKey('question', '/work', 'q1')
+
+    const write = store.replyQuestion('/work', 'q1', [['yes']]).then(
+      () => null,
+      (error: unknown) => error,
+    )
+    expect(store.snapshot.value.requests[key]?.status).toBe('resolving')
+
+    expect(store.applyEvent({
+      type: 'workflow.resolved',
+      kind: 'question',
+      directory: '/work',
+      id: 'q1',
+      sessionID: 's1',
+      resolution: 'replied',
+    })).toBe(true)
+    expect(store.snapshot.value.requests[key]?.status).toBe('resolved')
+    expect(store.snapshot.value.visibleKeys).not.toContain(key)
+
+    const failure = new Error('late HTTP failure')
+    failWrite(failure)
+    expect(await write).toBe(failure)
+    expect(store.snapshot.value.requests[key]?.status).toBe('resolved')
+    expect(store.snapshot.value.requests[key]?.error).toBeNull()
+    expect(store.snapshot.value.visibleKeys).not.toContain(key)
+    store.dispose()
+  })
+
   it('does not let an in-flight old asked authority response revive an optimistic resolution', async () => {
     let release!: (value: PendingResult<QuestionEntry>) => void
     const questions = new Promise<PendingResult<QuestionEntry>>((resolve) => { release = resolve })

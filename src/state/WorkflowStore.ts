@@ -104,6 +104,7 @@ export class WorkflowStore {
     const key = workflowKey(event.kind, event.directory, event.id)
     const existing = this.snapshot.value.requests[key]
     if (existing === undefined || existing.sessionID !== event.sessionID) return false
+    this.retireWrite(key)
     this.resolveRequest(key, event.resolution)
     return true
   }
@@ -265,6 +266,13 @@ export class WorkflowStore {
 
   private resolveRequest(key: string, resolution: string): void {
     this.updateMutation(key, 'resolved', null, resolution, null)
+  }
+
+  private retireWrite(key: string): void {
+    const controller = this.writes.get(key)
+    if (controller === undefined) return
+    controller.abort()
+    this.writes.delete(key)
   }
 
   private updateMutation(

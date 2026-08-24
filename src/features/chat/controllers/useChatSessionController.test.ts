@@ -5,6 +5,37 @@ import { SessionMessageStore } from '../../../state/SessionMessageStore'
 import { createChatSessionController } from './useChatSessionController'
 
 describe('createChatSessionController', () => {
+  it('does not publish a stale AbortError after a newer initial load succeeds', async () => {
+    let finishFirst!: (value: unknown) => void
+    let finishSecond!: (value: unknown) => void
+    const firstResult = new Promise((resolve) => { finishFirst = resolve })
+    const secondResult = new Promise((resolve) => { finishSecond = resolve })
+    const sync = vi.fn()
+      .mockImplementationOnce(() => firstResult)
+      .mockImplementationOnce(() => secondResult)
+    const controller = createChatSessionController({
+      directory: '/repo',
+      sessionID: 's1',
+      sync: { sync, syncAuthorityMessage: vi.fn(), schedule: vi.fn(), dispose: vi.fn() } as never,
+      recovery: { resync: vi.fn() },
+    })
+
+    const staleLoad = controller.loadInitial()
+    const winningLoad = controller.loadInitial()
+    finishSecond({ status: 'committed', changed: false })
+    await winningLoad
+    expect(controller.loading.value).toBe(false)
+    expect(controller.error.value).toBeNull()
+
+    const abortError = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
+    finishFirst({ status: 'failed', error: abortError, retryAt: null })
+    await staleLoad
+
+    expect(controller.loading.value).toBe(false)
+    expect(controller.error.value).toBeNull()
+    controller.dispose()
+  })
+
   it('runs a delayed authority catch-up when terminal live full revalidation fails', async () => {
     const store = new SessionMessageStore('/repo', 's1')
     expect(store.snapshot.value).toBeDefined()

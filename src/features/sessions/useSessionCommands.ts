@@ -46,6 +46,7 @@ export interface SessionCommands {
 
 export function createSessionCommands(dependencies: SessionCommandDependencies = {}): SessionCommands {
   const confirmation = shallowRef<SessionConfirmation | null>(null)
+  let confirmationGeneration = 0
   const archive = dependencies.archiveSession ?? archiveSession
   const remove = dependencies.deleteSession ?? deleteSession
   const abort = dependencies.abortSession ?? abortSession
@@ -60,11 +61,22 @@ export function createSessionCommands(dependencies: SessionCommandDependencies =
   })
   return {
     confirmation,
-    request(input) { confirmation.value = { ...input, ids: input.ids ?? [input.sessionID] } },
-    async requestSubtree(kind, rootID, directory, title) { const result = await collect(rootID, directory); confirmation.value = { kind, sessionID: rootID, directory, title, ids: result.ids } },
-    async requestAbortSubtree(rootID, directory, title) { const result = await collect(rootID, directory); confirmation.value = { kind: 'abort-subtree', sessionID: rootID, directory, title, ids: result.ids } },
-    cancel() { confirmation.value = null },
+    request(input) { confirmationGeneration += 1; confirmation.value = { ...input, ids: input.ids ?? [input.sessionID] } },
+    async requestSubtree(kind, rootID, directory, title) {
+      const generation = ++confirmationGeneration
+      const result = await collect(rootID, directory)
+      if (generation !== confirmationGeneration) return
+      confirmation.value = { kind, sessionID: rootID, directory, title, ids: result.ids }
+    },
+    async requestAbortSubtree(rootID, directory, title) {
+      const generation = ++confirmationGeneration
+      const result = await collect(rootID, directory)
+      if (generation !== confirmationGeneration) return
+      confirmation.value = { kind: 'abort-subtree', sessionID: rootID, directory, title, ids: result.ids }
+    },
+    cancel() { confirmationGeneration += 1; confirmation.value = null },
     async confirm() {
+      confirmationGeneration += 1
       const pending = confirmation.value; confirmation.value = null; if (pending === null) return null
       const operations = pending.kind === 'archive'
         ? pending.ids.map((id) => archive(id, { directory: pending.directory }, { time: { archived: Date.now() } }))

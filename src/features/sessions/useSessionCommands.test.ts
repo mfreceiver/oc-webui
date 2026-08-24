@@ -2,6 +2,30 @@ import { describe, expect, it, vi } from 'vitest'
 import { createSessionCommands } from './useSessionCommands'
 
 describe('createSessionCommands', () => {
+  it('丢弃过期的破坏性子树收集结果，不得覆盖较新的确认目标', async () => {
+    const collectors = new Map<string, (result: { ids: string[]; failedParentIds: string[] }) => void>()
+    const collect = vi.fn((rootID: string) => new Promise<{ ids: string[]; failedParentIds: string[] }>((resolve) => {
+      collectors.set(rootID, resolve)
+    }))
+    const remove = vi.fn().mockResolvedValue(undefined)
+    const abort = vi.fn().mockResolvedValue(undefined)
+    const commands = createSessionCommands({ collectSubtree: collect, deleteSession: remove, abortSession: abort })
+
+    const stale = commands.requestSubtree('delete', 'stale-root', '/repo', 'Stale')
+    const winner = commands.requestAbortSubtree('current-root', '/repo', 'Current')
+    collectors.get('current-root')?.({ ids: ['current-root', 'current-child'], failedParentIds: [] })
+    await winner
+    expect(commands.confirmation.value).toMatchObject({ kind: 'abort-subtree', sessionID: 'current-root' })
+
+    collectors.get('stale-root')?.({ ids: ['stale-root', 'stale-child'], failedParentIds: [] })
+    await stale
+    expect(commands.confirmation.value).toMatchObject({ kind: 'abort-subtree', sessionID: 'current-root' })
+
+    await commands.confirm()
+    expect(abort.mock.calls.map(([id]) => id)).toEqual(['current-root', 'current-child'])
+    expect(remove).not.toHaveBeenCalled()
+  })
+
   it('危险命令先进入确认态，取消时零写请求', async () => {
     const remove = vi.fn()
     const commands = createSessionCommands({ deleteSession: remove })
