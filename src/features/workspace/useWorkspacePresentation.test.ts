@@ -1,5 +1,6 @@
 import { effectScope, shallowRef } from 'vue'
 import { describe, expect, it } from 'vitest'
+import type { SseAdapter } from '../../sse'
 import { useWorkspacePresentation } from './useWorkspacePresentation'
 
 describe('useWorkspacePresentation', () => {
@@ -25,9 +26,9 @@ describe('useWorkspacePresentation', () => {
   })
 
   it('projects selected token adapter diagnostics and clears them with selection', () => {
-    const tokenAdapter = shallowRef({
+    const tokenAdapter = shallowRef<SseAdapter | null>({
       state: { phase: 'connected', lastEventAt: 99 },
-    } as never)
+    } as never as SseAdapter)
     const scope = effectScope()
     const presentation = scope.run(() => useWorkspacePresentation({
       state: { connected: true, phase: 'connected', epoch: null, lastEventAt: 42, lastError: null },

@@ -10,6 +10,16 @@ interface FakeAdapter extends SseAdapter {
   options: SseAdapterOptions
   connect: Mock<() => void>
   dispose: Mock<() => void>
+  /** 可变 state 覆写：mock 需要就地改写连接相位（可变可赋给 DeepReadonly 基类型）。 */
+  state: {
+    phase: SseAdapter['state']['phase']
+    connected: boolean
+    attempt: number
+    retryInMs: number | null
+    lastError: SseAdapter['state']['lastError']
+    lastEventAt: number | null
+    epoch: string | null
+  }
 }
 
 const EmptyRoute = defineComponent({ template: '<div />' })
