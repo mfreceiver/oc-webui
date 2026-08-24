@@ -2,6 +2,15 @@
 
 本文件记录面向用户的版本变更。版本号遵循语义化版本（SemVer）。
 
+## 4.16.1（2026-08-24）
+
+深度 Bug Hunting 修复批（11 个已验证 bug 全修，报告 `docs/automatic/20260824-0708_bug-hunting.md`；每项均回归测试先行红→绿，测试总数 691→719）：
+
+- P1 修复：BUG-001 SSE adapter autoConnect——修复全应用 SSE 从未启动（实时 digest/workflow/token/replay/resync 全失效）；BUG-002 破坏性命令 invocation generation——过期 subtree 收集不再武装错误的高危操作；BUG-003 recovery 拒绝后有界退避重试 + 零 unhandledRejection（原锁死无重试）。
+- P2 修复：BUG-004 `__proto__` 键安全解码（Object.fromEntries，不丢键不污染原型）；BUG-005/006 FilesTab 导航事务化（成功才提交 history，失败保留 Retry 目标，Back peek-then-pop）；BUG-007 终态 retire write owner（迟到 HTTP 失败不再复活 resolved）；BUG-008 SSE listener 独立 try/catch 隔离（异常不再劫持流/阻断 cursor commit）；BUG-009 HTTP 200 body 中断归类为可重试传输错误（与 decode 错误拆分）；BUG-011 remount invocation generation（无残留 AbortError）。
+- P3 修复：BUG-010 signal-aware retry delay（abort 即时响应）。
+- 工程：tsconfig app 工程排除 `*.test.ts`（消除 TS2591）；新增 WorkspaceView SSE 生命周期、bridge recovery 活性、破坏性命令竞态、FilesTab 导航事务四类回归测试。
+
 ## 4.16.0（2026-08-24）
 
 **v5 全量重写**：仅面向 v4 服务（slimapi ≥4.12.2 契约），Edge 151 为唯一客户端基线，彻底抛弃旧版兼容层。保留/移除/新增逐项清单见 `docs/REWRITE-PARITY.md`，执行记录见 `docs/REWRITE-NOTES.md`。
