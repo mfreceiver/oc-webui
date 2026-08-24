@@ -29,7 +29,7 @@ const commandMatches = computed(() => commandQuery.value === null ? [] : catalog
   .filter((command) => command.name.toLowerCase().includes(commandQuery.value ?? ''))
   .slice(0, 8))
 const selectedModelLabel = computed(() => {
-  if (props.selectedModel === null) return '模型'
+  if (props.selectedModel === null) return 'Model'
   const provider = modelCatalog.providers.value.find((candidate) => candidate.id === props.selectedModel?.providerID)
   return provider?.models.find((candidate) => candidate.id === props.selectedModel?.modelID)?.name ?? props.selectedModel.modelID
 })
@@ -126,7 +126,7 @@ function onTextareaKeydown(event: KeyboardEvent): void {
         </template>
         <MenuItem data-testid="model-option-default" @select="emit('select-model', null); modelOpen = false">
           <span class="composer__menu-option">
-            <span>默认模型</span>
+            <span>默认 Model</span>
             <svg v-if="selectedModel === null" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
           </span>
         </MenuItem>
@@ -244,7 +244,7 @@ function onTextareaKeydown(event: KeyboardEvent): void {
   font: inherit;
   font-size: var(--fs-small);
   font-weight: var(--fw-medium);
-  line-height: var(--lh-none);
+  line-height: var(--lh-body);
   cursor: pointer;
   transition:
     background-color var(--dur-fast) var(--ease-out),
@@ -282,9 +282,12 @@ function onTextareaKeydown(event: KeyboardEvent): void {
 }
 
 .composer__selector-label {
+  display: block;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: var(--lh-body);
 }
 
 .composer__selector-icon,
@@ -381,7 +384,7 @@ function onTextareaKeydown(event: KeyboardEvent): void {
 .composer__input-shell:hover { border-color: var(--outline); }
 
 .composer__input-shell:focus-within {
-  border-color: var(--composer-accent);
+  border-color: var(--outline-variant);
   background: var(--surface);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--composer-accent) 32%, transparent);
 }
@@ -434,6 +437,13 @@ function onTextareaKeydown(event: KeyboardEvent): void {
 .composer__textarea:disabled {
   color: var(--on-surface-variant);
   cursor: wait;
+}
+
+.composer__textarea:focus,
+.composer__textarea:focus-visible {
+  border: 0;
+  outline: 0;
+  box-shadow: none;
 }
 
 .composer__actions {

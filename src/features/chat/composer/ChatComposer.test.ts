@@ -49,6 +49,16 @@ describe('ChatComposer', () => {
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['/review '])
   })
 
+  it('uses Model consistently for the default model selector', async () => {
+    const wrapper = mount(ChatComposer, {
+      props: { modelValue: '', mutation: 'idle', agentName: null, selectedModel: null },
+    })
+
+    expect(wrapper.get('[data-testid="model-trigger"]').text()).toContain('Model')
+    await wrapper.get('[data-testid="model-trigger"]').trigger('click')
+    expect(wrapper.get('[data-testid="model-option-default"]').text()).toContain('默认 Model')
+  })
+
   it('submits only on a plain Enter key', async () => {
     const wrapper = mount(ChatComposer, {
       props: { modelValue: 'Ship it', mutation: 'idle', agentName: null, selectedModel: null },
