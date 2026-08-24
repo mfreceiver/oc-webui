@@ -24,6 +24,11 @@ export interface MessageInfo {
   role: 'user' | 'assistant'
   time: { created: number; completed?: number }
   expandRefs?: ExpandRef[]
+  /** Wire 顶层请求元数据（R1-C 右栏数据链：最近请求 token/模型/提供商/agent）。 */
+  tokens?: JsonObject
+  modelID?: string
+  providerID?: string
+  agent?: string
 }
 
 /** Current-v4 message part projection (§10.2); historical patch string[] is excluded. */

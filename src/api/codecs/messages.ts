@@ -70,6 +70,13 @@ function decodeInfo(value: unknown, endpoint: Parameters<Decoder<unknown>>[1]): 
     time,
   }
   if ('expandRefs' in item) result.expandRefs = decodeExpandRefs(item['expandRefs'], endpoint)
+  if ('tokens' in item) result.tokens = jsonObject(item['tokens'], endpoint, 'message.info.tokens 须为对象')
+  const modelID = optionalString(item, 'modelID', endpoint, 'message.info.modelID 须为字符串')
+  if (modelID !== undefined) result.modelID = modelID
+  const providerID = optionalString(item, 'providerID', endpoint, 'message.info.providerID 须为字符串')
+  if (providerID !== undefined) result.providerID = providerID
+  const agent = optionalString(item, 'agent', endpoint, 'message.info.agent 须为字符串')
+  if (agent !== undefined) result.agent = agent
   return result
 }
 
