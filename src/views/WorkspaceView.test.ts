@@ -1,0 +1,149 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, ref } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
+import type { ControlEvent, SseAdapter, SseAdapterOptions } from '../sse'
+
+interface FakeAdapter extends SseAdapter {
+  options: SseAdapterOptions
+  connect: Mock<() => void>
+  dispose: Mock<() => void>
+}
+
+const EmptyRoute = defineComponent({ template: '<div />' })
+
+describe('WorkspaceView SSE lifecycle', () => {
+  afterEach(() => {
+    vi.doUnmock('../sse')
+    vi.doUnmock('../composables/useProjectFavorites')
+    vi.doUnmock('../composables/useResourceQueries')
+    vi.doUnmock('../features/sessions/useSessionCommands')
+    vi.doUnmock('../features/sessions/useSessionIndex')
+    vi.doUnmock('../features/workspace/useWorkspaceControllers')
+    vi.doUnmock('../features/workspace/useWorkspaceEventBridge')
+    vi.doUnmock('../features/workspace/useWorkspacePanes')
+    vi.doUnmock('../features/workspace/useWorkspacePresentation')
+    vi.doUnmock('../features/workspace/useWorkspaceRightPaneRoute')
+    vi.resetModules()
+  })
+
+  it('mount 时启动 global/token 流，session 切换时关闭旧 token 流并启动新流', async () => {
+    const adapters: FakeAdapter[] = []
+    const delivered: ControlEvent[] = []
+    const dispatcher = Object.assign(vi.fn((event: ControlEvent) => delivered.push(event)), {
+      dispose: vi.fn(),
+    })
+
+    vi.doMock('../sse', async () => {
+      const actual = await vi.importActual<typeof import('../sse')>('../sse')
+      return {
+        ...actual,
+        useSseAdapter(options: SseAdapterOptions): SseAdapter {
+          const connect = vi.fn(() => options.onEvent?.({ type: 'heartbeat' }))
+          const adapter: FakeAdapter = {
+            options,
+            state: {
+              phase: 'idle', connected: false, attempt: 0, retryInMs: null,
+              lastError: null, lastEventAt: null, epoch: null,
+            },
+            connect,
+            dispose: vi.fn(),
+            subscribe: vi.fn(() => vi.fn()),
+          }
+          adapters.push(adapter)
+          if (options.autoConnect === true) adapter.connect()
+          return adapter
+        },
+      }
+    })
+    vi.doMock('../composables/useProjectFavorites', () => ({
+      useProjectFavorites: () => ({ favorites: ref<string[]>([]), addFavorite: vi.fn() }),
+    }))
+    vi.doMock('../composables/useResourceQueries', () => ({
+      useDirectories: () => ({ directories: ref([]), onResync: vi.fn() }),
+    }))
+    vi.doMock('../features/sessions/useSessionCommands', () => ({
+      createSessionCommands: () => ({
+        confirmation: ref(null), requestSubtree: vi.fn(), confirm: vi.fn(), cancel: vi.fn(),
+        requestAbortSubtree: vi.fn(), rename: vi.fn(), create: vi.fn(),
+      }),
+    }))
+    vi.doMock('../features/sessions/useSessionIndex', () => ({
+      useSessionIndex: () => ({
+        sessions: ref([]), projectGroups: ref([]), statuses: ref({}), activityByKey: ref({}),
+        degraded: ref(false), partial: ref(false), hasMore: ref(false), loading: ref(false),
+        error: ref(null), fullMerged: ref([]), compositeStatuses: ref(new Map()),
+        topologyComplete: ref(true), refresh: vi.fn(), loadMore: vi.fn(), onDigest: vi.fn(),
+        onResync: vi.fn(), updateLocalTitle: vi.fn(),
+      }),
+    }))
+    vi.doMock('../features/workspace/useWorkspaceControllers', () => ({
+      WORKSPACE_CONTROLLERS: Symbol('workspace-controllers'),
+      createWorkspaceControllers: () => ({
+        errors: {}, workflow: { snapshot: ref({ visibleKeys: [], requests: {} }) },
+        chat: vi.fn(() => ({ authorityMessages: ref([]), eventTarget: {} })),
+        find: vi.fn(() => null), dispose: vi.fn(),
+      }),
+    }))
+    vi.doMock('../features/workspace/useWorkspaceEventBridge', () => ({
+      createWorkspaceEventDispatcher: () => dispatcher,
+    }))
+    vi.doMock('../features/workspace/useWorkspacePanes', () => ({
+      useWorkspacePanes: () => ({
+        compact: ref(false), leftVisible: ref(true), rightVisible: ref(true), leftOpen: ref(false),
+        rightOpen: ref(false), leftFloating: ref(false), rightFloating: ref(false),
+        leftWidth: ref(280), rightWidth: ref(360), leftMin: 200, leftMax: 500,
+        rightMin: 260, rightMax: 600, pinnedRight: ref(false), toggleLeft: vi.fn(),
+        toggleRight: vi.fn(), togglePin: vi.fn(), closeFloats: vi.fn(), closeLeft: vi.fn(),
+        closeRight: vi.fn(), resizeLeft: vi.fn(), resizeRight: vi.fn(), commitLeft: vi.fn(),
+        commitRight: vi.fn(), resetLeft: vi.fn(), resetRight: vi.fn(),
+      }),
+    }))
+    vi.doMock('../features/workspace/useWorkspacePresentation', () => ({
+      useWorkspacePresentation: () => ({ sse: ref({ connected: false, status: 'connecting' }) }),
+    }))
+    vi.doMock('../features/workspace/useWorkspaceRightPaneRoute', () => ({
+      useWorkspaceRightPaneRoute: () => ({ dispose: vi.fn() }),
+    }))
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', name: 'workspace-empty', component: EmptyRoute },
+        { path: '/s/:sessionId', name: 'session-chat', component: EmptyRoute },
+      ],
+    })
+    await router.push('/s/one?directory=/repo')
+    await router.isReady()
+    const WorkspaceView = (await import('./WorkspaceView.vue')).default
+    const wrapper = mount(WorkspaceView, {
+      global: {
+        plugins: [router],
+        stubs: {
+          LeftPane: true, RightPane: true, WorkspaceLayout: { template: '<div><slot /></div>' },
+          WorkspaceRouteOutlet: true, ConfirmDialog: true, DialogRoot: true, ToastHost: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(adapters.map((adapter) => adapter.options.target)).toEqual([
+      { scope: 'global' },
+      { scope: 'token', sessionID: 'one' },
+    ])
+    expect(adapters.map((adapter) => adapter.connect.mock.calls.length)).toEqual([1, 1])
+    expect(delivered).toEqual([{ type: 'heartbeat' }, { type: 'heartbeat' }])
+
+    await router.push('/s/two?directory=/repo')
+    await flushPromises()
+
+    expect(adapters[1]?.dispose).toHaveBeenCalledTimes(1)
+    expect(adapters[2]?.options.target).toEqual({ scope: 'token', sessionID: 'two' })
+    expect(adapters[2]?.connect).toHaveBeenCalledTimes(1)
+    expect(delivered).toHaveLength(3)
+
+    wrapper.unmount()
+    expect(adapters[0]?.dispose).toHaveBeenCalledTimes(1)
+    expect(adapters[2]?.dispose).toHaveBeenCalledTimes(1)
+  })
+})

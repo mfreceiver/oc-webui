@@ -18,13 +18,20 @@ export interface SseAdapterState {
   epoch: string | null
 }
 
+export type SseAdapterDiagnostic = SseDiagnostic | {
+  type: 'listener-error'
+  source: 'onEvent' | 'subscriber'
+  eventType: ControlEvent['type']
+  message: string
+}
+
 export interface SseAdapterOptions {
   target: ReplayTarget
   url?: string
   directory?: string
   autoConnect?: boolean
   onEvent?: (event: ControlEvent) => void
-  onDiagnostics?: (diagnostic: SseDiagnostic) => void
+  onDiagnostics?: (diagnostic: SseAdapterDiagnostic) => void
   heartbeatTimeoutMs?: number
 }
 
@@ -40,6 +47,27 @@ export function useSseAdapter(options: SseAdapterOptions): SseAdapter {
   const replay = createReplayStateMachine(options.target)
   const listeners = new Set<(event: ControlEvent) => void>()
   if (options.onEvent !== undefined) listeners.add(options.onEvent)
+
+  function emitDiagnostic(diagnostic: SseAdapterDiagnostic): void {
+    try {
+      options.onDiagnostics?.(diagnostic)
+    } catch {
+      // Diagnostics are observational and must never control replay or reconnect state.
+    }
+  }
+
+  function notify(listener: (event: ControlEvent) => void, event: ControlEvent): void {
+    try {
+      listener(event)
+    } catch (error) {
+      emitDiagnostic({
+        type: 'listener-error',
+        source: listener === options.onEvent ? 'onEvent' : 'subscriber',
+        eventType: event.type,
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
 
   const state = reactive<SseAdapterState>({
     phase: 'idle',
@@ -59,7 +87,7 @@ export function useSseAdapter(options: SseAdapterOptions): SseAdapter {
       state.lastEventAt = Date.now()
       state.epoch = replay.epoch
       if (event === null) return
-      for (const listener of listeners) listener(event)
+      for (const listener of listeners) notify(listener, event)
     },
     onStatus(status): void {
       state.phase = status.phase
@@ -71,7 +99,7 @@ export function useSseAdapter(options: SseAdapterOptions): SseAdapter {
   }
   if (options.url !== undefined) streamOptions.url = options.url
   if (options.directory !== undefined) streamOptions.directory = options.directory
-  if (options.onDiagnostics !== undefined) streamOptions.onDiagnostics = options.onDiagnostics
+  if (options.onDiagnostics !== undefined) streamOptions.onDiagnostics = emitDiagnostic
   if (options.heartbeatTimeoutMs !== undefined) streamOptions.heartbeatTimeoutMs = options.heartbeatTimeoutMs
   const stream = createSseStream(streamOptions)
 

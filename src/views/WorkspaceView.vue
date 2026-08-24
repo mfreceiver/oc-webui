@@ -50,7 +50,7 @@ const eventBridge = createWorkspaceEventDispatcher({
     directories.onResync()
   },
 })
-const controlAdapter = useSseAdapter({ target: { scope: 'global' }, onEvent: eventBridge })
+const controlAdapter = useSseAdapter({ target: { scope: 'global' }, onEvent: eventBridge, autoConnect: true })
 let tokenAdapter: SseAdapter | null = null
 let tokenScope: ReturnType<typeof effectScope> | null = null
 watch([selection.sessionID, selection.directory], ([sessionID, directory]) => {
@@ -65,6 +65,7 @@ watch([selection.sessionID, selection.directory], ([sessionID, directory]) => {
     target: { scope: 'token', sessionID },
     directory,
     onEvent: eventBridge,
+    autoConnect: true,
   })) ?? null
 }, { immediate: true })
 
