@@ -22,13 +22,10 @@ import {
 import {
   clampPaneWidth,
   loadPanePin,
-  loadPaneWant,
   loadPaneWidths,
   PANE_PIN_STORAGE_KEY,
-  PANE_WANT_STORAGE_KEY,
   PANE_WIDTHS_STORAGE_KEY,
   savePanePin,
-  savePaneWant,
   savePaneWidths,
   solvePaneSpace,
   usePaneSpace,
@@ -343,17 +340,9 @@ describe('宽度分配优先级', () => {
  * want / pin 持久化（localStorage，版本前缀 key）
  * ------------------------------------------------------------------------- */
 
-describe('want / pin 持久化', () => {
+describe('pin 持久化（want 已按用户裁定不持久化）', () => {
   afterEach(() => {
     localStorage.clear()
-  })
-
-  it('want 默认值 + round-trip + 坏值字段级回退', () => {
-    expect(loadPaneWant()).toEqual({ left: true, right: true })
-    savePaneWant({ left: false, right: true })
-    expect(loadPaneWant()).toEqual({ left: false, right: true })
-    localStorage.setItem(PANE_WANT_STORAGE_KEY, '{"left":"x","right":false}')
-    expect(loadPaneWant()).toEqual({ left: true, right: false })
   })
 
   it('pin 默认 false + round-trip + 坏值回退 false', () => {
@@ -366,9 +355,8 @@ describe('want / pin 持久化', () => {
     expect(loadPanePin()).toBe(false)
   })
 
-  it('pin key 与 want key 分离（独立演进）', () => {
-    expect(PANE_WANT_STORAGE_KEY).toBe('oc-webui:pane-want:v1')
-    expect(PANE_PIN_STORAGE_KEY).toBe('oc-webui:pane-pin:v1')
+  it('want 持久化已移除：不再写 pane-want 存储 key', () => {
+    expect(Object.keys(localStorage).includes('oc-webui:pane-want:v1')).toBe(false)
   })
 })
 

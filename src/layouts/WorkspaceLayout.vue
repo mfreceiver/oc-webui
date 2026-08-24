@@ -48,6 +48,11 @@ const emit = defineEmits<{
 <style scoped>
 .workspace-layout { display: grid; grid-template-columns: var(--workspace-left) minmax(0, 1fr) var(--workspace-right); width: min(100%, 1800px); height: 100dvh; margin-inline: auto; color: var(--on-surface); background: var(--bg); }
 .workspace-layout--compact { grid-template-columns: minmax(0, 1fr); }
+/* 显式轨道定位：栏 v-if 移除后 main 仍钉在第 2 轨，避免 auto-placement
+   落进已释放的 0px 轨道导致整体塌缩（灰屏回归修复）。compact 单轨回退 auto。 */
+.workspace-layout:not(.workspace-layout--compact) > .workspace-layout__left { grid-column: 1; }
+.workspace-layout:not(.workspace-layout--compact) > .workspace-layout__main { grid-column: 2; }
+.workspace-layout:not(.workspace-layout--compact) > .workspace-layout__right { grid-column: 3; }
 .workspace-layout__left,
 .workspace-layout__right { min-height: 0; }
 .workspace-layout__main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface); }

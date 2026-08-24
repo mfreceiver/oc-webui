@@ -5,7 +5,7 @@
  * 每栏独立 DESKTOP 状态机：
  *
  *   DOCKED      占轨可见（唯一占轨态）
- *   HIDDEN      用户隐藏（want=false，localStorage 持久化），不占轨
+ *   HIDDEN      用户隐藏（want=false，不持久化——2026-08-24 用户裁定），不占轨
  *   AUTO_HIDDEN 压力卸载（want 不变），不占轨；压力解除自动回归 DOCKED
  *   FLOATING    浮窗 + scrim，不占轨；记录 origin ∈ {HIDDEN, AUTO_HIDDEN}，
  *               关闭（再点开关 / scrim 点击 / Esc）回 origin 态
@@ -97,14 +97,11 @@ export interface PaneSpaceState {
   histNext: RailHist
 }
 
-/** want 偏好持久化结构（localStorage，与未来拖拽宽度分开存储）。 */
+/** want 偏好结构（会话内状态；2026-08-24 用户裁定折叠不持久化，不再落盘）。 */
 export interface PaneWant {
   left: boolean
   right: boolean
 }
-
-/** 版本前缀 key：want 语义变更时升版本作废旧存储。 */
-export const PANE_WANT_STORAGE_KEY = 'oc-webui:pane-want:v1'
 
 /** 右栏 pin 持久化 key（独立于 want，坏值回退 false）。 */
 export const PANE_PIN_STORAGE_KEY = 'oc-webui:pane-pin:v1'
@@ -239,35 +236,6 @@ export function solvePaneSpace(
 /* ------------------------------------------------------------------------- *
  * want 持久化
  * ------------------------------------------------------------------------- */
-
-/** 读取 want 偏好；无存储/坏值字段级回退 true。 */
-export function loadPaneWant(): PaneWant {
-  const fallback: PaneWant = { left: true, right: true }
-  if (typeof localStorage === 'undefined') return { ...fallback }
-  try {
-    const raw = localStorage.getItem(PANE_WANT_STORAGE_KEY)
-    if (raw === null) return { ...fallback }
-    const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null) return { ...fallback }
-    const rec = parsed as Record<string, unknown>
-    return {
-      left: typeof rec['left'] === 'boolean' ? rec['left'] : fallback.left,
-      right: typeof rec['right'] === 'boolean' ? rec['right'] : fallback.right,
-    }
-  } catch {
-    return { ...fallback }
-  }
-}
-
-/** 写入 want 偏好（workspace pane controller 在 want ref 变化时调用）。 */
-export function savePaneWant(want: PaneWant): void {
-  if (typeof localStorage === 'undefined') return
-  try {
-    localStorage.setItem(PANE_WANT_STORAGE_KEY, JSON.stringify(want))
-  } catch {
-    // 隐私模式/配额：静默放弃持久化（内存态不受影响）
-  }
-}
 
 /** 读取右栏 pin；无存储/坏值回退 false。 */
 export function loadPanePin(): boolean {

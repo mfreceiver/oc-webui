@@ -1,18 +1,17 @@
 import { computed, ref, watch } from 'vue'
 import { useBreakpoint } from '../../composables/useBreakpoint'
-import { loadPaneWant, savePaneWant, usePaneSpace } from '../../composables/usePaneState'
+import { usePaneSpace } from '../../composables/usePaneState'
 import { L_DRAG_MAX, L_MIN, R_DRAG_MAX, R_MIN } from '../../composables/shellConstants'
 
 export function useWorkspacePanes() {
   const tier = useBreakpoint()
-  const initial = loadPaneWant()
-  const wantLeft = ref(initial.left)
-  const wantRight = ref(initial.right)
+  // 折叠状态不持久化（用户裁定 2026-08-24）：每次进入会话默认双栏展开。
+  const wantLeft = ref(true)
+  const wantRight = ref(true)
   const leftOpen = ref(false)
   const rightOpen = ref(false)
   const panes = usePaneSpace(tier, wantLeft, wantRight)
 
-  watch([wantLeft, wantRight], ([left, right]) => savePaneWant({ left, right }), { flush: 'sync' })
   watch(tier, () => { leftOpen.value = false; rightOpen.value = false })
 
   function toggleLeft(): void {
