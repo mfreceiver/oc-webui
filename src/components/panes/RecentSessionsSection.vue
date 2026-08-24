@@ -112,12 +112,12 @@ function childMeta(c: SessionSkeletonV4): string {
   return agent ? `${agent} · ${rel}` : rel
 }
 
-/** 子行徽标：与 SessionRow 同优先级（pending > retry > busy）。 */
+/** 子行徽标：非 busy 保留 pending > retry；运行中 spinner 抑制 pending 指示器。 */
 function childBadge(c: SessionSkeletonV4): 'pending' | 'retry' | 'busy' | null {
-  if (props.pendingSids.has(c.id)) return 'pending'
   const status = props.statuses[`${c.directory}\0${c.id}`]
-  if (status?.type === 'retry') return 'retry'
   if (status?.type === 'busy') return 'busy'
+  if (props.pendingSids.has(c.id)) return 'pending'
+  if (status?.type === 'retry') return 'retry'
   return null
 }
 
@@ -272,7 +272,7 @@ function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
               :aria-label="`进入子会话 ${childTitle(c)}`"
               @click="emit('select', { id: c.id, directory: c.directory })"
             >
-              <!-- 待处理/重试徽标置于标题左侧；busy 在右侧使用稳定状态点，避免与网络加载圆环混淆。 -->
+              <!-- 待处理/重试徽标置于标题左侧；busy spinner 在右侧并抑制待处理点。 -->
               <span
                 v-if="childBadge(c) === 'pending'"
                 class="recent__child-badge"
@@ -291,12 +291,11 @@ function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
               </span>
               <span class="recent__child-title truncate-single">{{ childTitle(c) }}</span>
               <span class="recent__child-meta">
-                <!-- busy：agent 名保留，稳定状态点顶替时间位；非 busy：agent · 相对时间。 -->
+                <!-- busy：agent 名保留，spinner 顶替时间位；非 busy：agent · 相对时间。 -->
                 <template v-if="childBadge(c) === 'busy'">
                   <span v-if="c.agent?.trim()">{{ c.agent.trim() }} ·</span>
-                  <span
-                    class="recent__busy-dot"
-                    data-testid="child-meta-busy"
+                  <SyncedSpinner
+                    data-testid="child-meta-busy-spinner"
                     title="忙碌中"
                     aria-label="忙碌中"
                   />
@@ -477,14 +476,6 @@ function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
   font-size: var(--fs-caption);
   color: var(--on-surface-variant);
   white-space: nowrap;
-}
-
-.recent__busy-dot {
-  display: inline-block;
-  width: var(--sp-2);
-  height: var(--sp-2);
-  border-radius: var(--r-pill);
-  background: var(--state-warning-fg);
 }
 
 .recent__child-badge {

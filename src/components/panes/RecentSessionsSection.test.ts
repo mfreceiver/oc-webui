@@ -1,14 +1,25 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSkeletonV4 } from '../../api/contracts'
 import RecentSessionsSection from './RecentSessionsSection.vue'
+
+const { getChildrenMock } = vi.hoisted(() => ({ getChildrenMock: vi.fn() }))
+
+vi.mock('../../api/resources/sessions', () => ({ getChildren: getChildrenMock }))
 
 const session: SessionSkeletonV4 = {
   id: 's1', directory: '/repo', parentID: null, projectID: null, title: '会话', agent: null,
   model: null, time: { created: 1, updated: 1, archived: null }, summary: null,
   tokens_input: null, tokens_output: null, tokens_reasoning: null, tokens_cache_read: null,
   tokens_cache_write: null, revert: null, partial: false, degraded: false,
+}
+
+const child: SessionSkeletonV4 = {
+  ...session,
+  id: 'child',
+  parentID: 's1',
+  title: '子会话',
 }
 
 function props(sessions: SessionSkeletonV4[], loading: boolean) {
@@ -25,6 +36,10 @@ function props(sessions: SessionSkeletonV4[], loading: boolean) {
 }
 
 describe('RecentSessionsSection loading presentation', () => {
+  beforeEach(() => {
+    getChildrenMock.mockReset()
+  })
+
   it('空索引 initial 只在标题显示一个 spinner', () => {
     const wrapper = mount(RecentSessionsSection, {
       props: props([], true),
@@ -66,5 +81,28 @@ describe('RecentSessionsSection loading presentation', () => {
     const row = wrapper.getComponent(SessionRowProbe)
     expect(row.props('activity')).toBe(9000)
     expect(row.props('descendantSelected')).toBe(true)
+  })
+
+  it('运行中的展开子会话使用 spinner 并抑制 pending 指示器', async () => {
+    getChildrenMock.mockResolvedValue([child])
+    const SessionRowProbe = defineComponent({
+      name: 'SessionRowProbe',
+      emits: ['toggle-expand'],
+      template: '<button data-testid="expand-probe" @click="$emit(\'toggle-expand\')" />',
+    })
+    const wrapper = mount(RecentSessionsSection, {
+      props: {
+        ...props([session], false),
+        statuses: { '/repo\0child': { type: 'busy' } },
+        pendingSids: new Set(['child']),
+      },
+      global: { stubs: { SessionRow: SessionRowProbe } },
+    })
+
+    await wrapper.get('[data-testid="expand-probe"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="child-badge-pending"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="child-meta-busy-spinner"]').classes()).toContain('spinner')
   })
 })

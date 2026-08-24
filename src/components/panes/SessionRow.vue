@@ -20,7 +20,7 @@ import {
 
 /**
  * 近期会话行（redesign §2.2）：48px 高、10px 目录色点、标题 + dirBasename·相对时间
- * 副标题；徽标优先级 question/permission 待处理 > retry > busy 稳定状态点；
+ * 副标题；非 busy 时待处理 > retry，busy 时 retry > busy spinner > 待处理；
  * 选中态 secondaryContainer 圆角 8px。
  */
 const props = defineProps<{
@@ -97,7 +97,7 @@ const glyphStyle = computed(() => ({
   '--session-glyph-light': paletteForegroundColor(color.value, 3.05),
 }))
 
-/** 项目 hash 色注入（始终生效）：选中高亮底 + 操作 spinner 顶色。
+/** 项目 hash 色注入（始终生效）：选中高亮底 + busy/操作 spinner 顶色。
  *  目录缺省时不注入——选中回退 secondary-container，spinner 回退 primary。 */
 const hashStyle = computed(() =>
   props.session.directory.trim() === ''
@@ -112,15 +112,23 @@ const hashStyle = computed(() =>
  *  保证点色与消息色条/水印/选中高亮一致。 */
 const projectDotColor = computed(() => directoryColor(props.session.directory))
 
-const badge = computed<'pending' | 'retry' | 'busy' | null>(() => {
-  if (props.hasPending) return 'pending'
-  if (props.status?.type === 'retry') return 'retry'
+const hasBusyBadge = computed(() => {
   // composite（T7 rollup 权威）在场时，自身或任一子树 busy 都复用主 busy 徽标；
   // 不可用（null/undefined）时回退 SSE status.type——两个状态源不叠加。
   if (props.composite !== undefined && props.composite !== null) {
-    return props.composite.selfBusy || props.composite.busyChildCount > 0 ? 'busy' : null
+    return props.composite.selfBusy || props.composite.busyChildCount > 0
   }
-  if (props.status?.type === 'busy') return 'busy'
+  return props.status?.type === 'busy'
+})
+
+const badge = computed<'pending' | 'retry' | 'busy' | null>(() => {
+  // 正在运行时 spinner 是主状态：仅 retry 异常态可覆盖，pending/“未读”点被抑制。
+  // 非运行态保留既有 pending > retry 优先级，避免改变待人工处理的提醒语义。
+  if (hasBusyBadge.value) {
+    return props.status?.type === 'retry' ? 'retry' : 'busy'
+  }
+  if (props.hasPending) return 'pending'
+  if (props.status?.type === 'retry') return 'retry'
   return null
 })
 
@@ -211,7 +219,7 @@ function requestAction(action: 'archive' | 'delete'): void {
         <IconErrorOutline :size="14" aria-hidden="true" />重试中
       </span>
       <span v-else-if="!compact && badge === 'busy'" class="session-row__badge" data-testid="badge-busy">
-        <span class="session-row__busy-dot" :title="busyBadgeLabel" :aria-label="busyBadgeLabel" />
+        <SyncedSpinner data-testid="badge-busy-spinner" :title="busyBadgeLabel" :aria-label="busyBadgeLabel" />
       </span>
       <span
         v-else-if="!compact && showUnknownBadge"
@@ -232,7 +240,7 @@ function requestAction(action: 'archive' | 'delete'): void {
         <IconErrorOutline :size="14" aria-hidden="true" />重试中
       </span>
       <span v-else-if="badge === 'busy'" class="session-row__badge" data-testid="badge-busy">
-        <span class="session-row__busy-dot" :title="busyBadgeLabel" :aria-label="busyBadgeLabel" />
+        <SyncedSpinner data-testid="badge-busy-spinner" :title="busyBadgeLabel" :aria-label="busyBadgeLabel" />
       </span>
       <span
         v-else-if="showUnknownBadge"
@@ -476,13 +484,6 @@ function requestAction(action: 'archive' | 'delete'): void {
   gap: var(--sp-1);
   font-size: var(--fs-caption);
   color: var(--state-warning-fg);
-}
-
-.session-row__busy-dot {
-  width: var(--sp-2);
-  height: var(--sp-2);
-  border-radius: var(--r-pill);
-  background: currentColor;
 }
 
 .session-row--compact .session-row__badge--retry {
