@@ -263,6 +263,88 @@ describe('MessageTimeline', () => {
     expect(wrapper.find('[data-testid="generation-status"]').exists()).toBe(false)
   })
 
+  it('shows thinking for a live assistant with only thin placeholders, whitespace, and phase parts', () => {
+    stubIntersectionObserver()
+    stubScrollIntoView()
+    const store = messageStore()
+    const current = store.snapshot.value.entities.m1!
+    const placeholder = normalizePart({
+      id: 'thin_placeholder_m1', sessionID: 's1', messageID: 'm1', type: 'text',
+      text: '[内容已折叠，点开查看]',
+    })
+    const whitespace = normalizePart({
+      id: 'whitespace', sessionID: 's1', messageID: 'm1', type: 'text', text: ' \n ',
+    })
+    const step = normalizePart({
+      id: 'step-start', sessionID: 's1', messageID: 'm1', type: 'step-start',
+    })
+    const snapshot: SessionSnapshot = {
+      ...store.snapshot.value,
+      entities: {
+        m1: {
+          ...current,
+          parts: { [placeholder.id]: placeholder, [whitespace.id]: whitespace, [step.id]: step },
+          partOrder: [placeholder.id, whitespace.id, step.id],
+        },
+      },
+      generation: {
+        messageID: 'm1',
+        partIDs: [placeholder.id, whitespace.id, step.id],
+        phase: 'streaming',
+      },
+    }
+
+    const wrapper = mount(MessageTimeline, { props: { snapshot, loading: false, error: null } })
+
+    expect(wrapper.get('[data-testid="generation-status"]').text()).toContain('思考中')
+    expect(wrapper.find('.message__spinner').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('[内容已折叠，点开查看]')
+  })
+
+  it('replaces thinking with real draft content as soon as a token delta arrives', async () => {
+    stubIntersectionObserver()
+    stubScrollIntoView()
+    const store = new SessionMessageStore('/repo', 's1')
+    store.dispatch({
+      type: 'stream.snapshot', directory: '/repo', sessionID: 's1', messageID: 'm1',
+      partID: 'thin_placeholder_m1', phase: 'active', text: '[内容已折叠，点开查看]',
+    })
+    const wrapper = mount(MessageTimeline, {
+      props: { snapshot: store.snapshot.value, loading: false, error: null },
+    })
+    expect(wrapper.get('[data-testid="generation-status"]').text()).toContain('思考中')
+
+    store.dispatch({
+      type: 'stream.delta', directory: '/repo', sessionID: 's1', messageID: 'm1',
+      partID: 'draft', text: '真实回复', partEventRevision: 1,
+    })
+    await wrapper.setProps({ snapshot: store.snapshot.value })
+    await nextTick()
+
+    expect(wrapper.text()).toContain('真实回复')
+    expect(wrapper.text()).not.toContain('思考中')
+    expect(wrapper.text()).not.toContain('[内容已折叠，点开查看]')
+  })
+
+  it('does not show thinking for settled authoritative content', () => {
+    stubIntersectionObserver()
+    stubScrollIntoView()
+    const base = roleSnapshot()
+    const assistant = base.entities.a1!
+    const snapshot: SessionSnapshot = {
+      ...base,
+      entities: {
+        ...base.entities,
+        a1: { ...assistant, authority: 'rest', settled: true },
+      },
+    }
+
+    const wrapper = mount(MessageTimeline, { props: { snapshot, loading: false, error: null } })
+
+    expect(wrapper.text()).toContain('assistant response')
+    expect(wrapper.text()).not.toContain('思考中')
+  })
+
   it('shows generating, truncated, and reconnecting generation states', async () => {
     stubIntersectionObserver()
     stubScrollIntoView()

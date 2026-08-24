@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { MessageInfo } from '../../../api/contracts'
 import type { SessionSnapshot } from '../../../state/domain'
-import { buildBlocks } from '../../../state/blocks'
+import { buildBlocks, type UiPart } from '../../../state/blocks'
 import { IconKeyboardArrowDown } from '../../../components/chat/icons'
 import AsyncState from '../../../ui/feedback/AsyncState.vue'
 import PartRenderer from '../parts/PartRenderer.vue'
@@ -68,10 +68,21 @@ function isFrameworkNoticeOnly(messageID: string): boolean {
   const messageBlocks = blocks(messageID)
   return messageBlocks.length > 0 && messageBlocks.every((part) => part.kind === 'frameworkNotice')
 }
+function isRenderableActualPart(part: UiPart): boolean {
+  if (part.kind === 'step') return false
+  if (part.kind === 'text' || part.kind === 'reasoning') return part.text.trim().length > 0
+  return true
+}
+function hasRenderableActualContent(messageID: string): boolean {
+  return blocks(messageID).some(isRenderableActualPart)
+}
 type GenerationStatus = { label: string; spinning: boolean } | null
 function generationStatus(messageID: string): GenerationStatus {
   const generation = props.snapshot.generation
   if (generation?.messageID !== messageID) return null
+  if (generation.phase === 'streaming' && !hasRenderableActualContent(messageID)) {
+    return { label: '思考中…', spinning: true }
+  }
   if (props.snapshot.needsResync && generation.phase === 'streaming') return { label: 'Reconnecting…', spinning: true }
   if (generation.phase === 'streaming') return { label: 'Generating…', spinning: true }
   if (generation.phase === 'truncated') return { label: 'Response truncated', spinning: false }

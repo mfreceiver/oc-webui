@@ -77,6 +77,8 @@ export type UiPart =
   | StepUiPart
   | UnknownUiPart
 
+const THIN_PLACEHOLDER_PREFIX = 'thin_placeholder_'
+
 const TASK_OPEN_TAG_RE = /^<task\b([^>]*)>/
 const TASK_CLOSE_TAG = '</task>'
 const TASK_SUMMARY_RE = /<summary>([\s\S]*?)<\/summary>/
@@ -120,41 +122,43 @@ export function buildBlocks(
   phase: UiPartPhase,
   role: 'user' | 'assistant' = 'assistant',
 ): readonly UiPart[] {
-  return parts.map((part): UiPart => {
-    const base = { id: part.id, messageID: part.messageID, phase }
-    if (part.kind === 'text' && role === 'user') {
-      const notice = parseFrameworkNoticeText(part.text ?? '')
-      if (notice !== null) return { ...base, ...notice }
-    }
-    switch (part.kind) {
-      case 'text':
-      case 'reasoning':
-        return { ...base, kind: part.kind, text: part.text ?? '' }
-      case 'tool': {
-        const subagent = normalizeSubagentPart(part)
-        if (subagent !== null) return { ...base, kind: 'subagent', ...subagent }
-        return {
-          ...base,
-          kind: 'tool',
-          toolName: part.toolName ?? 'Tool',
-          toolCategory: part.toolCategory ?? 'other',
-          state: part.state,
-        }
+  return parts
+    .filter((part) => !part.id.startsWith(THIN_PLACEHOLDER_PREFIX))
+    .map((part): UiPart => {
+      const base = { id: part.id, messageID: part.messageID, phase }
+      if (part.kind === 'text' && role === 'user') {
+        const notice = parseFrameworkNoticeText(part.text ?? '')
+        if (notice !== null) return { ...base, ...notice }
       }
-      case 'patch':
-        return {
-          ...base,
-          kind: 'patch',
-          files: part.files,
-          filesTotal: part.filesTotal,
-          state: part.state,
+      switch (part.kind) {
+        case 'text':
+        case 'reasoning':
+          return { ...base, kind: part.kind, text: part.text ?? '' }
+        case 'tool': {
+          const subagent = normalizeSubagentPart(part)
+          if (subagent !== null) return { ...base, kind: 'subagent', ...subagent }
+          return {
+            ...base,
+            kind: 'tool',
+            toolName: part.toolName ?? 'Tool',
+            toolCategory: part.toolCategory ?? 'other',
+            state: part.state,
+          }
         }
-      case 'question':
-        return { ...base, kind: 'question', state: part.state }
-      case 'step':
-        return { ...base, kind: 'step', state: part.state }
-      case 'unknown':
-        return { ...base, kind: 'unknown', wireType: part.wireType, raw: part.raw }
-    }
-  })
+        case 'patch':
+          return {
+            ...base,
+            kind: 'patch',
+            files: part.files,
+            filesTotal: part.filesTotal,
+            state: part.state,
+          }
+        case 'question':
+          return { ...base, kind: 'question', state: part.state }
+        case 'step':
+          return { ...base, kind: 'step', state: part.state }
+        case 'unknown':
+          return { ...base, kind: 'unknown', wireType: part.wireType, raw: part.raw }
+      }
+    })
 }
