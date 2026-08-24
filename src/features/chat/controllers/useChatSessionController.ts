@@ -1,7 +1,8 @@
 import { computed, effectScope, readonly, ref, shallowRef, watch, type ComputedRef, type InjectionKey, type Ref, type ShallowRef } from 'vue'
 import type { ProviderEntry } from '../../../api/contracts/catalogs'
 import { sendPrompt as sendPromptResource } from '../../../api/resources/messages'
-import { executeCommand as executeCommandResource } from '../../../api/resources/sessions'
+import { executeCommand as executeCommandResource, getChildren as getChildrenResource, getSessionStatus as getSessionStatusResource } from '../../../api/resources/sessions'
+import type { SessionSkeletonV4, SessionStatus } from '../../../api/contracts/sessions'
 import { getProviders, listCommands } from '../../../api/resources/catalogs'
 import type { CommandInput, MessageSkeleton, PromptInput } from '../../../api/contracts'
 import type { SessionSnapshot } from '../../../state/domain'
@@ -56,6 +57,8 @@ export interface ChatSessionController {
   readonly loading: Ref<boolean>
   readonly error: Ref<string | null>
   readonly mutation: Ref<ChatMutation>
+  readonly selfBusy: Ref<boolean>
+  readonly busyChildCount: Ref<number>
   readonly selectedAgent: Ref<string | null>
   readonly selectedModel: Ref<ComposerModelSelection | null>
   readonly expandedMessageIDs: ComputedRef<readonly string[]>
@@ -75,6 +78,7 @@ export interface ChatSessionController {
   revert(messageID: string): Promise<boolean>
   fork(messageID?: string): Promise<boolean>
   abort(): Promise<boolean>
+  refreshSessionStatus(): Promise<void>
   setExpanded(messageID: string, expanded: boolean): void
   recover(): Promise<void>
   dispose(): void
@@ -95,12 +99,22 @@ export interface ChatSessionControllerOptions {
   listCommands?: typeof listCommands
   schedule?: (callback: () => void, delayMs: number) => TimerHandle
   cancelSchedule?: (handle: TimerHandle) => void
+  getSessionStatus?: typeof getSessionStatusResource
+  getChildren?: typeof getChildrenResource
+  /** 会话状态轮询间隔；0 = 禁用（测试用手动 refreshSessionStatus）。 */
+  statusPollMs?: number
   providers?: Readonly<ShallowRef<ProviderEntry[]>>
 }
 
 function message(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 
 const FALLBACK_CONTEXT_LIMIT = 200_000
+
+/** 会话 busy 指示（composer 计数 pill / 强制中止）的默认轮询间隔。 */
+const SESSION_STATUS_POLL_MS = 15_000
+
+/** 子树遍历（busy 计数与强制中止收集）的节点上限，防环与失控。 */
+const SUBTREE_NODE_LIMIT = 64
 
 function objectValue(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -204,6 +218,11 @@ export function createChatSessionController(options: ChatSessionControllerOption
   const loading = ref(false)
   const error = ref<string | null>(null)
   const mutation = ref<ChatMutation>('idle')
+  const selfBusy = ref(false)
+  const busyChildCount = ref(0)
+  const getSessionStatusDep = options.getSessionStatus ?? getSessionStatusResource
+  const getChildrenDep = options.getChildren ?? getChildrenResource
+  let statusTimer: ReturnType<typeof setInterval> | null = null
   const sessionTitle = ref<string | null>(null)
   const expanded = ref(new Set<string>())
   const catchups = new Map<string, TimerHandle>()
@@ -320,6 +339,7 @@ export function createChatSessionController(options: ChatSessionControllerOption
 
   async function loadInitial(): Promise<void> {
     const generation = ++initialLoadGeneration
+    startStatusPolling()
     loading.value = true; error.value = null
     const result = await sync.sync({ operation: 'initial' })
     if (disposed || generation !== initialLoadGeneration) return
@@ -361,6 +381,8 @@ export function createChatSessionController(options: ChatSessionControllerOption
         await sendPrompt(options.sessionID, input, { directory: options.directory })
       }
       draft.value = ''
+      selfBusy.value = true // 乐观置位：提示已受理，服务器侧 busy 由轮询校正
+      void refreshSessionStatus()
       return true
     } catch (cause) {
       error.value = message(cause)
@@ -374,6 +396,62 @@ export function createChatSessionController(options: ChatSessionControllerOption
     try { await action(); return true }
     catch (cause) { error.value = message(cause); return false }
     finally { mutation.value = 'idle' }
+  }
+
+  /** 广度优先收集子树会话 ID（自 + 全部后代）；单个 getChildren 失败跳过该分支。 */
+  async function collectSubtreeIDs(): Promise<string[]> {
+    const ids = [options.sessionID]
+    const visited = new Set<string>([options.sessionID])
+    const queue = [options.sessionID]
+    while (queue.length > 0 && visited.size < SUBTREE_NODE_LIMIT) {
+      const current = queue.shift()!
+      let children: SessionSkeletonV4[]
+      try { children = await getChildrenDep(current, { directory: options.directory }) }
+      catch { continue }
+      for (const child of children) {
+        if (visited.has(child.id) || visited.size >= SUBTREE_NODE_LIMIT) continue
+        visited.add(child.id)
+        ids.push(child.id)
+        queue.push(child.id)
+      }
+    }
+    return ids
+  }
+
+  /** 会话状态刷新：selfBusy（自身）+ busyChildCount（全部 busy 后代，递归）。 */
+  async function refreshSessionStatus(): Promise<void> {
+    if (disposed) return
+    try {
+      const statuses: Record<string, SessionStatus> = await getSessionStatusDep({ directory: options.directory })
+      if (disposed) return
+      selfBusy.value = statuses[options.sessionID]?.type === 'busy'
+      let count = 0
+      const visited = new Set<string>([options.sessionID])
+      const queue = [options.sessionID]
+      while (queue.length > 0 && visited.size < SUBTREE_NODE_LIMIT) {
+        const current = queue.shift()!
+        let children: SessionSkeletonV4[]
+        try { children = await getChildrenDep(current, { directory: options.directory }) }
+        catch { continue }
+        for (const child of children) {
+          if (visited.has(child.id) || visited.size >= SUBTREE_NODE_LIMIT) continue
+          visited.add(child.id)
+          if (statuses[child.id]?.type === 'busy') count += 1
+          queue.push(child.id)
+        }
+      }
+      busyChildCount.value = count
+    } catch {
+      // 状态端点失败：保持既有指示，不打断聊天。
+    }
+  }
+
+  /** loadInitial 首次调用时启动（幂等）；statusPollMs<=0 禁用。 */
+  function startStatusPolling(): void {
+    const interval = options.statusPollMs ?? SESSION_STATUS_POLL_MS
+    if (statusTimer !== null || interval <= 0) return
+    void refreshSessionStatus()
+    statusTimer = setInterval(() => { void refreshSessionStatus() }, interval)
   }
 
   const eventTarget: BridgeSessionTarget = {
@@ -390,6 +468,8 @@ export function createChatSessionController(options: ChatSessionControllerOption
     loading: readonly(loading) as Ref<boolean>,
     error: readonly(error) as Ref<string | null>,
     mutation: readonly(mutation) as Ref<ChatMutation>,
+    selfBusy: readonly(selfBusy) as Ref<boolean>,
+    busyChildCount: readonly(busyChildCount) as Ref<number>,
     selectedAgent: preferences.selectedAgent,
     selectedModel: preferences.selectedModel,
     expandedMessageIDs: computed(() => [...expanded.value]),
@@ -421,7 +501,25 @@ export function createChatSessionController(options: ChatSessionControllerOption
     },
     revert: (messageID) => runCommand('reverting', () => commands.revert(options.sessionID, options.directory, messageID)),
     fork: (messageID) => runCommand('forking', () => commands.fork(options.sessionID, options.directory, messageID)),
-    abort: () => runCommand('aborting', () => commands.abort(options.sessionID, options.directory)),
+    /** 强制中止：子代理运行中（busyChildCount>0）中止整个子树；否则仅当前会话。
+        sending 态可用（打断本地在途发送）；reverting/forking/aborting 互斥拒绝。 */
+    abort: async () => {
+      if (mutation.value !== 'idle' && mutation.value !== 'sending') return false
+      mutation.value = 'aborting'; error.value = null
+      try {
+        const ids = busyChildCount.value > 0 ? await collectSubtreeIDs() : [options.sessionID]
+        await Promise.allSettled(ids.map((id) => commands.abort(id, options.directory)))
+        return true
+      } catch (cause) {
+        error.value = message(cause)
+        return false
+      } finally {
+        mutation.value = 'idle'
+        selfBusy.value = false
+        void refreshSessionStatus()
+      }
+    },
+    refreshSessionStatus,
     setExpanded(messageID, value) {
       const next = new Set(expanded.value)
       if (value) next.add(messageID); else next.delete(messageID)
@@ -439,6 +537,10 @@ export function createChatSessionController(options: ChatSessionControllerOption
       providerLoad = null
       for (const handle of catchups.values()) cancelSchedule(handle)
       catchups.clear()
+      if (statusTimer !== null) {
+        clearInterval(statusTimer)
+        statusTimer = null
+      }
       sync.dispose()
       store.dispose()
     },

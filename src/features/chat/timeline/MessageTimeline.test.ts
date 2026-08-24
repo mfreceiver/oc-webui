@@ -139,8 +139,12 @@ describe('MessageTimeline', () => {
 
     const assistant = wrapper.get('[data-testid="assistant-timeline-row"]')
     const user = wrapper.get('[data-testid="user-timeline-row"]')
-    expect(assistant.find('[data-testid="message-actions"]').exists()).toBe(false)
-    expect(assistant.find('button').exists()).toBe(false)
+    /* assistant 行仅有 copy（无 revert/fork）；user 行三按钮齐全。 */
+    expect(assistant.find('[data-testid="message-copy-btn"]').exists()).toBe(true)
+    expect(assistant.find('[data-testid="message-revert-btn"]').exists()).toBe(false)
+    expect(assistant.find('[data-testid="message-fork-btn"]').exists()).toBe(false)
+    const copy = user.get('[data-testid="message-copy-btn"]')
+    expect(copy.attributes('aria-label')).toBe('复制正文')
     const revert = user.get('[data-testid="message-revert-btn"]')
     const fork = user.get('[data-testid="message-fork-btn"]')
     expect(revert.attributes('aria-label')).toBe('Revert')
@@ -155,6 +159,27 @@ describe('MessageTimeline', () => {
     await fork.trigger('click')
     expect(wrapper.emitted('revert')).toEqual([['u1']])
     expect(wrapper.emitted('fork')).toEqual([['u1']])
+  })
+
+  it('copies message body as markdown with a unified toast', async () => {
+    stubIntersectionObserver()
+    stubScrollIntoView()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const wrapper = mount(MessageTimeline, {
+      props: { snapshot: roleSnapshot(), loading: false, error: null },
+    })
+
+    const assistant = wrapper.get('[data-testid="assistant-timeline-row"] [data-testid="message-copy-btn"]')
+    await assistant.trigger('click')
+    expect(writeText).toHaveBeenCalledWith('assistant response')
+    const { useToast } = await import('../../../ui/feedback/useToast')
+    const toasts = useToast().toasts
+    expect(toasts.value.at(-1)).toMatchObject({ kind: 'success', message: '已复制正文（Markdown）' })
+
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    await assistant.trigger('click')
+    expect(toasts.value.at(-1)).toMatchObject({ kind: 'error', message: '复制失败：剪贴板不可用' })
   })
 
   it('collapses user messages taller than 320px and toggles the full body', async () => {

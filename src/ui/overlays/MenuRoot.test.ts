@@ -1,6 +1,8 @@
 import { mount, type ComponentMountingOptions } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import { h, nextTick } from 'vue'
+// 布局效果（max-height 内滚 + flip-block 配合）不可测——以 ?raw 源码断言代替。
+import source from './MenuRoot.vue?raw'
 import MenuRoot from './MenuRoot.vue'
 
 type MenuSlots = NonNullable<ComponentMountingOptions<typeof MenuRoot>['slots']>
@@ -147,5 +149,10 @@ describe('MenuRoot', () => {
     await nextTick()
     expect(activeTestId()).toBe('mi-a')
     wrapper.unmount()
+  })
+
+  it('长列表菜单内滚：.menu-root 限高 + overflow-y（配合 PopoverRoot flip-block，长 model 菜单上下都放得下）', () => {
+    expect(source).toMatch(/\.menu-root\s*\{[^}]*max-height:\s*min\(60vh,\s*480px\);/s)
+    expect(source).toMatch(/\.menu-root\s*\{[^}]*overflow-y:\s*auto;/s)
   })
 })

@@ -2,19 +2,32 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { MessageInfo } from '../../../api/contracts'
 import { directoryColor } from '../../../composables/useDirectoryColor'
-import { IconCallSplit, IconUndo } from '../../../components/chat/icons'
+import { IconCallSplit, IconContentCopy, IconUndo } from '../../../components/chat/icons'
+import { useToast } from '../../../ui/feedback/useToast'
 import { formatMessageTime } from './timelineMessageMeta'
 
 export type UserTimelineInfo = Pick<MessageInfo, 'id' | 'time' | 'agent' | 'modelID'>
 
 const props = withDefaults(
-  defineProps<{ info: UserTimelineInfo; directory?: string }>(),
-  { directory: '/' },
+  defineProps<{ info: UserTimelineInfo; directory?: string; copyMarkdown?: string | null }>(),
+  { directory: '/', copyMarkdown: null },
 )
 const emit = defineEmits<{
   revert: [messageID: string]
   fork: [messageID: string]
 }>()
+
+const toast = useToast()
+async function copyContent(): Promise<void> {
+  const text = props.copyMarkdown
+  if (text === null || text === '') return
+  try {
+    await navigator.clipboard.writeText(text)
+    toast.push('已复制正文（Markdown）', { kind: 'success' })
+  } catch {
+    toast.push('复制失败：剪贴板不可用', { kind: 'error' })
+  }
+}
 
 const rowStyle = computed(() => ({ '--message-directory-color': directoryColor(props.directory) }))
 const time = computed(() => formatMessageTime(props.info.time.created))
@@ -73,6 +86,16 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
     </div>
     <footer class="user-timeline-row__footer">
       <div class="user-timeline-row__actions" data-testid="message-actions">
+        <button
+          type="button"
+          data-testid="message-copy-btn"
+          aria-label="复制正文"
+          title="复制正文（Markdown）"
+          :disabled="copyMarkdown === null"
+          @click="copyContent"
+        >
+          <IconContentCopy :size="14" />
+        </button>
         <button
           type="button"
           data-testid="message-revert-btn"
@@ -209,7 +232,12 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
   cursor: pointer;
 }
 
-.user-timeline-row__actions button:hover,
+.user-timeline-row__actions button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.user-timeline-row__actions button:not(:disabled):hover,
 .user-timeline-row__actions button:focus-visible { background: var(--surface-hover); }
 
 @media (hover: none), (pointer: coarse) {

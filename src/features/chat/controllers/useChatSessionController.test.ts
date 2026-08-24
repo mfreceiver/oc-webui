@@ -311,3 +311,116 @@ describe('createChatSessionController', () => {
     controller.dispose()
   })
 })
+
+describe('createChatSessionController：会话 busy 状态与强制中止', () => {
+  const child = (id: string, parentID: string) => ({ id, parentID })
+
+  it('refreshSessionStatus 汇出 selfBusy 与递归 busy 后代计数', async () => {
+    const getSessionStatus = vi.fn().mockResolvedValue({
+      s1: { type: 'busy' }, c1: { type: 'busy' }, c2: { type: 'idle' }, g1: { type: 'busy' },
+    })
+    const getChildren = vi.fn().mockImplementation(async (sid: string) =>
+      sid === 's1' ? [child('c1', 's1'), child('c2', 's1')] : sid === 'c1' ? [child('g1', 'c1')] : [])
+    const controller = createChatSessionController({
+      directory: '/repo', sessionID: 's1', statusPollMs: 0,
+      getSessionStatus, getChildren,
+      commands: { abort: vi.fn().mockResolvedValue(undefined) } as never,
+    })
+    await controller.refreshSessionStatus()
+    expect(controller.selfBusy.value).toBe(true)
+    expect(controller.busyChildCount.value).toBe(2) // c1 + 孙代 g1；idle 的 c2 不计
+    controller.dispose()
+  })
+
+  it('busyChildCount>0 时 abort 中止整个子树；无 busy 后代时仅当前会话', async () => {
+    const abort = vi.fn().mockResolvedValue(undefined)
+    const getSessionStatus = vi.fn().mockResolvedValue({ s1: { type: 'idle' }, c1: { type: 'busy' } })
+    const getChildren = vi.fn().mockImplementation(async (sid: string) => sid === 's1' ? [child('c1', 's1')] : [])
+    const controller = createChatSessionController({
+      directory: '/repo', sessionID: 's1', statusPollMs: 0, getSessionStatus, getChildren,
+      commands: { abort } as never,
+    })
+    await controller.refreshSessionStatus()
+    expect(controller.busyChildCount.value).toBe(1)
+    await expect(controller.abort()).resolves.toBe(true)
+    expect(abort).toHaveBeenCalledTimes(2)
+    expect(abort).toHaveBeenCalledWith('s1', '/repo')
+    expect(abort).toHaveBeenCalledWith('c1', '/repo')
+    expect(controller.mutation.value).toBe('idle')
+    controller.dispose()
+
+    const single = createChatSessionController({
+      directory: '/repo', sessionID: 's2', statusPollMs: 0,
+      getSessionStatus: vi.fn().mockResolvedValue({ s2: { type: 'idle' } }),
+      getChildren: vi.fn().mockResolvedValue([]),
+      commands: { abort } as never,
+    })
+    await single.refreshSessionStatus()
+    await expect(single.abort()).resolves.toBe(true)
+    expect(abort).toHaveBeenCalledTimes(3)
+    expect(abort).toHaveBeenLastCalledWith('s2', '/repo')
+    single.dispose()
+  })
+
+  it('sending 态可被打断：abort 不再被 mutation 守卫拒绝', async () => {
+    let finishSend!: (value: unknown) => void
+    const sendPrompt = vi.fn(() => new Promise((resolve) => { finishSend = resolve }))
+    const abort = vi.fn().mockResolvedValue(undefined)
+    const controller = createChatSessionController({
+      directory: '/repo', sessionID: 's1', statusPollMs: 0,
+      sendPrompt: sendPrompt as never,
+      getSessionStatus: vi.fn().mockResolvedValue({ s1: { type: 'idle' } }),
+      getChildren: vi.fn().mockResolvedValue([]),
+      commands: { abort } as never,
+    })
+    controller.draft.value = 'hi'
+    const sending = controller.send()
+    expect(controller.mutation.value).toBe('sending')
+    await expect(controller.abort()).resolves.toBe(true)
+    expect(abort).toHaveBeenCalledWith('s1', '/repo')
+    finishSend(undefined)
+    await sending
+    expect(controller.mutation.value).toBe('idle')
+    controller.dispose()
+  })
+
+  it('send 成功后乐观置 selfBusy 并触发状态刷新', async () => {
+    const sendPrompt = vi.fn().mockResolvedValue(undefined)
+    const getSessionStatus = vi.fn().mockResolvedValue({ s1: { type: 'busy' } })
+    const controller = createChatSessionController({
+      directory: '/repo', sessionID: 's1', statusPollMs: 0, sendPrompt: sendPrompt as never,
+      getSessionStatus, getChildren: vi.fn().mockResolvedValue([]),
+      commands: { abort: vi.fn() } as never,
+    })
+    controller.draft.value = 'hello'
+    await expect(controller.send()).resolves.toBe(true)
+    expect(controller.selfBusy.value).toBe(true) // 乐观置位（服务器侧 busy 由轮询校正）
+    await controller.refreshSessionStatus()
+    expect(getSessionStatus).toHaveBeenCalledWith({ directory: '/repo' })
+    controller.dispose()
+  })
+
+  it('loadInitial 启动状态轮询，dispose 停止', async () => {
+    vi.useFakeTimers()
+    try {
+      const getSessionStatus = vi.fn().mockResolvedValue({})
+      const getChildren = vi.fn().mockResolvedValue([])
+      const controller = createChatSessionController({
+        directory: '/repo', sessionID: 's1', statusPollMs: 1_000,
+        getSessionStatus, getChildren,
+        sync: { sync: vi.fn().mockResolvedValue({ status: 'committed', changed: false }), syncAuthorityMessage: vi.fn(), schedule: vi.fn(), dispose: vi.fn() } as never,
+        recovery: { resync: vi.fn() },
+        commands: { abort: vi.fn() } as never,
+      })
+      await controller.loadInitial()
+      expect(getSessionStatus).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(getSessionStatus).toHaveBeenCalledTimes(2)
+      controller.dispose()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(getSessionStatus).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

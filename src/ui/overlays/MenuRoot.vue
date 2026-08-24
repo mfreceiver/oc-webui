@@ -115,5 +115,11 @@ function onKeydown(event: KeyboardEvent): void {
   /* 限宽防长描述单行撑爆（grid max-content 会让 abspos panel shrink-to-fit
      取到近视口宽，夹紧后脱离 trigger 对齐）；限宽后描述换行，菜单保持紧凑 */
   max-width: 420px;
+  /* 限高内滚：长 model 列表原本把 panel 撑到 ~100vh，PopoverRoot 的
+     flip-block 要求翻转后「完整可见」才采纳——两侧都放不下时 flip 被拒绝，
+     panel 停在 anchor 下方、底部被移动端键盘/屏幕边遮挡。限到 60vh/480px
+     后上下两侧都容纳得下，flip 生效方向合理；超出部分在菜单内部滚动。 */
+  max-height: min(60vh, 480px);
+  overflow-y: auto;
 }
 </style>

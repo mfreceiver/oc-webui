@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useCatalogs, useModelCatalog } from '../../../composables/useResourceQueries'
+import ConfirmDialog from '../../../ui/overlays/ConfirmDialog.vue'
 import MenuItem from '../../../ui/overlays/MenuItem.vue'
 import MenuRoot from '../../../ui/overlays/MenuRoot.vue'
+import { CHAT_SESSION_CONTROLLER } from '../controllers/useChatSessionController'
 import type { ComposerModelSelection } from './useComposerPreferences'
 
 const props = defineProps<{
@@ -25,8 +27,20 @@ const commandOpen = ref(false)
 const commandIndex = ref(0)
 const commandMenuEl = ref<HTMLDivElement | null>(null)
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
+// ChatSessionView provide 的会话控制器：busy 指示（子代理计数/自身运行）数据源。
+// 未注入（单测/独立挂载）时回退为「无 busy」，行为与旧调用方完全一致。
+const session = inject(CHAT_SESSION_CONTROLLER, null)
 
-const busy = computed(() => props.mutation !== 'idle')
+const selfBusy = computed(() => session?.selfBusy.value === true)
+const busyChildCount = computed(() => session?.busyChildCount.value ?? 0)
+const subagentBusy = computed(() => busyChildCount.value > 0)
+const confirming = ref(false)
+
+const busy = computed(() => props.mutation !== 'idle' || selfBusy.value)
+// 发送钮与停止钮互斥：自身 busy 时停止取代发送；idle root + busy children 时并列（可继续输入、也可强制中止）。
+const showSend = computed(() => props.mutation === 'idle' && !selfBusy.value)
+const showStop = computed(() =>
+  props.mutation !== 'aborting' && (props.mutation !== 'idle' || selfBusy.value || subagentBusy.value))
 const commandQuery = computed(() => /^\/([^\s]*)$/.exec(model.value)?.[1]?.toLowerCase() ?? null)
 const commandMatches = computed(() => commandQuery.value === null ? [] : catalogs.commands.value
   .filter((command) => command.name.toLowerCase().includes(commandQuery.value ?? ''))
@@ -88,6 +102,15 @@ function submit(): void {
   if (busy.value || model.value.trim() === '') return
   emit('submit')
 }
+/** 停止（强制中止）一律经确认弹窗：子代理运行时将中止当前会话及运行中的子任务。 */
+function requestAbort(): void {
+  if (props.mutation === 'aborting') return
+  confirming.value = true
+}
+// abort 已在途（mutation 进入 aborting）时收敛确认弹窗，避免残留。
+watch(() => props.mutation, (value) => {
+  if (value === 'aborting') confirming.value = false
+})
 
 function onTextareaKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
@@ -118,7 +141,7 @@ function onTextareaKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <form class="composer" :class="{ 'composer--busy': mutation !== 'idle' }" @submit.prevent="submit">
+  <form class="composer" :class="{ 'composer--busy': mutation !== 'idle' || selfBusy || subagentBusy }" @submit.prevent="submit">
     <div class="composer__meta">
       <MenuRoot :open="agentOpen" @update:open="agentOpen = $event">
         <template #trigger>
@@ -148,17 +171,13 @@ function onTextareaKeydown(event: KeyboardEvent): void {
         </MenuItem>
         <MenuItem v-for="agent in catalogs.agents.value" :key="agent.name" :data-testid="`agent-option-${agent.name}`" @select="emit('select-agent', agent.name); agentOpen = false">
           <span class="composer__menu-option">
-            <span class="composer__menu-copy">
-              <span>{{ agent.name }}</span><small v-if="agent.description">{{ agent.description }}</small>
-            </span>
+            <span>{{ agent.name }}</span>
             <svg v-if="agentName === agent.name" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
           </span>
         </MenuItem>
         <MenuItem v-if="agentName !== null && !catalogs.agents.value.some(a => a.name === agentName)" :key="`session-${agentName}`" :data-testid="`agent-option-${agentName}`" @select="emit('select-agent', agentName); agentOpen = false">
           <span class="composer__menu-option">
-            <span class="composer__menu-copy">
-              <span>{{ agentName }}</span>
-            </span>
+            <span>{{ agentName }}</span>
             <svg class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
           </span>
         </MenuItem>
@@ -193,27 +212,29 @@ function onTextareaKeydown(event: KeyboardEvent): void {
           <span class="composer__menu-group" role="presentation">{{ provider.name }}</span>
           <MenuItem v-for="entry in provider.models" :key="`${provider.id}:${entry.id}`" :data-testid="`model-option-${provider.id}-${entry.id}`" @select="emit('select-model', { providerID: provider.id, modelID: entry.id }); modelOpen = false">
             <span class="composer__menu-option">
-              <span class="composer__menu-copy">
-                <span>{{ entry.name }}</span><small>{{ provider.name }}</small>
-              </span>
-            <svg v-if="selectedModel?.providerID === provider.id && selectedModel?.modelID === entry.id" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
-          </span>
+              <span>{{ entry.name }}</span>
+              <svg v-if="selectedModel?.providerID === provider.id && selectedModel?.modelID === entry.id" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
+            </span>
           </MenuItem>
         </template>
         <MenuItem v-if="sessionModelFallback !== null" :key="`session-${sessionModelFallback.providerID}-${sessionModelFallback.modelID}`" :data-testid="`model-option-${sessionModelFallback.providerID}-${sessionModelFallback.modelID}`" @select="emit('select-model', sessionModelFallback); modelOpen = false">
           <span class="composer__menu-option">
-            <span class="composer__menu-copy">
-              <span>{{ sessionModelFallback.modelID }}</span><small>{{ sessionModelFallback.providerID }}</small>
-            </span>
+            <span>{{ sessionModelFallback.modelID }}</span>
             <svg class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
           </span>
         </MenuItem>
       </MenuRoot>
 
-      <span v-if="mutation !== 'idle'" class="composer__activity" aria-live="polite">
-        <span class="composer__activity-dot" aria-hidden="true" />
-        {{ mutation === 'aborting' ? '正在停止' : '正在生成 · 可停止' }}
-      </span>
+      <div class="composer__live">
+        <span v-if="subagentBusy" class="composer__subagents-pill" data-testid="subagents-pill" role="status">
+          <span class="composer__subagents-dot" aria-hidden="true" />
+          {{ busyChildCount }} 个子任务运行中
+        </span>
+        <span v-if="mutation !== 'idle' || selfBusy" class="composer__activity" aria-live="polite">
+          <span class="composer__activity-dot" aria-hidden="true" />
+          {{ mutation === 'aborting' ? '正在停止' : mutation !== 'idle' ? '正在生成 · 可停止' : '运行中 · 可停止' }}
+        </span>
+      </div>
     </div>
 
     <div class="composer__input-zone">
@@ -253,7 +274,7 @@ function onTextareaKeydown(event: KeyboardEvent): void {
           v-model="model"
           class="composer__textarea"
           rows="1"
-          :placeholder="mutation === 'aborting' ? '正在停止生成…' : mutation !== 'idle' ? '正在生成…' : 'Message…'"
+          :placeholder="mutation === 'aborting' ? '正在停止生成…' : mutation !== 'idle' || selfBusy ? '正在生成…' : 'Message…'"
           aria-label="Message"
           :disabled="mutation === 'aborting'"
           role="combobox"
@@ -267,9 +288,10 @@ function onTextareaKeydown(event: KeyboardEvent): void {
 
         <div class="composer__actions">
           <button
-            v-if="mutation === 'idle'"
+            v-if="showSend"
             type="submit"
             class="composer__action composer__action--send"
+            data-testid="composer-send"
             :disabled="model.trim() === ''"
             aria-label="Send message"
             title="Send message"
@@ -277,17 +299,18 @@ function onTextareaKeydown(event: KeyboardEvent): void {
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" /></svg>
           </button>
           <button
-            v-else-if="mutation !== 'aborting'"
+            v-if="showStop"
             type="button"
             class="composer__action composer__action--stop"
+            data-testid="composer-stop"
             aria-label="Stop generation"
             title="Stop generation"
-            @click="emit('abort')"
+            @click="requestAbort"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6z" /></svg>
           </button>
           <button
-            v-else
+            v-if="mutation === 'aborting'"
             type="button"
             class="composer__action composer__action--stop composer__action--stopping"
             disabled
@@ -299,6 +322,18 @@ function onTextareaKeydown(event: KeyboardEvent): void {
         </div>
       </div>
     </div>
+
+    <ConfirmDialog
+      :open="confirming"
+      title="停止生成"
+      body="确认停止？将中止当前会话及运行中的子任务，已输出的内容会保留。"
+      confirm-text="停止"
+      cancel-text="取消"
+      danger
+      @update:open="confirming = $event"
+      @confirm="emit('abort')"
+      @cancel="confirming = false"
+    />
   </form>
 </template>
 
@@ -392,12 +427,43 @@ function onTextareaKeydown(event: KeyboardEvent): void {
 
 .composer__selector--open .composer__selector-chevron { transform: rotate(180deg); }
 
+/* 运行时指示组（子任务计数 pill + busy 活动），统一右对齐。 */
+.composer__live {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--control-height);
+  margin-left: auto;
+}
+
+.composer__subagents-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--r-pill);
+  background: var(--surface-c-high);
+  color: var(--on-surface-variant);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+
+.composer__subagents-dot {
+  flex: none;
+  width: var(--sp-2);
+  height: var(--sp-2);
+  border-radius: var(--r-pill);
+  background: var(--state-success-fg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--state-success-fg) 16%, transparent);
+  animation: composer-activity 1400ms var(--ease-out) infinite;
+}
+
 .composer__activity {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
   min-height: var(--control-height);
-  margin-left: auto;
   color: var(--on-surface-variant);
   font-size: var(--fs-small);
   font-weight: var(--fw-medium);
@@ -413,6 +479,8 @@ function onTextareaKeydown(event: KeyboardEvent): void {
   animation: composer-activity 1400ms var(--ease-out) infinite;
 }
 
+/* 仅命令面板（/ 补全）仍在用：主行 + 描述副行的两行布局。
+   agent/model 菜单项已简化为纯名称（无副行）。 */
 .composer__menu-copy {
   display: grid;
   min-width: 0;
@@ -639,16 +707,31 @@ function onTextareaKeydown(event: KeyboardEvent): void {
     padding-inline: 0;
   }
 
-  .composer__selector {
+  /* 390px 取证：.composer__meta 的 flex 项是 PopoverRoot 的锚 span（flex:0 1
+     auto、min-width:auto=内容宽），不是按钮本身——旧规则把 flex/max-width 写在
+     按钮上，百分比落在内容尺寸的锚上（50%×锚内容宽），按钮塌到 ~50px、label
+     被挤成 0px（只剩图标）。宽窄控制上移到锚：等分半行、允许收缩；按钮填满锚，
+     label 拿到真实截断宽度（icon + ellipsis 文本 + chevron，与桌面同构）。 */
+  .composer__meta :deep(.popover-root__anchor) {
     flex: 1 1 auto;
-    justify-content: space-between;
+    min-width: 0;
     max-width: calc(50% - var(--sp-1));
   }
 
-  .composer__activity {
+  .composer__selector {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .composer__live {
     flex-basis: 100%;
     min-height: 0;
     margin: 0 var(--sp-2) var(--sp-1);
+    justify-content: flex-start;
+  }
+
+  .composer__activity {
+    min-height: 0;
   }
 
   .composer__input-shell { padding-left: var(--sp-2); }

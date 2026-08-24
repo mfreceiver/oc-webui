@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // @ts-ignore - source-contract checks run in Vitest's Node environment.
 import { readFileSync } from 'node:fs'
 import ChatComposer from './ChatComposer.vue'
+import ConfirmDialog from '../../../ui/overlays/ConfirmDialog.vue'
+import { CHAT_SESSION_CONTROLLER } from '../controllers/useChatSessionController'
 
 const chatComposerSource = readFileSync('src/features/chat/composer/ChatComposer.vue', 'utf8')
 const agents = ref([{ name: 'build', description: 'Build agent', mode: 'primary' }])
@@ -113,7 +115,7 @@ describe('ChatComposer', () => {
     expect(wrapper.find('[data-testid="model-option-default"]').exists()).toBe(false)
     const modelItem = wrapper.get('[data-testid="model-option-openai-gpt-5"]')
     expect(modelItem.text()).toContain('gpt-5')
-    expect(modelItem.text()).toContain('openai')
+    expect(modelItem.find('small').exists()).toBe(false) // 会话回退项也纯名称（无 provider 副行）
   })
 
   it('shows default agent/model items when session has no agent/model (empty/new session)', async () => {
@@ -137,7 +139,37 @@ describe('ChatComposer', () => {
 
     await wrapper.get('[data-testid="agent-trigger"]').trigger('click')
     expect(wrapper.find('[data-testid="agent-option-default"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="agent-option-build"]').text()).toContain('Build agent')
+    expect(wrapper.get('[data-testid="agent-option-build"]').text()).toContain('build')
+  })
+
+  it('agent/model 菜单项为纯名称，无描述副行（small）', async () => {
+    const wrapper = mount(ChatComposer, {
+      props: { modelValue: '', mutation: 'idle', agentName: null, selectedModel: null },
+    })
+
+    await wrapper.get('[data-testid="agent-trigger"]').trigger('click')
+    const agentItem = wrapper.get('[data-testid="agent-option-build"]')
+    expect(agentItem.text()).toContain('build')
+    expect(agentItem.text()).not.toContain('Build agent') // agent description 副行已删
+    expect(agentItem.find('small').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="model-trigger"]').trigger('click')
+    const modelItem = wrapper.get('[data-testid="model-option-openai-gpt-5"]')
+    expect(modelItem.text()).toContain('GPT-5')
+    expect(modelItem.text()).not.toContain('OpenAI') // model provider 副行已删（分组头除外）
+    expect(modelItem.find('small').exists()).toBe(false)
+  })
+
+  it('sizes the popover anchor on narrow viewports so selector labels truncate instead of collapsing', () => {
+    // 390px 取证：composer__meta 的 flex 项是 PopoverRoot 锚 span（非按钮），
+    // 按钮的 max-width 百分比落在内容尺寸的锚上把 label 挤成 0px。
+    // 宽窄控制必须上移到锚（等分半行 + min-width:0），按钮填满锚。
+    const media = chatComposerSource.match(/@media \(max-width: 560px\)\s*\{([\s\S]*)\}\s*<\/style>/)?.[1] ?? ''
+    expect(media).not.toBe('')
+    expect(media).toMatch(/:deep\(\.popover-root__anchor\)\s*\{[^}]*flex:\s*1 1 auto;/s)
+    expect(media).toMatch(/:deep\(\.popover-root__anchor\)\s*\{[^}]*min-width:\s*0;/s)
+    expect(media).toMatch(/:deep\(\.popover-root__anchor\)\s*\{[^}]*max-width:\s*calc\(50% - var\(--sp-1\)\);/s)
+    expect(media).toMatch(/\.composer__selector\s*\{[^}]*width:\s*100%;/s)
   })
 
   it('inserts the highlighted command on Enter instead of submitting', async () => {
@@ -223,5 +255,83 @@ describe('ChatComposer', () => {
   it('centers the action column vertically beside a multi-line textarea', () => {
     expect(chatComposerSource).toMatch(/\.composer__actions\s*\{[^}]*align-self:\s*center;/s)
     expect(chatComposerSource).not.toMatch(/\.composer__actions\s*\{[^}]*align-self:\s*end;/s)
+  })
+})
+
+describe('ChatComposer 子代理计数 / busy 指示 / 强制中止', () => {
+  function mountWithSession(session: Record<string, unknown> | null, props: Record<string, unknown> = {}) {
+    return mount(ChatComposer, {
+      props: { modelValue: '', mutation: 'idle', agentName: null, selectedModel: null, ...props },
+      global: session === null ? {} : { provide: { [CHAT_SESSION_CONTROLLER]: session } },
+    })
+  }
+
+  it('busyChildCount>0 显示「N 个子任务运行中」pill，归零后隐藏', async () => {
+    const session = { selfBusy: ref(false), busyChildCount: ref(2) }
+    const wrapper = mountWithSession(session)
+    const pill = wrapper.get('[data-testid="subagents-pill"]')
+    expect(pill.attributes('role')).toBe('status')
+    expect(pill.text()).toBe('2 个子任务运行中')
+    session.busyChildCount.value = 0
+    await nextTick()
+    expect(wrapper.find('[data-testid="subagents-pill"]').exists()).toBe(false)
+  })
+
+  it('selfBusy：显示运行中指示、占位符切换、Enter 不提交、composer--busy', async () => {
+    const session = { selfBusy: ref(true), busyChildCount: ref(0) }
+    const wrapper = mountWithSession(session)
+    expect(wrapper.get('.composer__activity').text()).toBe('运行中 · 可停止')
+    expect(wrapper.get('.composer__textarea').attributes('placeholder')).toBe('正在生成…')
+    expect(wrapper.classes()).toContain('composer--busy')
+    await wrapper.get('.composer__textarea').setValue('hi')
+    await wrapper.get('.composer__textarea').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('submit')).toBeUndefined()
+  })
+
+  it('强制中止：停止钮 → danger 确认弹窗 → confirm 后 emit abort', async () => {
+    const session = { selfBusy: ref(true), busyChildCount: ref(2) }
+    const wrapper = mountWithSession(session)
+    const dialog = () => wrapper.findComponent(ConfirmDialog)
+    expect(dialog().props('open')).toBe(false)
+    await wrapper.get('[data-testid="composer-stop"]').trigger('click')
+    expect(dialog().props('open')).toBe(true)
+    expect(dialog().props('danger')).toBe(true)
+    expect(wrapper.get('[data-testid="confirm-dialog-body"]').text()).toContain('将中止当前会话及运行中的子任务')
+    await wrapper.get('[data-testid="confirm-dialog-confirm"]').trigger('click')
+    expect(wrapper.emitted('abort')).toHaveLength(1)
+    expect(dialog().props('open')).toBe(false)
+  })
+
+  it('取消确认不 emit abort', async () => {
+    const session = { selfBusy: ref(true), busyChildCount: ref(0) }
+    const wrapper = mountWithSession(session)
+    await wrapper.get('[data-testid="composer-stop"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-dialog-cancel"]').trigger('click')
+    expect(wrapper.emitted('abort')).toBeUndefined()
+    expect(wrapper.findComponent(ConfirmDialog).props('open')).toBe(false)
+  })
+
+  it('idle root + busy children：send 与停止钮并列（强制中止可达）', () => {
+    const session = { selfBusy: ref(false), busyChildCount: ref(2) }
+    const wrapper = mountWithSession(session)
+    expect(wrapper.find('[data-testid="composer-send"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="composer-stop"]').exists()).toBe(true)
+    expect(wrapper.find('.composer__activity').exists()).toBe(false)
+  })
+
+  it('sending 态停止钮同样经确认后 emit abort', async () => {
+    const wrapper = mountWithSession(null, { mutation: 'sending' })
+    await wrapper.get('[data-testid="composer-stop"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-dialog-confirm"]').trigger('click')
+    expect(wrapper.emitted('abort')).toHaveLength(1)
+  })
+
+  it('未注入 controller：无 pill/停止钮，send 正常（回归兼容）', async () => {
+    const wrapper = mountWithSession(null)
+    expect(wrapper.find('[data-testid="subagents-pill"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="composer-stop"]').exists()).toBe(false)
+    await wrapper.get('.composer__textarea').setValue('hi')
+    await wrapper.get('.composer__textarea').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('submit')).toHaveLength(1)
   })
 })

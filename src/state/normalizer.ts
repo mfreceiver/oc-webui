@@ -117,9 +117,12 @@ export interface NormalizedSubagentPart {
 }
 
 /** Defensive semantic extraction for task/delegate/agent tools. */
+/** 视为「子代理派发」的工具名（精确匹配；task_status/task_output 等查询类不在此列）。 */
+const SUBAGENT_TOOL_NAMES = new Set(['task', 'delegate', 'agent'])
+
 export function normalizeSubagentPart(part: PartEntity): NormalizedSubagentPart | null {
   const toolName = part.toolName?.toLowerCase() ?? ''
-  if (!toolName.includes('task') && !toolName.includes('delegate') && !toolName.includes('agent')) return null
+  if (!SUBAGENT_TOOL_NAMES.has(toolName)) return null
   const state = record(part.state) ?? {}
   const input = record(state['input']) ?? {}
   const metadata = record(state['metadata']) ?? {}
@@ -146,7 +149,7 @@ function category(toolName: string | null): ToolCategory | null {
   if (name.includes('edit') || name.includes('patch')) return 'edit'
   if (name.includes('write')) return 'write'
   if (name.includes('bash') || name.includes('shell') || name.includes('exec')) return 'execute'
-  if (name.includes('task') || name.includes('delegate') || name.includes('agent')) return 'delegate'
+  if (SUBAGENT_TOOL_NAMES.has(name)) return 'delegate'
   return 'other'
 }
 

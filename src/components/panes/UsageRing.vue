@@ -192,7 +192,8 @@ function formatDetail(label: string, value: number): string {
 }
 
 .usage-ring__track {
-  stroke: var(--surface-c-high);
+  /* 未用满占位：用量色低透明度——浅/深主题都可辨认为圆环而非扇形。 */
+  stroke: color-mix(in srgb, var(--usage-color) 18%, transparent);
 }
 
 .usage-ring__progress {

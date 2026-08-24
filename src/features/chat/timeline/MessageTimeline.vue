@@ -52,6 +52,18 @@ function blocks(messageID: string) {
   const phase = props.snapshot.generation?.messageID === messageID && props.snapshot.generation.phase === 'streaming' ? 'live' : 'settled'
   return buildBlocks(parts, phase, entity.info.role)
 }
+/** 复制用 markdown：仅正文 text part（跳过 reasoning/tool/框架通知占位），空段过滤后以空行连接。 */
+function copyableMarkdown(messageID: string): string | null {
+  const entity = props.snapshot.entities[messageID]
+  if (entity === undefined) return null
+  const text = entity.partOrder
+    .map((id) => entity.parts[id])
+    .filter((part): part is NonNullable<typeof part> => part !== undefined && part.kind === 'text')
+    .map((part) => part.text?.trim() ?? '')
+    .filter((text) => text !== '')
+    .join('\n\n')
+  return text === '' ? null : text
+}
 function userRowInfo(info: MessageInfo, index: number): MessageInfo {
   const nextInfo = messages.value[index + 1]?.info
   if (nextInfo?.role !== 'assistant') return info
@@ -127,6 +139,7 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
             class="message"
             :info="userRowInfo(message.info, messageIndex)"
             :directory="directory"
+            :copy-markdown="copyableMarkdown(message.id)"
             @revert="emit('revert', $event)"
             @fork="emit('fork', $event)"
           >
@@ -138,6 +151,7 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
             :info="message.info"
             :directory="directory"
             :generation-status="generationStatus(message.id)"
+            :copy-markdown="copyableMarkdown(message.id)"
           >
             <PartRenderer v-for="part in blocks(message.id)" :key="part.id" :part="part" :directory="directory" @expanded="setPartExpanded(message.id, $event.partID, $event.expanded)" @navigate-subagent="emit('navigateSubagent', $event)" @stream-updated="timelineScroll.followContentGrowth" />
           </AssistantTimelineRow>

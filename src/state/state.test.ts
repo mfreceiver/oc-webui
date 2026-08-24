@@ -1019,6 +1019,20 @@ describe('buildBlocks pure semantic projection', () => {
     }
   })
 
+  it('keeps task_status/task_output query tools as plain tool cards, not subagent cards', () => {
+    for (const tool of ['task_status', 'task_output', 'task_status_all', 'agent_list']) {
+      const part = normalizePart({
+        id: `q-${tool}`, sessionID: 's1', messageID: 'm1', type: 'tool',
+        state: { status: 'completed', input: {}, metadata: {}, output: 'query result' },
+        tool,
+      } as unknown as MessageSkeleton['parts'][number])
+      const blocks = buildBlocks([part], 'settled', 'assistant')
+      expect(blocks).toHaveLength(1)
+      // 无 sessionId 的查询工具不得渲染为可点击/禁用的 subagent 死卡
+      expect(blocks[0]?.kind).toBe('tool')
+    }
+  })
+
   it('strictly parses task XML and session notifications only in user text parts', () => {
     const task = normalizePart({
       id: 'notice-task', sessionID: 's1', messageID: 'm1', type: 'text',
