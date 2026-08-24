@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, effectScope, onScopeDispose, provide, ref, watch } from 'vue'
+import { computed, effectScope, onScopeDispose, provide, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import LeftPane from '../components/panes/LeftPane.vue'
 import RightPane from '../components/panes/RightPane.vue'
@@ -64,17 +64,20 @@ const controlAdapter = useSseAdapter({
   },
   autoConnect: true,
 })
-let tokenAdapter: SseAdapter | null = null
+const tokenAdapter = shallowRef<SseAdapter | null>(null)
 let tokenScope: ReturnType<typeof effectScope> | null = null
-watch([selection.sessionID, selection.directory], ([sessionID, directory]) => {
-  tokenAdapter?.dispose()
+function disposeTokenAdapter(): void {
+  tokenAdapter.value?.dispose()
   tokenScope?.stop()
-  tokenAdapter = null
+  tokenAdapter.value = null
   tokenScope = null
+}
+watch([selection.sessionID, selection.directory], ([sessionID, directory]) => {
+  disposeTokenAdapter()
   if (sessionID === null || directory === null) return
   controllers.chat(directory, sessionID)
   tokenScope = effectScope()
-  tokenAdapter = tokenScope.run(() => useSseAdapter({
+  tokenAdapter.value = tokenScope.run(() => useSseAdapter({
     target: { scope: 'token', sessionID },
     directory,
     onEvent: eventBridge,
@@ -82,7 +85,7 @@ watch([selection.sessionID, selection.directory], ([sessionID, directory]) => {
   })) ?? null
 }, { immediate: true })
 
-const presentation = useWorkspacePresentation(controlAdapter)
+const presentation = useWorkspacePresentation(controlAdapter, tokenAdapter)
 const selectedSession = computed(() => recent.fullMerged.value.find((session) =>
   session.id === selection.sessionID.value && session.directory === selection.directory.value,
 ) ?? null)
@@ -158,8 +161,7 @@ async function createInProject(directory: string): Promise<void> {
 
 watch(() => route.fullPath, () => panes.closeFloats())
 onScopeDispose(() => {
-  tokenAdapter?.dispose()
-  tokenScope?.stop()
+  disposeTokenAdapter()
   controlAdapter.dispose()
   rightPaneRoute.dispose()
   eventBridge.dispose()
@@ -194,7 +196,7 @@ onScopeDispose(() => {
     <template #left>
       <LeftPane
         :sse="presentation.sse.value"
-        :token-diagnostics="null"
+        :token-diagnostics="presentation.tokenDiagnostics.value"
         :drawer-open="panes.leftOpen.value"
         :sessions="recent.sessions.value"
         :project-groups="recent.projectGroups.value"

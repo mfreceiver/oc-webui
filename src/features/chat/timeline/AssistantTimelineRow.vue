@@ -14,7 +14,6 @@ const props = withDefaults(
 )
 
 const rowStyle = computed(() => ({ '--message-directory-color': directoryColor(props.directory) }))
-const metadata = computed(() => [props.info.agent, props.info.modelID].filter((value): value is string => Boolean(value)).join(' · '))
 const time = computed(() => formatMessageTime(props.info.time.created))
 const duration = computed(() => formatMessageDuration(props.info))
 </script>
@@ -37,7 +36,6 @@ const duration = computed(() => formatMessageDuration(props.info))
       <slot />
     </div>
     <footer class="assistant-timeline-row__footer">
-      <span v-if="metadata" class="assistant-timeline-row__meta" data-testid="message-meta">{{ metadata }}</span>
       <span data-testid="message-time">
         {{ time }}<template v-if="duration"> · {{ duration }}</template>
       </span>

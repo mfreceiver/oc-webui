@@ -108,15 +108,26 @@ describe('MessageTimeline', () => {
     const assistant = wrapper.get('[data-testid="assistant-timeline-row"]')
     const user = wrapper.get('[data-testid="user-timeline-row"]')
     expect(assistant.attributes('style')).toContain(`--message-directory-color: ${directoryColor('/repo')}`)
-    expect(assistant.get('[data-testid="message-meta"]').text()).toContain('build')
-    expect(assistant.get('[data-testid="message-meta"]').text()).toContain('gpt-5')
+    expect(assistant.find('[data-testid="message-meta"]').exists()).toBe(false)
     expect(assistant.get('[data-testid="message-time"]').text()).toContain('1.3s')
     expect(user.text()).toContain('user question')
-    expect(user.text()).not.toContain('planner')
-    expect(user.text()).not.toContain('composer-model')
-    expect(wrapper.getComponent(UserTimelineRow).props('info')).not.toHaveProperty('agent')
-    expect(wrapper.getComponent(UserTimelineRow).props('info')).not.toHaveProperty('modelID')
+    expect(user.get('[data-testid="message-meta"]').text()).toBe('planner · composer-model')
+    expect(wrapper.getComponent(UserTimelineRow).props('info')).toMatchObject({ agent: 'planner', modelID: 'composer-model' })
     expect(wrapper.text()).not.toMatch(/\b(?:You|Assistant)\b/)
+  })
+
+  it('falls back to the immediately following assistant request metadata for a user row', () => {
+    stubIntersectionObserver()
+    stubScrollIntoView()
+    const snapshot = roleSnapshot()
+    delete snapshot.entities.u1?.info.agent
+    delete snapshot.entities.u1?.info.modelID
+    const wrapper = mount(MessageTimeline, {
+      props: { snapshot, loading: false, error: null, directory: '/repo' },
+    })
+
+    expect(wrapper.get('[data-testid="user-timeline-row"] [data-testid="message-meta"]').text()).toBe('build · gpt-5')
+    expect(wrapper.get('[data-testid="assistant-timeline-row"]').find('[data-testid="message-meta"]').exists()).toBe(false)
   })
 
   it('renders Revert and Fork only for user rows and forwards their message id', async () => {

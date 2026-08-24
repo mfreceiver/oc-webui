@@ -4,7 +4,7 @@ import type { MessageInfo } from '../../../api/contracts'
 import { IconCallSplit, IconUndo } from '../../../components/chat/icons'
 import { formatMessageTime } from './timelineMessageMeta'
 
-export type UserTimelineInfo = Pick<MessageInfo, 'id' | 'time'>
+export type UserTimelineInfo = Pick<MessageInfo, 'id' | 'time' | 'agent' | 'modelID'>
 
 const props = defineProps<{ info: UserTimelineInfo }>()
 const emit = defineEmits<{
@@ -13,6 +13,9 @@ const emit = defineEmits<{
 }>()
 
 const time = computed(() => formatMessageTime(props.info.time.created))
+const metadata = computed(() => [props.info.agent, props.info.modelID]
+  .filter((value): value is string => typeof value === 'string' && value.trim() !== '')
+  .join(' · '))
 const COLLAPSED_HEIGHT = 320
 const contentEl = ref<HTMLElement | null>(null)
 const collapsible = ref(false)
@@ -84,7 +87,10 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
           <IconCallSplit :size="14" />
         </button>
       </div>
-      <span data-testid="message-time">{{ time }}</span>
+      <span class="user-timeline-row__meta-line">
+        <span v-if="metadata" data-testid="message-meta">{{ metadata }}</span>
+        <span data-testid="message-time">{{ time }}</span>
+      </span>
     </footer>
   </article>
 </template>
@@ -151,6 +157,13 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
   color: var(--on-surface-variant);
   font-size: var(--fs-caption);
   font-variant-numeric: tabular-nums;
+}
+
+.user-timeline-row__meta-line {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-1) var(--sp-2);
 }
 
 .user-timeline-row__actions {

@@ -1,10 +1,74 @@
-import { nextTick } from 'vue'
-import { describe, expect, it, vi } from 'vitest'
-import type { ControlEvent } from '../../sse'
+import { effectScope, nextTick } from 'vue'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useSseAdapter, type ControlEvent } from '../../sse'
 import { ErrorStore, SessionMessageStore } from '../../state'
 import { createWorkspaceEventDispatcher } from './useWorkspaceEventBridge'
 
 describe('createWorkspaceEventDispatcher', () => {
+  const encoder = new TextEncoder()
+  const epoch = '0123456789abcdef'
+  async function flushStream(): Promise<void> {
+    for (let index = 0; index < 6; index += 1) await Promise.resolve()
+  }
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('connects the token adapter through decode and bridge into the session store', async () => {
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(new ReadableStream<Uint8Array>({
+      start(value) { controller = value },
+    }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const store = new SessionMessageStore('/repo', 's1')
+    const dispatch = createWorkspaceEventDispatcher({
+      fallbackDirectory: () => '/repo',
+      resolveSession: (directory, sessionID) => directory === '/repo' && sessionID === 's1'
+        ? { store, sync: { schedule: vi.fn() }, recovery: { resync: vi.fn() }, expandedMessageIDs: new Set() }
+        : null,
+      workflow: { applyEvent: vi.fn() }, errors: new ErrorStore(),
+    })
+    const scope = effectScope()
+    const adapter = scope.run(() => useSseAdapter({
+      target: { scope: 'token', sessionID: 's1' }, directory: '/repo',
+      onEvent: dispatch, autoConnect: true,
+    }))!
+    await flushStream()
+    controller?.enqueue(encoder.encode(
+      `event: slimapi.meta\ndata: ${JSON.stringify({ subscriberId: 'sub', tokens: true, capabilities: { sseReplay: true, tokenFrameSeq: true }, epoch, seqBase: 0 })}\n\n`
+      + `id: t:s1:${epoch}:1\nevent: message.part.delta\ndata: ${JSON.stringify({ sessionID: 's1', messageID: 'm1', partID: 'p1', text: 'Hello', seq: 1 })}\n\n`,
+    ))
+    await flushStream()
+
+    expect(fetchMock.mock.calls[0]?.[0].toString()).toBe('/slimapi/sessions/s1/stream?v=4&directory=%2Frepo')
+    expect(store.snapshot.value.entities.m1?.parts.p1?.text).toBe('Hello')
+    adapter.dispose(); dispatch.dispose(); scope.stop()
+  })
+
+  it('delivers a global digest from the adapter to the bridge digest callback', async () => {
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(new ReadableStream<Uint8Array>({
+      start(value) { controller = value },
+    }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const onDigest = vi.fn()
+    const dispatch = createWorkspaceEventDispatcher({
+      fallbackDirectory: () => '/repo', resolveSession: () => null,
+      workflow: { applyEvent: vi.fn() }, errors: new ErrorStore(), onDigest,
+    })
+    const scope = effectScope()
+    const adapter = scope.run(() => useSseAdapter({
+      target: { scope: 'global' }, onEvent: dispatch, autoConnect: true,
+    }))!
+    await flushStream()
+    controller?.enqueue(encoder.encode(
+      `event: slimapi.meta\ndata: ${JSON.stringify({ subscriberId: 'sub', tokens: false, capabilities: { sseReplay: true }, epoch, seqBase: 0 })}\n\n`
+      + `id: g:${epoch}:1\nevent: session.digest\ndata: ${JSON.stringify({ sessionID: 's1', directory: '/repo', changed: ['s1'] })}\n\n`,
+    ))
+    await flushStream()
+
+    expect(fetchMock.mock.calls[0]?.[0].toString()).toBe('/slimapi/events?v=4')
+    expect(onDigest).toHaveBeenCalledWith(expect.objectContaining({ type: 'session.digest', sessionID: 's1', directory: '/repo' }))
+    adapter.dispose(); dispatch.dispose(); scope.stop()
+  })
   it('recovery 拒绝后有界退避重试且不产生 unhandledRejection', async () => {
     vi.useFakeTimers()
     const store = new SessionMessageStore('/repo', 's1')

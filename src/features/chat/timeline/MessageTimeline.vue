@@ -51,8 +51,17 @@ function blocks(messageID: string) {
   const phase = props.snapshot.generation?.messageID === messageID && props.snapshot.generation.phase === 'streaming' ? 'live' : 'settled'
   return buildBlocks(parts, phase, entity.info.role)
 }
-function userRowInfo(info: MessageInfo): Pick<MessageInfo, 'id' | 'time'> {
-  return { id: info.id, time: info.time }
+function userRowInfo(info: MessageInfo, index: number): MessageInfo {
+  const nextInfo = messages.value[index + 1]?.info
+  if (nextInfo?.role !== 'assistant') return info
+  const result: MessageInfo = { ...info }
+  if ((typeof info.agent !== 'string' || info.agent.trim() === '') && typeof nextInfo.agent === 'string') {
+    result.agent = nextInfo.agent
+  }
+  if ((typeof info.modelID !== 'string' || info.modelID.trim() === '') && typeof nextInfo.modelID === 'string') {
+    result.modelID = nextInfo.modelID
+  }
+  return result
 }
 function isFrameworkNoticeOnly(messageID: string): boolean {
   const messageBlocks = blocks(messageID)
@@ -85,7 +94,7 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
     <AsyncState :status="status" v-bind="error === null ? {} : { errorMessage: error }" @retry="emit('retry')">
       <template #empty><p class="timeline__empty">Start a conversation.</p></template>
       <div class="timeline__messages">
-        <template v-for="message in messages" :key="message.id">
+        <template v-for="(message, messageIndex) in messages" :key="message.id">
           <article
             v-if="isFrameworkNoticeOnly(message.id)"
             class="message message--framework-notice"
@@ -104,7 +113,7 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
           <UserTimelineRow
             v-else-if="message.info.role === 'user'"
             class="message"
-            :info="userRowInfo(message.info)"
+            :info="userRowInfo(message.info, messageIndex)"
             @revert="emit('revert', $event)"
             @fork="emit('fork', $event)"
           >

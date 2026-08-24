@@ -53,17 +53,22 @@ describe('WorkspaceView SSE lifecycle', () => {
       return {
         ...actual,
         useSseAdapter(options: SseAdapterOptions): SseAdapter {
-          const connect = vi.fn(() => options.onEvent?.({ type: 'heartbeat' }))
           const adapter: FakeAdapter = {
             options,
             state: {
               phase: 'idle', connected: false, attempt: 0, retryInMs: null,
               lastError: null, lastEventAt: null, epoch: null,
             },
-            connect,
+            connect: vi.fn(),
             dispose: vi.fn(),
             subscribe: vi.fn(() => vi.fn()),
           }
+          adapter.connect.mockImplementation(() => {
+            adapter.state.phase = 'connected'
+            adapter.state.connected = true
+            adapter.state.lastEventAt = 42
+            options.onEvent?.({ type: 'heartbeat' })
+          })
           adapters.push(adapter)
           if (options.autoConnect === true) adapter.connect()
           return adapter
@@ -113,9 +118,6 @@ describe('WorkspaceView SSE lifecycle', () => {
         commitRight: vi.fn(), resetLeft: vi.fn(), resetRight: vi.fn(),
       }),
     }))
-    vi.doMock('../features/workspace/useWorkspacePresentation', () => ({
-      useWorkspacePresentation: () => ({ sse: ref({ connected: false, status: 'connecting' }) }),
-    }))
     vi.doMock('../features/workspace/useWorkspaceRightPaneRoute', () => ({
       useWorkspaceRightPaneRoute: () => ({ dispose: vi.fn() }),
     }))
@@ -144,6 +146,7 @@ describe('WorkspaceView SSE lifecycle', () => {
       props: {
         selectedParentId: { type: String, default: null },
         childActivityOf: { type: Function, default: null },
+        tokenDiagnostics: { type: Object, default: null },
       },
       template: '<div data-testid="left-pane-probe" />',
     })
@@ -173,6 +176,7 @@ describe('WorkspaceView SSE lifecycle', () => {
     expect(rootSessionIDOf).toHaveBeenCalledWith('/repo', 'one')
     expect(leftPane.props('selectedParentId')).toBe('root-one')
     expect(leftPane.props('childActivityOf')).toBe(childActivityOf)
+    expect(leftPane.props('tokenDiagnostics')).toEqual({ status: 'connected', heartbeatCount: 0, lastEventAt: 42 })
 
     await router.push('/s/two?directory=/repo')
     await flushPromises()
@@ -285,7 +289,10 @@ describe('WorkspaceView SSE lifecycle', () => {
       }),
     }))
     vi.doMock('../features/workspace/useWorkspacePresentation', () => ({
-      useWorkspacePresentation: () => ({ sse: ref({ connected: false, status: 'connecting' }) }),
+      useWorkspacePresentation: () => ({
+        sse: ref({ connected: false, status: 'connecting' }),
+        tokenDiagnostics: ref(null),
+      }),
     }))
     vi.doMock('../features/workspace/useWorkspaceRightPaneRoute', () => ({
       useWorkspaceRightPaneRoute: () => ({ dispose: vi.fn() }),

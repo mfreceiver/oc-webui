@@ -1,4 +1,4 @@
-import { effectScope } from 'vue'
+import { effectScope, shallowRef } from 'vue'
 import { describe, expect, it } from 'vitest'
 import { useWorkspacePresentation } from './useWorkspacePresentation'
 
@@ -21,6 +21,21 @@ describe('useWorkspacePresentation', () => {
       epoch: 'epoch-1',
       lastEventAt: 42,
     })
+    scope.stop()
+  })
+
+  it('projects selected token adapter diagnostics and clears them with selection', () => {
+    const tokenAdapter = shallowRef({
+      state: { phase: 'connected', lastEventAt: 99 },
+    } as never)
+    const scope = effectScope()
+    const presentation = scope.run(() => useWorkspacePresentation({
+      state: { connected: true, phase: 'connected', epoch: null, lastEventAt: 42, lastError: null },
+    } as never, tokenAdapter))!
+
+    expect(presentation.tokenDiagnostics.value).toEqual({ status: 'connected', heartbeatCount: 0, lastEventAt: 99 })
+    tokenAdapter.value = null
+    expect(presentation.tokenDiagnostics.value).toBeNull()
     scope.stop()
   })
 })
