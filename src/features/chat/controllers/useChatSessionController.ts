@@ -363,31 +363,43 @@ export function createChatSessionController(options: ChatSessionControllerOption
     return { command: match[1]!.toLowerCase(), arguments: match[2]!.trim() }
   }
 
+  /** 发送链锁：busy/sending 期间允许继续发送（服务端把 prompt 排队到下一 turn 自动消费），
+   * 本地按序 POST——并发 send 共享 mutation 状态机，若并行会导致先完成者把状态拨回 idle 而后者仍在飞。 */
+  let sendChain: Promise<boolean> | null = null
+
   async function send(): Promise<boolean> {
     const text = draft.value.trim()
-    if (text === '' || mutation.value !== 'idle') return false
-    mutation.value = 'sending'; error.value = null
-    try {
-      const parsed = text.startsWith('/') ? parseSlashCommand(text) : null
-      if (parsed !== null) await ensureCommands()
-      if (parsed !== null && knownCommands.value?.has(parsed.command) === true) {
-        const input: CommandInput = { command: parsed.command, arguments: parsed.arguments }
-        if (preferences.selectedAgent.value !== null) input.agent = preferences.selectedAgent.value
-        await executeCommand(options.sessionID, input, { directory: options.directory })
-      } else {
-        const input: PromptInput = { parts: [{ type: 'text', text }] }
-        if (preferences.selectedAgent.value !== null) input.agent = preferences.selectedAgent.value
-        if (preferences.selectedModel.value !== null) input.model = { ...preferences.selectedModel.value }
-        await sendPrompt(options.sessionID, input, { directory: options.directory })
-      }
-      draft.value = ''
-      selfBusy.value = true // 乐观置位：提示已受理，服务器侧 busy 由轮询校正
-      void refreshSessionStatus()
-      return true
-    } catch (cause) {
-      error.value = message(cause)
-      return false
-    } finally { mutation.value = 'idle' }
+    if (text === '') return false
+    const previous = sendChain
+    const inflight = (async () => {
+      if (previous !== null) await previous
+      mutation.value = 'sending'; error.value = null
+      try {
+        const parsed = text.startsWith('/') ? parseSlashCommand(text) : null
+        if (parsed !== null) await ensureCommands()
+        if (parsed !== null && knownCommands.value?.has(parsed.command) === true) {
+          const input: CommandInput = { command: parsed.command, arguments: parsed.arguments }
+          if (preferences.selectedAgent.value !== null) input.agent = preferences.selectedAgent.value
+          await executeCommand(options.sessionID, input, { directory: options.directory })
+        } else {
+          const input: PromptInput = { parts: [{ type: 'text', text }] }
+          if (preferences.selectedAgent.value !== null) input.agent = preferences.selectedAgent.value
+          if (preferences.selectedModel.value !== null) input.model = { ...preferences.selectedModel.value }
+          await sendPrompt(options.sessionID, input, { directory: options.directory })
+        }
+        draft.value = ''
+        selfBusy.value = true // 乐观置位：提示已受理，服务器侧 busy 由轮询校正
+        void refreshSessionStatus()
+        return true
+      } catch (cause) {
+        error.value = message(cause)
+        return false
+      } finally { mutation.value = 'idle' }
+    })()
+    sendChain = inflight
+    // 链尾清理：仅当没有后继接链时清引用（已有后继则由后继自行清理）。
+    void inflight.finally(() => { if (sendChain === inflight) sendChain = null })
+    return inflight
   }
 
   async function runCommand(kind: Exclude<ChatMutation, 'idle' | 'sending'>, action: () => Promise<void>): Promise<boolean> {

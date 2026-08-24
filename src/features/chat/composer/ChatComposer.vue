@@ -38,7 +38,7 @@ const confirming = ref(false)
 
 const busy = computed(() => props.mutation !== 'idle' || selfBusy.value)
 // 发送钮与停止钮互斥：自身 busy 时停止取代发送；idle root + busy children 时并列（可继续输入、也可强制中止）。
-const showSend = computed(() => props.mutation === 'idle' && !selfBusy.value)
+const showSend = computed(() => props.mutation !== 'aborting')
 const showStop = computed(() =>
   props.mutation !== 'aborting' && (props.mutation !== 'idle' || selfBusy.value || subagentBusy.value))
 const commandQuery = computed(() => /^\/([^\s]*)$/.exec(model.value)?.[1]?.toLowerCase() ?? null)
@@ -99,7 +99,8 @@ function chooseCommand(name: string): void {
   commandIndex.value = 0
 }
 function submit(): void {
-  if (busy.value || model.value.trim() === '') return
+  // busy 不拦截：prompt 由服务端排队到下一 turn 自动消费（对齐 ocdroid/原版 opencode）
+  if (model.value.trim() === '') return
   emit('submit')
 }
 /** 停止（强制中止）一律经确认弹窗：子代理运行时将中止当前会话及运行中的子任务。 */
@@ -230,7 +231,7 @@ function onTextareaKeydown(event: KeyboardEvent): void {
           <span class="composer__subagents-dot" aria-hidden="true" />
           {{ busyChildCount }} 个子任务运行中
         </span>
-        <span v-if="mutation !== 'idle' || selfBusy" class="composer__activity" aria-live="polite">
+        <span v-if="busy" class="composer__activity" aria-live="polite">
           <span class="composer__activity-dot" aria-hidden="true" />
           {{ mutation === 'aborting' ? '正在停止' : mutation !== 'idle' ? '正在生成 · 可停止' : '运行中 · 可停止' }}
         </span>
@@ -274,7 +275,7 @@ function onTextareaKeydown(event: KeyboardEvent): void {
           v-model="model"
           class="composer__textarea"
           rows="1"
-          :placeholder="mutation === 'aborting' ? '正在停止生成…' : mutation !== 'idle' || selfBusy ? '正在生成…' : 'Message…'"
+          :placeholder="mutation === 'aborting' ? '正在停止生成…' : busy ? '正在生成…' : 'Message…'"
           aria-label="Message"
           :disabled="mutation === 'aborting'"
           role="combobox"

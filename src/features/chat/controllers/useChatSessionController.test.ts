@@ -424,3 +424,77 @@ describe('createChatSessionController：会话 busy 状态与强制中止', () =
     }
   })
 })
+
+describe('createChatSessionController：busy 期间允许发送（服务端排队）', () => {
+  function makeStatusDeps() {
+    return {
+      getSessionStatus: vi.fn().mockResolvedValue({}),
+      getChildren: vi.fn().mockResolvedValue([]),
+      statusPollMs: 0,
+    }
+  }
+
+  it('sending 态 send() 不被拒：连发两条按序 POST（第二条等第一条完成后才发出）', async () => {
+    localStorage.clear()
+    let finishFirst!: () => void
+    const sendPrompt = vi.fn()
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { finishFirst = resolve }))
+      .mockResolvedValueOnce(undefined)
+    const controller = createChatSessionController({
+      directory: '/repo', sessionID: 's1', sendPrompt, ...makeStatusDeps(),
+    })
+    controller.draft.value = 'first'
+    const first = controller.send()
+    expect(controller.mutation.value).toBe('sending')
+
+    controller.draft.value = 'second'
+    const second = controller.send()
+    await Promise.resolve()
+    await Promise.resolve()
+    // 本地串行排队：第一条在飞期间第二条不 POST
+    expect(sendPrompt).toHaveBeenCalledTimes(1)
+    expect(sendPrompt).toHaveBeenNthCalledWith(1, 's1', { parts: [{ type: 'text', text: 'first' }] }, { directory: '/repo' })
+
+    finishFirst()
+    await expect(first).resolves.toBe(true)
+    await expect(second).resolves.toBe(true)
+    expect(sendPrompt).toHaveBeenCalledTimes(2)
+    expect(sendPrompt).toHaveBeenNthCalledWith(2, 's1', { parts: [{ type: 'text', text: 'second' }] }, { directory: '/repo' })
+    expect(controller.mutation.value).toBe('idle')
+    controller.dispose()
+  })
+
+  it('前一条发送失败不阻塞链：后续 send 仍发出', async () => {
+    const sendPrompt = vi.fn()
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce(undefined)
+    const controller = createChatSessionController({
+      directory: '/repo', sessionID: 's1', sendPrompt, ...makeStatusDeps(),
+    })
+    controller.draft.value = 'doomed'
+    await expect(controller.send()).resolves.toBe(false)
+    expect(controller.error.value).not.toBeNull()
+    controller.draft.value = 'retry'
+    await expect(controller.send()).resolves.toBe(true)
+    expect(sendPrompt).toHaveBeenCalledTimes(2)
+    controller.dispose()
+  })
+
+  it('互斥不回归：sending 在飞时 revert/fork 仍被 runCommand 守卫拒绝', async () => {
+    let finishFirst!: () => void
+    const sendPrompt = vi.fn().mockImplementationOnce(() => new Promise<void>((resolve) => { finishFirst = resolve }))
+    const fork = vi.fn().mockResolvedValue(undefined)
+    const controller = createChatSessionController({
+      directory: '/repo', sessionID: 's1', sendPrompt,
+      commands: { fork } as never,
+      ...makeStatusDeps(),
+    })
+    controller.draft.value = 'in flight'
+    const sending = controller.send()
+    await expect(controller.fork('m1')).resolves.toBe(false)
+    expect(fork).not.toHaveBeenCalled()
+    finishFirst()
+    await sending
+    controller.dispose()
+  })
+})

@@ -277,15 +277,30 @@ describe('ChatComposer 子代理计数 / busy 指示 / 强制中止', () => {
     expect(wrapper.find('[data-testid="subagents-pill"]').exists()).toBe(false)
   })
 
-  it('selfBusy：显示运行中指示、占位符切换、Enter 不提交、composer--busy', async () => {
+  it('selfBusy：显示运行中指示、占位符切换、composer--busy，且仍可发送（下一 turn 排队消费）', async () => {
     const session = { selfBusy: ref(true), busyChildCount: ref(0) }
     const wrapper = mountWithSession(session)
     expect(wrapper.get('.composer__activity').text()).toBe('运行中 · 可停止')
     expect(wrapper.get('.composer__textarea').attributes('placeholder')).toBe('正在生成…')
     expect(wrapper.classes()).toContain('composer--busy')
+    // busy 不再拦截发送：发送与停止并列
+    expect(wrapper.find('[data-testid="composer-send"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="composer-stop"]').exists()).toBe(true)
     await wrapper.get('.composer__textarea').setValue('hi')
     await wrapper.get('.composer__textarea').trigger('keydown', { key: 'Enter' })
-    expect(wrapper.emitted('submit')).toBeUndefined()
+    expect(wrapper.emitted('submit')).toHaveLength(1)
+    // 发送钮可点（非 disabled），form submit 同样提交
+    expect((wrapper.get('[data-testid="composer-send"]').element as HTMLButtonElement).disabled).toBe(false)
+    await wrapper.find('form').trigger('submit')
+    expect(wrapper.emitted('submit')).toHaveLength(2)
+  })
+
+  it('发送钮可见性：sending/selfBusy 下可见（可续发），仅 aborting 隐藏', () => {
+    const sending = mountWithSession(null, { mutation: 'sending' })
+    expect(sending.find('[data-testid="composer-send"]').exists()).toBe(true)
+    const aborting = mountWithSession(null, { mutation: 'aborting' })
+    expect(aborting.find('[data-testid="composer-send"]').exists()).toBe(false)
+    expect(aborting.find('[data-testid="composer-stop"]').exists()).toBe(false)
   })
 
   it('强制中止：停止钮 → danger 确认弹窗 → confirm 后 emit abort', async () => {
