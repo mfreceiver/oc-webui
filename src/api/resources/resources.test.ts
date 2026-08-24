@@ -69,7 +69,6 @@ function responseFor(input: RequestInfo | URL, init?: RequestInit): Promise<Resp
   if (path === '/slimapi/session/s/fork') return Promise.resolve(json({ id: 'forked' }))
   if (path === '/slimapi/session/s' && method === 'POST') return Promise.resolve(json(sessionGolden()))
   if (path === '/slimapi/sessions/s/todo') return Promise.resolve(json([]))
-  if (path === '/slimapi/sessions/s/children') return Promise.resolve(json([]))
   if (path === '/slimapi/sessions/s/diff') return Promise.resolve(json([]))
   if (path === '/slimapi/messages/s' && method === 'GET') return Promise.resolve(json({ items: [], nextCursor: null, nextSince: 'next' }))
   if (path === '/slimapi/messages/s/full/m') return Promise.resolve(json(messageGolden()))
@@ -152,7 +151,7 @@ describe('thin v4 resources', () => {
       'GET /slimapi/sessions', 'GET /slimapi/session/s', 'GET /slimapi/sessions/status',
       'POST /slimapi/sessions/details', 'POST /slimapi/session', 'POST /slimapi/session/s',
       'POST /slimapi/session/s/archive', 'POST /slimapi/session/s/delete', 'POST /slimapi/session/s/abort',
-      'POST /slimapi/session/s/command', 'GET /slimapi/sessions/s/todo', 'GET /slimapi/sessions/s/children',
+      'POST /slimapi/session/s/command', 'GET /slimapi/sessions/s/todo', 'GET /slimapi/sessions',
       'GET /slimapi/sessions/s/diff', 'POST /slimapi/session/s/fork', 'POST /slimapi/session/s/revert',
       'GET /slimapi/messages/s', 'GET /slimapi/messages/s/full/m', 'GET /slimapi/messages/s/expand/part_text/m/p',
       'POST /slimapi/session/s/prompt_async', 'GET /slimapi/file', 'GET /slimapi/directories',
@@ -166,6 +165,9 @@ describe('thin v4 resources', () => {
     expect(calls[0]?.query.get('archived')).toBe('all')
     expect(calls[0]?.query.get('limit')).toBe('25')
     expect(calls[1]?.query.get('directory')).toBe('/repo')
+    expect(calls[11]?.query.get('parent')).toBe('s')
+    expect(calls[11]?.query.get('limit')).toBe('500')
+    expect(calls[11]?.query.get('directory')).toBeNull()
     expect(calls[12]?.query.get('messageID')).toBe('m')
     expect(calls[15]?.query.get('since')).toBe('old')
     expect(calls[19]?.query.get('path')).toBe('src')

@@ -222,7 +222,6 @@ function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
           :status="statuses[`${s.directory}\0${s.id}`] ?? null"
           :has-pending="pendingSids.has(s.id)"
           :selected="selectedId === s.id"
-          :busy="busySessionIds?.has(s.id)"
           :drawer-open="drawerOpen"
           :expandable="!s.parentID"
           :expanded="expandedSids.has(s.id)"

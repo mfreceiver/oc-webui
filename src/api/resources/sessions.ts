@@ -20,7 +20,6 @@ import {
   decodeFileDiffs,
   decodeSessionDetailsResult,
   decodeSessionSkeletonV4,
-  decodeSessionSkeletons,
   decodeSessionStatus,
   decodeSessionsResult,
   decodeTodos,
@@ -202,12 +201,20 @@ export function getTodos(sessionID: string, options: DirectoryRequestOptions): P
   })
 }
 
-/** GET thin child sessions (§10.1 read group). */
-export function getChildren(sessionID: string, options: DirectoryRequestOptions): Promise<SessionSkeletonV4[]> {
-  return request({
-    path: `/slimapi/sessions/${requiredID(sessionID, 'sessionID')}/children`, method: 'GET', directory: options.directory,
-    retry: READ_RETRY, cache: 'etag', response: { kind: 'json', decode: decodeSessionSkeletons }, ...signalOption(options),
-  })
+/** GET canonical direct children through the global v4 sessions facade. */
+export async function getChildren(sessionID: string, options: DirectoryRequestOptions): Promise<SessionSkeletonV4[]> {
+  const parent = requiredID(sessionID, 'sessionID')
+  const items: SessionSkeletonV4[] = []
+  let cursor: string | undefined
+  for (;;) {
+    const page = await listSessions(
+      { parent, limit: 500, ...(cursor === undefined ? {} : { cursor }) },
+      signalOption(options),
+    )
+    items.push(...page.items)
+    if (page.complete || page.nextCursor === null) return items
+    cursor = page.nextCursor
+  }
 }
 
 /** GET thin session diff (§10.1 read group). */

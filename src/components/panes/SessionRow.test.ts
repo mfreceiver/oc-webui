@@ -22,6 +22,7 @@ function mountRow(props: Partial<{
   status: SessionListStatus | null
   hasPending: boolean
   busy: boolean
+  actionPending: boolean
   compact: boolean
   composite: CompositeStatus
   topologyIncomplete: boolean
@@ -96,12 +97,20 @@ describe('SessionRow', () => {
     })
   }
 
-  it('运行动画与操作动画使用独立 data-testid 且可同时存在', () => {
+  it('运行状态即使收到旧 busy prop 也只显示一个状态 spinner', () => {
     const wrapper = mountRow({ status: { type: 'busy' }, busy: true })
 
     expect(wrapper.get('[data-testid="badge-busy-spinner"]').classes()).toContain('spinner')
+    expect(wrapper.find('[data-testid="session-operation-spinner"]').exists()).toBe(false)
+    expect(wrapper.findAll('.spinner')).toHaveLength(1)
+  })
+
+  it('仅 actionPending 显示行操作 spinner', () => {
+    const wrapper = mountRow({ actionPending: true })
+
+    expect(wrapper.find('[data-testid="badge-busy-spinner"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="session-operation-spinner"]').classes()).toContain('spinner')
-    expect(wrapper.findAll('.spinner')).toHaveLength(2)
+    expect(wrapper.findAll('.spinner')).toHaveLength(1)
   })
 
   it('unknown 仅在上游明确传入 topology degraded 标志时出现', async () => {

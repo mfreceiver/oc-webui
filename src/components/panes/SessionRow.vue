@@ -32,8 +32,10 @@ const props = defineProps<{
   /** 该 sid 有待处理 question/permission 卡片（由 state pending 聚合提供）。 */
   hasPending?: boolean
   selected?: boolean
-  /** 归档/删除正在执行；只禁用动作菜单，仍允许切换会话。 */
+  /** 旧兼容输入：会话运行状态不得驱动行操作 spinner。 */
   busy?: boolean | undefined
+  /** 归档/删除等行操作正在执行；只禁用动作菜单，仍允许切换会话。 */
+  actionPending?: boolean | undefined
   /** 窄屏抽屉关闭时收起 Teleport 菜单。 */
   drawerOpen?: boolean | undefined
   /** 左栏改造需求 2：根会话行左侧图标换成展开/收起子会话的 chevron。 */
@@ -229,7 +231,7 @@ function requestAction(action: 'archive' | 'delete'): void {
         aria-label="子任务列表不完整"
         >?</span
       >
-      <SyncedSpinner v-if="!compact && busy" data-testid="session-operation-spinner" title="操作中" aria-label="操作中" />
+      <SyncedSpinner v-if="!compact && actionPending" data-testid="session-operation-spinner" title="操作中" aria-label="操作中" />
     </button>
     <!-- 项目子会话的状态列与项目行的取消关联按钮同宽同位；常规行仍保持原有行内状态。 -->
     <div v-if="compact" class="session-row__status">
@@ -250,7 +252,7 @@ function requestAction(action: 'archive' | 'delete'): void {
         aria-label="子任务列表不完整"
         >?</span
       >
-      <SyncedSpinner v-if="busy" data-testid="session-operation-spinner" title="操作中" aria-label="操作中" />
+      <SyncedSpinner v-if="actionPending" data-testid="session-operation-spinner" title="操作中" aria-label="操作中" />
     </div>
     <button
       ref="menuButton"
@@ -260,7 +262,7 @@ function requestAction(action: 'archive' | 'delete'): void {
       aria-label="会话操作"
       aria-haspopup="menu"
       :aria-expanded="menuOpen"
-      :disabled="busy"
+      :disabled="actionPending"
       @click.stop="menuOpen = !menuOpen"
     >
       <!-- Wave 3 F4：Material `more_vert`。 -->
@@ -270,7 +272,7 @@ function requestAction(action: 'archive' | 'delete'): void {
       :open="menuOpen"
       :anchor="menuButton"
       :session="session"
-      :disabled="busy"
+      :disabled="actionPending"
       :composite="composite"
       @close="menuOpen = false"
       @action="requestAction($event)"
