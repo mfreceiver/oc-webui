@@ -2,6 +2,14 @@
 
 本文件记录面向用户的版本变更。版本号遵循语义化版本（SemVer）。
 
+## 4.16.2（2026-08-24）
+
+系统性回归修复批（三波全修，测试 719→770；每项均对照 `pre-v4.16-rewrite` 取证、回归测试先行）：
+
+- R1 功能阻塞：会话索引双通道重构——root(`parent:none` 500/页自动续)/topology(`parent:all`) 分离，digest 精拉不再取消在途全量+5s coalesce，加载四阶段状态机消除多圆环，unknown 徽标仅 topology degraded 显示，Recent 恢复 top-10，60s 可见轮询回归；时间线滚动——打开/流式自动置底+跟底状态机、80px 快速回底 FAB、分页 prepend 视口锚定、瞬时滚动条（800ms 消抖）；markdown 接线（`.markdown-content`+代码复制+880px 限宽断词禁横滚）；右栏数据链恢复（contextUsage/lastRequestTokens/todos 投影，codec 保留 `info.tokens/modelID/providerID/agent`）；顶栏真实会话标题。
+- R2 语义丰富：subagent 派发卡（agent/状态/摘要/子会话导航）+task 完成通知严格解析；tool 七类语义 presenter（read 路径/search pattern+命中/edit diff 统计/execute 命令+退出码/耗时/错误态）；流式管线（150ms pacer/高度稳定/完成态 Markdown 切换/截断重连提示）；composer 单主输入面（36-84px 三行节制、36px 圆形发送按钮、目录色 accent、busy 状态层）。
+- R3 视觉收尾：role 行视觉（assistant 目录色边线+时间/耗时 footer，user 66%/92% 气泡+hover 操作，assistant 不再泄漏 Fork）；三栏 surface 所有权归位（中心区独占 surface、侧栏 pane 负责背景、composer dock surface step 区分）；排版三级统一；选中子会话所属父行高亮接线（rootSessionIDOf 拓扑解析）；WorkspaceView 失效 token 清零。
+
 ## 4.16.1（2026-08-24）
 
 深度 Bug Hunting 修复批（11 个已验证 bug 全修，报告 `docs/automatic/20260824-0708_bug-hunting.md`；每项均回归测试先行红→绿，测试总数 691→719）：
