@@ -156,8 +156,10 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
     class="actions-menu"
     data-testid="actions-menu"
     role="menu"
-    aria-label="服务器操作"
+    aria-label="快捷指令"
   >
+      <h3>快捷指令</h3>
+
       <p v-if="state === 'loading'" class="actions-menu__loading" data-testid="actions-menu-loading">加载中…</p>
 
       <div v-else-if="state === 'error'" class="actions-menu__error" data-testid="actions-menu-error">
@@ -228,6 +230,12 @@ async function runInvoke(action: ActionInfo, confirmed: boolean): Promise<void> 
   border-top: 1px solid var(--outline-variant);
   /* B3：内嵌菜单区随连接浮层出场滑入（浮层本体在 ConnectionPopover，不属本批写域） */
   animation: menu-enter var(--dur-fast) var(--ease-out);
+}
+
+.actions-menu h3 {
+  margin: 0 0 var(--sp-3);
+  color: var(--on-surface);
+  font-size: var(--fs-small);
 }
 
 .actions-menu__loading,

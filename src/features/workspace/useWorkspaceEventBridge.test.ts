@@ -215,6 +215,59 @@ describe('createWorkspaceEventDispatcher', () => {
     errors.dispose()
   })
 
+  it('digest revision 门控：相同 revision 不 schedule，变化才 schedule', () => {
+    const store = new SessionMessageStore('/repo', 's1')
+    const sync = { schedule: vi.fn() }
+    const recovery = { resync: vi.fn().mockResolvedValue(undefined) }
+    const errors = new ErrorStore()
+    const dispatch = createWorkspaceEventDispatcher({
+      fallbackDirectory: () => '/repo',
+      resolveSession: (directory, sessionID) => directory === '/repo' && sessionID === 's1'
+        ? { store, sync, recovery, expandedMessageIDs: new Set() }
+        : null,
+      workflow: { applyEvent: vi.fn() },
+      errors,
+    })
+
+    dispatch({ type: 'session.digest', directory: '/repo', sessionID: 's1', messagesRevision: 2 })
+    expect(sync.schedule).toHaveBeenCalledTimes(1)
+    // 相同 revision：消息域未变 → 跳过 delta
+    dispatch({ type: 'session.digest', directory: '/repo', sessionID: 's1', messagesRevision: 2 })
+    expect(sync.schedule).toHaveBeenCalledTimes(1)
+    // revision 变化 → schedule delta
+    dispatch({ type: 'session.digest', directory: '/repo', sessionID: 's1', messagesRevision: 3 })
+    expect(sync.schedule).toHaveBeenCalledTimes(2)
+    expect(sync.schedule).toHaveBeenLastCalledWith({ operation: 'delta' })
+    // 但 store 的 revision 已被推进，同值再来依旧跳过
+    dispatch({ type: 'session.digest', directory: '/repo', sessionID: 's1', messagesRevision: 3 })
+    expect(sync.schedule).toHaveBeenCalledTimes(2)
+    errors.dispose()
+  })
+
+  it('digest 未携带 messagesRevision 时不 schedule（没变 → 什么都不做）', () => {
+    const store = new SessionMessageStore('/repo', 's1')
+    const sync = { schedule: vi.fn() }
+    const errors = new ErrorStore()
+    const dispatch = createWorkspaceEventDispatcher({
+      fallbackDirectory: () => '/repo',
+      resolveSession: (directory, sessionID) => directory === '/repo' && sessionID === 's1'
+        ? { store, sync, recovery: { resync: vi.fn().mockResolvedValue(undefined) }, expandedMessageIDs: new Set() }
+        : null,
+      workflow: { applyEvent: vi.fn() },
+      errors,
+    })
+
+    // store 已有 revision（首次 digest 建立），后续 digest 不带该字段 → 保守跳过
+    dispatch({ type: 'session.digest', directory: '/repo', sessionID: 's1', messagesRevision: 2 })
+    expect(sync.schedule).toHaveBeenCalledTimes(1)
+    dispatch({ type: 'session.digest', directory: '/repo', sessionID: 's1' })
+    expect(sync.schedule).toHaveBeenCalledTimes(1)
+    // 缺席之后携带新 revision 的 digest 恢复正常门控
+    dispatch({ type: 'session.digest', directory: '/repo', sessionID: 's1', messagesRevision: 3 })
+    expect(sync.schedule).toHaveBeenCalledTimes(2)
+    errors.dispose()
+  })
+
   it('把 token 事件规范化后派发到复合键匹配的 store', () => {
     const store = new SessionMessageStore('/repo', 's1')
     const dispatch = createWorkspaceEventDispatcher({

@@ -5,6 +5,7 @@ import type { WorkspaceSsePresentation } from '../../features/workspace/useWorks
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import ConnectionDiagnostics from './ConnectionDiagnostics.vue'
 import ActionsMenu from './ActionsMenu.vue'
+import SystemSettings from './SystemSettings.vue'
 
 const props = defineProps<{
   open: boolean
@@ -106,6 +107,7 @@ onBeforeUnmount(uninstall)
         @toast="(message, variant) => emit('toast', message, variant)"
         @action="(action) => emit('action', action)"
       />
+      <SystemSettings />
     </section>
   </Teleport>
 </template>

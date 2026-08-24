@@ -687,6 +687,112 @@ describe('MessageSyncCoordinator', () => {
     expect(store.snapshot.value.entities['m1']?.parts['p1']?.text).toBe('final')
     sync.dispose()
   })
+
+  it('delta 操作自动携带 snapshot.nextSince 做增量拉取并采纳新 token', async () => {
+    const read = vi.fn().mockResolvedValue({ kind: 'delta', items: [message('m2', 'two')], removed: ['m1'], nextSince: 'since-2' } as MessagesResult)
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('m1', 'one')]), 0))
+    const sync = new MessageSyncCoordinator(store, { read })
+
+    const read1 = await sync.readAuthorityPage({ operation: 'delta' })
+    expect(read).toHaveBeenCalledWith('s1', { since: 'since-1' }, expect.objectContaining({ directory: '/work' }))
+    expect(read1.result).toMatchObject({ kind: 'delta', removed: ['m1'] })
+
+    sync.commitAuthoritySnapshot(read1)
+    expect(store.snapshot.value.nextSince).toBe('since-2')
+    expect(store.snapshot.value.order).toEqual(['m2'])
+    sync.dispose()
+  })
+
+  it('无 nextSince token 时 delta 退化为全量请求且响应按全量替换处理', async () => {
+    const read = vi.fn().mockResolvedValue(full([message('m1', 'one')]))
+    const store = new SessionMessageStore('/work', 's1')
+    // seed 不带 token（无 nextSince 字段），模拟首次打开的会话
+    store.dispatch(authority({ kind: 'full', items: [message('m0', 'settled old')], nextCursor: null }, 0))
+    const sync = new MessageSyncCoordinator(store, { read })
+
+    const read1 = await sync.readAuthorityPage({ operation: 'delta' })
+    expect(read).toHaveBeenCalledWith('s1', {}, expect.anything())
+
+    sync.commitAuthoritySnapshot(read1)
+    // operation=delta + full 形状 → reducer 强制 resync 策略：全量替换，未在响应中的旧消息被清除
+    expect(store.snapshot.value.order).toEqual(['m1'])
+    expect(store.snapshot.value.entities['m0']).toBeUndefined()
+    sync.dispose()
+  })
+
+  it('since 请求返回 reset 形状（无 removed、携带新 nextSince）时全量替换本地视图', async () => {
+    const read = vi.fn().mockResolvedValue({ kind: 'reset', items: [message('m2', 'fresh')], nextCursor: null, nextSince: 'since-9' } as MessagesResult)
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('m1', 'old')]), 0))
+    const sync = new MessageSyncCoordinator(store, { read })
+
+    const read1 = await sync.readAuthorityPage({ operation: 'delta' })
+    expect(read1.result).toMatchObject({ kind: 'reset' })
+    sync.commitAuthoritySnapshot(read1)
+
+    expect(store.snapshot.value.order).toEqual(['m2'])
+    expect(store.snapshot.value.entities['m1']).toBeUndefined()
+    expect(store.snapshot.value.nextSince).toBe('since-9')
+    sync.dispose()
+  })
+
+  it('delta 响应缺 nextSince（CAS 竞争）时丢弃 token 并标记 needsResync', async () => {
+    const read = vi.fn().mockResolvedValue({ kind: 'delta', items: [], removed: [] } as MessagesResult)
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('m1', 'one')]), 0))
+    const sync = new MessageSyncCoordinator(store, { read })
+
+    const read1 = await sync.readAuthorityPage({ operation: 'delta' })
+    sync.commitAuthoritySnapshot(read1)
+
+    expect(store.snapshot.value.nextSince).toBeNull()
+    expect(store.snapshot.value.needsResync).toBe(true)
+    sync.dispose()
+  })
+
+  it('since token 遭 400 时告警、丢弃 token 并当次降级为全量拉取', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const read = vi.fn()
+        .mockRejectedValueOnce(new ApiError({
+          kind: 'http',
+          endpoint: { method: 'GET', path: '/slimapi/session/s1/messages', url: '/slimapi/session/s1/messages?v=4' },
+          status: 400,
+          statusText: 'Bad Request',
+        }))
+        .mockResolvedValueOnce(full([message('m1', 'ok')], null, 'since-2'))
+        .mockResolvedValueOnce(full([message('m1', 'ok')], null, 'since-3'))
+      const store = new SessionMessageStore('/work', 's1')
+      store.dispatch(authority(full([message('m0', 'seed')]), 0))
+      const sync = new MessageSyncCoordinator(store, { read })
+
+      const read1 = await sync.readAuthorityPage({ operation: 'delta' })
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(read).toHaveBeenNthCalledWith(1, 's1', { since: 'since-1' }, expect.anything())
+      expect(read).toHaveBeenNthCalledWith(2, 's1', {}, expect.anything())
+      expect(read1.result).toMatchObject({ kind: 'full' })
+      expect(warn).toHaveBeenCalledTimes(1)
+
+      // token 已丢弃：即使 snapshot 尚未 commit 新值也不再用旧 token 重试差分
+      await sync.readAuthorityPage({ operation: 'delta' })
+      expect(read).toHaveBeenNthCalledWith(3, 's1', {}, expect.anything())
+      sync.dispose()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('带 before 的翻页 intent 不注入 since（两轴互斥）', async () => {
+    const read = vi.fn().mockResolvedValue(full([message('m1', 'one')]))
+    const store = new SessionMessageStore('/work', 's1')
+    store.dispatch(authority(full([message('m0', 'seed')]), 0))
+    const sync = new MessageSyncCoordinator(store, { read })
+
+    await sync.readAuthorityPage({ operation: 'page', query: { before: 'cursor-1' } })
+    expect(read).toHaveBeenCalledWith('s1', { before: 'cursor-1' }, expect.anything())
+    sync.dispose()
+  })
 })
 
 describe('message recovery', () => {

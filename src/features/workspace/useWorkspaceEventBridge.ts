@@ -108,7 +108,17 @@ export function createWorkspaceEventDispatcher(dependencies: WorkspaceEventDispa
     const target = dependencies.resolveSession(domain.directory, domain.sessionID)
     if (target === null) return
     const session = observe(sessionKey(domain.directory, domain.sessionID), target)
-    if (domain.type === 'session.digest') { target.store.dispatch(domain); target.sync.schedule({ operation: 'delta' }); return }
+    if (domain.type === 'session.digest') {
+      // revision 门控（§10.3 since 增量链路）：仅当 digest 显式携带 messagesRevision
+      // 且与快照不一致（消息域确有变化）时才调度 delta；相同/缺席 → 什么都不做，
+      // 消灭无条件全量拉取。先 dispatch 再比较快照前后值，等价于 event vs snapshot。
+      const revisionBefore = target.store.snapshot.value.messagesRevision
+      target.store.dispatch(domain)
+      if (domain.messagesRevision !== null && domain.messagesRevision !== revisionBefore) {
+        target.sync.schedule({ operation: 'delta' })
+      }
+      return
+    }
     target.store.dispatch(domain)
     if (domain.type === 'session.resync') recover(session)
   }) as WorkspaceEventDispatcher

@@ -46,8 +46,6 @@ const props = defineProps<{
   drawerOpen?: boolean | undefined
   /** T8（ux-batch-d #6）：composite busy 状态表（键 sessionKey(directory, sid)）。 */
   compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus> | undefined
-  /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
-  topologyIncomplete?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -212,7 +210,6 @@ function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
           :expanded="expandedSids.has(s.id)"
           :descendant-selected="isDescendantSelected(s)"
           :composite="compositeOf(s)"
-          :topology-incomplete="topologyIncomplete === true"
           @select="emit('select', $event)"
           @toggle-expand="toggleExpand(s)"
           @archive="emit('archive', $event)"

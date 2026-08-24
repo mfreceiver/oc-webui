@@ -46,8 +46,6 @@ const props = defineProps<{
   descendantSelected?: boolean
   /** T8（ux-batch-d #6）：composite busy 状态（自身或子树 busy）。 */
   composite?: CompositeStatus | undefined
-  /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
-  topologyIncomplete?: boolean
   /** 目录模式（已关联项目展开的子会话行）：副标题隐藏目录名与 hash 色点，
    *  只留相对时间——项目名/色点语境已由所属项目行提供。 */
   hideDirectoryMeta?: boolean
@@ -146,14 +144,6 @@ const busyBadgeLabel = computed(() => {
   return details ? `运行中：${details}` : '运行中'
 })
 
-/**
- * T8：拓扑不完整且无任何 busy 徽标 → 独立「?」徽标（子任务列表不完整）。
- * 主 busy 徽标在场（包含子树 busy）时排除。
- */
-const showUnknownBadge = computed(
-  () => props.topologyIncomplete === true && badge.value === null,
-)
-
 function onClick(): void {
   emit('select', { id: props.session.id, directory: props.session.directory })
 }
@@ -225,14 +215,6 @@ function requestAction(action: 'archive' | 'delete'): void {
       <span v-else-if="!compact && badge === 'busy'" class="session-row__badge" data-testid="badge-busy">
         <SyncedSpinner data-testid="badge-busy-spinner" :title="busyBadgeLabel" :aria-label="busyBadgeLabel" />
       </span>
-      <span
-        v-else-if="!compact && showUnknownBadge"
-        class="session-row__badge session-row__badge--unknown"
-        data-testid="badge-unknown"
-        title="子任务列表不完整"
-        aria-label="子任务列表不完整"
-        >?</span
-      >
       <SyncedSpinner v-if="!compact && actionPending" data-testid="session-operation-spinner" title="操作中" aria-label="操作中" />
     </button>
     <!-- 项目子会话的状态列与项目行的取消关联按钮同宽同位；常规行仍保持原有行内状态。 -->
@@ -246,14 +228,6 @@ function requestAction(action: 'archive' | 'delete'): void {
       <span v-else-if="badge === 'busy'" class="session-row__badge" data-testid="badge-busy">
         <SyncedSpinner data-testid="badge-busy-spinner" :title="busyBadgeLabel" :aria-label="busyBadgeLabel" />
       </span>
-      <span
-        v-else-if="showUnknownBadge"
-        class="session-row__badge session-row__badge--unknown"
-        data-testid="badge-unknown"
-        title="子任务列表不完整"
-        aria-label="子任务列表不完整"
-        >?</span
-      >
       <SyncedSpinner v-if="actionPending" data-testid="session-operation-spinner" title="操作中" aria-label="操作中" />
     </div>
     <button
@@ -503,10 +477,5 @@ function requestAction(action: 'archive' | 'delete'): void {
   max-width: 100%;
   overflow: hidden;
   white-space: nowrap;
-}
-
-/* 拓扑「?」仅在没有忙碌信息时出现，使用弱化色。 */
-.session-row__badge--unknown {
-  color: var(--on-surface-variant);
 }
 </style>

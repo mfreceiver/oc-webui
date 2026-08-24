@@ -253,7 +253,6 @@ onScopeDispose(() => {
         :child-activity-of="recent.childActivityOf"
         :busy-session-ids="busySessionIds"
         :composite-statuses="recent.compositeStatuses.value"
-        :topology-incomplete="!recent.topologyComplete.value"
         :folder-picker-open="folderPickerOpen"
         @select="selectSession"
         @select-project-session="selectSession"

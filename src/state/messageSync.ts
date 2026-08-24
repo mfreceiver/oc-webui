@@ -114,6 +114,8 @@ export class MessageSyncCoordinator {
   private readonly scheduleTimer: NonNullable<MessageSyncDependencies['schedule']>
   private readonly cancelTimer: NonNullable<MessageSyncDependencies['cancelSchedule']>
   private circuitUntil = 0
+  /** 遭 400 拒绝后弃用的 since token：在快照换上新 token 前不再用于差分请求。 */
+  private droppedSinceToken: string | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
 
@@ -140,15 +142,43 @@ export class MessageSyncCoordinator {
     const controller = new AbortController()
     this.controllers.set(intent.operation, controller)
     const requestClock = this.store.clock
+    // §10.3 增量链路：delta 操作自动携带快照里的 nextSince token；无 token（首次）
+    // 退化为全量请求，operation 仍为 delta —— 全量形状响应由 reducer 以 resync 策略
+    // 整体替换（authority.full + operation delta 分支）。before 翻页与 since 互斥，不注入。
+    const token = intent.operation === 'delta'
+      && intent.query?.before === undefined
+      && intent.query?.since === undefined
+      ? this.store.snapshot.value.nextSince
+      : null
+    const usableToken = token !== null && token !== this.droppedSinceToken ? token : null
+    const query: MessagesQuery = usableToken !== null
+      ? { ...intent.query, since: usableToken }
+      : intent.query ?? {}
     try {
       const result = await withAbort(this.read(
         this.store.sessionID,
-        intent.query ?? {},
+        query,
         { directory: this.store.directory, signal: controller.signal },
       ), controller.signal)
       this.circuitUntil = 0
       return { intent, requestClock, result }
     } catch (error) {
+      // 400 invalid_params（token 损坏/sid 失配/超长）视为客户端 bug 信号：
+      // 告警并丢弃该 token，当次降级为无 since 全量拉取（新 token 由该响应重建）。
+      if (usableToken !== null && error instanceof ApiError && error.detail.kind === 'http' && error.detail.status === 400) {
+        console.warn(
+          `[messages] since token 被服务端拒绝（${usableToken.slice(0, 16)}…），已丢弃并降级为全量拉取：`,
+          error,
+        )
+        this.droppedSinceToken = usableToken
+        const fallback = await withAbort(this.read(
+          this.store.sessionID,
+          intent.query ?? {},
+          { directory: this.store.directory, signal: controller.signal },
+        ), controller.signal)
+        this.circuitUntil = 0
+        return { intent, requestClock, result: fallback }
+      }
       const delay = authorityTransportFailure(error).retryDelayMs
       if (delay !== null) this.circuitUntil = Math.max(this.circuitUntil, this.now() + delay)
       throw error

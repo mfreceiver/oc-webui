@@ -29,7 +29,6 @@ function mountRow(props: Partial<{
   actionPending: boolean
   compact: boolean
   composite: CompositeStatus
-  topologyIncomplete: boolean
 }> = {}) {
   return mount(SessionRow, {
     props: { session, ...props },
@@ -115,14 +114,6 @@ describe('SessionRow', () => {
     expect(wrapper.find('[data-testid="badge-busy-spinner"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="session-operation-spinner"]').classes()).toContain('spinner')
     expect(wrapper.findAll('.spinner')).toHaveLength(1)
-  })
-
-  it('unknown 仅在上游明确传入 topology degraded 标志时出现', async () => {
-    const wrapper = mountRow({ topologyIncomplete: false })
-    expect(wrapper.find('[data-testid="badge-unknown"]').exists()).toBe(false)
-
-    await wrapper.setProps({ topologyIncomplete: true })
-    expect(wrapper.find('[data-testid="badge-unknown"]').exists()).toBe(true)
   })
 
   it('deleted the redundant status dot — source must not contain session-row__status-dot', () => {

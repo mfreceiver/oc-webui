@@ -46,8 +46,6 @@ const props = defineProps<{
   folderPickerOpen?: boolean
   /** composite busy 状态表，由 session feature 下发。 */
   compositeStatuses?: ReadonlyMap<SessionKey, CompositeStatus>
-  /** T8（ux-batch-d #6）：子任务拓扑不完整（topologyComplete=false）。 */
-  topologyIncomplete?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -209,7 +207,6 @@ watch(() => props.drawerOpen, (open) => {
         :collapsed="collapsed.recent"
         :fill="sectionLayout === 'projects-collapsed'"
         :composite-statuses="compositeStatuses"
-        :topology-incomplete="topologyIncomplete === true"
         @select="emit('select', $event)"
         @load-more="emit('loadMore')"
         @archive="emit('archive', $event)"

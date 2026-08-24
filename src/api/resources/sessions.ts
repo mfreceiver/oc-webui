@@ -53,7 +53,7 @@ export function listSessions(query: SessionsQuery = {}, options?: RequestOptions
     method: 'GET',
     query: entries,
     retry: READ_RETRY,
-    cache: 'none',
+    cache: 'etag',
     response: { kind: 'json', decode: decodeSessionsResult },
     ...signalOption(options),
   })
@@ -66,7 +66,7 @@ export function getSession(sessionID: string, options: DirectoryRequestOptions):
     method: 'GET',
     directory: options.directory,
     retry: READ_RETRY,
-    cache: 'none',
+    cache: 'etag',
     response: { kind: 'json', decode: decodeSessionSkeletonV4 },
     ...signalOption(options),
   })
@@ -78,7 +78,7 @@ export function getSessionStatus(options?: RequestOptions & { directory?: string
     path: '/slimapi/sessions/status' as const,
     method: 'GET' as const,
     retry: READ_RETRY,
-    cache: 'none' as const,
+    cache: 'etag' as const,
     response: { kind: 'json' as const, decode: decodeSessionStatus },
     ...signalOption(options),
   }

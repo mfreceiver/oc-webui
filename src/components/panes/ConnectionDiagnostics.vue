@@ -3,8 +3,6 @@ import { computed, onMounted, ref } from 'vue'
 import { getGlobalHealth } from '../../api/resources'
 import type { TokenStreamDiagnostics } from '../../composables/useRightPane'
 import type { WorkspaceSsePresentation } from '../../features/workspace/useWorkspacePresentation'
-import { useTheme, type ThemePreference } from '../../composables/useTheme'
-import { IconThemeAuto, IconThemeDark, IconThemeLight } from '../chat/icons'
 import { formatCompactRelative } from '../../utils/time'
 
 const props = defineProps<{
@@ -17,23 +15,7 @@ const sseStateLabel = computed(() => {
   return props.sse.status === 'connecting' ? '连接中' : '错误'
 })
 
-/* 主题切换（自 LeftPane 头部迁入）：auto→light→dark 循环，图标随偏好轮换。 */
-const { preference, toggle } = useTheme()
-const THEME_LABELS: Record<ThemePreference, string> = {
-  auto: '跟随系统',
-  light: '浅色',
-  dark: '深色',
-}
-const themeLabel = computed(() => THEME_LABELS[preference.value])
-const themeNextLabel = computed(() =>
-  preference.value === 'auto' ? '切换到浅色' : preference.value === 'light' ? '切换到深色' : '恢复跟随系统',
-)
-const THEME_ICONS: Record<ThemePreference, typeof IconThemeAuto> = {
-  auto: IconThemeAuto,
-  light: IconThemeLight,
-  dark: IconThemeDark,
-}
-const themeIcon = computed(() => THEME_ICONS[preference.value])
+/* 主题切换已迁出至 SystemSettings（连接弹窗第三段「系统设置」）。 */
 
 const TOKEN_STATUS_LABELS: Record<string, string> = {
   connected: '已连接',
@@ -122,21 +104,6 @@ const tokenFreshness = computed(() =>
       <strong class="mono truncate-single" data-testid="connection-opencode-version">{{
         opencodeVersion ?? '-'
       }}</strong>
-
-      <span>主题</span>
-      <strong class="truncate-single">
-        <button
-          type="button"
-          class="connection-diagnostics__theme-toggle"
-          data-testid="connection-theme-toggle"
-          :title="themeNextLabel"
-          :aria-label="`主题：${themeLabel}（${themeNextLabel}）`"
-          @click="toggle"
-        >
-          <component :is="themeIcon" :size="16" />
-          <span>{{ themeLabel }}</span>
-        </button>
-      </strong>
     </div>
   </section>
 </template>
@@ -203,28 +170,7 @@ const tokenFreshness = computed(() =>
   font-weight: var(--fw-regular);
 }
 
-/* 主题切换行内按钮：贴合 grid 语境的小型文本按钮 */
-.connection-diagnostics__theme-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  padding: 2px var(--sp-1);
-  border: none;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--on-surface);
-  font-size: inherit;
-  font-weight: inherit;
-  cursor: pointer;
-}
-
-.connection-diagnostics__theme-toggle:hover {
-  background: var(--surface-c-high);
-}
-
-.connection-diagnostics__theme-toggle:focus-visible {
-  box-shadow: 0 0 0 2px var(--focus-ring-color);
-}
+/* 主题切换样式已随 .connection-diagnostics__theme-toggle 迁出至 SystemSettings。 */
 
 .mono {
   font-family: var(--font-mono);
