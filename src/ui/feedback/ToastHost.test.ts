@@ -1,6 +1,6 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, onTestFinished } from 'vitest'
-import { nextTick } from 'vue'
+import { defineComponent, nextTick } from 'vue'
 import ToastHost from './ToastHost.vue'
 import { useToast } from './useToast'
 
@@ -35,6 +35,24 @@ describe('ToastHost', () => {
     await nextTick()
     expect(toasts.value).toHaveLength(0)
     expect(wrapper.find('[data-testid="toast-host-item-info"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('挂载在会话主区中上方，并为状态提供图标', async () => {
+    clear()
+    onTestFinished(clear)
+    push('会话 ID 已复制', { kind: 'success', duration: 0 })
+
+    const Host = defineComponent({
+      components: { ToastHost },
+      template: '<main class="chat-session-view__canvas"><ToastHost placement="chat" /></main>',
+    })
+    const wrapper = mount(Host, { attachTo: document.body })
+    await nextTick()
+
+    const toastHost = wrapper.get('.chat-session-view__canvas [data-testid="toast-host"]')
+    expect(toastHost.classes()).toContain('toast-host--chat')
+    expect(toastHost.find('[data-testid="toast-host-item-success"] .toast-host__icon').exists()).toBe(true)
     wrapper.unmount()
   })
 })

@@ -63,10 +63,14 @@ function onDocKeydown(event: KeyboardEvent): void {
 }
 
 function onDocPointerdown(event: PointerEvent): void {
+  const panel = panelEl.value
+  const anchor = anchorEl.value
+  const path = event.composedPath?.()
+  if (path !== undefined && ((panel !== null && path.includes(panel)) || (anchor !== null && path.includes(anchor)))) return
   const target = event.target
   if (!(target instanceof Node)) return
-  if (panelEl.value?.contains(target)) return
-  if (anchorEl.value?.contains(target)) return
+  if (panel?.contains(target)) return
+  if (anchor?.contains(target)) return
   close()
 }
 

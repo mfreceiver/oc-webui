@@ -6,7 +6,6 @@ import RightPane from '../components/panes/RightPane.vue'
 import { useProjectFavorites } from '../composables/useProjectFavorites'
 import { useDirectories } from '../composables/useResourceQueries'
 import { useSseAdapter, type SseAdapter } from '../sse'
-import ToastHost from '../ui/feedback/ToastHost.vue'
 import { useToast } from '../ui/feedback/useToast'
 import ConfirmDialog from '../ui/overlays/ConfirmDialog.vue'
 import DialogRoot from '../ui/overlays/DialogRoot.vue'
@@ -267,7 +266,6 @@ onScopeDispose(() => {
       <button type="button" :disabled="renameTitle.trim() === ''" @click="saveRename">保存</button>
     </template>
   </DialogRoot>
-  <ToastHost />
 </template>
 
 <style scoped>

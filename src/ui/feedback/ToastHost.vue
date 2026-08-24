@@ -1,15 +1,19 @@
 <script setup lang="ts">
-// v5 原语：全局 toast 栈渲染（右下角）。与 useToast 模块级单例配对，
-// 应用内挂载一次。aria-live="polite" 由屏读器在插入时播报；
+// 应用内在会话阅读区挂载一次。aria-live="polite" 由屏读器在插入时播报；
 // 每条 toast 自带 role="status" + 手动关闭钮（常驻型可达）。
-// 视觉：info 用 --toast-bg/--toast-fg 反白底，success/error 用对应 container。
 import { useToast } from './useToast'
+
+const props = withDefaults(defineProps<{
+  placement?: 'chat'
+}>(), {
+  placement: 'chat',
+})
 
 const { toasts, remove } = useToast()
 </script>
 
 <template>
-  <div class="toast-host" aria-live="polite" data-testid="toast-host">
+  <div class="toast-host" :class="`toast-host--${props.placement}`" aria-live="polite" data-testid="toast-host">
     <TransitionGroup name="toast-host">
       <div
         v-for="toast in toasts"
@@ -19,6 +23,11 @@ const { toasts, remove } = useToast()
         role="status"
         :data-testid="`toast-host-item-${toast.kind}`"
       >
+        <svg class="toast-host__icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path v-if="toast.kind === 'success'" d="m9 16.17-4.17-4.18-1.42 1.42L9 19 21 7l-1.41-1.41z" />
+          <path v-else-if="toast.kind === 'error'" d="M11 7h2v6h-2zm0 8h2v-2h-2z" />
+          <path v-else d="M11 17h2v-6h-2zm1-15a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zM11 9h2V7h-2z" />
+        </svg>
         <span class="toast-host__message">{{ toast.message }}</span>
         <button
           type="button"
@@ -36,37 +45,49 @@ const { toasts, remove } = useToast()
 
 <style scoped>
 .toast-host {
-  position: fixed;
-  right: var(--sp-4);
-  bottom: var(--sp-4);
+  position: absolute;
+  top: var(--sp-4);
+  right: 0;
+  left: 0;
   z-index: var(--z-toast);
   display: grid;
+  justify-items: center;
   gap: var(--sp-2);
-  width: max-content;
-  max-width: min(360px, calc(100vw - var(--sp-8)));
+  width: min(460px, calc(100% - var(--sp-8)));
+  margin: 0 auto;
   pointer-events: none; /* 容器不挡点击，条目自身恢复 */
 }
 
 .toast-host__item {
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--icon-sm) minmax(0, 1fr) auto;
   align-items: start;
   gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--r-md);
+  width: 100%;
+  padding: var(--sp-3);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-lg);
   background: var(--toast-bg);
   color: var(--toast-fg);
   font-size: var(--fs-small);
   line-height: var(--lh-body);
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--elev-2);
   pointer-events: auto;
 }
 
+.toast-host__icon { width: var(--icon-sm); height: var(--icon-sm); margin-top: var(--sp-0); fill: currentColor; }
+.toast-host__item--info .toast-host__icon { color: var(--primary); }
 .toast-host__item--success {
-  background: var(--toast-success-container);
+  border-color: color-mix(in srgb, var(--success) 36%, var(--outline-variant));
 }
-
+.toast-host__item--success .toast-host__icon {
+  color: var(--success);
+}
 .toast-host__item--error {
-  background: var(--toast-error-container);
+  border-color: color-mix(in srgb, var(--error) 36%, var(--outline-variant));
+}
+.toast-host__item--error .toast-host__icon {
+  color: var(--error);
 }
 
 .toast-host__message {
@@ -76,8 +97,13 @@ const { toasts, remove } = useToast()
 }
 
 .toast-host__dismiss {
+  display: grid;
+  place-items: center;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
   flex: none;
   border: 0;
+  border-radius: var(--r-pill);
   padding: 0;
   background: transparent;
   color: inherit;
@@ -88,6 +114,7 @@ const { toasts, remove } = useToast()
 }
 
 .toast-host__dismiss:hover {
+  background: var(--surface-hover);
   opacity: 1;
 }
 

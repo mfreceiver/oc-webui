@@ -1,3 +1,4 @@
+import { h } from 'vue'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 // 源码契约：happy-dom 无 CSS anchor positioning 渲染能力，
@@ -70,6 +71,25 @@ describe('PopoverRoot', () => {
     // 面板外（document）：关闭
     document.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
     expect(wrapper.emitted('update:open')).toEqual([[false]])
+    wrapper.unmount()
+  })
+
+  it('tab 交互的 composedPath 命中面板时保持打开', async () => {
+    const wrapper = mount(PopoverRoot, {
+      props: { open: true },
+      slots: {
+        trigger: () => '触发器',
+        default: () => h('button', { type: 'button', role: 'tab', 'data-testid': 'context-popover-tab' }, '文件'),
+      },
+      attachTo: document.body,
+    })
+    const panel = wrapper.get('[data-testid="popover-root-panel"]').element
+    const tab = wrapper.get('[data-testid="context-popover-tab"]').element
+    const event = new Event('pointerdown', { bubbles: true })
+    Object.defineProperty(event, 'composedPath', { value: () => [tab, panel, document, window] })
+    document.dispatchEvent(event)
+
+    expect(wrapper.emitted('update:open')).toBeUndefined()
     wrapper.unmount()
   })
 
