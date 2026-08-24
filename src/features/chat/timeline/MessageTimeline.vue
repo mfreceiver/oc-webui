@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import type { MessageInfo } from '../../../api/contracts'
 import type { SessionSnapshot } from '../../../state/domain'
 import { buildBlocks } from '../../../state/blocks'
+import { IconKeyboardArrowDown } from '../../../components/chat/icons'
 import AsyncState from '../../../ui/feedback/AsyncState.vue'
 import PartRenderer from '../parts/PartRenderer.vue'
 import AssistantTimelineRow from './AssistantTimelineRow.vue'
@@ -138,10 +139,11 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
         class="timeline__jump"
         :class="{ 'is-fading': jumpFading }"
         data-testid="timeline-jump-latest"
-        aria-label="Scroll to latest message"
+        aria-label="回到底部"
         @click="timelineScroll.scrollToBottom('smooth')"
       >
-        <span aria-hidden="true">↓</span>
+        <IconKeyboardArrowDown :size="18" aria-hidden="true" />
+        <span class="timeline__jump-label">回到底部</span>
       </button>
     </div>
   </section>
@@ -191,31 +193,38 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
   pointer-events: none;
 }
 .timeline__jump {
-  width: 64px;
-  height: 64px;
-  display: grid;
-  place-items: center;
-  margin-top: -64px;
-  padding: 0;
-  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: 40px;
+  margin-top: -52px;
+  padding: 0 var(--sp-3) 0 var(--sp-2);
+  border: 1px solid color-mix(in srgb, var(--outline-variant) 80%, transparent);
   border-radius: var(--r-pill);
-  background: transparent;
+  background: color-mix(in srgb, var(--surface-c) 88%, transparent);
   color: var(--on-surface);
+  box-shadow: var(--elev-1);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font: inherit;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
   cursor: pointer;
   opacity: 1;
   pointer-events: auto;
-  transition: opacity 300ms ease;
+  transition:
+    opacity 300ms ease,
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
-.timeline__jump span {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border: 1px solid var(--outline-variant);
-  border-radius: var(--r-pill);
-  background: var(--surface-c);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 16%);
-  font-size: 20px;
+.timeline__jump:hover {
+  background: color-mix(in srgb, var(--surface-c-high) 94%, transparent);
+  color: var(--primary);
+  transform: translateY(-1px);
 }
+.timeline__jump:active { transform: translateY(0); }
+.timeline__jump:focus-visible { outline: none; box-shadow: var(--elev-1), 0 0 0 2px var(--focus-ring-color); }
+.timeline__jump-label { white-space: nowrap; }
 .timeline__jump.is-fading { opacity: 0; pointer-events: none; }
 </style>

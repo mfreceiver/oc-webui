@@ -47,7 +47,7 @@ const duration = computed(() => formatMessageDuration(props.info))
 .assistant-timeline-row {
   min-width: 0;
   padding-left: var(--sp-3);
-  border-left: 3px solid var(--message-directory-color);
+  border-left: 2px solid var(--message-directory-color);
 }
 
 .assistant-timeline-row__status {

@@ -55,7 +55,10 @@ describe('ChatSessionView parity wiring', () => {
             props: ['title', 'fullTitle', 'contextUsage'],
             template: '<div data-testid="toolbar">{{ title }}|{{ fullTitle }}<span data-testid="toolbar-usage">{{ contextUsage?.tokens?.total }}|{{ contextUsage?.limit }}</span></div>',
           },
-          MessageTimeline: { template: '<div data-testid="timeline" />' },
+          MessageTimeline: {
+            props: ['directory'],
+            template: '<div data-testid="timeline">{{ directory }}</div>',
+          },
           ChatComposer: { template: '<div data-testid="composer" />' },
         },
       },
@@ -73,6 +76,7 @@ describe('ChatSessionView parity wiring', () => {
     expect(watermark.attributes('aria-hidden')).toBe('true')
     expect(watermark.attributes('style')).toContain(`color: ${directoryColor('/repo')}26`)
     expect(watermark.attributes('style')).toContain('--wm-size: var(--fs-display)')
+    expect(wrapper.get('[data-testid="timeline"]').text()).toBe('/repo')
 
     controller.sessionTitle.value = null
     await nextTick()

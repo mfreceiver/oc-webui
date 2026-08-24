@@ -187,7 +187,7 @@ describe('MessageTimeline', () => {
     expect(timelineSource).not.toContain("'You' : 'Assistant'")
     expect(timelineSource).toMatch(/\.timeline__messages\s*\{[^}]*gap:\s*var\(--sp-3\);/s)
 
-    expect(assistantRowSource).toMatch(/border-left:\s*3px solid var\(--message-directory-color\)/)
+    expect(assistantRowSource).toMatch(/border-left:\s*2px solid var\(--message-directory-color\)/)
     expect(assistantRowSource).not.toMatch(/background:\s*var\(--surface-c\)/)
     expect(assistantRowSource).toMatch(/\.assistant-timeline-row__parts\s*\{[^}]*gap:\s*var\(--sp-1\);/s)
 
@@ -455,6 +455,7 @@ describe('MessageTimeline', () => {
     timeline.scrollTop = 520
     await wrapper.get('.timeline').trigger('scroll')
     expect(wrapper.get('[data-testid="timeline-jump-latest"]').classes()).not.toContain('is-fading')
+    expect(wrapper.get('[data-testid="timeline-jump-latest"]').text()).toContain('回到底部')
     expect(wrapper.get('.timeline').classes()).toContain('is-scrolling')
 
     await vi.advanceTimersByTimeAsync(800)
@@ -519,6 +520,9 @@ describe('MessageTimeline', () => {
     expect(timelineSource).toMatch(/\.timeline::-webkit-scrollbar-thumb\s*\{[^}]*background:\s*transparent;/s)
     expect(timelineSource).toMatch(/\.timeline:hover::-webkit-scrollbar-thumb[\s\S]*\.timeline\.is-scrolling::-webkit-scrollbar-thumb/)
     expect(timelineSource).toMatch(/@supports not selector\(::-webkit-scrollbar\)[\s\S]*scrollbar-width:\s*thin;/)
-    expect(timelineSource).toMatch(/\.timeline__jump\s*\{[^}]*width:\s*64px;[^}]*height:\s*64px;/s)
+    expect(timelineSource).toMatch(/\.timeline__jump\s*\{[^}]*border-radius:\s*var\(--r-pill\);[^}]*box-shadow:\s*var\(--elev-1\);/s)
+    expect(timelineSource).toMatch(/\.timeline__jump\s*\{[^}]*backdrop-filter:\s*blur\(/s)
+    expect(timelineSource).toMatch(/\.timeline__jump-slot\s*\{[^}]*pointer-events:\s*none;/s)
+    expect(timelineSource).toMatch(/\.timeline__jump\s*\{[^}]*pointer-events:\s*auto;/s)
   })
 })

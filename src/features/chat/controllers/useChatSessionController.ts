@@ -42,6 +42,11 @@ interface ProjectedTodoSnapshot {
   completed: number
 }
 
+interface SessionComposerSelection {
+  agent: string | null
+  model: ComposerModelSelection | null
+}
+
 export interface ChatSessionController {
   readonly directory: string
   readonly sessionID: string
@@ -142,6 +147,23 @@ function resolveContextLimit(providers: ProviderEntry[], providerID: string, mod
     : { limit: FALLBACK_CONTEXT_LIMIT, estimated: true }
 }
 
+function latestSessionComposerSelection(snapshot: SessionSnapshot): SessionComposerSelection {
+  let agent: string | null = null
+  let model: ComposerModelSelection | null = null
+  for (let index = snapshot.order.length - 1; index >= 0; index -= 1) {
+    const info = snapshot.entities[snapshot.order[index]!]?.info
+    if (info === undefined || (info.role !== 'assistant' && info.role !== 'user')) continue
+    if (agent === null) agent = stringValue(info.agent)
+    if (model === null) {
+      const providerID = stringValue(info.providerID)
+      const modelID = stringValue(info.modelID)
+      if (providerID !== null && modelID !== null) model = { providerID, modelID }
+    }
+    if (agent !== null && model !== null) break
+  }
+  return { agent, model }
+}
+
 export function createChatSessionController(options: ChatSessionControllerOptions): ChatSessionController {
   const store = options.store ?? new SessionMessageStore(options.directory, options.sessionID)
   const snapshot = store.snapshot
@@ -157,6 +179,10 @@ export function createChatSessionController(options: ChatSessionControllerOption
   const scope = effectScope(true)
   const draft = ref(drafts.restore(options.directory, options.sessionID))
   const preferences = useComposerPreferences(options.directory)
+  const defaultAgent = preferences.selectedAgent.value
+  const defaultModel = preferences.selectedModel.value === null ? null : { ...preferences.selectedModel.value }
+  let agentManuallySelected = false
+  let modelManuallySelected = false
   const loading = ref(false)
   const error = ref<string | null>(null)
   const mutation = ref<ChatMutation>('idle')
@@ -239,6 +265,11 @@ export function createChatSessionController(options: ChatSessionControllerOption
 
   scope.run(() => {
     watch(draft, (value) => drafts.save(options.directory, options.sessionID, value), { flush: 'sync' })
+    watch(snapshot, (nextSnapshot) => {
+      const selection = latestSessionComposerSelection(nextSnapshot)
+      if (!agentManuallySelected) preferences.selectedAgent.value = selection.agent ?? defaultAgent
+      if (!modelManuallySelected) preferences.selectedModel.value = selection.model ?? defaultModel
+    }, { immediate: true, flush: 'sync' })
     if (options.providers === undefined) {
       watch(contextSample, (sample) => {
         if (sample === null || ownedProviders.value.length > 0 || providerLoad !== null) return
@@ -338,8 +369,14 @@ export function createChatSessionController(options: ChatSessionControllerOption
     loadInitial,
     loadMore,
     send,
-    selectAgent: preferences.selectAgent,
-    selectModel: preferences.selectModel,
+    selectAgent(value) {
+      agentManuallySelected = true
+      preferences.selectAgent(value)
+    },
+    selectModel(value) {
+      modelManuallySelected = true
+      preferences.selectModel(value)
+    },
     setSessionTitle(title) {
       const value = title?.trim()
       sessionTitle.value = value === undefined || value.length === 0 ? null : value

@@ -186,4 +186,78 @@ describe('createChatSessionController', () => {
     }, { directory: '/repo' })
     restored.dispose()
   })
+
+  it('uses the latest session agent/model without replacing the directory defaults', () => {
+    localStorage.clear()
+    const defaults = createChatSessionController({ directory: '/repo', sessionID: 'defaults' })
+    defaults.selectAgent('build')
+    defaults.selectModel({ providerID: 'openai', modelID: 'gpt-5' })
+    defaults.dispose()
+
+    const store = new SessionMessageStore('/repo', 'existing')
+    store.dispatch(normalizeMessagesResult({
+      kind: 'full',
+      items: [
+        {
+          info: {
+            id: 'a-old', sessionID: 'existing', role: 'assistant', time: { created: 1 },
+            agent: 'old-agent', providerID: 'old-provider', modelID: 'old-model',
+          },
+          parts: [],
+        },
+        {
+          info: {
+            id: 'u-latest', sessionID: 'existing', role: 'user', time: { created: 2 },
+            agent: 'review', providerID: 'anthropic', modelID: 'claude-sonnet',
+          },
+          parts: [],
+        },
+      ],
+      nextCursor: null,
+    }, {
+      directory: '/repo', sessionID: 'existing', operation: 'initial', requestClock: 0, policy: 'replace',
+    }))
+    const existing = createChatSessionController({ directory: '/repo', sessionID: 'existing', store })
+
+    expect(existing.selectedAgent.value).toBe('review')
+    expect(existing.selectedModel.value).toEqual({ providerID: 'anthropic', modelID: 'claude-sonnet' })
+    existing.dispose()
+
+    const empty = createChatSessionController({ directory: '/repo', sessionID: 'empty' })
+    expect(empty.selectedAgent.value).toBe('build')
+    expect(empty.selectedModel.value).toEqual({ providerID: 'openai', modelID: 'gpt-5' })
+    empty.dispose()
+  })
+
+  it('does not overwrite a manual composer choice when newer session metadata arrives', () => {
+    localStorage.clear()
+    const store = new SessionMessageStore('/repo', 's1')
+    const dispatchMessages = (agent: string, providerID: string, modelID: string, requestClock: number) => {
+      store.dispatch(normalizeMessagesResult({
+        kind: 'full',
+        items: [{
+          info: {
+            id: `m-${requestClock}`, sessionID: 's1', role: 'assistant', time: { created: requestClock + 1 },
+            agent, providerID, modelID,
+          },
+          parts: [],
+        }],
+        nextCursor: null,
+      }, {
+        directory: '/repo', sessionID: 's1', operation: 'refresh', requestClock, policy: 'replace',
+      }))
+    }
+    dispatchMessages('build', 'openai', 'gpt-5', 0)
+    const controller = createChatSessionController({ directory: '/repo', sessionID: 's1', store })
+    expect(controller.selectedAgent.value).toBe('build')
+    expect(controller.selectedModel.value).toEqual({ providerID: 'openai', modelID: 'gpt-5' })
+
+    controller.selectAgent('review')
+    controller.selectModel({ providerID: 'anthropic', modelID: 'claude-sonnet' })
+    dispatchMessages('new-agent', 'google', 'gemini', store.snapshot.value.clock)
+
+    expect(controller.selectedAgent.value).toBe('review')
+    expect(controller.selectedModel.value).toEqual({ providerID: 'anthropic', modelID: 'claude-sonnet' })
+    controller.dispose()
+  })
 })

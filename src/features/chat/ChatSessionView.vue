@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, provide } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import ToastHost from '../../ui/feedback/ToastHost.vue'
 import { useToast } from '../../ui/feedback/useToast'
 import ChatComposer from './composer/ChatComposer.vue'
 import { CHAT_SESSION_CONTROLLER } from './controllers/useChatSessionController'
@@ -70,7 +71,8 @@ async function fork(messageID: string): Promise<void> { if (await controller.for
       >
         <span class="chat-session-view__directory-watermark-text truncate-single">{{ directoryWatermark.name }}</span>
       </div>
-      <MessageTimeline :snapshot="controller.snapshot.value" :loading="controller.loading.value" :error="controller.error.value" @load-more="controller.loadMore" @retry="controller.loadInitial" @revert="revert" @fork="fork" @expanded="controller.setExpanded" @navigate-subagent="navigateSubagent" />
+      <MessageTimeline :snapshot="controller.snapshot.value" :loading="controller.loading.value" :error="controller.error.value" :directory="directory" @load-more="controller.loadMore" @retry="controller.loadInitial" @revert="revert" @fork="fork" @expanded="controller.setExpanded" @navigate-subagent="navigateSubagent" />
+      <ToastHost placement="chat" />
     </div>
     <div class="chat-session-view__composer" :style="{ '--directory-accent': directoryColor(directory || '/') }">
       <ProviderErrorBanner v-if="providerError" :error="providerError" :retrying="controller.loading.value" @retry="controller.retryProviderError" />
