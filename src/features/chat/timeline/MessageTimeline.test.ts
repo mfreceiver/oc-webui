@@ -2,13 +2,18 @@ import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 // @ts-ignore - source-contract checks run in Vitest's Node environment.
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import type { SessionSnapshot } from '../../../state/domain'
 import { SessionMessageStore } from '../../../state/SessionMessageStore'
 import { normalizePart } from '../../../state/normalizer'
+import { directoryColor } from '../../../composables/useDirectoryColor'
 import MessageTimeline from './MessageTimeline.vue'
 
 const timelineSource = readFileSync('src/features/chat/timeline/MessageTimeline.vue', 'utf8')
+const assistantRowPath = 'src/features/chat/timeline/AssistantTimelineRow.vue'
+const userRowPath = 'src/features/chat/timeline/UserTimelineRow.vue'
+const assistantRowSource = existsSync(assistantRowPath) ? readFileSync(assistantRowPath, 'utf8') : ''
+const userRowSource = existsSync(userRowPath) ? readFileSync(userRowPath, 'utf8') : ''
 const originalScrollIntoView = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'scrollIntoView')
 
 function stubScrollIntoView() {
@@ -46,6 +51,37 @@ function messageStore(messageID = 'm1', text = 'hello'): SessionMessageStore {
   return store
 }
 
+function roleSnapshot(): SessionSnapshot {
+  const store = messageStore('a1', 'assistant response')
+  const assistant = store.snapshot.value.entities['a1']!
+  const userPart = normalizePart({
+    id: 'p-u1', sessionID: 's1', messageID: 'u1', type: 'text', text: 'user question',
+  } as never)
+  return {
+    ...store.snapshot.value,
+    generation: null,
+    entities: {
+      u1: {
+        ...assistant,
+        id: 'u1',
+        info: { id: 'u1', sessionID: 's1', role: 'user', time: { created: 1_700_000_000_000 } },
+        parts: { 'p-u1': userPart },
+        partOrder: ['p-u1'],
+      },
+      a1: {
+        ...assistant,
+        info: {
+          ...assistant.info,
+          time: { created: 1_700_000_001_000, completed: 1_700_000_002_250 },
+          agent: 'build',
+          modelID: 'gpt-5',
+        },
+      },
+    },
+    order: ['u1', 'a1'],
+  }
+}
+
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -57,6 +93,60 @@ afterEach(() => {
 })
 
 describe('MessageTimeline', () => {
+  it('uses role-specific rows without flat You or Assistant labels', () => {
+    stubIntersectionObserver()
+    stubScrollIntoView()
+    const wrapper = mount(MessageTimeline, {
+      props: { snapshot: roleSnapshot(), loading: false, error: null, directory: '/repo' },
+    })
+
+    const assistant = wrapper.get('[data-testid="assistant-timeline-row"]')
+    const user = wrapper.get('[data-testid="user-timeline-row"]')
+    expect(assistant.attributes('style')).toContain(`--message-directory-color: ${directoryColor('/repo')}`)
+    expect(assistant.get('[data-testid="message-meta"]').text()).toContain('build')
+    expect(assistant.get('[data-testid="message-meta"]').text()).toContain('gpt-5')
+    expect(assistant.get('[data-testid="message-time"]').text()).toContain('1.3s')
+    expect(user.text()).toContain('user question')
+    expect(wrapper.text()).not.toMatch(/\b(?:You|Assistant)\b/)
+  })
+
+  it('renders Revert and Fork only for user rows and forwards their message id', async () => {
+    stubIntersectionObserver()
+    stubScrollIntoView()
+    const wrapper = mount(MessageTimeline, {
+      props: { snapshot: roleSnapshot(), loading: false, error: null },
+    })
+
+    const assistant = wrapper.get('[data-testid="assistant-timeline-row"]')
+    const user = wrapper.get('[data-testid="user-timeline-row"]')
+    expect(assistant.find('[data-testid="message-actions"]').exists()).toBe(false)
+    expect(assistant.find('button').exists()).toBe(false)
+    await user.get('[data-testid="message-revert-btn"]').trigger('click')
+    await user.get('[data-testid="message-fork-btn"]').trigger('click')
+    expect(wrapper.emitted('revert')).toEqual([['u1']])
+    expect(wrapper.emitted('fork')).toEqual([['u1']])
+  })
+
+  it('restores the role-row layout, spacing, and responsive action contracts', () => {
+    expect(timelineSource).toContain('AssistantTimelineRow')
+    expect(timelineSource).toContain('UserTimelineRow')
+    expect(timelineSource).not.toContain("'You' : 'Assistant'")
+    expect(timelineSource).toMatch(/\.timeline__messages\s*\{[^}]*gap:\s*var\(--sp-3\);/s)
+
+    expect(assistantRowSource).toMatch(/border-left:\s*3px solid var\(--message-directory-color\)/)
+    expect(assistantRowSource).not.toMatch(/background:\s*var\(--surface-c\)/)
+    expect(assistantRowSource).toMatch(/\.assistant-timeline-row__parts\s*\{[^}]*gap:\s*var\(--sp-1\);/s)
+
+    expect(userRowSource).toMatch(/align-items:\s*flex-end/)
+    expect(userRowSource).toMatch(/\.user-timeline-row__bubble\s*\{[^}]*max-width:\s*min\(66%/s)
+    expect(userRowSource).toMatch(/border-top-right-radius:\s*var\(--r-xs\)/)
+    expect(userRowSource).not.toMatch(/border-left:/)
+    expect(userRowSource).toMatch(/@media \(max-width:\s*560px\)[\s\S]*max-width:\s*min\(92%/)
+    expect(userRowSource).toMatch(/\.user-timeline-row__actions\s*\{[^}]*opacity:\s*0;[^}]*visibility:\s*hidden;/s)
+    expect(userRowSource).toMatch(/\.user-timeline-row:hover \.user-timeline-row__actions[\s\S]*\.user-timeline-row:focus-within \.user-timeline-row__actions/)
+    expect(userRowSource).toMatch(/@media \(hover:\s*none\)[\s\S]*\.user-timeline-row__actions\s*\{[^}]*opacity:\s*1;/s)
+  })
+
   it('bubbles subagent navigation to the ChatSessionView boundary', async () => {
     stubIntersectionObserver()
     stubScrollIntoView()

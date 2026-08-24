@@ -4,9 +4,14 @@ import type { SessionSnapshot } from '../../../state/domain'
 import { buildBlocks } from '../../../state/blocks'
 import AsyncState from '../../../ui/feedback/AsyncState.vue'
 import PartRenderer from '../parts/PartRenderer.vue'
+import AssistantTimelineRow from './AssistantTimelineRow.vue'
+import UserTimelineRow from './UserTimelineRow.vue'
 import { useTimelineScroll } from './useTimelineScroll'
 
-const props = defineProps<{ snapshot: SessionSnapshot; loading: boolean; error: string | null }>()
+const props = withDefaults(
+  defineProps<{ snapshot: SessionSnapshot; loading: boolean; error: string | null; directory?: string }>(),
+  { directory: '/' },
+)
 const emit = defineEmits<{
   loadMore: []
   retry: []
@@ -70,22 +75,28 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
     <div :ref="setTopSentinel" class="timeline__sentinel" aria-hidden="true" />
     <AsyncState :status="status" v-bind="error === null ? {} : { errorMessage: error }" @retry="emit('retry')">
       <template #empty><p class="timeline__empty">Start a conversation.</p></template>
-      <article v-for="message in messages" :key="message.id" class="message" :class="`message--${message.info.role}`">
-        <header class="message__head">
-          <span class="message__author">
-            <strong>{{ message.info.role === 'user' ? 'You' : 'Assistant' }}</strong>
-            <span v-if="generationStatus(message.id)" class="message__generation" data-testid="generation-status">
-              <span v-if="generationStatus(message.id)?.spinning" class="message__spinner" aria-hidden="true" />
-              {{ generationStatus(message.id)?.label }}
-            </span>
-          </span>
-          <span class="message__actions">
-            <button v-if="message.info.role === 'user'" type="button" @click="emit('revert', message.id)">Revert</button>
-            <button type="button" @click="emit('fork', message.id)">Fork</button>
-          </span>
-        </header>
-        <div class="message__parts"><PartRenderer v-for="part in blocks(message.id)" :key="part.id" :part="part" @expanded="setPartExpanded(message.id, $event.partID, $event.expanded)" @navigate-subagent="emit('navigateSubagent', $event)" @stream-updated="timelineScroll.followContentGrowth" /></div>
-      </article>
+      <div class="timeline__messages">
+        <template v-for="message in messages" :key="message.id">
+          <UserTimelineRow
+            v-if="message.info.role === 'user'"
+            class="message"
+            :info="message.info"
+            @revert="emit('revert', $event)"
+            @fork="emit('fork', $event)"
+          >
+            <PartRenderer v-for="part in blocks(message.id)" :key="part.id" :part="part" @expanded="setPartExpanded(message.id, $event.partID, $event.expanded)" @navigate-subagent="emit('navigateSubagent', $event)" @stream-updated="timelineScroll.followContentGrowth" />
+          </UserTimelineRow>
+          <AssistantTimelineRow
+            v-else
+            class="message"
+            :info="message.info"
+            :directory="directory"
+            :generation-status="generationStatus(message.id)"
+          >
+            <PartRenderer v-for="part in blocks(message.id)" :key="part.id" :part="part" @expanded="setPartExpanded(message.id, $event.partID, $event.expanded)" @navigate-subagent="emit('navigateSubagent', $event)" @stream-updated="timelineScroll.followContentGrowth" />
+          </AssistantTimelineRow>
+        </template>
+      </div>
     </AsyncState>
     <div :ref="setBottomSentinel" class="timeline__sentinel" aria-hidden="true" />
     <div v-if="showJumpButton" class="timeline__jump-slot">
@@ -135,16 +146,8 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
 }
 .timeline__sentinel { height: 1px; }
 .timeline__empty { color: var(--on-surface-variant); text-align: center; margin: var(--sp-8); }
-.message { width: 100%; min-width: 0; max-width: var(--chat-measure, 1080px); overflow-x: hidden; margin: 0 auto var(--sp-5); }
-.message--user { padding: var(--sp-3); border-radius: var(--r-lg); background: var(--surface-c); }
-.message__head { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); font-size: var(--fs-small); }
-.message__author { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.message__generation { display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--primary); font-size: var(--fs-tiny); font-weight: 600; }
-.message__spinner { width: 12px; height: 12px; border: 2px solid color-mix(in srgb, var(--primary) 28%, transparent); border-top-color: var(--primary); border-radius: var(--r-pill); animation: generation-spin 800ms linear infinite; }
-@keyframes generation-spin { to { transform: rotate(360deg); } }
-.message__actions { display: flex; gap: var(--sp-1); }
-.message__actions button { border: 0; background: transparent; color: var(--primary); cursor: pointer; font: inherit; }
-.message__parts { display: grid; min-width: 0; gap: var(--sp-2); }
+.timeline__messages { display: grid; gap: var(--sp-3); }
+.message { width: 100%; min-width: 0; max-width: var(--chat-measure, 1080px); overflow-x: hidden; margin: 0 auto; }
 .timeline__jump-slot {
   position: sticky;
   z-index: 3;

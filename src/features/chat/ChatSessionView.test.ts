@@ -8,6 +8,7 @@ import ChatSessionView from './ChatSessionView.vue'
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { sessionId: 's1' }, query: { directory: '/repo' } }),
+  useRouter: () => ({ push: vi.fn() }),
 }))
 vi.mock('../../ui/feedback/useToast', () => ({ useToast: () => ({ push: vi.fn() }) }))
 
