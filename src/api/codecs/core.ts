@@ -74,7 +74,7 @@ export function jsonValue(value: unknown, endpoint: EndpointContext, issue: stri
 
 export function jsonObject(value: unknown, endpoint: EndpointContext, issue: string): JsonObject {
   const source = record(value, endpoint, issue)
-  const result: JsonObject = {}
-  for (const [key, child] of Object.entries(source)) result[key] = jsonValue(child, endpoint, issue)
-  return result
+  return Object.fromEntries(
+    Object.entries(source).map(([key, child]) => [key, jsonValue(child, endpoint, issue)]),
+  )
 }

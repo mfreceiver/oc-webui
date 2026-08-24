@@ -26,6 +26,7 @@ describe('request transport', () => {
 
   afterEach(() => {
     clear()
+    vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
@@ -55,6 +56,37 @@ describe('request transport', () => {
     expect(error).toBeInstanceOf(ApiError)
     expect((error as ApiError).kind).toBe('network')
     expect((error as ApiError).endpoint.path).toBe('/slimapi/test')
+  })
+
+  it('retries an interrupted successful response body as a network failure', async () => {
+    const interruptedBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"ok":'))
+        controller.error(new TypeError('body interrupted'))
+      },
+    })
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(interruptedBody, { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(request(jsonSpec({
+      retry: { kind: 'retry', maxAttempts: 2, retryNetwork: true, statuses: [] },
+    }))).resolves.toEqual({ ok: true })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not retry a complete response containing malformed JSON', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response('{"ok":', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const error = await request(jsonSpec({
+      retry: { kind: 'retry', maxAttempts: 2, retryNetwork: true, statuses: [] },
+    })).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).detail).toMatchObject({ kind: 'decode', issue: '成功响应不是合法 JSON' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('maps uncoded HTTP failures', async () => {
@@ -127,10 +159,41 @@ describe('request transport', () => {
 
   it('propagates abort errors without wrapping them', async () => {
     const controller = new AbortController()
-    controller.abort()
     const abort = new DOMException('aborted', 'AbortError')
+    controller.abort(abort)
     vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockRejectedValue(abort))
     await expect(request(jsonSpec({ signal: controller.signal }))).rejects.toBe(abort)
+  })
+
+  it('aborts promptly during retry delay without starting another fetch', async () => {
+    vi.useFakeTimers()
+    const controller = new AbortController()
+    const abort = new DOMException('cancelled during delay', 'AbortError')
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('offline'))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const pending = request(jsonSpec({
+      signal: controller.signal,
+      retry: { kind: 'retry', maxAttempts: 2, retryNetwork: true, statuses: [], delayMs: 1_000 },
+    }))
+    let outcome: unknown = 'pending'
+    void pending.then(
+      (value) => { outcome = value },
+      (error: unknown) => { outcome = error },
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    controller.abort(abort)
+    await vi.advanceTimersByTimeAsync(0)
+
+    try {
+      expect(outcome).toBe(abort)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      await vi.runAllTimersAsync()
+      await pending.catch(() => undefined)
+    }
   })
 
   it('uses If-None-Match and returns the cached decoded body on 304', async () => {

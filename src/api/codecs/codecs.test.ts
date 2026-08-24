@@ -18,6 +18,7 @@ import {
   READINESS_FEATURE_IDS,
 } from './index'
 import { ApiError, type EndpointContext } from '../transport'
+import { jsonObject } from './core'
 
 const endpoint: EndpointContext = {
   method: 'GET',
@@ -94,6 +95,18 @@ function messageGolden(): Record<string, unknown> {
 }
 
 describe('current-v4 golden codecs', () => {
+  it('preserves a JSON __proto__ key as own data without changing the decoded prototype', () => {
+    const source = JSON.parse('{"__proto__":{"tool":"bash"},"nested":{"__proto__":{"ok":true}}}') as unknown
+
+    const decoded = jsonObject(source, endpoint, 'expected JSON object')
+
+    expect(Object.prototype.hasOwnProperty.call(decoded, '__proto__')).toBe(true)
+    expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype)
+    expect(Object.prototype.hasOwnProperty.call(decoded.nested, '__proto__')).toBe(true)
+    expect(Object.getPrototypeOf(decoded.nested)).toBe(Object.prototype)
+    expect(JSON.stringify(decoded)).toBe('{"__proto__":{"tool":"bash"},"nested":{"__proto__":{"ok":true}}}')
+  })
+
   it('decodes discovery and rejects a malformed readiness payload', () => {
     expect(decodeVersionsV4(versionsGolden(), endpoint).current).toBe(4)
     const malformed = versionsGolden()

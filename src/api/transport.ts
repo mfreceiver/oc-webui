@@ -134,9 +134,23 @@ function isAbort(error: unknown, signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true || (error instanceof DOMException && error.name === 'AbortError')
 }
 
-function retryDelay(policy: Extract<RetryPolicy, { kind: 'retry' }>): Promise<void> {
+function retryDelay(policy: Extract<RetryPolicy, { kind: 'retry' }>, signal?: AbortSignal): Promise<void> {
   const delay = policy.delayMs ?? 0
-  return delay > 0 ? new Promise((resolve) => setTimeout(resolve, delay)) : Promise.resolve()
+  signal?.throwIfAborted()
+  if (delay <= 0) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      reject(signal?.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, delay)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted) onAbort()
+  })
 }
 
 function shouldRetryNetwork(policy: RetryPolicy, attempt: number): boolean {
@@ -202,9 +216,16 @@ async function parseSuccess<T>(response: Response, prepared: PreparedRequest<T>)
   const { response: mode } = prepared.spec
   if (mode.kind === 'raw') return response as T
   if (mode.kind === 'void') return undefined as T
+  let body: string
+  try {
+    body = await response.text()
+  } catch (cause) {
+    if (isAbort(cause, prepared.spec.signal)) throw cause
+    throw new ApiError({ kind: 'network', endpoint: prepared.endpoint, cause })
+  }
   let payload: unknown
   try {
-    payload = await response.json()
+    payload = JSON.parse(body)
   } catch (cause) {
     throw new ApiError({ kind: 'decode', endpoint: prepared.endpoint, issue: '成功响应不是合法 JSON', cause })
   }
@@ -251,13 +272,14 @@ export async function request<T>(spec: RequestSpec<T>): Promise<T> {
   let attempt = 1
 
   for (;;) {
+    spec.signal?.throwIfAborted()
     let response: Response
     try {
       response = await fetchAttempt(prepared, validator)
     } catch (error) {
       if (error instanceof ApiError && error.kind === 'network' && shouldRetryNetwork(spec.retry, attempt)) {
         attempt += 1
-        await retryDelay(spec.retry as Extract<RetryPolicy, { kind: 'retry' }>)
+        await retryDelay(spec.retry as Extract<RetryPolicy, { kind: 'retry' }>, spec.signal)
         continue
       }
       throw error
@@ -274,12 +296,22 @@ export async function request<T>(spec: RequestSpec<T>): Promise<T> {
     if (!response.ok) {
       if (shouldRetryStatus(spec.retry, attempt, response.status)) {
         attempt += 1
-        await retryDelay(spec.retry as Extract<RetryPolicy, { kind: 'retry' }>)
+        await retryDelay(spec.retry as Extract<RetryPolicy, { kind: 'retry' }>, spec.signal)
         continue
       }
       throw await decodeErrorResponse(response, prepared.endpoint)
     }
-    const decoded = await parseSuccess(response, prepared)
+    let decoded: T
+    try {
+      decoded = await parseSuccess(response, prepared)
+    } catch (error) {
+      if (error instanceof ApiError && error.kind === 'network' && shouldRetryNetwork(spec.retry, attempt)) {
+        attempt += 1
+        await retryDelay(spec.retry as Extract<RetryPolicy, { kind: 'retry' }>, spec.signal)
+        continue
+      }
+      throw error
+    }
     if (cacheKeyValue !== null) {
       const etag = response.headers.get('ETag')
       if (etag !== null && etag !== '') {

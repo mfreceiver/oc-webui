@@ -29,6 +29,16 @@ const downloadError = ref<string | null>(null)
 const menuUpwardCount = 2
 let loadGeneration = 0
 
+type HistoryOp = 'none' | 'push' | 'pop'
+
+interface NavigationTransaction {
+  target: string
+  priorCwd: string
+  historyOp: HistoryOp
+}
+
+const failedNavigation = ref<NavigationTransaction | null>(null)
+
 function normalizePath(value: string): string {
   const trimmed = value.trim()
   if (trimmed === '' || trimmed === '/') return '/'
@@ -78,32 +88,45 @@ const errorMessage = computed(() => {
   return errorCopy(error.value)
 })
 
-async function loadDirectory(path: string = cwd.value): Promise<void> {
-  const target = normalizePath(path)
+async function loadDirectory(navigation: NavigationTransaction): Promise<void> {
+  const { target } = navigation
   if (!isWithinRoot(target)) return
   const generation = ++loadGeneration
   loading.value = true
   error.value = null
+  failedNavigation.value = null
   entries.value = []
   try {
     const result = await listFiles(target, { directory: rootPath.value })
     if (generation !== loadGeneration) return
+    if (navigation.historyOp === 'push') history.value.push(navigation.priorCwd)
+    if (navigation.historyOp === 'pop') history.value.pop()
     cwd.value = target
     entries.value = result
   } catch (cause) {
     if (generation !== loadGeneration) return
     error.value = cause
+    failedNavigation.value = navigation
   } finally {
     if (generation === loadGeneration) loading.value = false
   }
+}
+
+function navigate(path: string, historyOp: HistoryOp): void {
+  const target = normalizePath(path)
+  if (!isWithinRoot(target)) return
+  void loadDirectory({ target, priorCwd: cwd.value, historyOp })
+}
+
+function retryNavigation(): void {
+  if (failedNavigation.value !== null) void loadDirectory(failedNavigation.value)
 }
 
 function openEntry(entry: FileEntry): void {
   if (entry.type === 'directory') {
     const target = normalizePath(entry.absolute)
     if (!isWithinRoot(target)) return
-    history.value.push(cwd.value)
-    void loadDirectory(target)
+    navigate(target, 'push')
     return
   }
   selectedPath.value = entry.path
@@ -111,14 +134,13 @@ function openEntry(entry: FileEntry): void {
 }
 
 function goBack(): void {
-  const target = history.value.pop()
-  if (target !== undefined) void loadDirectory(target)
+  const target = history.value.at(-1)
+  if (target !== undefined) navigate(target, 'pop')
 }
 
 function jumpTo(path: string): void {
   if (path === cwd.value) return
-  history.value.push(cwd.value)
-  void loadDirectory(path)
+  navigate(path, 'push')
 }
 
 /** 条件挂载时消费 openFile 已提前写入的请求，也支持列表外直接预览。 */
@@ -201,7 +223,7 @@ onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointerdown)
   cwd.value = rootPath.value
   consumeFileRequest()
-  void loadDirectory(rootPath.value)
+  navigate(rootPath.value, 'none')
 })
 
 onBeforeUnmount(() => {
@@ -218,12 +240,13 @@ watch(
     history.value = []
     entries.value = []
     error.value = null
+    failedNavigation.value = null
     selectedPath.value = null
     browseTarget.value = null
     menuOpenFor.value = null
     downloadError.value = null
     consumeFileRequest()
-    void loadDirectory(rootPath.value)
+    navigate(rootPath.value, 'none')
   },
 )
 
@@ -290,7 +313,7 @@ watch(
 
     <div v-else-if="errorMessage" class="files-state files-error" role="alert">
       <p data-testid="files-error">{{ errorMessage }}</p>
-      <button data-testid="files-retry" type="button" @click="loadDirectory()">重试</button>
+      <button data-testid="files-retry" type="button" @click="retryNavigation">重试</button>
     </div>
 
     <p v-else-if="visibleEntries.length === 0" data-testid="files-empty" class="files-state">空目录</p>
