@@ -2,6 +2,8 @@ import { computed, type ComputedRef, type Ref } from 'vue'
 import { normalizeDirKey } from '../../composables/useProjectFavorites'
 import { sessionKey, type CompositeStatus, type SessionIndexStore, type SessionKey, type SessionListItem, type SessionListStatus } from './sessionIndexStore'
 
+const RECENT_LIMIT = 10
+
 export interface SessionIndexSelectors {
   sessions: ComputedRef<SessionListItem[]>
   fullMerged: ComputedRef<SessionListItem[]>
@@ -10,6 +12,7 @@ export interface SessionIndexSelectors {
   activityByKey: ComputedRef<Record<string, number>>
   partial: ComputedRef<string[]>
   compositeStatuses: ComputedRef<ReadonlyMap<SessionKey, CompositeStatus>>
+  childActivityOf(directory: string, rootSessionID: string): number | null
 }
 
 function activity(item: SessionListItem): number {
@@ -21,44 +24,97 @@ export function projectSessionListItem(item: SessionListItem): SessionListItem {
   return item
 }
 
-export function createSessionIndexSelectors(store: SessionIndexStore, favorites: Ref<string[]>): SessionIndexSelectors {
-  const canonical = computed(() => store.order.flatMap((key) => {
+function orderedItems(store: SessionIndexStore): SessionListItem[] {
+  return store.order.flatMap((key) => {
     const item = store.entities.get(key)
     return item === undefined ? [] : [item]
-  }).sort((a, b) => activity(b) - activity(a)))
-  const fullMerged = computed(() => canonical.value.map(projectSessionListItem))
+  })
+}
+
+export function createSessionIndexSelectors(
+  rootStore: SessionIndexStore,
+  favorites: Ref<string[]>,
+  topologyStore: SessionIndexStore = rootStore,
+): SessionIndexSelectors {
+  const rootCanonical = computed(() => orderedItems(rootStore)
+    .filter((item) => item.parentID === null)
+    .sort((a, b) => activity(b) - activity(a)))
+  const topologyCanonical = computed(() => orderedItems(topologyStore))
+  const fullMerged = computed(() => rootCanonical.value.map(projectSessionListItem))
+  const favoriteKeys = computed(() => new Set(favorites.value.map(normalizeDirKey)))
+
+  /** 每个根的后代最大活动时间；拓扑通道缺失父链时只接受能落到 rootStore 的链。 */
+  const childActivityByRoot = computed(() => {
+    const topologyByKey = new Map(topologyCanonical.value.map((item) => [sessionKey(item.directory, item.id), item]))
+    const result = new Map<SessionKey, number>()
+    for (const item of topologyCanonical.value) {
+      if (item.parentID === null) continue
+      let parentID: string | null = item.parentID
+      const seen = new Set<SessionKey>()
+      while (parentID !== null) {
+        const parentKey = sessionKey(item.directory, parentID)
+        if (seen.has(parentKey)) {
+          parentID = null
+          break
+        }
+        seen.add(parentKey)
+        if (rootStore.entities.has(parentKey)) {
+          result.set(parentKey, Math.max(result.get(parentKey) ?? 0, activity(item)))
+          break
+        }
+        parentID = topologyByKey.get(parentKey)?.parentID ?? null
+      }
+    }
+    return result
+  })
+
+  function effectiveActivity(item: SessionListItem): number {
+    return Math.max(activity(item), childActivityByRoot.value.get(sessionKey(item.directory, item.id)) ?? 0)
+  }
 
   const projectGroups = computed(() => {
     const groups: Record<string, SessionListItem[]> = {}
     for (const directory of favorites.value) groups[normalizeDirKey(directory)] = []
-    for (const item of canonical.value) {
-      if (item.parentID !== null || item.time.archived !== null) continue
+    for (const item of rootCanonical.value) {
+      if (item.time.archived !== null) continue
       const key = normalizeDirKey(item.directory)
       ;(groups[key] ??= []).push(projectSessionListItem(item))
+    }
+    for (const items of Object.values(groups)) {
+      items.sort((a, b) => effectiveActivity(b) - effectiveActivity(a))
     }
     return groups
   })
 
+  const allCanonical = computed(() => {
+    const result = new Map<SessionKey, SessionListItem>()
+    for (const item of topologyCanonical.value) result.set(sessionKey(item.directory, item.id), item)
+    for (const item of rootCanonical.value) result.set(sessionKey(item.directory, item.id), item)
+    return [...result.values()]
+  })
+
   const statuses = computed<Record<string, SessionListStatus>>(() => {
     const result: Record<string, SessionListStatus> = {}
-    for (const item of canonical.value) {
-      const status = store.statuses.get(item.id)
+    for (const item of allCanonical.value) {
+      const status = rootStore.statuses.get(item.id)
       if (status !== undefined) result[sessionKey(item.directory, item.id)] = status
     }
     return result
   })
   const activityByKey = computed(() => {
     const result: Record<string, number> = {}
-    for (const item of canonical.value) {
+    for (const item of rootCanonical.value) {
       const key = normalizeDirKey(item.directory)
-      result[key] = Math.max(result[key] ?? 0, activity(item))
+      result[key] = Math.max(result[key] ?? 0, effectiveActivity(item))
     }
     return result
   })
-  const partial = computed(() => [...new Set(canonical.value.filter((item) => item.partial || item.degraded).map((item) => item.directory))])
+  const partial = computed(() => [...new Set(rootCanonical.value
+    .filter((item) => item.partial || item.degraded)
+    .map((item) => item.directory))])
   const compositeStatuses = computed<ReadonlyMap<SessionKey, CompositeStatus>>(() => {
     const children = new Map<SessionKey, SessionListItem[]>()
-    for (const item of canonical.value) {
+    for (const item of topologyCanonical.value) {
       if (item.parentID === null) continue
       const key = sessionKey(item.directory, item.parentID)
       const list = children.get(key) ?? []
@@ -70,7 +126,9 @@ export function createSessionIndexSelectors(store: SessionIndexStore, favorites:
       const key = sessionKey(item.directory, item.id)
       const cached = result.get(key)
       if (cached !== undefined) return cached
-      if (visiting.has(key)) return { selfBusy: store.statuses.get(item.id)?.type === 'busy', busyChildCount: 0, busyChildTitleSamples: [], busyChildOverflowCount: 0 }
+      if (visiting.has(key)) {
+        return { selfBusy: rootStore.statuses.get(item.id)?.type === 'busy', busyChildCount: 0, busyChildTitleSamples: [], busyChildOverflowCount: 0 }
+      }
       const nextVisiting = new Set(visiting).add(key)
       const busyTitles: string[] = []
       for (const child of children.get(key) ?? []) {
@@ -80,7 +138,7 @@ export function createSessionIndexSelectors(store: SessionIndexStore, favorites:
         for (let index = 0; index < childStatus.busyChildOverflowCount; index += 1) busyTitles.push('')
       }
       const status = {
-        selfBusy: store.statuses.get(item.id)?.type === 'busy',
+        selfBusy: rootStore.statuses.get(item.id)?.type === 'busy',
         busyChildCount: busyTitles.length,
         busyChildTitleSamples: busyTitles.slice(0, 3),
         busyChildOverflowCount: Math.max(0, busyTitles.length - 3),
@@ -88,13 +146,15 @@ export function createSessionIndexSelectors(store: SessionIndexStore, favorites:
       result.set(key, status)
       return status
     }
-    for (const item of canonical.value) visit(item, new Set())
+    for (const item of allCanonical.value) visit(item, new Set())
     return result
   })
 
   return {
-    sessions: computed(() => canonical.value
-      .filter((item) => item.parentID === null && item.time.archived === null)
+    sessions: computed(() => rootCanonical.value
+      .filter((item) => item.time.archived === null && favoriteKeys.value.has(normalizeDirKey(item.directory)))
+      .sort((a, b) => effectiveActivity(b) - effectiveActivity(a))
+      .slice(0, RECENT_LIMIT)
       .map(projectSessionListItem)),
     fullMerged,
     projectGroups,
@@ -102,5 +162,8 @@ export function createSessionIndexSelectors(store: SessionIndexStore, favorites:
     activityByKey,
     partial,
     compositeStatuses,
+    childActivityOf(directory, rootSessionID) {
+      return childActivityByRoot.value.get(sessionKey(directory, rootSessionID)) ?? null
+    },
   }
 }

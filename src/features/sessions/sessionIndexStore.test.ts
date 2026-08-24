@@ -4,11 +4,11 @@ import type { SessionSkeletonV4 } from '../../api/contracts'
 import { createSessionIndexSelectors } from './sessionSelectors'
 import { createSessionIndexStore, sessionKey } from './sessionIndexStore'
 
-function session(id: string, directory: string, updated: number, title = id): SessionSkeletonV4 {
+function session(id: string, directory: string, updated: number, title = id, parentID: string | null = null): SessionSkeletonV4 {
   return {
     id,
     directory,
-    parentID: null,
+    parentID,
     projectID: null,
     title,
     agent: null,
@@ -54,7 +54,7 @@ describe('sessionIndexStore', () => {
 
     store.remove('/a', 's1')
 
-    expect(selectors.sessions.value.map((item) => item.id)).toEqual(['s2'])
+    expect(selectors.sessions.value).toEqual([])
     expect(selectors.projectGroups.value['a']).toEqual([])
     expect(selectors.fullMerged.value.map((item) => item.id)).toEqual(['s2'])
   })
@@ -89,5 +89,61 @@ describe('sessionIndexStore', () => {
 
     expect(store.entities.get(sessionKey('/a', 'same'))?.title).toBe('renamed')
     expect(store.entities.get(sessionKey('/b', 'same'))?.title).toBe('B')
+  })
+
+  it('Recent 严格收藏过滤、按子活动排序且恒定最多 10；projectGroups 保留完整根索引', () => {
+    const root = createSessionIndexStore()
+    const topology = createSessionIndexStore()
+    const favorites = ref(['/a'])
+    const selectors = createSessionIndexSelectors(root, favorites, topology)
+    root.commitPage({
+      items: [
+        ...Array.from({ length: 12 }, (_, index) => session(`a${index}`, '/a', index + 1)),
+        session('other-hot', '/b', 100),
+      ],
+      nextCursor: null,
+      complete: true,
+      degraded: false,
+    }, true)
+    topology.commitPage({
+      items: [session('child', '/a', 200, 'child', 'a0')],
+      nextCursor: null,
+      complete: true,
+      degraded: false,
+    }, true)
+
+    expect(selectors.sessions.value).toHaveLength(10)
+    expect(selectors.sessions.value[0]?.id).toBe('a0')
+    expect(selectors.sessions.value.every((item) => item.directory === '/a')).toBe(true)
+    expect(selectors.fullMerged.value).toHaveLength(13)
+    expect(selectors.projectGroups.value.a).toHaveLength(12)
+    expect(selectors.projectGroups.value.b).toHaveLength(1)
+    expect(selectors.childActivityOf('/a', 'a0')).toBe(200)
+  })
+
+  it('composite 只从 topologyIndex 构树，rootIndex 只提供根与共享 status', () => {
+    const root = createSessionIndexStore()
+    const topology = createSessionIndexStore()
+    const selectors = createSessionIndexSelectors(root, ref(['/a']), topology)
+    root.commitPage({
+      items: [session('root', '/a', 1)],
+      nextCursor: null,
+      complete: true,
+      degraded: false,
+    }, true)
+    topology.commitPage({
+      items: [session('child', '/a', 2, 'child', 'root')],
+      nextCursor: null,
+      complete: true,
+      degraded: false,
+    }, true)
+    root.setStatus('child', { type: 'busy' })
+
+    expect(selectors.fullMerged.value.map((item) => item.id)).toEqual(['root'])
+    expect(selectors.compositeStatuses.value.get(sessionKey('/a', 'root'))).toMatchObject({
+      selfBusy: false,
+      busyChildCount: 1,
+      busyChildTitleSamples: ['child'],
+    })
   })
 })

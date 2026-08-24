@@ -126,8 +126,8 @@ function childTitle(c: SessionSkeletonV4): string {
   return t && t.length > 0 ? t : c.id.slice(0, 8)
 }
 
-/** 子行继承所属根会话的项目 hash 色：选中高亮底 + busy spinner 顶色。
- *  根目录缺省时不注入——选中回退 secondary-container，spinner 回退 primary。 */
+/** 子行继承所属根会话的项目 hash 色：选中高亮底保持与根会话一致。
+ *  根目录缺省时不注入——选中回退 secondary-container。 */
 function childHashStyle(root: SessionSkeletonV4): Record<string, string> | undefined {
   if (root.directory.trim() === '') return undefined
   const hash = directoryColor(root.directory)
@@ -186,7 +186,7 @@ function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
     <header class="recent__header">
       <h2 class="pane-title">近期会话</h2>
       <div class="recent__actions">
-        <SyncedSpinner v-if="loading" aria-label="刷新中" />
+        <SyncedSpinner v-if="loading && sessions.length === 0" aria-label="刷新中" />
         <button
           type="button"
           class="collapse-toggle"
@@ -272,7 +272,7 @@ function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
               :aria-label="`进入子会话 ${childTitle(c)}`"
               @click="emit('select', { id: c.id, directory: c.directory })"
             >
-              <!-- 待处理/重试徽标置于标题左侧；busy 则在右侧 meta 用 spinner 顶替时间。 -->
+              <!-- 待处理/重试徽标置于标题左侧；busy 在右侧使用稳定状态点，避免与网络加载圆环混淆。 -->
               <span
                 v-if="childBadge(c) === 'pending'"
                 class="recent__child-badge"
@@ -291,10 +291,11 @@ function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
               </span>
               <span class="recent__child-title truncate-single">{{ childTitle(c) }}</span>
               <span class="recent__child-meta">
-                <!-- busy：agent 名保留，spinner 顶替时间位；非 busy：agent · 相对时间。 -->
+                <!-- busy：agent 名保留，稳定状态点顶替时间位；非 busy：agent · 相对时间。 -->
                 <template v-if="childBadge(c) === 'busy'">
                   <span v-if="c.agent?.trim()">{{ c.agent.trim() }} ·</span>
-                  <SyncedSpinner
+                  <span
+                    class="recent__busy-dot"
                     data-testid="child-meta-busy"
                     title="忙碌中"
                     aria-label="忙碌中"
@@ -306,8 +307,11 @@ function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
           </template>
         </div>
       </template>
-      <div v-if="hasMore" class="recent__more">
-        <button type="button" class="recent__more-btn" :disabled="loading" @click="emit('loadMore')">
+      <div v-if="loading && sessions.length > 0" class="recent__more" data-testid="recent-append-spinner">
+        <SyncedSpinner aria-label="加载更多中" />
+      </div>
+      <div v-else-if="hasMore" class="recent__more">
+        <button type="button" class="recent__more-btn" @click="emit('loadMore')">
           加载更多
         </button>
       </div>
@@ -473,6 +477,14 @@ function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
   font-size: var(--fs-caption);
   color: var(--on-surface-variant);
   white-space: nowrap;
+}
+
+.recent__busy-dot {
+  display: inline-block;
+  width: var(--sp-2);
+  height: var(--sp-2);
+  border-radius: var(--r-pill);
+  background: var(--state-warning-fg);
 }
 
 .recent__child-badge {
