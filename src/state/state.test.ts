@@ -796,6 +796,40 @@ function emptyPermissions(): PendingResult<PermissionEntry> {
 }
 
 describe('WorkflowStore', () => {
+  it('reconciles an asked-only replay to the authoritative pending session set', async () => {
+    const current = { ...question('current'), sessionID: 'current-session' }
+    const store = new WorkflowStore({
+      getQuestions: async () => ({
+        items: [current],
+        errors: [],
+        authoritativeDirectories: null,
+        discoveryComplete: true,
+      }),
+      getPermissions: async () => emptyPermissions(),
+      replyQuestion: async () => undefined,
+      rejectQuestion: async () => undefined,
+      replyPermission: async () => undefined,
+    })
+    store.applyEvent({
+      type: 'workflow.asked',
+      kind: 'question',
+      directory: '/work',
+      entry: { ...question('stale'), sessionID: 'stale-session' },
+    })
+    const pendingSessionIDs = (): string[] => store.snapshot.value.visibleKeys
+      .map((key) => store.snapshot.value.requests[key]?.sessionID)
+      .filter((id): id is string => typeof id === 'string')
+
+    expect(pendingSessionIDs()).toEqual(['stale-session'])
+    await store.refresh()
+
+    expect(pendingSessionIDs()).toEqual(['current-session'])
+    expect(store.snapshot.value.requests[workflowKey('question', '/work', 'stale')]).toBeUndefined()
+    expect(store.snapshot.value.requests[workflowKey('question', '/work', 'current')]?.sessionID)
+      .toBe('current-session')
+    store.dispose()
+  })
+
   it('keeps a terminal question resolution when its retired HTTP write rejects late', async () => {
     let failWrite!: (reason?: unknown) => void
     const reply = new Promise<void>((_resolve, reject) => { failWrite = reject })
@@ -948,6 +982,48 @@ describe('WorkflowStore', () => {
 })
 
 describe('buildBlocks pure semantic projection', () => {
+  it('prefers a top-level wire tool name and classifies its presenter category', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    const wire = {
+      info: { id: 'm1', sessionID: 's1', role: 'assistant', time: { created: 1 } },
+      parts: [{
+        id: 'tool',
+        sessionID: 's1',
+        messageID: 'm1',
+        type: 'tool',
+        tool: 'read',
+        state: { status: 'completed' },
+      }],
+    } as unknown as MessageSkeleton
+    store.dispatch(authority(full([wire]), 0))
+    const entity = store.snapshot.value.entities['m1']
+    const tool = entity?.parts['tool']
+    if (entity === undefined || tool === undefined) throw new Error('tool part missing')
+
+    expect(tool).toMatchObject({ kind: 'tool', toolName: 'read', toolCategory: 'read' })
+    expect(buildBlocks([tool], 'settled')).toMatchObject([
+      { kind: 'tool', toolName: 'read', toolCategory: 'read' },
+    ])
+  })
+
+  it('normalizes step-start and step-finish wire parts as semantic steps', () => {
+    const store = new SessionMessageStore('/work', 's1')
+    const wire: MessageSkeleton = {
+      info: { id: 'm1', sessionID: 's1', role: 'assistant', time: { created: 1 } },
+      parts: [
+        { id: 'start', sessionID: 's1', messageID: 'm1', type: 'step-start' },
+        { id: 'finish', sessionID: 's1', messageID: 'm1', type: 'step-finish' },
+      ],
+    }
+    store.dispatch(authority(full([wire]), 0))
+    const entity = store.snapshot.value.entities['m1']
+    if (entity === undefined) throw new Error('message missing')
+
+    expect(entity.partOrder.map((id) => entity.parts[id]?.kind)).toEqual(['step', 'step'])
+    expect(buildBlocks(entity.partOrder.map((id) => entity.parts[id]!), 'settled').map((block) => block.kind))
+      .toEqual(['step', 'step'])
+  })
+
   it('retains question and unknown parts instead of silently hiding them', () => {
     const store = new SessionMessageStore('/work', 's1')
     const wire: MessageSkeleton = {

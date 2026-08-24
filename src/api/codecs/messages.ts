@@ -73,11 +73,17 @@ function decodeInfo(value: unknown, endpoint: Parameters<Decoder<unknown>>[1]): 
   return result
 }
 
-function decodePart(value: unknown, endpoint: Parameters<Decoder<unknown>>[1]): MessagePart {
+function decodePart(
+  value: unknown,
+  endpoint: Parameters<Decoder<unknown>>[1],
+  messageSessionID: string,
+): MessagePart {
   const item = record(value, endpoint, 'message.parts 条目须为对象')
-  const result: MessagePart = {
+  const result: MessagePart & { tool?: string } = {
     id: nonEmptyString(item['id'], endpoint, 'part.id 须为非空字符串'),
-    sessionID: nonEmptyString(item['sessionID'], endpoint, 'part.sessionID 须为非空字符串'),
+    sessionID: 'sessionID' in item
+      ? nonEmptyString(item['sessionID'], endpoint, 'part.sessionID 须为非空字符串')
+      : messageSessionID,
     messageID: nonEmptyString(item['messageID'], endpoint, 'part.messageID 须为非空字符串'),
     type: nonEmptyString(item['type'], endpoint, 'part.type 须为非空字符串'),
   }
@@ -92,13 +98,16 @@ function decodePart(value: unknown, endpoint: Parameters<Decoder<unknown>>[1]): 
   if ('filesTotal' in item) result.filesTotal = finiteNumber(item['filesTotal'], endpoint, 'part.filesTotal 须为数值')
   if ('expandRefs' in item) result.expandRefs = decodeExpandRefs(item['expandRefs'], endpoint)
   if ('state' in item) result.state = jsonObject(item['state'], endpoint, 'part.state 须为 JSON 对象')
+  if ('tool' in item) result.tool = nonEmptyString(item['tool'], endpoint, 'part.tool 须为非空字符串')
   return result
 }
 
 export const decodeMessageSkeleton: Decoder<MessageSkeleton> = (value, endpoint) => {
   const root = record(value, endpoint, 'message skeleton 须为对象')
   const info = decodeInfo(root['info'], endpoint)
-  const parts = array(root['parts'], endpoint, 'message.parts 须为数组').map((part) => decodePart(part, endpoint))
+  const parts = array(root['parts'], endpoint, 'message.parts 须为数组').map((part) =>
+    decodePart(part, endpoint, info.sessionID),
+  )
   if (parts.some((part) => part.sessionID !== info.sessionID || part.messageID !== info.id)) {
     throw decodeFailure(endpoint, 'message part 外键与 info 不一致')
   }

@@ -39,6 +39,10 @@ provide(WORKSPACE_PANE_CONTROLLER, {
   toggleRight: panes.toggleRight,
 })
 
+function refreshWorkflow(): void {
+  void controllers.workflow.refresh().catch(() => undefined)
+}
+
 const eventBridge = createWorkspaceEventDispatcher({
   fallbackDirectory: () => selection.directory.value ?? '',
   resolveSession: (directory, sessionID) => controllers.find(directory, sessionID)?.eventTarget ?? null,
@@ -48,9 +52,18 @@ const eventBridge = createWorkspaceEventDispatcher({
   onResync: () => {
     recent.onResync()
     directories.onResync()
+    refreshWorkflow()
   },
 })
-const controlAdapter = useSseAdapter({ target: { scope: 'global' }, onEvent: eventBridge, autoConnect: true })
+refreshWorkflow()
+const controlAdapter = useSseAdapter({
+  target: { scope: 'global' },
+  onEvent: (event) => {
+    eventBridge(event)
+    if (event.type === 'qp') refreshWorkflow()
+  },
+  autoConnect: true,
+})
 let tokenAdapter: SseAdapter | null = null
 let tokenScope: ReturnType<typeof effectScope> | null = null
 watch([selection.sessionID, selection.directory], ([sessionID, directory]) => {

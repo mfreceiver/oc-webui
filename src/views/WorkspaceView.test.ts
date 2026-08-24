@@ -1,8 +1,9 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, ref } from 'vue'
+import { computed, defineComponent, ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { ControlEvent, SseAdapter, SseAdapterOptions } from '../sse'
+import { createDomainEventNormalizer, WorkflowStore } from '../state'
 
 interface FakeAdapter extends SseAdapter {
   options: SseAdapterOptions
@@ -80,7 +81,7 @@ describe('WorkspaceView SSE lifecycle', () => {
     vi.doMock('../features/workspace/useWorkspaceControllers', () => ({
       WORKSPACE_CONTROLLERS: Symbol('workspace-controllers'),
       createWorkspaceControllers: () => ({
-        errors: {}, workflow: { snapshot: ref({ visibleKeys: [], requests: {} }) },
+        errors: {}, workflow: { snapshot: ref({ visibleKeys: [], requests: {} }), refresh: vi.fn(async () => undefined) },
         chat: vi.fn(() => ({ authorityMessages: ref([]), eventTarget: {} })),
         find: vi.fn(() => null), dispose: vi.fn(),
       }),
@@ -145,5 +146,156 @@ describe('WorkspaceView SSE lifecycle', () => {
     wrapper.unmount()
     expect(adapters[0]?.dispose).toHaveBeenCalledTimes(1)
     expect(adapters[2]?.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('reconciles asked-only replay badges while preserving authoritative pending sessions', async () => {
+    const adapters: FakeAdapter[] = []
+    const currentQuestion = {
+      id: 'current',
+      sessionID: 'current-session',
+      directory: '/work',
+      questions: [{ question: 'Continue?', options: [] }],
+    }
+    const getQuestions = vi.fn(async () => ({
+      items: [currentQuestion],
+      errors: [],
+      authoritativeDirectories: null,
+      discoveryComplete: true,
+    }))
+    const workflow = new WorkflowStore({
+      getQuestions,
+      getPermissions: async () => ({
+        items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true,
+      }),
+      replyQuestion: async () => undefined,
+      rejectQuestion: async () => undefined,
+      replyPermission: async () => undefined,
+    })
+    await workflow.refresh()
+    getQuestions.mockClear()
+    const normalizer = createDomainEventNormalizer()
+    const dispatcher = Object.assign(vi.fn((event: ControlEvent) => {
+      const domainEvent = normalizer.normalizeSse(event, '/work')
+      if (domainEvent !== null) workflow.applyEvent(domainEvent)
+    }), { dispose: vi.fn() })
+
+    vi.doMock('../sse', async () => {
+      const actual = await vi.importActual<typeof import('../sse')>('../sse')
+      return {
+        ...actual,
+        useSseAdapter(options: SseAdapterOptions): SseAdapter {
+          const adapter: FakeAdapter = {
+            options,
+            state: {
+              phase: 'idle', connected: false, attempt: 0, retryInMs: null,
+              lastError: null, lastEventAt: null, epoch: null,
+            },
+            connect: vi.fn(),
+            dispose: vi.fn(),
+            subscribe: vi.fn(() => vi.fn()),
+          }
+          adapters.push(adapter)
+          if (options.autoConnect === true) adapter.connect()
+          return adapter
+        },
+      }
+    })
+    vi.doMock('../composables/useProjectFavorites', () => ({
+      useProjectFavorites: () => ({ favorites: ref<string[]>([]), addFavorite: vi.fn() }),
+    }))
+    vi.doMock('../composables/useResourceQueries', () => ({
+      useDirectories: () => ({ directories: ref([]), onResync: vi.fn() }),
+    }))
+    vi.doMock('../features/sessions/useSessionCommands', () => ({
+      createSessionCommands: () => ({
+        confirmation: ref(null), requestSubtree: vi.fn(), confirm: vi.fn(), cancel: vi.fn(),
+        requestAbortSubtree: vi.fn(), rename: vi.fn(), create: vi.fn(),
+      }),
+    }))
+    vi.doMock('../features/sessions/useSessionIndex', () => ({
+      useSessionIndex: () => ({
+        sessions: ref([]), projectGroups: ref([]), statuses: ref({}), activityByKey: ref({}),
+        degraded: ref(false), partial: ref(false), hasMore: ref(false), loading: ref(false),
+        error: ref(null), fullMerged: ref([]), compositeStatuses: ref(new Map()),
+        topologyComplete: ref(true), refresh: vi.fn(), loadMore: vi.fn(), onDigest: vi.fn(),
+        onResync: vi.fn(), updateLocalTitle: vi.fn(),
+      }),
+    }))
+    vi.doMock('../features/workspace/useWorkspaceControllers', () => ({
+      WORKSPACE_CONTROLLERS: Symbol('workspace-controllers'),
+      createWorkspaceControllers: () => ({
+        errors: {}, workflow,
+        chat: vi.fn(() => ({ authorityMessages: ref([]), eventTarget: {} })),
+        find: vi.fn(() => null), dispose: vi.fn(),
+      }),
+    }))
+    vi.doMock('../features/workspace/useWorkspaceEventBridge', () => ({
+      createWorkspaceEventDispatcher: () => dispatcher,
+    }))
+    vi.doMock('../features/workspace/useWorkspacePanes', () => ({
+      useWorkspacePanes: () => ({
+        compact: ref(false), leftVisible: ref(true), rightVisible: ref(true), leftOpen: ref(false),
+        rightOpen: ref(false), leftFloating: ref(false), rightFloating: ref(false),
+        leftWidth: ref(280), rightWidth: ref(360), leftMin: 200, leftMax: 500,
+        rightMin: 260, rightMax: 600, pinnedRight: ref(false), toggleLeft: vi.fn(),
+        toggleRight: vi.fn(), togglePin: vi.fn(), closeFloats: vi.fn(), closeLeft: vi.fn(),
+        closeRight: vi.fn(), resizeLeft: vi.fn(), resizeRight: vi.fn(), commitLeft: vi.fn(),
+        commitRight: vi.fn(), resetLeft: vi.fn(), resetRight: vi.fn(),
+      }),
+    }))
+    vi.doMock('../features/workspace/useWorkspacePresentation', () => ({
+      useWorkspacePresentation: () => ({ sse: ref({ connected: false, status: 'connecting' }) }),
+    }))
+    vi.doMock('../features/workspace/useWorkspaceRightPaneRoute', () => ({
+      useWorkspaceRightPaneRoute: () => ({ dispose: vi.fn() }),
+    }))
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', name: 'workspace-empty', component: EmptyRoute }],
+    })
+    await router.push('/')
+    await router.isReady()
+    const PendingLeftPane = defineComponent({
+      name: 'LeftPane',
+      props: ['pendingSids'],
+      setup(props) {
+        const pending = computed(() => [...(props.pendingSids as Set<string>)].sort().join(','))
+        return { pending }
+      },
+      template: '<div data-testid="pending-sids">{{ pending }}</div>',
+    })
+    const WorkspaceView = (await import('./WorkspaceView.vue')).default
+    const wrapper = mount(WorkspaceView, {
+      global: {
+        plugins: [router],
+        stubs: {
+          LeftPane: PendingLeftPane, RightPane: true,
+          WorkspaceLayout: { template: '<div><slot name="left" /><slot /></div>' },
+          WorkspaceRouteOutlet: true, ConfirmDialog: true, DialogRoot: true, ToastHost: true,
+        },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="pending-sids"]').text()).toBe('current-session')
+
+    adapters[0]?.options.onEvent?.({
+      type: 'qp',
+      kind: 'question.asked',
+      eventType: 'question.asked',
+      directory: '/work',
+      properties: {
+        id: 'stale',
+        sessionID: 'stale-session',
+        questions: [{ question: 'Old?', options: [] }],
+      },
+    })
+    await flushPromises()
+
+    expect(dispatcher).toHaveBeenCalledTimes(1)
+    expect(getQuestions).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="pending-sids"]').text()).toBe('current-session')
+    wrapper.unmount()
+    workflow.dispose()
   })
 })

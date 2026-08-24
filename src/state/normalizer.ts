@@ -56,6 +56,7 @@ export function normalizeTransportFailure(error: unknown): TransportFailure {
 }
 
 function partKind(type: string): PartKind {
+  if (type === 'step-start' || type === 'step-finish') return 'step'
   if (type === 'text' || type === 'reasoning' || type === 'patch' || type === 'question' || type === 'step') {
     return type
   }
@@ -78,10 +79,10 @@ function category(toolName: string | null): ToolCategory | null {
 export function normalizePart(part: MessagePart, ownership: 'rest' | 'stream' = 'rest'): PartEntity {
   const state = part.state ?? null
   const stateRecord = state === null ? null : state as Record<string, unknown>
-  const toolName = stateRecord === null
-    ? (part.type.startsWith('tool.') ? part.type.slice(5) : null)
-    : stringValue(stateRecord, 'tool') ?? stringValue(stateRecord, 'name')
-      ?? (part.type.startsWith('tool.') ? part.type.slice(5) : null)
+  const partRecord = part as unknown as Record<string, unknown>
+  const toolName = stringValue(partRecord, 'tool')
+    ?? (stateRecord === null ? null : stringValue(stateRecord, 'tool') ?? stringValue(stateRecord, 'name'))
+    ?? (part.type.startsWith('tool.') ? part.type.slice(5) : null)
   return {
     id: part.id,
     sessionID: part.sessionID,

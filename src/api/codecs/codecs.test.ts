@@ -131,6 +131,63 @@ describe('current-v4 golden codecs', () => {
     expectDecodeFailure(() => messagesDecoder({ query: {} })({ items: [malformed], nextCursor: null }, endpoint))
   })
 
+  it('inherits the outer session for a thin placeholder part without sessionID', () => {
+    const placeholderID = 'thin_placeholder_msg_real_1'
+    const payload = {
+      info: { id: 'msg_real_1', sessionID: 'ses_fd0cb39ccffelt4XZZnRYK2vQK', role: 'assistant', time: { created: 10 } },
+      parts: [
+        {
+          type: 'text',
+          id: placeholderID,
+          messageID: 'msg_real_1',
+          text: 'older content omitted',
+          hasFull: true,
+          omitted: ['reasoning'],
+        },
+        {
+          type: 'text',
+          id: 'prt_normal_1',
+          sessionID: 'ses_fd0cb39ccffelt4XZZnRYK2vQK',
+          messageID: 'msg_real_1',
+          text: 'visible content',
+        },
+      ],
+    }
+
+    const result = messagesDecoder({ query: {} })({ items: [payload], nextCursor: null }, endpoint)
+
+    expect(result.items[0]?.parts).toMatchObject([
+      {
+        id: placeholderID,
+        sessionID: 'ses_fd0cb39ccffelt4XZZnRYK2vQK',
+        messageID: 'msg_real_1',
+        type: 'text',
+      },
+      {
+        id: 'prt_normal_1',
+        sessionID: 'ses_fd0cb39ccffelt4XZZnRYK2vQK',
+      },
+    ])
+  })
+
+  it('preserves the top-level tool name from a wire tool part', () => {
+    const payload = {
+      info: { id: 'msg_tool_1', sessionID: 'ses_1', role: 'assistant', time: { created: 10 } },
+      parts: [{
+        id: 'prt_tool_1',
+        sessionID: 'ses_1',
+        messageID: 'msg_tool_1',
+        type: 'tool',
+        tool: 'read',
+        state: { status: 'completed' },
+      }],
+    }
+
+    const result = messagesDecoder({ query: {} })({ items: [payload], nextCursor: null }, endpoint)
+
+    expect(result.items[0]?.parts[0]).toMatchObject({ type: 'tool', tool: 'read' })
+  })
+
   it('decodes file and directory golden envelopes and rejects unknown file types', () => {
     expect(decodeFileEntries([{ name: 'src', path: 'src', absolute: '/repo/src', type: 'directory', ignored: false }], endpoint)[0]?.type)
       .toBe('directory')

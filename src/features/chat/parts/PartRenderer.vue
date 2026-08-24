@@ -39,7 +39,8 @@ function reportDetails(event: Event): void {
     <div v-else class="part-markdown" v-html="markdown" />
   </details>
   <component :is="presenter" v-else-if="presenter" :part="part" @update:expanded="reportExpanded" />
-  <GenericPartCard v-else-if="part.kind === 'patch' || part.kind === 'question' || part.kind === 'step'" :part="part" @update:expanded="reportExpanded" />
+  <template v-else-if="part.kind === 'step'"></template>
+  <GenericPartCard v-else-if="part.kind === 'patch' || part.kind === 'question'" :part="part" @update:expanded="reportExpanded" />
   <UnknownPartCard v-else :part="part" />
 </template>
 

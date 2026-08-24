@@ -1,6 +1,6 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
-import type { TextUiPart } from '../../../state/blocks'
+import type { StepUiPart, TextUiPart } from '../../../state/blocks'
 import PartRenderer from './PartRenderer.vue'
 
 function part(phase: 'live' | 'settled', text: string, kind: 'text' | 'reasoning' = 'text'): TextUiPart {
@@ -25,5 +25,20 @@ describe('PartRenderer markdown parity', () => {
   it('renders settled reasoning markdown inside details', () => {
     const wrapper = mount(PartRenderer, { props: { part: part('settled', '`code`', 'reasoning') } })
     expect(wrapper.find('details code').text()).toBe('code')
+  })
+
+  it('hides semantic step boundaries instead of rendering unsupported cards', () => {
+    const step: StepUiPart = {
+      id: 'step-1',
+      messageID: 'm1',
+      phase: 'settled',
+      kind: 'step',
+      state: null,
+    }
+
+    const wrapper = mount(PartRenderer, { props: { part: step } })
+
+    expect(wrapper.text()).toBe('')
+    expect(wrapper.html()).not.toContain('Unsupported part')
   })
 })
