@@ -48,7 +48,7 @@ const emit = defineEmits<{
 <style scoped>
 .workspace-layout { display: grid; grid-template-columns: var(--workspace-left) minmax(0, 1fr) var(--workspace-right); width: min(100%, 1800px); height: 100dvh; margin-inline: auto; color: var(--on-surface); background: var(--bg); }
 .workspace-layout--compact { grid-template-columns: minmax(0, 1fr); }
-.workspace-layout__left { min-height: 0; border-inline-end: 1px solid var(--outline-variant); background: var(--surface); }
-.workspace-layout__right { min-height: 0; border-inline-start: 1px solid var(--outline-variant); background: var(--surface); }
-.workspace-layout__main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.workspace-layout__left,
+.workspace-layout__right { min-height: 0; }
+.workspace-layout__main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface); }
 </style>

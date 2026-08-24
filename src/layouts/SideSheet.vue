@@ -36,7 +36,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 <style scoped>
 .side-sheet__scrim { position: fixed; inset: 0; z-index: var(--z-pane); border: 0; background: var(--scrim); }
-.side-sheet { position: fixed; inset-block: 0; z-index: var(--z-drawer); width: min(90vw, 400px); min-height: 0; overflow: hidden; background: var(--surface); box-shadow: var(--elev-2); }
+.side-sheet { position: fixed; inset-block: 0; z-index: var(--z-drawer); width: min(90vw, 400px); min-height: 0; overflow: hidden; background: transparent; box-shadow: var(--elev-2); }
 .side-sheet--left { left: 0; }
 .side-sheet--right { right: 0; }
 </style>

@@ -382,6 +382,8 @@ const todoCompletedText = computed(() => {
   margin: 0 0 var(--sp-3);
   color: var(--on-surface);
   font-size: var(--fs-small);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-tight);
 }
 
 .context-kv-grid {
@@ -409,6 +411,7 @@ const todoCompletedText = computed(() => {
   min-width: 0;
   overflow-wrap: anywhere;
   color: var(--on-surface);
+  font-weight: var(--fw-regular);
   text-align: right;
   font-variant-numeric: tabular-nums;
   justify-content: flex-end;

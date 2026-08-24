@@ -69,9 +69,9 @@ async function fork(messageID: string): Promise<void> { if (await controller.for
 </template>
 
 <style scoped>
-.chat-session-view { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; min-height: 0; background: var(--surface); }
+.chat-session-view { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; min-height: 0; background: transparent; }
 .chat-session-view__heading { position: relative; min-width: 0; }
 .chat-session-view__session-id { position: absolute; top: 50%; right: calc(var(--sp-6) + var(--sp-4)); max-width: 9rem; overflow: hidden; color: var(--on-surface-variant); font-family: var(--font-mono); font-size: var(--fs-caption); line-height: var(--lh-body); text-overflow: ellipsis; white-space: nowrap; transform: translateY(-50%); pointer-events: none; }
-.chat-session-view__composer { padding: var(--sp-2) 0 var(--sp-4); border-top: 1px solid var(--outline-variant); background: var(--surface); }
+.chat-session-view__composer { padding: var(--sp-2) 0 var(--sp-4); background: var(--surface-c-low); }
 .chat-session-view__workflow { display: grid; gap: var(--sp-2); width: min(860px, calc(100% - var(--sp-6))); max-height: min(45vh, 520px); margin: 0 auto var(--sp-2); overflow: auto; }
 </style>
