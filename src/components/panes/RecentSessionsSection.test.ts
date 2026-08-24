@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils'
+import { defineComponent } from 'vue'
 import { describe, expect, it } from 'vitest'
 import type { SessionSkeletonV4 } from '../../api/contracts'
 import RecentSessionsSection from './RecentSessionsSection.vue'
@@ -40,5 +41,30 @@ describe('RecentSessionsSection loading presentation', () => {
     })
     expect(wrapper.find('[aria-label="刷新中"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid="recent-append-spinner"]')).toHaveLength(1)
+  })
+
+  it('根行活动时间取子树最大值，且未展开时标记选中子会话所属父行', () => {
+    const SessionRowProbe = defineComponent({
+      name: 'SessionRowProbe',
+      props: {
+        activity: { type: Number, default: null },
+        descendantSelected: { type: Boolean, default: false },
+      },
+      template: '<div data-testid="session-row-probe" />',
+    })
+    const childActivityOf = () => 9000
+    const wrapper = mount(RecentSessionsSection, {
+      props: {
+        ...props([session], false),
+        selectedId: 'child',
+        selectedParentId: 's1',
+        childActivityOf,
+      },
+      global: { stubs: { SessionRow: SessionRowProbe } },
+    })
+
+    const row = wrapper.getComponent(SessionRowProbe)
+    expect(row.props('activity')).toBe(9000)
+    expect(row.props('descendantSelected')).toBe(true)
   })
 })

@@ -106,7 +106,10 @@ describe('sessionIndexStore', () => {
       degraded: false,
     }, true)
     topology.commitPage({
-      items: [session('child', '/a', 200, 'child', 'a0')],
+      items: [
+        session('child', '/a', 200, 'child', 'a0'),
+        session('grandchild', '/a', 300, 'grandchild', 'child'),
+      ],
       nextCursor: null,
       complete: true,
       degraded: false,
@@ -118,7 +121,11 @@ describe('sessionIndexStore', () => {
     expect(selectors.fullMerged.value).toHaveLength(13)
     expect(selectors.projectGroups.value.a).toHaveLength(12)
     expect(selectors.projectGroups.value.b).toHaveLength(1)
-    expect(selectors.childActivityOf('/a', 'a0')).toBe(200)
+    expect(selectors.childActivityOf('/a', 'a0')).toBe(300)
+    expect(selectors.rootSessionIDOf('/a', 'child')).toBe('a0')
+    expect(selectors.rootSessionIDOf('/a', 'grandchild')).toBe('a0')
+    expect(selectors.rootSessionIDOf('/a', 'a0')).toBeNull()
+    expect(selectors.rootSessionIDOf('/b', 'grandchild')).toBeNull()
   })
 
   it('composite 只从 topologyIndex 构树，rootIndex 只提供根与共享 status', () => {

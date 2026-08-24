@@ -13,6 +13,7 @@ export interface SessionIndexSelectors {
   partial: ComputedRef<string[]>
   compositeStatuses: ComputedRef<ReadonlyMap<SessionKey, CompositeStatus>>
   childActivityOf(directory: string, rootSessionID: string): number | null
+  rootSessionIDOf(directory: string, sessionID: string): string | null
 }
 
 function activity(item: SessionListItem): number {
@@ -40,30 +41,41 @@ export function createSessionIndexSelectors(
     .filter((item) => item.parentID === null)
     .sort((a, b) => activity(b) - activity(a)))
   const topologyCanonical = computed(() => orderedItems(topologyStore))
+  const topologyByKey = computed(() => new Map(
+    topologyCanonical.value.map((item) => [sessionKey(item.directory, item.id), item]),
+  ))
   const fullMerged = computed(() => rootCanonical.value.map(projectSessionListItem))
   const favoriteKeys = computed(() => new Set(favorites.value.map(normalizeDirKey)))
 
+  /** 子会话沿 topology 父链解析到所属根；根自身或断链返回 null。 */
+  function rootSessionIDOf(directory: string, sessionID: string): string | null {
+    const startKey = sessionKey(directory, sessionID)
+    const start = topologyByKey.value.get(startKey) ?? rootStore.entities.get(startKey)
+    if (start === undefined || start.parentID === null) return null
+
+    const seen = new Set<SessionKey>([startKey])
+    let parentID: string | null = start.parentID
+    while (parentID !== null) {
+      const parentKey = sessionKey(directory, parentID)
+      if (seen.has(parentKey)) return null
+      seen.add(parentKey)
+      const parent = rootStore.entities.get(parentKey) ?? topologyByKey.value.get(parentKey)
+      if (parent === undefined) return null
+      if (parent.parentID === null || rootStore.entities.has(parentKey)) return parent.id
+      parentID = parent.parentID
+    }
+    return null
+  }
+
   /** 每个根的后代最大活动时间；拓扑通道缺失父链时只接受能落到 rootStore 的链。 */
   const childActivityByRoot = computed(() => {
-    const topologyByKey = new Map(topologyCanonical.value.map((item) => [sessionKey(item.directory, item.id), item]))
     const result = new Map<SessionKey, number>()
     for (const item of topologyCanonical.value) {
       if (item.parentID === null) continue
-      let parentID: string | null = item.parentID
-      const seen = new Set<SessionKey>()
-      while (parentID !== null) {
-        const parentKey = sessionKey(item.directory, parentID)
-        if (seen.has(parentKey)) {
-          parentID = null
-          break
-        }
-        seen.add(parentKey)
-        if (rootStore.entities.has(parentKey)) {
-          result.set(parentKey, Math.max(result.get(parentKey) ?? 0, activity(item)))
-          break
-        }
-        parentID = topologyByKey.get(parentKey)?.parentID ?? null
-      }
+      const rootSessionID = rootSessionIDOf(item.directory, item.id)
+      if (rootSessionID === null) continue
+      const rootKey = sessionKey(item.directory, rootSessionID)
+      result.set(rootKey, Math.max(result.get(rootKey) ?? 0, activity(item)))
     }
     return result
   })
@@ -165,5 +177,6 @@ export function createSessionIndexSelectors(
     childActivityOf(directory, rootSessionID) {
       return childActivityByRoot.value.get(sessionKey(directory, rootSessionID)) ?? null
     },
+    rootSessionIDOf,
   }
 }

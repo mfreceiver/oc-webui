@@ -240,6 +240,35 @@ describe('useSessionIndex', () => {
     scope.stop()
   })
 
+  it('status-only digest 只更新状态，不启动 details、fallback 或全量刷新', async () => {
+    const listSessions = vi.fn().mockResolvedValue(page())
+    const getSessionDetails = vi.fn()
+    const scope = effectScope()
+    const index = scope.run(() => useSessionIndex({
+      favorites: ref(['/repo']),
+      dependencies: {
+        listSessions,
+        getSessionStatus: vi.fn().mockResolvedValue({}),
+        getSessionDetails,
+      },
+      immediate: false,
+    }))!
+
+    index.onDigest({
+      type: 'session.digest',
+      sessionID: 'busy',
+      directory: '/repo',
+      status: 'busy',
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flush()
+
+    expect(index.rootIndex.statuses.get('busy')).toEqual({ type: 'busy' })
+    expect(getSessionDetails).not.toHaveBeenCalled()
+    expect(listSessions).not.toHaveBeenCalled()
+    scope.stop()
+  })
+
   it('已有实体的 background refresh 静默，不暴露标题 loading', async () => {
     const background = deferred<SessionsResult>()
     let rootCalls = 0
@@ -347,6 +376,40 @@ describe('useSessionIndex', () => {
     await flush()
     expect(index.topologyIndex.complete).toBe(false)
     expect(index.topologyIndex.degraded).toBe(true)
+    expect(index.topologyComplete.value).toBe(false)
+    scope.stop()
+  })
+
+  it('topology 连续 10 页仍未 complete 时保留 cursor 并进入 degraded 上限态', async () => {
+    let topologyCalls = 0
+    const listSessions = vi.fn().mockImplementation((query: { parent?: string }) => {
+      if (query.parent === 'none') return Promise.resolve(page([session('root')]))
+      topologyCalls += 1
+      return Promise.resolve(page(
+        [session(`topology-${topologyCalls}`, '/repo', topologyCalls, 'root')],
+        `topology-cursor-${topologyCalls}`,
+        false,
+      ))
+    })
+    const scope = effectScope()
+    const index = scope.run(() => useSessionIndex({
+      favorites: ref(['/repo']),
+      dependencies: {
+        listSessions,
+        getSessionStatus: vi.fn().mockResolvedValue({}),
+        getSessionDetails: vi.fn(),
+      },
+      immediate: false,
+    }))!
+
+    await index.refresh()
+
+    expect(topologyCalls).toBe(10)
+    expect(index.topologyState.value).toEqual({
+      nextCursor: 'topology-cursor-10',
+      complete: false,
+      degraded: true,
+    })
     expect(index.topologyComplete.value).toBe(false)
     scope.stop()
   })

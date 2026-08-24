@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { readFileSync } from 'node:fs'
 import { computed, defineComponent, ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
@@ -44,6 +45,8 @@ describe('WorkspaceView SSE lifecycle', () => {
       authorityMessages: ref([]), eventTarget: {}, contextUsage, lastRequestTokens, todos,
       setSessionTitle: vi.fn(),
     }
+    const childActivityOf = vi.fn(() => 123)
+    const rootSessionIDOf = vi.fn((_directory: string, sessionID: string) => `root-${sessionID}`)
 
     vi.doMock('../sse', async () => {
       const actual = await vi.importActual<typeof import('../sse')>('../sse')
@@ -85,7 +88,7 @@ describe('WorkspaceView SSE lifecycle', () => {
         degraded: ref(false), partial: ref(false), hasMore: ref(false), loading: ref(false),
         error: ref(null), fullMerged: ref([]), compositeStatuses: ref(new Map()),
         topologyComplete: ref(true), refresh: vi.fn(), loadMore: vi.fn(), onDigest: vi.fn(),
-        onResync: vi.fn(), updateLocalTitle: vi.fn(),
+        onResync: vi.fn(), updateLocalTitle: vi.fn(), childActivityOf, rootSessionIDOf,
       }),
     }))
     vi.doMock('../features/workspace/useWorkspaceControllers', () => ({
@@ -136,11 +139,19 @@ describe('WorkspaceView SSE lifecycle', () => {
       },
       template: '<div data-testid="right-pane-probe" />',
     })
+    const LeftPaneProbe = defineComponent({
+      name: 'LeftPaneProbe',
+      props: {
+        selectedParentId: { type: String, default: null },
+        childActivityOf: { type: Function, default: null },
+      },
+      template: '<div data-testid="left-pane-probe" />',
+    })
     const wrapper = mount(WorkspaceView, {
       global: {
         plugins: [router],
         stubs: {
-          LeftPane: true, RightPane: RightPaneProbe,
+          LeftPane: LeftPaneProbe, RightPane: RightPaneProbe,
           WorkspaceLayout: { template: '<div><slot /><slot name="left" /><slot name="right" /></div>' },
           WorkspaceRouteOutlet: true, ConfirmDialog: true, DialogRoot: true, ToastHost: true,
         },
@@ -158,6 +169,10 @@ describe('WorkspaceView SSE lifecycle', () => {
     expect(rightPane.props('contextUsage')).toEqual(contextUsage.value)
     expect(rightPane.props('lastRequestTokens')).toEqual(lastRequestTokens.value)
     expect(rightPane.props('todos')).toEqual(todos.value)
+    const leftPane = wrapper.findComponent(LeftPaneProbe)
+    expect(rootSessionIDOf).toHaveBeenCalledWith('/repo', 'one')
+    expect(leftPane.props('selectedParentId')).toBe('root-one')
+    expect(leftPane.props('childActivityOf')).toBe(childActivityOf)
 
     await router.push('/s/two?directory=/repo')
     await flushPromises()
@@ -166,6 +181,8 @@ describe('WorkspaceView SSE lifecycle', () => {
     expect(adapters[2]?.options.target).toEqual({ scope: 'token', sessionID: 'two' })
     expect(adapters[2]?.connect).toHaveBeenCalledTimes(1)
     expect(delivered).toHaveLength(3)
+    expect(rootSessionIDOf).toHaveBeenCalledWith('/repo', 'two')
+    expect(leftPane.props('selectedParentId')).toBe('root-two')
 
     wrapper.unmount()
     expect(adapters[0]?.dispose).toHaveBeenCalledTimes(1)
@@ -242,7 +259,7 @@ describe('WorkspaceView SSE lifecycle', () => {
         degraded: ref(false), partial: ref(false), hasMore: ref(false), loading: ref(false),
         error: ref(null), fullMerged: ref([]), compositeStatuses: ref(new Map()),
         topologyComplete: ref(true), refresh: vi.fn(), loadMore: vi.fn(), onDigest: vi.fn(),
-        onResync: vi.fn(), updateLocalTitle: vi.fn(),
+        onResync: vi.fn(), updateLocalTitle: vi.fn(), childActivityOf: vi.fn(), rootSessionIDOf: vi.fn(() => null),
       }),
     }))
     vi.doMock('../features/workspace/useWorkspaceControllers', () => ({
@@ -321,5 +338,16 @@ describe('WorkspaceView SSE lifecycle', () => {
     expect(wrapper.get('[data-testid="pending-sids"]').text()).toBe('current-session')
     wrapper.unmount()
     workflow.dispose()
+  })
+
+
+  it('WorkspaceView scoped style 只使用现有设计 token', () => {
+    const source = readFileSync('src/views/WorkspaceView.vue', 'utf8')
+
+    expect(source).not.toMatch(/var\(--(?:text-muted|control-md|border|text)\)/)
+    expect(source).toContain('var(--on-surface-variant)')
+    expect(source).toContain('var(--control-height)')
+    expect(source).toContain('var(--outline-variant)')
+    expect(source).toContain('var(--on-surface)')
   })
 })

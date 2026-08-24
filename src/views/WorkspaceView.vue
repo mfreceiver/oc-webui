@@ -86,6 +86,11 @@ const presentation = useWorkspacePresentation(controlAdapter)
 const selectedSession = computed(() => recent.fullMerged.value.find((session) =>
   session.id === selection.sessionID.value && session.directory === selection.directory.value,
 ) ?? null)
+const selectedParentId = computed(() => {
+  const directory = selection.directory.value
+  const sessionID = selection.sessionID.value
+  return directory === null || sessionID === null ? null : recent.rootSessionIDOf(directory, sessionID)
+})
 const selectedController = computed(() => {
   const directory = selection.directory.value
   const sessionID = selection.sessionID.value
@@ -204,6 +209,8 @@ onScopeDispose(() => {
         :favorites="favorites.favorites.value"
         :directories="directories.directories.value"
         :selected-id="selection.sessionID.value"
+        :selected-parent-id="selectedParentId"
+        :child-activity-of="recent.childActivityOf"
         :busy-session-ids="busySessionIds"
         :composite-statuses="recent.compositeStatuses.value"
         :topology-incomplete="!recent.topologyComplete.value"
@@ -263,6 +270,6 @@ onScopeDispose(() => {
 
 <style scoped>
 .rename-form { display: grid; gap: var(--sp-2); }
-.rename-form label { color: var(--text-muted); font-size: var(--fs-small); }
-.rename-form input { min-height: var(--control-md); padding: 0 var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); }
+.rename-form label { color: var(--on-surface-variant); font-size: var(--fs-small); }
+.rename-form input { min-height: var(--control-height); padding: 0 var(--sp-3); border: 1px solid var(--outline-variant); border-radius: var(--r-sm); background: var(--surface); color: var(--on-surface); }
 </style>
