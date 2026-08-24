@@ -18,6 +18,9 @@ const directory = typeof route.query.directory === 'string' ? route.query.direct
 const sessionID = String(route.params.sessionId)
 const controller = workspace.chat(directory, sessionID)
 provide(CHAT_SESSION_CONTROLLER, controller)
+const sessionShort = sessionID.slice(0, 8)
+const sessionTitle = computed(() => controller.sessionTitle.value?.trim() || null)
+const toolbarTitle = computed(() => sessionTitle.value ?? sessionShort)
 const providerError = computed(() => controller.snapshot.value.lastError)
 const toast = useToast()
 const workflowRequests = computed(() => workspace.workflow.snapshot.value.visibleKeys.flatMap((key) => {
@@ -33,7 +36,10 @@ async function fork(messageID: string): Promise<void> { if (await controller.for
 
 <template>
   <section class="chat-session-view" data-testid="chat-session-view" aria-label="Chat session">
-    <WorkspacePaneToolbar :title="sessionID.slice(0, 8)" :full-title="sessionID" />
+    <div class="chat-session-view__heading">
+      <WorkspacePaneToolbar :title="toolbarTitle" :full-title="sessionID" />
+      <span v-if="sessionTitle !== null" class="chat-session-view__session-id" data-testid="chat-session-id-short">{{ sessionShort }}</span>
+    </div>
     <MessageTimeline :snapshot="controller.snapshot.value" :loading="controller.loading.value" :error="controller.error.value" @load-more="controller.loadMore" @retry="controller.loadInitial" @revert="revert" @fork="fork" @expanded="controller.setExpanded" />
     <div class="chat-session-view__composer">
       <ProviderErrorBanner v-if="providerError" :error="providerError" :retrying="controller.loading.value" @retry="controller.retryProviderError" />
@@ -59,7 +65,8 @@ async function fork(messageID: string): Promise<void> { if (await controller.for
 
 <style scoped>
 .chat-session-view { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; min-height: 0; background: var(--surface); }
-.chat-session-view__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-session-view__heading { position: relative; min-width: 0; }
+.chat-session-view__session-id { position: absolute; top: 50%; right: calc(var(--sp-6) + var(--sp-4)); max-width: 9rem; overflow: hidden; color: var(--on-surface-variant); font-family: var(--font-mono); font-size: var(--fs-caption); line-height: var(--lh-body); text-overflow: ellipsis; white-space: nowrap; transform: translateY(-50%); pointer-events: none; }
 .chat-session-view__composer { padding: var(--sp-2) 0 var(--sp-4); border-top: 1px solid var(--outline-variant); background: var(--surface); }
 .chat-session-view__workflow { display: grid; gap: var(--sp-2); width: min(860px, calc(100% - var(--sp-6))); max-height: min(45vh, 520px); margin: 0 auto var(--sp-2); overflow: auto; }
 </style>

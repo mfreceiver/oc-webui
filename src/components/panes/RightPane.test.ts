@@ -90,6 +90,46 @@ describe('RightPane：tab 顺序', () => {
   })
 })
 
+describe('RightPane：上下文投影透传', () => {
+  it('把上下文用量、最近请求 token 与 todo 快照完整传给 ContextTab', () => {
+    const contextUsage = { tokens: { total: 31_500 }, limit: 120_000, estimated: false }
+    const lastRequestTokens = {
+      tokens: { total: 31_500, input: 20_000 },
+      model: 'gpt-5',
+      providerID: 'openai',
+      agent: 'build',
+    }
+    const todos = { items: [{ content: '接通右栏', status: 'in_progress' }], completed: 0 }
+    const contextTab = defineComponent({
+      props: ['contextUsage', 'lastRequestTokens', 'todos'],
+      setup(props) {
+        return () => h('div', {
+          'data-testid': 'context-projection-probe',
+          'data-usage': JSON.stringify(props.contextUsage),
+          'data-request': JSON.stringify(props.lastRequestTokens),
+          'data-todos': JSON.stringify(props.todos),
+        })
+      },
+    })
+    const wrapper = mount(RightPane, {
+      props: {
+        sessionId: 'sess-1',
+        directory: '/work',
+        session: mockSession,
+        messages: [],
+        contextUsage,
+        lastRequestTokens,
+        todos,
+      },
+      global: { stubs: { FilesTab: true, DiffTab: true, ContextTab: contextTab } },
+    })
+    const probe = wrapper.get('[data-testid="context-projection-probe"]')
+    expect(JSON.parse(probe.attributes('data-usage') ?? '')).toEqual(contextUsage)
+    expect(JSON.parse(probe.attributes('data-request') ?? '')).toEqual(lastRequestTokens)
+    expect(JSON.parse(probe.attributes('data-todos') ?? '')).toEqual(todos)
+  })
+})
+
 /* ------------------------------------------------------------------------- *
  * T2（ux-batch-d Task 2 / #12）：toast variant 贯通——ContextTab 双参
  * （message, variant）经 RightPane 转发不得丢第二参数。

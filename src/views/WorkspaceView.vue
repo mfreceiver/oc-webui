@@ -86,12 +86,18 @@ const presentation = useWorkspacePresentation(controlAdapter)
 const selectedSession = computed(() => recent.fullMerged.value.find((session) =>
   session.id === selection.sessionID.value && session.directory === selection.directory.value,
 ) ?? null)
-const selectedMessages = computed(() => {
+const selectedController = computed(() => {
   const directory = selection.directory.value
   const sessionID = selection.sessionID.value
-  if (directory === null || sessionID === null) return []
-  return controllers.chat(directory, sessionID).authorityMessages.value
+  return directory === null || sessionID === null ? null : controllers.chat(directory, sessionID)
 })
+const selectedMessages = computed(() => selectedController.value?.authorityMessages.value ?? [])
+const selectedContextUsage = computed(() => selectedController.value?.contextUsage.value ?? null)
+const selectedLastRequestTokens = computed(() => selectedController.value?.lastRequestTokens.value ?? null)
+const selectedTodos = computed(() => selectedController.value?.todos.value ?? null)
+watch([selectedController, selectedSession], ([controller, session]) => {
+  controller?.setSessionTitle(session?.title ?? null)
+}, { immediate: true })
 const pendingSids = computed(() => new Set(controllers.workflow.snapshot.value.visibleKeys.map((key) =>
   controllers.workflow.snapshot.value.requests[key]?.sessionID,
 ).filter((id): id is string => typeof id === 'string')))
@@ -221,7 +227,9 @@ onScopeDispose(() => {
         :session="selectedSession"
         :session-page-degraded="recent.degraded.value"
         :messages="selectedMessages"
-        :context-usage="null"
+        :context-usage="selectedContextUsage"
+        :last-request-tokens="selectedLastRequestTokens"
+        :todos="selectedTodos"
         :pin="panes.compact.value ? null : panes.rightVisible.value ? 'dock' : 'float'"
         :pinned="panes.pinnedRight.value"
         @toggle-pin="panes.togglePin"

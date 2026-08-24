@@ -1,5 +1,5 @@
 import { mount } from '@vue/test-utils'
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { ErrorStore, SessionMessageStore } from '../../state'
 import { WorkflowStore } from '../../state/WorkflowStore'
@@ -35,18 +35,23 @@ describe('ChatSessionView parity wiring', () => {
     const controller = {
       directory: '/repo', sessionID: 's1', snapshot: store.snapshot,
       draft: ref(''), loading: ref(false), error: ref(null), mutation: ref('idle'),
+      sessionTitle: ref<string | null>('真实会话标题'), contextUsage: computed(() => null),
+      lastRequestTokens: computed(() => null), todos: computed(() => null),
       selectedAgent: ref(null), selectedModel: ref(null),
       expandedMessageIDs: computed(() => []), authorityMessages: computed(() => []),
       eventTarget: {}, loadInitial: vi.fn(), loadMore: vi.fn(), send: vi.fn(),
       revert: vi.fn(), fork: vi.fn(), abort: vi.fn(), setExpanded: vi.fn(), recover: vi.fn(),
-      selectAgent: vi.fn(), selectModel: vi.fn(), retryProviderError, dispose: vi.fn(),
+      selectAgent: vi.fn(), selectModel: vi.fn(), setSessionTitle: vi.fn(), retryProviderError, dispose: vi.fn(),
     }
     const workspace = { workflow, errors, chat: () => controller, find: vi.fn(), dispose: vi.fn() }
     const wrapper = mount(ChatSessionView, {
       global: {
         provide: { [WORKSPACE_CONTROLLERS as symbol]: workspace },
         stubs: {
-          WorkspacePaneToolbar: { template: '<div />' },
+          WorkspacePaneToolbar: {
+            props: ['title', 'fullTitle'],
+            template: '<div data-testid="toolbar">{{ title }}|{{ fullTitle }}</div>',
+          },
           MessageTimeline: { template: '<div data-testid="timeline" />' },
           ChatComposer: { template: '<div data-testid="composer" />' },
         },
@@ -57,6 +62,13 @@ describe('ChatSessionView parity wiring', () => {
     expect(wrapper.text()).not.toContain('Question other')
     expect(wrapper.get('[data-testid="provider-error-banner"]').text()).toContain('openai')
     expect(wrapper.get('[data-testid="provider-error-banner"]').text()).toContain('Quota exhausted')
+    expect(wrapper.get('[data-testid="toolbar"]').text()).toContain('真实会话标题')
+    expect(wrapper.get('[data-testid="chat-session-id-short"]').text()).toBe('s1')
+
+    controller.sessionTitle.value = null
+    await nextTick()
+    expect(wrapper.get('[data-testid="toolbar"]').text()).toContain('s1')
+    expect(wrapper.find('[data-testid="chat-session-id-short"]').exists()).toBe(false)
     await wrapper.get('[data-testid="provider-error-retry"]').trigger('click')
     expect(retryProviderError).toHaveBeenCalledTimes(1)
 

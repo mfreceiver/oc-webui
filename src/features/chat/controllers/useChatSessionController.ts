@@ -1,5 +1,7 @@
-import { computed, effectScope, readonly, ref, watch, type ComputedRef, type InjectionKey, type Ref, type ShallowRef } from 'vue'
+import { computed, effectScope, readonly, ref, shallowRef, watch, type ComputedRef, type InjectionKey, type Ref, type ShallowRef } from 'vue'
+import type { ProviderEntry } from '../../../api/contracts/catalogs'
 import { sendPrompt as sendPromptResource } from '../../../api/resources/messages'
+import { getProviders } from '../../../api/resources/catalogs'
 import type { MessageSkeleton, PromptInput } from '../../../api/contracts'
 import type { SessionSnapshot } from '../../../state/domain'
 import { createMessageRecovery, type MessageRecovery } from '../../../state/messageRecovery'
@@ -14,6 +16,32 @@ export type ChatMutation = 'idle' | 'sending' | 'reverting' | 'forking' | 'abort
 type TimerHandle = ReturnType<typeof setTimeout>
 type SyncPort = Pick<MessageSyncCoordinator, 'sync' | 'syncAuthorityMessage' | 'schedule' | 'dispose'>
 
+interface ProjectedTokenUsage {
+  total: number
+  input?: number
+  output?: number
+  reasoning?: number
+  cache?: { read?: number; write?: number }
+}
+
+interface ProjectedLastRequestTokens {
+  tokens: ProjectedTokenUsage
+  model: string | null
+  providerID: string | null
+  agent: string | null
+}
+
+interface ProjectedContextUsage {
+  tokens: ProjectedTokenUsage
+  limit: number
+  estimated?: boolean
+}
+
+interface ProjectedTodoSnapshot {
+  items: Array<{ content: string; status: string }>
+  completed: number
+}
+
 export interface ChatSessionController {
   readonly directory: string
   readonly sessionID: string
@@ -26,12 +54,17 @@ export interface ChatSessionController {
   readonly selectedModel: Ref<ComposerModelSelection | null>
   readonly expandedMessageIDs: ComputedRef<readonly string[]>
   readonly authorityMessages: ComputedRef<MessageSkeleton[]>
+  readonly contextUsage: ComputedRef<ProjectedContextUsage | null>
+  readonly lastRequestTokens: ComputedRef<ProjectedLastRequestTokens | null>
+  readonly todos: ComputedRef<ProjectedTodoSnapshot | null>
+  readonly sessionTitle: Ref<string | null>
   readonly eventTarget: BridgeSessionTarget
   loadInitial(): Promise<void>
   loadMore(): Promise<void>
   send(): Promise<boolean>
   selectAgent(agent: string | null): void
   selectModel(model: ComposerModelSelection | null): void
+  setSessionTitle(title: string | null | undefined): void
   retryProviderError(): Promise<void>
   revert(messageID: string): Promise<boolean>
   fork(messageID?: string): Promise<boolean>
@@ -54,9 +87,60 @@ export interface ChatSessionControllerOptions {
   sendPrompt?: typeof sendPromptResource
   schedule?: (callback: () => void, delayMs: number) => TimerHandle
   cancelSchedule?: (handle: TimerHandle) => void
+  providers?: Readonly<ShallowRef<ProviderEntry[]>>
 }
 
 function message(error: unknown): string { return error instanceof Error ? error.message : String(error) }
+
+const FALLBACK_CONTEXT_LIMIT = 200_000
+
+function objectValue(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+function stringValue(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function tokenUsage(value: unknown): ProjectedTokenUsage | null {
+  const raw = objectValue(value)
+  const total = finiteNumber(raw?.['total'])
+  if (total === undefined || total <= 0) return null
+  const usage: ProjectedTokenUsage = { total }
+  const input = finiteNumber(raw?.['input'])
+  const output = finiteNumber(raw?.['output'])
+  const reasoning = finiteNumber(raw?.['reasoning'])
+  if (input !== undefined) usage.input = input
+  if (output !== undefined) usage.output = output
+  if (reasoning !== undefined) usage.reasoning = reasoning
+  const cache = objectValue(raw?.['cache'])
+  const read = finiteNumber(cache?.['read'])
+  const write = finiteNumber(cache?.['write'])
+  if (read !== undefined || write !== undefined) {
+    usage.cache = {}
+    if (read !== undefined) usage.cache.read = read
+    if (write !== undefined) usage.cache.write = write
+  }
+  return usage
+}
+
+function resolveContextLimit(providers: ProviderEntry[], providerID: string, modelID: string): { limit: number; estimated: boolean } {
+  const provider = providers.find((entry) => entry.id === providerID)
+  const ownLimit = provider?.models.find((model) => model.id === modelID)?.limit?.context
+  if (typeof ownLimit === 'number' && Number.isFinite(ownLimit) && ownLimit > 0) {
+    return { limit: ownLimit, estimated: false }
+  }
+  const providerLimit = Math.max(0, ...(provider?.models.map((model) => model.limit?.context ?? 0) ?? []))
+  return providerLimit > 0
+    ? { limit: providerLimit, estimated: true }
+    : { limit: FALLBACK_CONTEXT_LIMIT, estimated: true }
+}
 
 export function createChatSessionController(options: ChatSessionControllerOptions): ChatSessionController {
   const store = options.store ?? new SessionMessageStore(options.directory, options.sessionID)
@@ -68,12 +152,15 @@ export function createChatSessionController(options: ChatSessionControllerOption
   const sendPrompt = options.sendPrompt ?? sendPromptResource
   const schedule = options.schedule ?? ((callback, delay) => setTimeout(callback, delay))
   const cancelSchedule = options.cancelSchedule ?? ((handle) => clearTimeout(handle))
+  const ownedProviders = shallowRef<ProviderEntry[]>([])
+  const providers = options.providers ?? ownedProviders
   const scope = effectScope(true)
   const draft = ref(drafts.restore(options.directory, options.sessionID))
   const preferences = useComposerPreferences(options.directory)
   const loading = ref(false)
   const error = ref<string | null>(null)
   const mutation = ref<ChatMutation>('idle')
+  const sessionTitle = ref<string | null>(null)
   const expanded = ref(new Set<string>())
   const catchups = new Map<string, TimerHandle>()
   const authorityMessages = computed<MessageSkeleton[]>(() => snapshot.value.order.flatMap((messageID) => {
@@ -89,11 +176,80 @@ export function createChatSessionController(options: ChatSessionControllerOption
     if (entity.contentFingerprint !== null) message.contentFingerprint = entity.contentFingerprint
     return [message]
   }))
+  const lastRequestTokens = computed<ProjectedLastRequestTokens | null>(() => {
+    for (let index = snapshot.value.order.length - 1; index >= 0; index -= 1) {
+      const entity = snapshot.value.entities[snapshot.value.order[index]!]
+      if (entity?.info.role !== 'assistant') continue
+      const info = objectValue(entity.info)
+      const tokens = tokenUsage(info?.['tokens'])
+      if (tokens === null) continue
+      return {
+        tokens,
+        model: stringValue(info?.['modelID']) ?? stringValue(info?.['model']),
+        providerID: stringValue(info?.['providerID']),
+        agent: stringValue(info?.['agent']),
+      }
+    }
+    return null
+  })
+  const contextSample = computed(() => {
+    for (let index = snapshot.value.order.length - 1; index >= 0; index -= 1) {
+      const entity = snapshot.value.entities[snapshot.value.order[index]!]
+      if (entity?.info.role !== 'assistant') continue
+      const info = objectValue(entity.info)
+      const tokens = tokenUsage(info?.['tokens'])
+      const providerID = stringValue(info?.['providerID'])
+      const modelID = stringValue(info?.['modelID']) ?? stringValue(info?.['model'])
+      if (tokens !== null && providerID !== null && modelID !== null) return { tokens, providerID, modelID }
+    }
+    return null
+  })
+  const contextUsage = computed<ProjectedContextUsage | null>(() => {
+    const sample = contextSample.value
+    if (sample === null) return null
+    return { tokens: sample.tokens, ...resolveContextLimit(providers.value, sample.providerID, sample.modelID) }
+  })
+  const todos = computed<ProjectedTodoSnapshot | null>(() => {
+    for (let messageIndex = snapshot.value.order.length - 1; messageIndex >= 0; messageIndex -= 1) {
+      const entity = snapshot.value.entities[snapshot.value.order[messageIndex]!]
+      if (entity?.info.role !== 'assistant') continue
+      for (let partIndex = entity.partOrder.length - 1; partIndex >= 0; partIndex -= 1) {
+        const raw = objectValue(entity.parts[entity.partOrder[partIndex]!]?.raw)
+        const state = objectValue(raw?.['state'])
+        const tool = stringValue(raw?.['tool']) ?? stringValue(state?.['tool']) ?? stringValue(state?.['name'])
+        if (tool !== 'todowrite') continue
+        const rawTodos = objectValue(state?.['input'])?.['todos']
+        if (!Array.isArray(rawTodos)) return null
+        const items = rawTodos.flatMap((value) => {
+          const item = objectValue(value)
+          const content = stringValue(item?.['content'])
+          const status = stringValue(item?.['status'])
+          return content !== null && status !== null ? [{ content, status }] : []
+        })
+        return items.length > 0
+          ? { items, completed: items.filter((item) => item.status === 'completed').length }
+          : null
+      }
+    }
+    return null
+  })
   let disposed = false
   let initialLoadGeneration = 0
+  let providerLoad: AbortController | null = null
 
   scope.run(() => {
     watch(draft, (value) => drafts.save(options.directory, options.sessionID, value), { flush: 'sync' })
+    if (options.providers === undefined) {
+      watch(contextSample, (sample) => {
+        if (sample === null || ownedProviders.value.length > 0 || providerLoad !== null) return
+        const controller = new AbortController()
+        providerLoad = controller
+        void getProviders({ signal: controller.signal })
+          .then((result) => { if (!controller.signal.aborted) ownedProviders.value = result.providers })
+          .catch(() => undefined)
+          .finally(() => { if (providerLoad === controller) providerLoad = null })
+      }, { immediate: true })
+    }
     watch(
       snapshot,
       async (nextSnapshot, previousSnapshot) => {
@@ -174,12 +330,20 @@ export function createChatSessionController(options: ChatSessionControllerOption
     selectedModel: preferences.selectedModel,
     expandedMessageIDs: computed(() => [...expanded.value]),
     authorityMessages,
+    contextUsage,
+    lastRequestTokens,
+    todos,
+    sessionTitle: readonly(sessionTitle) as Ref<string | null>,
     eventTarget,
     loadInitial,
     loadMore,
     send,
     selectAgent: preferences.selectAgent,
     selectModel: preferences.selectModel,
+    setSessionTitle(title) {
+      const value = title?.trim()
+      sessionTitle.value = value === undefined || value.length === 0 ? null : value
+    },
     async retryProviderError() {
       try {
         await recovery.resync({ revalidateMessageIDs: [...expanded.value] })
@@ -201,6 +365,8 @@ export function createChatSessionController(options: ChatSessionControllerOption
       if (disposed) return
       disposed = true
       scope.stop()
+      providerLoad?.abort()
+      providerLoad = null
       for (const handle of catchups.values()) cancelSchedule(handle)
       catchups.clear()
       sync.dispose()

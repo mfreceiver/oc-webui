@@ -353,7 +353,10 @@ const todoCompletedText = computed(() => {
         </template>
       </div>
     </section>
-    <p v-else class="context-request-empty" data-testid="context-request-empty">暂无请求数据</p>
+    <section v-else class="context-card context-request-empty" data-testid="context-request-empty">
+      <h3>最近消息</h3>
+      <p>暂无请求数据。消息同步后将在此显示模型与 token 明细。</p>
+    </section>
   </div>
 </template>
 
@@ -420,10 +423,13 @@ const todoCompletedText = computed(() => {
 }
 
 .context-request-empty {
-  margin: 0;
-  padding: 0 var(--sp-0);
   color: var(--on-surface-variant);
   font-size: var(--fs-small);
+}
+
+.context-request-empty p {
+  margin: 0;
+  line-height: var(--lh-body);
 }
 
 /* v4 会话页降级（dbaux 回退窗口）——弱化常显提示，非告警级（同 chat-list__replay-degraded 风格）。 */

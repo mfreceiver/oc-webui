@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, shallowRef } from 'vue'
 import { normalizeMessagesResult } from '../../../state/normalizer'
 import { SessionMessageStore } from '../../../state/SessionMessageStore'
 import { createChatSessionController } from './useChatSessionController'
@@ -103,6 +103,66 @@ describe('createChatSessionController', () => {
       info: { id: 'm1', sessionID: 's1', role: 'assistant', time: { created: 1 } },
       parts: [{ id: 'p1', sessionID: 's1', messageID: 'm1', type: 'text', text: 'hello' }],
     }])
+    controller.dispose()
+  })
+
+  it('projects context usage, the latest request tokens, and the latest todo snapshot', () => {
+    const store = new SessionMessageStore('/repo', 's1')
+    const tokens = {
+      total: 31_500,
+      input: 20_000,
+      output: 8_000,
+      reasoning: 2_000,
+      cache: { read: 1_500, write: 500 },
+    }
+    store.dispatch(normalizeMessagesResult({
+      kind: 'full',
+      items: [{
+        info: {
+          id: 'm1', sessionID: 's1', role: 'assistant', time: { created: 1 },
+          providerID: 'openai', modelID: 'gpt-5', agent: 'build', tokens,
+        },
+        parts: [{
+          id: 'p1', sessionID: 's1', messageID: 'm1', type: 'tool', tool: 'todowrite',
+          state: { input: { todos: [
+            { content: 'done', status: 'completed' },
+            { content: 'next', status: 'in_progress' },
+            { content: 123, status: 'pending' },
+          ] } },
+        }],
+      }],
+      nextCursor: null,
+    } as never, {
+      directory: '/repo', sessionID: 's1', operation: 'initial', requestClock: 0, policy: 'replace',
+    }))
+    const providers = shallowRef([{
+      id: 'openai', name: 'OpenAI',
+      models: [{ id: 'gpt-5', name: 'GPT-5', providerID: 'openai', limit: { context: 120_000 } }],
+    }])
+    const controller = createChatSessionController({ directory: '/repo', sessionID: 's1', store, providers })
+
+    expect(controller.lastRequestTokens.value).toEqual({
+      tokens, model: 'gpt-5', providerID: 'openai', agent: 'build',
+    })
+    expect(controller.contextUsage.value).toEqual({ tokens, limit: 120_000, estimated: false })
+    expect(controller.todos.value).toEqual({
+      items: [
+        { content: 'done', status: 'completed' },
+        { content: 'next', status: 'in_progress' },
+      ],
+      completed: 1,
+    })
+    controller.dispose()
+  })
+
+  it('keeps right-pane projections empty when v4 messages contain no usable samples', () => {
+    const controller = createChatSessionController({
+      directory: '/repo', sessionID: 's1', providers: shallowRef([]),
+    })
+
+    expect(controller.lastRequestTokens.value).toBeNull()
+    expect(controller.contextUsage.value).toBeNull()
+    expect(controller.todos.value).toBeNull()
     controller.dispose()
   })
 

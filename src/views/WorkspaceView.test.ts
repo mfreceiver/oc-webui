@@ -34,6 +34,16 @@ describe('WorkspaceView SSE lifecycle', () => {
     const dispatcher = Object.assign(vi.fn((event: ControlEvent) => delivered.push(event)), {
       dispose: vi.fn(),
     })
+    const contextUsage = ref({ tokens: { total: 31_500 }, limit: 120_000 })
+    const lastRequestTokens = ref({
+      tokens: { total: 31_500, input: 20_000, output: 8_000 },
+      model: 'gpt-5', providerID: 'openai', agent: 'build',
+    })
+    const todos = ref({ items: [{ content: 'next', status: 'pending' }], completed: 0 })
+    const chatController = {
+      authorityMessages: ref([]), eventTarget: {}, contextUsage, lastRequestTokens, todos,
+      setSessionTitle: vi.fn(),
+    }
 
     vi.doMock('../sse', async () => {
       const actual = await vi.importActual<typeof import('../sse')>('../sse')
@@ -82,7 +92,7 @@ describe('WorkspaceView SSE lifecycle', () => {
       WORKSPACE_CONTROLLERS: Symbol('workspace-controllers'),
       createWorkspaceControllers: () => ({
         errors: {}, workflow: { snapshot: ref({ visibleKeys: [], requests: {} }), refresh: vi.fn(async () => undefined) },
-        chat: vi.fn(() => ({ authorityMessages: ref([]), eventTarget: {} })),
+        chat: vi.fn(() => chatController),
         find: vi.fn(() => null), dispose: vi.fn(),
       }),
     }))
@@ -117,11 +127,21 @@ describe('WorkspaceView SSE lifecycle', () => {
     await router.push('/s/one?directory=/repo')
     await router.isReady()
     const WorkspaceView = (await import('./WorkspaceView.vue')).default
+    const RightPaneProbe = defineComponent({
+      name: 'RightPaneProbe',
+      props: {
+        contextUsage: { type: Object, default: null },
+        lastRequestTokens: { type: Object, default: null },
+        todos: { type: Object, default: null },
+      },
+      template: '<div data-testid="right-pane-probe" />',
+    })
     const wrapper = mount(WorkspaceView, {
       global: {
         plugins: [router],
         stubs: {
-          LeftPane: true, RightPane: true, WorkspaceLayout: { template: '<div><slot /></div>' },
+          LeftPane: true, RightPane: RightPaneProbe,
+          WorkspaceLayout: { template: '<div><slot /><slot name="left" /><slot name="right" /></div>' },
           WorkspaceRouteOutlet: true, ConfirmDialog: true, DialogRoot: true, ToastHost: true,
         },
       },
@@ -134,6 +154,10 @@ describe('WorkspaceView SSE lifecycle', () => {
     ])
     expect(adapters.map((adapter) => adapter.connect.mock.calls.length)).toEqual([1, 1])
     expect(delivered).toEqual([{ type: 'heartbeat' }, { type: 'heartbeat' }])
+    const rightPane = wrapper.findComponent(RightPaneProbe)
+    expect(rightPane.props('contextUsage')).toEqual(contextUsage.value)
+    expect(rightPane.props('lastRequestTokens')).toEqual(lastRequestTokens.value)
+    expect(rightPane.props('todos')).toEqual(todos.value)
 
     await router.push('/s/two?directory=/repo')
     await flushPromises()
