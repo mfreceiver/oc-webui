@@ -47,6 +47,23 @@ function submit(): void {
   if (busy.value || model.value.trim() === '') return
   emit('submit')
 }
+
+function onTextareaKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    commandOpen.value = false
+    return
+  }
+  if (
+    event.key !== 'Enter' ||
+    event.shiftKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.isComposing
+  ) return
+  event.preventDefault()
+  submit()
+}
 </script>
 
 <template>
@@ -132,61 +149,63 @@ function submit(): void {
       </span>
     </div>
 
-    <div class="composer__input-shell">
-      <MenuRoot :open="commandOpen" @update:open="commandOpen = $event">
-        <template #trigger>
-          <textarea
-            v-model="model"
-            class="composer__textarea"
-            rows="1"
-            :placeholder="mutation === 'aborting' ? '正在停止生成…' : mutation !== 'idle' ? '正在生成…' : 'Message…'"
-            aria-label="Message"
-            :disabled="mutation === 'aborting'"
-            @keydown.esc="commandOpen = false"
-          />
-        </template>
-        <template v-if="commandOpen">
-          <MenuItem v-for="command in commandMatches" :key="command.name" :data-testid="`command-option-${command.name}`" @select="chooseCommand(command.name)">
-            <span class="composer__menu-option">
-              <span class="composer__menu-copy">
-                <span>/{{ command.name }}</span><small v-if="command.description">{{ command.description }}</small>
-              </span>
+    <div class="composer__input-zone">
+      <!-- MenuRoot uses a bottom-start native popover and therefore cannot anchor a
+           panel above this field without a fake off-screen trigger. Keep its MenuItem
+           primitive, but place the command panel directly on this input-zone anchor. -->
+      <div v-if="commandOpen" class="composer__command-menu" role="menu" aria-label="Commands">
+        <MenuItem v-for="command in commandMatches" :key="command.name" :data-testid="`command-option-${command.name}`" @select="chooseCommand(command.name)">
+          <span class="composer__menu-option">
+            <span class="composer__menu-copy">
+              <span>/{{ command.name }}</span><small v-if="command.description">{{ command.description }}</small>
             </span>
-          </MenuItem>
-        </template>
-      </MenuRoot>
+          </span>
+        </MenuItem>
+      </div>
 
-      <div class="composer__actions">
-        <button
-          v-if="mutation === 'idle'"
-          type="submit"
-          class="composer__action composer__action--send"
-          :disabled="model.trim() === ''"
-          aria-label="Send message"
-          title="Send message"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" /></svg>
-        </button>
-        <button
-          v-else-if="mutation !== 'aborting'"
-          type="button"
-          class="composer__action composer__action--stop"
-          aria-label="Stop generation"
-          title="Stop generation"
-          @click="emit('abort')"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6z" /></svg>
-        </button>
-        <button
-          v-else
-          type="button"
-          class="composer__action composer__action--stop composer__action--stopping"
-          disabled
-          aria-label="Stopping generation"
-          title="Stopping generation"
-        >
-          <span class="composer__stopping-indicator" aria-hidden="true" />
-        </button>
+      <div class="composer__input-shell">
+        <textarea
+          v-model="model"
+          class="composer__textarea"
+          rows="1"
+          :placeholder="mutation === 'aborting' ? '正在停止生成…' : mutation !== 'idle' ? '正在生成…' : 'Message…'"
+          aria-label="Message"
+          :disabled="mutation === 'aborting'"
+          @keydown="onTextareaKeydown"
+        />
+
+        <div class="composer__actions">
+          <button
+            v-if="mutation === 'idle'"
+            type="submit"
+            class="composer__action composer__action--send"
+            :disabled="model.trim() === ''"
+            aria-label="Send message"
+            title="Send message"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" /></svg>
+          </button>
+          <button
+            v-else-if="mutation !== 'aborting'"
+            type="button"
+            class="composer__action composer__action--stop"
+            aria-label="Stop generation"
+            title="Stop generation"
+            @click="emit('abort')"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6z" /></svg>
+          </button>
+          <button
+            v-else
+            type="button"
+            class="composer__action composer__action--stop composer__action--stopping"
+            disabled
+            aria-label="Stopping generation"
+            title="Stopping generation"
+          >
+            <span class="composer__stopping-indicator" aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </div>
   </form>
@@ -338,10 +357,16 @@ function submit(): void {
   text-transform: uppercase;
 }
 
+.composer__input-zone {
+  position: relative;
+  min-width: 0;
+}
+
 .composer__input-shell {
-  display: flex;
-  align-items: flex-end;
-  gap: var(--sp-2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: var(--sp-1);
   min-width: 0;
   padding: var(--sp-0) var(--sp-0) var(--sp-0) var(--sp-3);
   border: 1px solid var(--outline-variant);
@@ -363,7 +388,24 @@ function submit(): void {
 
 .composer--busy .composer__input-shell { background: var(--surface-c-low); }
 
-.composer__input-shell > :deep(.popover-root) { flex: 1; min-width: 0; }
+.composer__command-menu {
+  position: absolute;
+  z-index: var(--z-composer-pop);
+  inset-inline-start: 0;
+  inset-block-end: calc(100% + var(--sp-2));
+  display: grid;
+  gap: var(--sp-1);
+  width: min(360px, calc(100vw - var(--sp-6)));
+  max-height: min(240px, 40vh);
+  overflow-y: auto;
+  padding: var(--sp-1);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+}
+
+.composer__command-menu :deep(.menu-item) { width: 100%; }
 
 .composer__textarea {
   box-sizing: border-box;
@@ -398,6 +440,7 @@ function submit(): void {
   display: flex;
   flex: none;
   align-items: center;
+  align-self: end;
   padding: var(--sp-0);
 }
 

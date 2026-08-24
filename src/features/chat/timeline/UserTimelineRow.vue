@@ -1,39 +1,87 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { MessageInfo } from '../../../api/contracts'
+import { IconCallSplit, IconUndo } from '../../../components/chat/icons'
 import { formatMessageTime } from './timelineMessageMeta'
 
-const props = defineProps<{ info: MessageInfo }>()
+export type UserTimelineInfo = Pick<MessageInfo, 'id' | 'time'>
+
+const props = defineProps<{ info: UserTimelineInfo }>()
 const emit = defineEmits<{
   revert: [messageID: string]
   fork: [messageID: string]
 }>()
 
 const time = computed(() => formatMessageTime(props.info.time.created))
+const COLLAPSED_HEIGHT = 320
+const contentEl = ref<HTMLElement | null>(null)
+const collapsible = ref(false)
+const expanded = ref(false)
+let resizeObserver: ResizeObserver | null = null
+
+function measureContent(): void {
+  const element = contentEl.value
+  if (element === null) return
+  collapsible.value = element.scrollHeight > COLLAPSED_HEIGHT
+  if (!collapsible.value) expanded.value = false
+}
+
+function toggleContent(): void {
+  expanded.value = !expanded.value
+}
+
+onMounted(() => {
+  measureContent()
+  void nextTick().then(measureContent)
+  if (typeof ResizeObserver === 'undefined') return
+  resizeObserver = new ResizeObserver(measureContent)
+  if (contentEl.value !== null) resizeObserver.observe(contentEl.value)
+})
+
+onBeforeUnmount(() => resizeObserver?.disconnect())
 </script>
 
 <template>
   <article class="user-timeline-row" data-testid="user-timeline-row" tabindex="0">
     <div class="user-timeline-row__bubble">
-      <slot />
+      <div
+        ref="contentEl"
+        class="user-timeline-row__content"
+        :class="{ 'is-collapsed': collapsible && !expanded }"
+        data-testid="user-message-content"
+      >
+        <slot />
+      </div>
+      <button
+        v-if="collapsible"
+        type="button"
+        class="user-timeline-row__collapse-toggle"
+        data-testid="user-message-collapse-toggle"
+        :aria-expanded="expanded"
+        @click="toggleContent"
+      >
+        {{ expanded ? '折叠' : '展开' }}
+      </button>
     </div>
     <footer class="user-timeline-row__footer">
       <div class="user-timeline-row__actions" data-testid="message-actions">
         <button
           type="button"
           data-testid="message-revert-btn"
-          aria-label="Revert from this message"
+          aria-label="Revert"
+          title="Revert"
           @click="emit('revert', info.id)"
         >
-          Revert
+          <IconUndo :size="14" />
         </button>
         <button
           type="button"
           data-testid="message-fork-btn"
-          aria-label="Fork before this message"
+          aria-label="Fork"
+          title="Fork"
           @click="emit('fork', info.id)"
         >
-          Fork
+          <IconCallSplit :size="14" />
         </button>
       </div>
       <span data-testid="message-time">{{ time }}</span>
@@ -60,6 +108,38 @@ const time = computed(() => formatMessageTime(props.info.time.created))
   border-top-right-radius: var(--r-xs);
   background: var(--surface-c);
   color: var(--on-surface);
+}
+
+.user-timeline-row__content {
+  position: relative;
+  min-width: 0;
+}
+
+.user-timeline-row__content.is-collapsed {
+  max-height: 320px;
+  overflow: hidden;
+}
+
+.user-timeline-row__content.is-collapsed::after {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 72px;
+  background: linear-gradient(transparent, var(--surface-c));
+  content: '';
+  pointer-events: none;
+}
+
+.user-timeline-row__collapse-toggle {
+  justify-self: end;
+  border: 0;
+  padding: var(--sp-1) var(--sp-2);
+  color: var(--primary);
+  background: transparent;
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
 }
 
 .user-timeline-row__footer {
@@ -96,14 +176,20 @@ const time = computed(() => formatMessageTime(props.info.time.created))
 }
 
 .user-timeline-row__actions button {
-  padding: var(--sp-0) var(--sp-1);
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
   border: 0;
-  border-radius: var(--r-sm);
+  border-radius: var(--r-pill);
   background: transparent;
   color: var(--primary);
   cursor: pointer;
-  font: inherit;
 }
+
+.user-timeline-row__actions button:hover,
+.user-timeline-row__actions button:focus-visible { background: var(--surface-hover); }
 
 @media (hover: none), (pointer: coarse) {
   .user-timeline-row__actions {

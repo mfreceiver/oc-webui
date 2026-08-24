@@ -11,7 +11,7 @@ import ToolPartCard from './ToolPartCard.vue'
 import UnknownPartCard from './UnknownPartCard.vue'
 import { TOOL_PRESENTERS } from './presenters'
 
-const props = defineProps<{ part: UiPart }>()
+const props = withDefaults(defineProps<{ part: UiPart; directory?: string }>(), { directory: '/' })
 const emit = defineEmits<{
   expanded: [payload: { partID: string; expanded: boolean }]
   navigateSubagent: [sessionID: string]
@@ -52,7 +52,7 @@ function handleMarkdownClick(event: MouseEvent): void {
   </details>
   <component :is="presenter" v-else-if="presenter" :part="part" @update:expanded="reportExpanded" />
   <SubAgentCard v-else-if="part.kind === 'subagent'" :part="part" @select="emit('navigateSubagent', $event)" />
-  <FrameworkNoticeCard v-else-if="part.kind === 'frameworkNotice'" :part="part" @update:expanded="reportExpanded" />
+  <FrameworkNoticeCard v-else-if="part.kind === 'frameworkNotice'" :part="part" :directory="directory" @update:expanded="reportExpanded" />
   <template v-else-if="part.kind === 'step'"></template>
   <GenericPartCard v-else-if="part.kind === 'patch' || part.kind === 'question'" :part="part" @update:expanded="reportExpanded" />
   <UnknownPartCard v-else :part="part" />

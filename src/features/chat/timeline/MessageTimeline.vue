@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import type { MessageInfo } from '../../../api/contracts'
 import type { SessionSnapshot } from '../../../state/domain'
 import { buildBlocks } from '../../../state/blocks'
 import AsyncState from '../../../ui/feedback/AsyncState.vue'
@@ -25,7 +26,8 @@ const status = computed(() => props.error !== null ? 'error' : props.loading && 
 const messages = computed(() => props.snapshot.order.map((id) => props.snapshot.entities[id]).filter((item) => item !== undefined))
 const messageCount = computed(() => messages.value.length)
 const paginationCursor = computed(() => props.snapshot.nextCursor)
-const timelineScroll = useTimelineScroll(revision, messageCount, paginationCursor, () => {
+const sessionID = computed(() => props.snapshot.sessionID)
+const timelineScroll = useTimelineScroll(revision, messageCount, paginationCursor, sessionID, () => {
   if (props.snapshot.nextCursor === null || props.loading) return false
   emit('loadMore')
   return true
@@ -48,6 +50,13 @@ function blocks(messageID: string) {
   const parts = entity.partOrder.map((id) => entity.parts[id]).filter((part) => part !== undefined)
   const phase = props.snapshot.generation?.messageID === messageID && props.snapshot.generation.phase === 'streaming' ? 'live' : 'settled'
   return buildBlocks(parts, phase, entity.info.role)
+}
+function userRowInfo(info: MessageInfo): Pick<MessageInfo, 'id' | 'time'> {
+  return { id: info.id, time: info.time }
+}
+function isFrameworkNoticeOnly(messageID: string): boolean {
+  const messageBlocks = blocks(messageID)
+  return messageBlocks.length > 0 && messageBlocks.every((part) => part.kind === 'frameworkNotice')
 }
 type GenerationStatus = { label: string; spinning: boolean } | null
 function generationStatus(messageID: string): GenerationStatus {
@@ -77,14 +86,29 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
       <template #empty><p class="timeline__empty">Start a conversation.</p></template>
       <div class="timeline__messages">
         <template v-for="message in messages" :key="message.id">
+          <article
+            v-if="isFrameworkNoticeOnly(message.id)"
+            class="message message--framework-notice"
+            data-testid="framework-notice-message"
+          >
+            <PartRenderer
+              v-for="part in blocks(message.id)"
+              :key="part.id"
+              :part="part"
+              :directory="directory"
+              @expanded="setPartExpanded(message.id, $event.partID, $event.expanded)"
+              @navigate-subagent="emit('navigateSubagent', $event)"
+              @stream-updated="timelineScroll.followContentGrowth"
+            />
+          </article>
           <UserTimelineRow
-            v-if="message.info.role === 'user'"
+            v-else-if="message.info.role === 'user'"
             class="message"
-            :info="message.info"
+            :info="userRowInfo(message.info)"
             @revert="emit('revert', $event)"
             @fork="emit('fork', $event)"
           >
-            <PartRenderer v-for="part in blocks(message.id)" :key="part.id" :part="part" @expanded="setPartExpanded(message.id, $event.partID, $event.expanded)" @navigate-subagent="emit('navigateSubagent', $event)" @stream-updated="timelineScroll.followContentGrowth" />
+            <PartRenderer v-for="part in blocks(message.id)" :key="part.id" :part="part" :directory="directory" @expanded="setPartExpanded(message.id, $event.partID, $event.expanded)" @navigate-subagent="emit('navigateSubagent', $event)" @stream-updated="timelineScroll.followContentGrowth" />
           </UserTimelineRow>
           <AssistantTimelineRow
             v-else
@@ -93,7 +117,7 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
             :directory="directory"
             :generation-status="generationStatus(message.id)"
           >
-            <PartRenderer v-for="part in blocks(message.id)" :key="part.id" :part="part" @expanded="setPartExpanded(message.id, $event.partID, $event.expanded)" @navigate-subagent="emit('navigateSubagent', $event)" @stream-updated="timelineScroll.followContentGrowth" />
+            <PartRenderer v-for="part in blocks(message.id)" :key="part.id" :part="part" :directory="directory" @expanded="setPartExpanded(message.id, $event.partID, $event.expanded)" @navigate-subagent="emit('navigateSubagent', $event)" @stream-updated="timelineScroll.followContentGrowth" />
           </AssistantTimelineRow>
         </template>
       </div>
@@ -122,7 +146,6 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
   overflow-x: hidden;
   padding: var(--sp-5);
   scrollbar-gutter: stable;
-  scroll-behavior: smooth;
 }
 /* Chromium 121+ gives non-auto standard properties precedence over WebKit
    pseudo-elements. Neutralize base.css's global thin value before styling. */
@@ -148,6 +171,7 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
 .timeline__empty { color: var(--on-surface-variant); text-align: center; margin: var(--sp-8); }
 .timeline__messages { display: grid; gap: var(--sp-3); }
 .message { width: 100%; min-width: 0; max-width: var(--chat-measure, 1080px); overflow-x: hidden; margin: 0 auto; }
+.message--framework-notice { display: grid; gap: var(--sp-1); }
 .timeline__jump-slot {
   position: sticky;
   z-index: 3;

@@ -48,4 +48,31 @@ describe('ChatComposer', () => {
     await wrapper.get('[data-testid="command-option-review"]').trigger('click')
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['/review '])
   })
+
+  it('submits only on a plain Enter key', async () => {
+    const wrapper = mount(ChatComposer, {
+      props: { modelValue: 'Ship it', mutation: 'idle', agentName: null, selectedModel: null },
+    })
+    const textarea = wrapper.get('textarea')
+
+    await textarea.trigger('keydown', { key: 'Enter', shiftKey: true })
+    await textarea.trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await textarea.trigger('keydown', { key: 'Enter', isComposing: true })
+    expect(wrapper.emitted('submit')).toBeUndefined()
+
+    await textarea.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('submit')).toEqual([[]])
+  })
+
+  it('keeps command completion outside the single input surface', () => {
+    const wrapper = mount(ChatComposer, {
+      props: { modelValue: '/', mutation: 'idle', agentName: null, selectedModel: null },
+    })
+    const zone = wrapper.get('.composer__input-zone')
+    const inputShell = zone.get('.composer__input-shell')
+
+    expect(inputShell.get('textarea').classes()).toContain('composer__textarea')
+    expect(inputShell.find('.popover-root__anchor').exists()).toBe(false)
+    expect(zone.get('.composer__command-menu').get('[data-testid="command-option-review"]').element.textContent).toContain('review')
+  })
 })

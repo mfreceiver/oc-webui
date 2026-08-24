@@ -8,6 +8,7 @@ import { SessionMessageStore } from '../../../state/SessionMessageStore'
 import { normalizePart } from '../../../state/normalizer'
 import { directoryColor } from '../../../composables/useDirectoryColor'
 import MessageTimeline from './MessageTimeline.vue'
+import UserTimelineRow from './UserTimelineRow.vue'
 
 const timelineSource = readFileSync('src/features/chat/timeline/MessageTimeline.vue', 'utf8')
 const assistantRowPath = 'src/features/chat/timeline/AssistantTimelineRow.vue'
@@ -64,7 +65,10 @@ function roleSnapshot(): SessionSnapshot {
       u1: {
         ...assistant,
         id: 'u1',
-        info: { id: 'u1', sessionID: 's1', role: 'user', time: { created: 1_700_000_000_000 } },
+        info: {
+          id: 'u1', sessionID: 's1', role: 'user', time: { created: 1_700_000_000_000 },
+          agent: 'planner', modelID: 'composer-model',
+        },
         parts: { 'p-u1': userPart },
         partOrder: ['p-u1'],
       },
@@ -84,6 +88,7 @@ function roleSnapshot(): SessionSnapshot {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   if (originalScrollIntoView === undefined) {
     delete (window.HTMLElement.prototype as { scrollIntoView?: typeof window.HTMLElement.prototype.scrollIntoView }).scrollIntoView
@@ -107,6 +112,10 @@ describe('MessageTimeline', () => {
     expect(assistant.get('[data-testid="message-meta"]').text()).toContain('gpt-5')
     expect(assistant.get('[data-testid="message-time"]').text()).toContain('1.3s')
     expect(user.text()).toContain('user question')
+    expect(user.text()).not.toContain('planner')
+    expect(user.text()).not.toContain('composer-model')
+    expect(wrapper.getComponent(UserTimelineRow).props('info')).not.toHaveProperty('agent')
+    expect(wrapper.getComponent(UserTimelineRow).props('info')).not.toHaveProperty('modelID')
     expect(wrapper.text()).not.toMatch(/\b(?:You|Assistant)\b/)
   })
 
@@ -121,10 +130,44 @@ describe('MessageTimeline', () => {
     const user = wrapper.get('[data-testid="user-timeline-row"]')
     expect(assistant.find('[data-testid="message-actions"]').exists()).toBe(false)
     expect(assistant.find('button').exists()).toBe(false)
-    await user.get('[data-testid="message-revert-btn"]').trigger('click')
-    await user.get('[data-testid="message-fork-btn"]').trigger('click')
+    const revert = user.get('[data-testid="message-revert-btn"]')
+    const fork = user.get('[data-testid="message-fork-btn"]')
+    expect(revert.attributes('aria-label')).toBe('Revert')
+    expect(revert.attributes('title')).toBe('Revert')
+    expect(revert.find('svg').exists()).toBe(true)
+    expect(revert.text()).toBe('')
+    expect(fork.attributes('aria-label')).toBe('Fork')
+    expect(fork.attributes('title')).toBe('Fork')
+    expect(fork.find('svg').exists()).toBe(true)
+    expect(fork.text()).toBe('')
+    await revert.trigger('click')
+    await fork.trigger('click')
     expect(wrapper.emitted('revert')).toEqual([['u1']])
     expect(wrapper.emitted('fork')).toEqual([['u1']])
+  })
+
+  it('collapses user messages taller than 320px and toggles the full body', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('user-timeline-row__content') ? 400 : 0
+    })
+    const wrapper = mount(UserTimelineRow, {
+      props: { info: { id: 'u-long', time: { created: 1_700_000_000_000 } } },
+      slots: { default: '<p>long user message</p>' },
+    })
+    await nextTick()
+
+    const content = wrapper.get('[data-testid="user-message-content"]')
+    const toggle = wrapper.get('[data-testid="user-message-collapse-toggle"]')
+    expect(content.classes()).toContain('is-collapsed')
+    expect(toggle.text()).toBe('展开')
+
+    await toggle.trigger('click')
+    expect(content.classes()).not.toContain('is-collapsed')
+    expect(toggle.text()).toBe('折叠')
+
+    await toggle.trigger('click')
+    expect(content.classes()).toContain('is-collapsed')
+    expect(toggle.text()).toBe('展开')
   })
 
   it('restores the role-row layout, spacing, and responsive action contracts', () => {
@@ -145,6 +188,30 @@ describe('MessageTimeline', () => {
     expect(userRowSource).toMatch(/\.user-timeline-row__actions\s*\{[^}]*opacity:\s*0;[^}]*visibility:\s*hidden;/s)
     expect(userRowSource).toMatch(/\.user-timeline-row:hover \.user-timeline-row__actions[\s\S]*\.user-timeline-row:focus-within \.user-timeline-row__actions/)
     expect(userRowSource).toMatch(/@media \(hover:\s*none\)[\s\S]*\.user-timeline-row__actions\s*\{[^}]*opacity:\s*1;/s)
+  })
+
+  it('renders task-complete notices as left-aligned assistant-flow output', () => {
+    stubIntersectionObserver()
+    stubScrollIntoView()
+    const snapshot = roleSnapshot()
+    const current = snapshot.entities.u1!
+    const notice = normalizePart({
+      id: 'notice-1', sessionID: 's1', messageID: 'u1', type: 'text',
+      text: '<task id="ses_child" state="completed"><summary>Review complete</summary><task_result>Detailed result</task_result></task>',
+    } as never)
+    const noticeSnapshot: SessionSnapshot = {
+      ...snapshot,
+      entities: { u1: { ...current, parts: { 'notice-1': notice }, partOrder: ['notice-1'] } },
+      order: ['u1'],
+    }
+
+    const wrapper = mount(MessageTimeline, {
+      props: { snapshot: noticeSnapshot, loading: false, error: null, directory: '/repo' },
+    })
+
+    expect(wrapper.find('[data-testid="user-timeline-row"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="framework-notice-message"]').classes()).toContain('message--framework-notice')
+    expect(wrapper.get('[data-testid="framework-notice-card"]').attributes('style')).toContain(`--message-directory-color: ${directoryColor('/repo')}`)
   })
 
   it('bubbles subagent navigation to the ChatSessionView boundary', async () => {
@@ -230,6 +297,7 @@ describe('MessageTimeline', () => {
     await nextTick()
 
     expect(wrapper.get('[data-testid="streaming-plain"]').text()).toContain('paced')
+    expect(timeline.scrollTop).toBe(400)
     expect(scrollIntoView).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -243,16 +311,20 @@ describe('MessageTimeline', () => {
     const wrapper = mount(MessageTimeline, { props: { snapshot: store.snapshot.value, loading: false, error: null }, attachTo: document.body })
     await nextTick()
     scrollIntoView.mockClear()
+    const timeline = wrapper.get('.timeline').element as HTMLElement
+    setScrollLayout(timeline, { clientHeight: 400, scrollHeight: 1000, scrollTop: 600 })
+    await wrapper.get('.timeline').trigger('scroll')
 
     store.dispatch({ type: 'stream.delta', directory: '/repo', sessionID: 's1', messageID: 'm1', partID: 'p-m1', text: ' paced', partEventRevision: 1 })
     await wrapper.setProps({ snapshot: store.snapshot.value })
     await nextTick()
-    const revisionFollowCalls = scrollIntoView.mock.calls.length
+    expect(timeline.scrollTop).toBe(1000)
+    Object.defineProperty(timeline, 'scrollHeight', { configurable: true, value: 1100 })
     await vi.advanceTimersByTimeAsync(150)
     await nextTick()
 
-    expect(revisionFollowCalls).toBeGreaterThan(0)
-    expect(scrollIntoView.mock.calls.length).toBeGreaterThan(revisionFollowCalls)
+    expect(timeline.scrollTop).toBe(1100)
+    expect(scrollIntoView).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -264,7 +336,7 @@ describe('MessageTimeline', () => {
     const wrapper = mount(MessageTimeline, { props: { snapshot: store.snapshot.value, loading: false, error: null }, attachTo: document.body })
     await nextTick()
 
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'end', behavior: 'auto' })
+    expect(scrollIntoView).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -284,8 +356,36 @@ describe('MessageTimeline', () => {
     await wrapper.setProps({ snapshot: populated.snapshot.value })
     await nextTick()
 
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'end', behavior: 'auto' })
+    expect(timeline.scrollTop).toBe(1000)
+    expect(scrollIntoView).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="timeline-jump-latest"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('forces an instant bottom jump when switching sessions even if the prior session was unlocked', async () => {
+    stubIntersectionObserver()
+    const scrollIntoView = stubScrollIntoView()
+    const first = messageStore('m1', 'first session')
+    const wrapper = mount(MessageTimeline, {
+      props: { snapshot: first.snapshot.value, loading: false, error: null },
+      attachTo: document.body,
+    })
+    await nextTick()
+    const timeline = wrapper.get('.timeline').element as HTMLElement
+    setScrollLayout(timeline, { clientHeight: 400, scrollHeight: 1000, scrollTop: 300 })
+    await wrapper.get('.timeline').trigger('scroll')
+    scrollIntoView.mockClear()
+
+    const second = new SessionMessageStore('/repo', 's2')
+    second.dispatch({
+      type: 'stream.snapshot', directory: '/repo', sessionID: 's2', messageID: 'm2', partID: 'p-m2', phase: 'active', text: 'second session',
+    })
+    await wrapper.setProps({ snapshot: second.snapshot.value })
+    await nextTick()
+    await nextTick()
+
+    expect(timeline.scrollTop).toBe(1000)
+    expect(scrollIntoView).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -323,7 +423,8 @@ describe('MessageTimeline', () => {
     await wrapper.setProps({ snapshot: store.snapshot.value })
     await nextTick()
 
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'end', behavior: 'auto' })
+    expect(timeline.scrollTop).toBe(1000)
+    expect(scrollIntoView).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -357,11 +458,12 @@ describe('MessageTimeline', () => {
     expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'end', behavior: 'smooth' })
     expect(wrapper.find('[data-testid="timeline-jump-latest"]').exists()).toBe(false)
 
-    scrollIntoView.mockClear()
+    const smoothCalls = scrollIntoView.mock.calls.length
     store.dispatch({ type: 'stream.delta', directory: '/repo', sessionID: 's1', messageID: 'm1', partID: 'p-m1', text: ' again', partEventRevision: 2 })
     await wrapper.setProps({ snapshot: store.snapshot.value })
     await nextTick()
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'end', behavior: 'auto' })
+    expect(timeline.scrollTop).toBe(1000)
+    expect(scrollIntoView).toHaveBeenCalledTimes(smoothCalls)
     wrapper.unmount()
   })
 

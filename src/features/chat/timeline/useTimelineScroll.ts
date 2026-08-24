@@ -18,7 +18,13 @@ const SCROLLBAR_IDLE_MS = 800
 const JUMP_IDLE_MS = 1000
 const JUMP_FADE_MS = 300
 
-export function useTimelineScroll(revision: Ref<number>, itemCount: Ref<number>, paginationCursor: Ref<string | null>, onReachTop: () => boolean): TimelineScroll {
+export function useTimelineScroll(
+  revision: Ref<number>,
+  itemCount: Ref<number>,
+  paginationCursor: Ref<string | null>,
+  sessionID: Ref<string>,
+  onReachTop: () => boolean,
+): TimelineScroll {
   const container = ref<HTMLElement | null>(null)
   const topSentinel = ref<HTMLElement | null>(null)
   const bottomSentinel = ref<HTMLElement | null>(null)
@@ -85,7 +91,12 @@ export function useTimelineScroll(revision: Ref<number>, itemCount: Ref<number>,
   function scrollToBottom(behavior: ScrollBehavior = 'auto'): void {
     atBottom.value = true
     hideJumpButton()
-    bottomSentinel.value?.scrollIntoView({ block: 'end', behavior })
+    if (behavior === 'smooth') {
+      bottomSentinel.value?.scrollIntoView({ block: 'end', behavior })
+      return
+    }
+    const root = container.value
+    if (root !== null) root.scrollTop = root.scrollHeight
   }
 
   async function followContentGrowth(): Promise<void> {
@@ -127,6 +138,17 @@ export function useTimelineScroll(revision: Ref<number>, itemCount: Ref<number>,
     clearTimer(scrollbarTimer)
     clearTimer(jumpIdleTimer)
     clearTimer(jumpFadeTimer)
+  })
+  watch(sessionID, async () => {
+    initialized = false
+    prependAnchor = null
+    restoringPrependAnchor = false
+    atBottom.value = true
+    hideJumpButton()
+    await nextTick()
+    if (itemCount.value === 0) return
+    initialized = true
+    scrollToBottom()
   })
   watch(itemCount, async (count) => {
     if (initialized || count === 0) return

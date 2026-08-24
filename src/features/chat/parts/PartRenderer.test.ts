@@ -6,6 +6,8 @@ import type { StepUiPart, TextUiPart, UiPart } from '../../../state/blocks'
 import PartRenderer from './PartRenderer.vue'
 
 const partRendererSource = readFileSync('src/features/chat/parts/PartRenderer.vue', 'utf8')
+const genericPartCardSource = readFileSync('src/features/chat/parts/GenericPartCard.vue', 'utf8')
+const frameworkNoticeSource = readFileSync('src/features/chat/parts/FrameworkNoticeCard.vue', 'utf8')
 const markdownCss = readFileSync('src/styles/markdown.css', 'utf8')
 
 function part(phase: 'live' | 'settled', text: string, kind: 'text' | 'reasoning' = 'text'): TextUiPart {
@@ -93,6 +95,27 @@ describe('PartRenderer markdown parity', () => {
     expect(wrapper.html()).not.toContain('Unsupported part')
   })
 
+  it('uses semantic component icons for patch and question cards', () => {
+    const patch = {
+      id: 'patch-1', messageID: 'm1', phase: 'settled', kind: 'patch', files: [], filesTotal: 1, state: null,
+    } as unknown as UiPart
+    const question = {
+      id: 'question-1', messageID: 'm1', phase: 'settled', kind: 'question', state: null,
+    } as unknown as UiPart
+
+    const patchWrapper = mount(PartRenderer, { props: { part: patch } })
+    const questionWrapper = mount(PartRenderer, { props: { part: question } })
+
+    expect(patchWrapper.get('.tool-card__icon svg').element.namespaceURI).toContain('svg')
+    expect(questionWrapper.get('.tool-card__icon svg').element.namespaceURI).toContain('svg')
+    expect(patchWrapper.text()).not.toContain('·')
+    expect(questionWrapper.text()).not.toContain('·')
+    expect(genericPartCardSource).toContain('IconEdit')
+    expect(genericPartCardSource).toContain('IconHelpOutline')
+    expect(genericPartCardSource).toContain('IconAccountTree')
+    expect(genericPartCardSource).not.toContain('icon="·"')
+  })
+
   it('renders subagent identity and completion summary and emits child-session navigation', async () => {
     const subagent = {
       id: 'task-1', messageID: 'm1', phase: 'settled', kind: 'subagent',
@@ -117,6 +140,9 @@ describe('PartRenderer markdown parity', () => {
     const wrapper = mount(PartRenderer, { props: { part: notice } })
 
     expect(wrapper.get('[data-testid="framework-notice-card"]').text()).toContain('Review complete')
+    expect(wrapper.get('[data-testid="framework-notice-card"]').attributes('style')).toContain('--message-directory-color:')
+    expect(frameworkNoticeSource).not.toContain('ToolCardShell')
+    expect(frameworkNoticeSource).toMatch(/border-left:\s*3px solid var\(--message-directory-color\)/)
     expect(wrapper.text()).not.toContain('Detailed task result')
     await wrapper.get('[data-testid="framework-notice-card"] button').trigger('click')
 
