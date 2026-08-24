@@ -5,6 +5,7 @@ import LeftPane from '../components/panes/LeftPane.vue'
 import RightPane from '../components/panes/RightPane.vue'
 import { useProjectFavorites } from '../composables/useProjectFavorites'
 import { useDirectories } from '../composables/useResourceQueries'
+import { isRightPaneTabNavigation } from '../composables/useRightPane'
 import { useSseAdapter, type SseAdapter } from '../sse'
 import { useToast } from '../ui/feedback/useToast'
 import ConfirmDialog from '../ui/overlays/ConfirmDialog.vue'
@@ -113,6 +114,34 @@ const busySessionIds = computed(() => new Set([...recent.compositeStatuses.value
   .map(([key]) => key.slice(key.lastIndexOf('\0') + 1))))
 const renameTarget = ref<{ id: string; directory: string; title: string } | null>(null)
 const renameTitle = ref('')
+/**
+ * 缺陷A：FolderPickerDialog 开闭状态。LeftPane 内部渲染弹窗本体，开闭由本
+ * ref 下发（:folder-picker-open）；「关联项目弹窗 → 按目录浏览」经
+ * @browse-directory 上抛。独立于 closeFloats/路由 watch 体系——弹窗自身不发
+ * 起导航，浮窗收回（真实导航/Esc）不应连带关闭它，与 RenameDialog/Confirm
+ * Dialog 的浮层互斥由 LeftPane 保证（浏览前先关关联项目弹窗）。
+ */
+const folderPickerOpen = ref(false)
+
+/** 关联项目成功（LinkProjectDialog / FolderPickerDialog 上抛；addFavorite 幂等，弹窗内部已自加）。 */
+function onLinkedProject(directory: string): void {
+  favorites.addFavorite(directory)
+}
+
+/** 取消关联（LinkedProjectsSection 上抛，仅对已收藏目录触发）：toggleFavorite 即移除。 */
+function onUnlinkProject(directory: string): void {
+  favorites.toggleFavorite(directory)
+}
+
+/**
+ * 缺陷B：会话选择统一入口。compact（<768 抽屉）模式选择成功后关闭左抽屉
+ * （scrim 随 SideSheet 卸载，不再拦截 composer 点击）；desktop 左栏常驻不
+ * 受影响。select / selectProjectSession 两条上抛路径共用。
+ */
+async function selectSession(payload: { id: string; directory: string }): Promise<void> {
+  await selection.select(payload)
+  if (panes.compact.value) panes.closeLeft()
+}
 
 function notify(message: string, variant: 'info' | 'success' | 'warning' | 'error' = 'info'): void {
   toast.push(message, { kind: variant === 'warning' ? 'info' : variant })
@@ -158,7 +187,17 @@ async function createInProject(directory: string): Promise<void> {
   }
 }
 
-watch(() => route.fullPath, () => panes.closeFloats())
+// 缺陷1修复：右栏 tab 桥（useWorkspaceRightPaneRoute）在 tab 切换 / openFile 时
+// replace 到同会话的 session-* 子路由——这类「会话内右栏导航」不收回浮窗，
+// 否则点击右栏 tab 会让浮窗右栏自己关掉；真实导航（换会话/进出工作区）仍
+// 触发 closeFloats。fullPath 仍入 source 以覆盖同 name 的 query 变更兜底。
+watch(
+  () => [route.name, route.params.sessionId, route.fullPath] as const,
+  ([name, sessionId], [prevName, prevSessionId]) => {
+    if (isRightPaneTabNavigation({ name: prevName, sessionId: prevSessionId }, { name, sessionId })) return
+    panes.closeFloats()
+  },
+)
 onScopeDispose(() => {
   disposeTokenAdapter()
   controlAdapter.dispose()
@@ -215,10 +254,15 @@ onScopeDispose(() => {
         :busy-session-ids="busySessionIds"
         :composite-statuses="recent.compositeStatuses.value"
         :topology-incomplete="!recent.topologyComplete.value"
-        @select="selection.select"
-        @select-project-session="selection.select"
+        :folder-picker-open="folderPickerOpen"
+        @select="selectSession"
+        @select-project-session="selectSession"
         @load-more="recent.loadMore"
         @project-click="favorites.addFavorite"
+        @linked="onLinkedProject"
+        @unlink="onUnlinkProject"
+        @browse-directory="folderPickerOpen = true"
+        @close-folder-picker="folderPickerOpen = false"
         @archive="requestAction('archive', $event.session)"
         @delete="requestAction('delete', $event.session)"
         @rename="openRename($event.session)"

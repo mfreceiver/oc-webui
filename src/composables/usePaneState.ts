@@ -15,15 +15,17 @@
  * - S = min(vw, SHELL_MAX_WIDTH)；dock 阈值由常量派生（迟滞，K 口径）：
  *   左轨  dock@ S−L_MIN ≥ C_FLOOR(720)   / undock@ S−L_MIN < C_FLOOR−80(640)
  *   右轨  K_after = S − 左轨(L_MIN 若 dock) − R_MIN
- *         dock@ K_after ≥ (pinned ? C_COMFORT(880) : C_CAP(1080))
- *         undock@ K_after < C_COMFORT−80(800)
+ *         dock@ K_after ≥ C_CAP(1080) / undock@ K_after < C_COMFORT−80(800)
+ *         pinned 锁定：want 即 dock，迟滞阈不把右轨归约到 AUTO_HIDDEN
  * - 宽度分配（仅 DOCKED 栏，优先级从高到低）：中栏下限 C_FLOOR > dock 最小宽
  *   (L_MIN/R_MIN) > 中栏帽 K ≤ C_CAP > R 先生长 min(R_GROW, slack) > L 后生长
  *   min(L_GROW, 余 slack) > 剩余作 gutter；slack = S − 储备 − C_CAP（<0 取 0），
  *   储备 = 在位（want）轨道的最小宽。核心不变量：K(V) = min(C(V), C_CAP) 单调
  *   不减——轨道只在 K 达帽后吃余量生长。
- * - pinnedR（右栏 pin）：仅修改右轨 dock 迟滞的进入阈值（1080→880），
- *   不引入新状态；localStorage 独立持久化。
+ * - pinnedR（右栏 pin）：锁定右轨——want 即 dock、永不因宽度压力归约到
+ *   AUTO_HIDDEN（迟滞进入/保持阈对右轨失效，不引入新状态）；锁定轨占位
+ *   （rEff）计入左轨 dock 判定，保证左轨 dock 后中栏仍 ≥ C_FLOOR。
+ *   localStorage 独立持久化。B4 实时守卫（拖宽破 640 物理底线）不豁免。
  *
  * 求解器为 (vw, tier, want, floated, pinned, hist) 纯映射：hist = 上一帧 dock
  * 布尔快照（watch 求解输出时写入 ref，不持久化、刷新按当前视口重算）。
@@ -155,13 +157,21 @@ export function solvePaneSpace(
   // ---- 驻留判定（迟滞，K 口径；B4：eff = 用户拖宽 ?? 最小宽）----
   const lEff = userLeftW !== null ? clampPaneWidth('left', userLeftW) : L_MIN
   const rEff = userRightW !== null ? clampPaneWidth('right', userRightW) : R_MIN
+  // pin 锁定（缺陷2修复）：pinned 时右轨 want 即 dock——迟滞阈（stay/restore）
+  // 不再把右轨归约到 AUTO_HIDDEN。锁定右轨的占位（rEff）同时计入左轨 dock
+  // 判定：左轨 dock 后中栏仍保 C_FLOOR/LEFT_STAY（与左轨台阶语义一致；未锁
+  // 时右轨会在左轨 dock 后按自身阈值自动让位，无需预留）。
+  const rightLocked = pinnedRight && wantRight
+  const rightReserve = rightLocked ? rEff : 0
   let leftDockable =
-    wantLeft && (hist.left ? shellW - lEff >= LEFT_STAY : shellW - lEff >= C_FLOOR)
+    wantLeft &&
+    (hist.left
+      ? shellW - rightReserve - lEff >= LEFT_STAY
+      : shellW - rightReserve - lEff >= C_FLOOR)
   const leftBase = leftDockable ? lEff : 0
   const kAfterRight = shellW - leftBase - rEff
-  const rightRestore = pinnedRight ? C_COMFORT : C_CAP
   let rightDockable =
-    wantRight && (hist.right ? kAfterRight >= RIGHT_STAY : kAfterRight >= rightRestore)
+    rightLocked || (wantRight && (hist.right ? kAfterRight >= RIGHT_STAY : kAfterRight >= C_CAP))
 
   let leftState: DesktopPaneState = floatedLeft
     ? 'FLOATING'
@@ -203,7 +213,9 @@ export function solvePaneSpace(
   // ---- B4 实时保护（防御性不变量）：C = S − Σwidth ≥ LEFT_STAY ----
   // 破线时卸载拖宽栏（右先，卸载次序与生长次序对称），want 保留（压力卸载
   // 语义）。当前常量几何下迟滞判定已保证 C ≥ LEFT_STAY（左 stay C=S−L_eff、
-  // 右 stay C=K_after ≥ 800），守卫防御未来常量漂移/组合漏洞。
+  // 右 stay C=K_after ≥ 800），守卫防御未来常量漂移/组合漏洞。注：pin 锁定
+  // 不豁免本守卫——显式拖宽越过物理底线（640）仍卸载（防御性保护，区别于
+  // 上文「驻留判定」的迟滞归约；锁定语义不覆盖此病理组合）。
   let centerNow = shellW - leftWidth - rightWidth
   if (centerNow < LEFT_STAY && userRightW !== null && rightDocked) {
     centerNow += rightWidth
@@ -303,8 +315,8 @@ export interface UsePaneSpace {
    * （workspace pane controller 直接管理紧凑布局抽屉）。 */
   toggleLeft(): void
   toggleRight(): void
-  /** 右栏 pin 开关：true→立即按 880 阈求 dock（浮窗由 watch 收起）；
-   * false→hist 复位重评估，K_after < C_CAP 时自动回浮窗（保可见）。 */
+  /** 右栏 pin 开关：true→锁定（want 即 dock，任意宽度；浮窗由 watch 收起）；
+   *  false→hist 复位重评估，K_after < C_CAP 时自动回浮窗（保可见）。 */
   togglePin(): void
   /** 关闭全部浮窗，各回 origin 态（scrim 点击 / Esc / 断档迁移）。 */
   closeFloats(): void
@@ -463,7 +475,7 @@ export function usePaneSpace(
     if (!pinnedRight.value) {
       pinnedRight.value = true
       savePanePin(true)
-      // dock（K_after ≥ C_COMFORT）由 watch(space) 收浮窗达成 → FLOATING 回 DOCKED
+      // 锁定 → dockable=true，watch(space) 收浮窗达成 → FLOATING 回 DOCKED
       return
     }
     pinnedRight.value = false

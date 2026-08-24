@@ -57,7 +57,7 @@ export function optionalString(
   endpoint: EndpointContext,
   issue: string,
 ): string | undefined {
-  if (!(key in source)) return undefined
+  if (!(key in source) || source[key] === null) return undefined
   return string(source[key], endpoint, issue)
 }
 

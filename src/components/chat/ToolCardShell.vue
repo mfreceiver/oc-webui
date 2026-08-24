@@ -5,8 +5,8 @@
 //   - status 四态字面量 'success'|'error'|'running'|'pending'
 //   - interactive 形态（button 根节点）
 // UX Batch D T4（#3+#10）：
-//   - #preview：折叠态摘要区；无插槽时回退渲染 subtitle prop（旧消费者
-//     SubAgentCard/FrameworkNoticeCard 零改动契约，data-testid 保留）
+//   - 折叠态：副标题/preview 并入 head 行（title flex-shrink:0 不截断；
+//     subtitle/preview flex:1 单行截断 + 弱化色）
 //   - #detail：展开态详情区；无插槽时回退默认插槽
 //   - title 恒定单行截断（不再两态切换换行）；两态均填满正文列；
 //     chevron 在 head 内唯一（margin-left:auto）
@@ -85,6 +85,13 @@ function onClick(): void {
         <template v-else>{{ icon }}</template>
       </span>
       <span class="tool-card__title truncate-single" data-testid="tool-card-title">{{ title }}</span>
+      <!-- 折叠态：副标题/preview 并入 head 行，单行截断。 -->
+      <template v-if="!expanded && ($slots.preview || subtitle)">
+        <span v-if="$slots.preview" class="tool-card__head-subtitle truncate-single" data-testid="tool-card-preview">
+          <slot name="preview" />
+        </span>
+        <span v-else class="tool-card__head-subtitle truncate-single" data-testid="tool-card-subtitle" :title="subtitle">{{ subtitle }}</span>
+      </template>
       <span v-if="$slots.meta" class="tool-card__meta" data-testid="tool-card-meta">
         <slot name="meta" />
       </span>
@@ -104,15 +111,6 @@ function onClick(): void {
       >
       <!-- Wave 3 F4：Material `chevron_right`，展开态 CSS 旋转 90°（朝下）。 -->
       <IconChevronRight v-if="chevron" class="tool-card__chevron" :size="14" />
-    </div>
-    <!-- T4：折叠态摘要区——#preview 插槽优先，fallback 渲染 subtitle prop。 -->
-    <div
-      v-if="!expanded && ($slots.preview || subtitle)"
-      class="tool-card__preview"
-      data-testid="tool-card-preview"
-    >
-      <slot v-if="$slots.preview" name="preview" />
-      <span v-else class="tool-card__subtitle truncate-single" data-testid="tool-card-subtitle">{{ subtitle }}</span>
     </div>
     <!-- T4：展开态详情区——#detail 插槽优先，fallback 渲染默认插槽。 -->
     <div
@@ -186,9 +184,17 @@ function onClick(): void {
   color: var(--on-surface-variant);
 }
 .tool-card__title {
-  flex: 1;
+  flex-shrink: 0;
   font-size: var(--fs-code);
   font-weight: var(--fw-semibold);
+}
+
+/* 折叠态副标题（或 #preview 插槽）——在 head 行内单行截断，弱化颜色。 */
+.tool-card__head-subtitle {
+  flex: 1;
+  min-width: 0;
+  color: var(--on-surface-variant);
+  font-size: var(--fs-code);
 }
 
 .tool-card__meta {
@@ -229,8 +235,7 @@ function onClick(): void {
   transition: transform var(--dur-base) ease-out;
 }
 .tool-card--expanded .tool-card__chevron { transform: rotate(90deg); }
-/* T4：折叠 preview / 展开 detail 双区（取代原 .tool-card__body）。 */
-.tool-card__preview,
+/* T4：展开详情区（折叠态 preview 已并入 head 行）。 */
 .tool-card__detail {
   margin-top: var(--sp-1);
   font-size: var(--fs-small);
@@ -238,9 +243,5 @@ function onClick(): void {
   display: grid;
   gap: var(--sp-0);
   min-width: 0;
-}
-.tool-card__subtitle {
-  font-size: var(--fs-code);
-  color: var(--on-surface-variant);
 }
 </style>

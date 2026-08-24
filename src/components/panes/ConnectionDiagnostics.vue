@@ -81,6 +81,16 @@ const tokenFreshness = computed(() =>
 
       <span>会话 SSE</span>
       <strong class="truncate-single" data-testid="connection-token-status">
+        <span
+          class="connection-diagnostics__dot"
+          :class="{
+            'connection-diagnostics__dot--success':
+              tokenDiagnostics?.status === 'connected',
+            'connection-diagnostics__dot--info': tokenDiagnostics?.status === 'connecting',
+            'connection-diagnostics__dot--error': tokenDiagnostics?.status === 'error',
+          }"
+          aria-hidden="true"
+        />
         <span>{{ tokenStateLabel }}</span>
         <span v-if="tokenFreshness" class="connection-diagnostics__fresh">{{ tokenFreshness }}</span>
       </strong>

@@ -112,5 +112,8 @@ function onKeydown(event: KeyboardEvent): void {
   display: grid;
   gap: var(--sp-1);
   min-width: 180px;
+  /* 限宽防长描述单行撑爆（grid max-content 会让 abspos panel shrink-to-fit
+     取到近视口宽，夹紧后脱离 trigger 对齐）；限宽后描述换行，菜单保持紧凑 */
+  max-width: 420px;
 }
 </style>

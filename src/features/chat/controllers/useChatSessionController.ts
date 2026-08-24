@@ -1,8 +1,9 @@
 import { computed, effectScope, readonly, ref, shallowRef, watch, type ComputedRef, type InjectionKey, type Ref, type ShallowRef } from 'vue'
 import type { ProviderEntry } from '../../../api/contracts/catalogs'
 import { sendPrompt as sendPromptResource } from '../../../api/resources/messages'
-import { getProviders } from '../../../api/resources/catalogs'
-import type { MessageSkeleton, PromptInput } from '../../../api/contracts'
+import { executeCommand as executeCommandResource } from '../../../api/resources/sessions'
+import { getProviders, listCommands } from '../../../api/resources/catalogs'
+import type { CommandInput, MessageSkeleton, PromptInput } from '../../../api/contracts'
 import type { SessionSnapshot } from '../../../state/domain'
 import { createMessageRecovery, type MessageRecovery } from '../../../state/messageRecovery'
 import { MessageSyncCoordinator } from '../../../state/messageSync'
@@ -90,6 +91,8 @@ export interface ChatSessionControllerOptions {
   commands?: SessionCommands
   drafts?: SessionDrafts
   sendPrompt?: typeof sendPromptResource
+  executeCommand?: typeof executeCommandResource
+  listCommands?: typeof listCommands
   schedule?: (callback: () => void, delayMs: number) => TimerHandle
   cancelSchedule?: (handle: TimerHandle) => void
   providers?: Readonly<ShallowRef<ProviderEntry[]>>
@@ -172,6 +175,21 @@ export function createChatSessionController(options: ChatSessionControllerOption
   const commands = options.commands ?? createSessionCommands()
   const drafts = options.drafts ?? sessionDrafts
   const sendPrompt = options.sendPrompt ?? sendPromptResource
+  const executeCommand = options.executeCommand ?? executeCommandResource
+  const loadCommands = options.listCommands ?? listCommands
+  /** 已知命令名集合（小写）。null = 尚未加载/加载失败 → 不拦截，按普通 prompt 发送。 */
+  const knownCommands = shallowRef<Set<string> | null>(null)
+  let commandsPromise: Promise<void> | null = null
+
+  /** 首次发送 /xxx 时懒加载命令目录（失败降级为普通 prompt，参考 ocdroid 分类路由）。 */
+  function ensureCommands(): Promise<void> {
+    if (commandsPromise === null) {
+      commandsPromise = loadCommands()
+        .then((entries) => { knownCommands.value = new Set(entries.map((entry) => entry.name.toLowerCase())) })
+        .catch(() => { knownCommands.value = null })
+    }
+    return commandsPromise
+  }
   const schedule = options.schedule ?? ((callback, delay) => setTimeout(callback, delay))
   const cancelSchedule = options.cancelSchedule ?? ((handle) => clearTimeout(handle))
   const ownedProviders = shallowRef<ProviderEntry[]>([])
@@ -318,15 +336,30 @@ export function createChatSessionController(options: ChatSessionControllerOption
     if (result.status === 'failed') error.value = message(result.error)
   }
 
+  /** `/cmd args...` 拆分：command 去斜杠小写；arguments 为首个空白后的原样余串（可空）。 */
+  function parseSlashCommand(text: string): { command: string; arguments: string } | null {
+    const match = /^\/(\S+)\s*([\s\S]*)$/.exec(text)
+    if (match === null) return null
+    return { command: match[1]!.toLowerCase(), arguments: match[2]!.trim() }
+  }
+
   async function send(): Promise<boolean> {
     const text = draft.value.trim()
     if (text === '' || mutation.value !== 'idle') return false
     mutation.value = 'sending'; error.value = null
     try {
-      const input: PromptInput = { parts: [{ type: 'text', text }] }
-      if (preferences.selectedAgent.value !== null) input.agent = preferences.selectedAgent.value
-      if (preferences.selectedModel.value !== null) input.model = { ...preferences.selectedModel.value }
-      await sendPrompt(options.sessionID, input, { directory: options.directory })
+      const parsed = text.startsWith('/') ? parseSlashCommand(text) : null
+      if (parsed !== null) await ensureCommands()
+      if (parsed !== null && knownCommands.value?.has(parsed.command) === true) {
+        const input: CommandInput = { command: parsed.command, arguments: parsed.arguments }
+        if (preferences.selectedAgent.value !== null) input.agent = preferences.selectedAgent.value
+        await executeCommand(options.sessionID, input, { directory: options.directory })
+      } else {
+        const input: PromptInput = { parts: [{ type: 'text', text }] }
+        if (preferences.selectedAgent.value !== null) input.agent = preferences.selectedAgent.value
+        if (preferences.selectedModel.value !== null) input.model = { ...preferences.selectedModel.value }
+        await sendPrompt(options.sessionID, input, { directory: options.directory })
+      }
       draft.value = ''
       return true
     } catch (cause) {

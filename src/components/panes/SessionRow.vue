@@ -198,7 +198,9 @@ function requestAction(action: 'archive' | 'delete'): void {
            expandable 行此前缀让位给 chevron，避免双图标。 -->
       <IconChat v-if="!expandable && !compact" class="session-row__glyph" :size="18" :style="glyphStyle" />
       <span class="session-row__text">
-        <span class="session-row__title truncate-single">{{ title }}</span>
+        <span class="session-row__title-line">
+          <span class="session-row__title truncate-single">{{ title }}</span>
+        </span>
         <!-- 左栏改造 ②：项目名（目录名）左侧的主题色圆点（同 key 恒同色）。
              目录模式（hideDirectoryMeta）隐藏圆点——项目行已提供 hash 色。 -->
         <span v-if="!compact" class="session-row__subtitle truncate-single">
@@ -431,6 +433,8 @@ function requestAction(action: 'archive' | 'delete'): void {
 
 .session-row__title {
   display: block;
+  min-width: 0;
+  flex: 1 1 auto;
   max-width: 100%;
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
@@ -444,6 +448,13 @@ function requestAction(action: 'archive' | 'delete'): void {
 
 .session-row--selected .session-row__title {
   color: var(--on-secondary-container);
+}
+
+.session-row__title-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
 }
 
 .session-row__subtitle {

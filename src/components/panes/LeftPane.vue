@@ -190,7 +190,6 @@ watch(() => props.drawerOpen, (open) => {
         ref="connectionAnchor"
         type="button"
         class="left-pane__sse-dot"
-        :class="`left-pane__sse-dot--${sseStatus === 'error' ? 'error' : 'neutral'}`"
         :title="SSE_LABEL[sseStatus]"
         :aria-label="SSE_LABEL[sseStatus]"
         data-testid="connection-trigger"
@@ -307,9 +306,9 @@ watch(() => props.drawerOpen, (open) => {
 
 .left-pane__header {
   flex: none;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: flex-start;
   gap: var(--sp-2);
   height: 48px;
   padding: 0 var(--sp-4);
@@ -340,6 +339,7 @@ watch(() => props.drawerOpen, (open) => {
 
 .left-pane__sse-dot {
   display: inline-flex;
+  justify-self: start;
   align-items: center;
   justify-content: center;
   width: 28px;
@@ -352,21 +352,13 @@ watch(() => props.drawerOpen, (open) => {
   cursor: pointer;
 }
 
-.left-pane__sse-dot--neutral {
-  color: var(--on-surface-variant);
-}
-
-.left-pane__sse-dot--error {
-  color: var(--error);
-}
-
 .left-pane__theme-toggle {
   display: inline-flex;
+  justify-self: end;
   align-items: center;
   justify-content: center;
   width: var(--icon-sm);
   height: var(--icon-sm);
-  margin-left: auto;
   color: var(--on-surface-variant);
   border: none;
   background: transparent;

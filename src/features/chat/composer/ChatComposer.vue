@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useCatalogs, useModelCatalog } from '../../../composables/useResourceQueries'
 import MenuItem from '../../../ui/overlays/MenuItem.vue'
 import MenuRoot from '../../../ui/overlays/MenuRoot.vue'
@@ -22,6 +22,9 @@ const modelCatalog = useModelCatalog()
 const agentOpen = ref(false)
 const modelOpen = ref(false)
 const commandOpen = ref(false)
+const commandIndex = ref(0)
+const commandMenuEl = ref<HTMLDivElement | null>(null)
+const textareaEl = ref<HTMLTextAreaElement | null>(null)
 
 const busy = computed(() => props.mutation !== 'idle')
 const commandQuery = computed(() => /^\/([^\s]*)$/.exec(model.value)?.[1]?.toLowerCase() ?? null)
@@ -33,15 +36,53 @@ const selectedModelLabel = computed(() => {
   const provider = modelCatalog.providers.value.find((candidate) => candidate.id === props.selectedModel?.providerID)
   return provider?.models.find((candidate) => candidate.id === props.selectedModel?.modelID)?.name ?? props.selectedModel.modelID
 })
+const sessionModelFallback = computed(() => {
+  const sel = props.selectedModel
+  if (sel === null) return null
+  const inCatalog = modelCatalog.providers.value.some(
+    (p) => p.id === sel.providerID && p.models.some((m) => m.id === sel.modelID),
+  )
+  return inCatalog ? null : sel
+})
+
+const highlightedCommand = computed(() => commandMatches.value[commandIndex.value] ?? null)
 
 watch([commandQuery, commandMatches], ([query, matches]) => {
   commandOpen.value = query !== null && matches.length > 0
 }, { immediate: true })
-onMounted(() => { void catalogs.load(); void modelCatalog.ensure() })
+// 过滤结果变化时高亮回到首项（对齐旧版 MenuRoot 的 focusFirst 语义，但不抢 textarea 焦点）
+watch(commandMatches, () => { commandIndex.value = 0 })
+// 高亮越出菜单可视区时跟随滚动
+watch(commandIndex, async () => {
+  await nextTick()
+  const highlighted = highlightedCommand.value
+  if (highlighted === null) return
+  const item = commandMenuEl.value?.querySelector<HTMLElement>(`[data-testid="command-option-${highlighted.name}"]`) ?? null
+  if (item !== null && typeof item.scrollIntoView === 'function') item.scrollIntoView({ block: 'nearest' })
+})
+
+function onDocPointerdown(event: PointerEvent): void {
+  if (!commandOpen.value) return
+  const target = event.target
+  if (!(target instanceof Node)) return
+  const menu = commandMenuEl.value
+  const field = textareaEl.value
+  if ((menu !== null && menu.contains(target)) || (field !== null && field.contains(target))) return
+  commandOpen.value = false
+}
+
+onMounted(() => {
+  void catalogs.load(); void modelCatalog.ensure()
+  document.addEventListener('pointerdown', onDocPointerdown, true)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocPointerdown, true)
+})
 
 function chooseCommand(name: string): void {
   model.value = `/${name} `
   commandOpen.value = false
+  commandIndex.value = 0
 }
 function submit(): void {
   if (busy.value || model.value.trim() === '') return
@@ -53,14 +94,24 @@ function onTextareaKeydown(event: KeyboardEvent): void {
     commandOpen.value = false
     return
   }
-  if (
-    event.key !== 'Enter' ||
-    event.shiftKey ||
-    event.ctrlKey ||
-    event.metaKey ||
-    event.altKey ||
-    event.isComposing
-  ) return
+  const plain = !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing
+  // 命令面板开启时：Arrow 循环移动高亮、Enter 激活高亮项（不提交）
+  if (commandOpen.value && highlightedCommand.value !== null && plain) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const count = commandMatches.value.length
+      commandIndex.value = event.key === 'ArrowDown'
+        ? (commandIndex.value + 1) % count
+        : (commandIndex.value - 1 + count) % count
+      return
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      chooseCommand(highlightedCommand.value.name)
+      return
+    }
+  }
+  if (event.key !== 'Enter' || !plain) return
   event.preventDefault()
   submit()
 }
@@ -89,10 +140,10 @@ function onTextareaKeydown(event: KeyboardEvent): void {
             </svg>
           </button>
         </template>
-        <MenuItem data-testid="agent-option-default" @select="emit('select-agent', null); agentOpen = false">
+        <MenuItem v-if="agentName === null" data-testid="agent-option-default" @select="emit('select-agent', null); agentOpen = false">
           <span class="composer__menu-option">
             <span>默认 Agent</span>
-            <svg v-if="agentName === null" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
+            <svg class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
           </span>
         </MenuItem>
         <MenuItem v-for="agent in catalogs.agents.value" :key="agent.name" :data-testid="`agent-option-${agent.name}`" @select="emit('select-agent', agent.name); agentOpen = false">
@@ -101,6 +152,14 @@ function onTextareaKeydown(event: KeyboardEvent): void {
               <span>{{ agent.name }}</span><small v-if="agent.description">{{ agent.description }}</small>
             </span>
             <svg v-if="agentName === agent.name" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
+          </span>
+        </MenuItem>
+        <MenuItem v-if="agentName !== null && !catalogs.agents.value.some(a => a.name === agentName)" :key="`session-${agentName}`" :data-testid="`agent-option-${agentName}`" @select="emit('select-agent', agentName); agentOpen = false">
+          <span class="composer__menu-option">
+            <span class="composer__menu-copy">
+              <span>{{ agentName }}</span>
+            </span>
+            <svg class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
           </span>
         </MenuItem>
       </MenuRoot>
@@ -124,10 +183,10 @@ function onTextareaKeydown(event: KeyboardEvent): void {
             </svg>
           </button>
         </template>
-        <MenuItem data-testid="model-option-default" @select="emit('select-model', null); modelOpen = false">
+        <MenuItem v-if="selectedModel === null" data-testid="model-option-default" @select="emit('select-model', null); modelOpen = false">
           <span class="composer__menu-option">
             <span>默认 Model</span>
-            <svg v-if="selectedModel === null" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
+            <svg class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
           </span>
         </MenuItem>
         <template v-for="provider in modelCatalog.providers.value" :key="provider.id">
@@ -137,10 +196,18 @@ function onTextareaKeydown(event: KeyboardEvent): void {
               <span class="composer__menu-copy">
                 <span>{{ entry.name }}</span><small>{{ provider.name }}</small>
               </span>
-              <svg v-if="selectedModel?.providerID === provider.id && selectedModel?.modelID === entry.id" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
-            </span>
+            <svg v-if="selectedModel?.providerID === provider.id && selectedModel?.modelID === entry.id" class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
+          </span>
           </MenuItem>
         </template>
+        <MenuItem v-if="sessionModelFallback !== null" :key="`session-${sessionModelFallback.providerID}-${sessionModelFallback.modelID}`" :data-testid="`model-option-${sessionModelFallback.providerID}-${sessionModelFallback.modelID}`" @select="emit('select-model', sessionModelFallback); modelOpen = false">
+          <span class="composer__menu-option">
+            <span class="composer__menu-copy">
+              <span>{{ sessionModelFallback.modelID }}</span><small>{{ sessionModelFallback.providerID }}</small>
+            </span>
+            <svg class="composer__menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
+          </span>
+        </MenuItem>
       </MenuRoot>
 
       <span v-if="mutation !== 'idle'" class="composer__activity" aria-live="polite">
@@ -150,11 +217,28 @@ function onTextareaKeydown(event: KeyboardEvent): void {
     </div>
 
     <div class="composer__input-zone">
-      <!-- MenuRoot uses a bottom-start native popover and therefore cannot anchor a
-           panel above this field without a fake off-screen trigger. Keep its MenuItem
-           primitive, but place the command panel directly on this input-zone anchor. -->
-      <div v-if="commandOpen" class="composer__command-menu" role="menu" aria-label="Commands">
-        <MenuItem v-for="command in commandMatches" :key="command.name" :data-testid="`command-option-${command.name}`" @select="chooseCommand(command.name)">
+      <!-- 命令面板保持裸 div（不回包 MenuRoot）：MenuRoot 仍硬编码 bottom-start，
+           anchor span 会包住 textarea 破坏单一输入表面，且其 focusFirst 打开即把
+           焦点从 textarea 抢到菜单项、打断 / 前缀连续输入。故沿用 MenuItem 原语，
+           键盘循环导航/高亮/外点关闭由本组件自管（listbox 语义 + 高亮索引）。 -->
+      <div
+        v-if="commandOpen"
+        id="composer-command-menu"
+        ref="commandMenuEl"
+        class="composer__command-menu"
+        role="listbox"
+        aria-label="Commands"
+      >
+        <MenuItem
+          v-for="(command, index) in commandMatches"
+          :key="command.name"
+          :id="`command-option-${command.name}`"
+          :class="{ 'composer__command-item--highlighted': index === commandIndex }"
+          :data-testid="`command-option-${command.name}`"
+          role="option"
+          :aria-selected="index === commandIndex"
+          @select="chooseCommand(command.name)"
+        >
           <span class="composer__menu-option">
             <span class="composer__menu-copy">
               <span>/{{ command.name }}</span><small v-if="command.description">{{ command.description }}</small>
@@ -165,12 +249,19 @@ function onTextareaKeydown(event: KeyboardEvent): void {
 
       <div class="composer__input-shell">
         <textarea
+          ref="textareaEl"
           v-model="model"
           class="composer__textarea"
           rows="1"
           :placeholder="mutation === 'aborting' ? '正在停止生成…' : mutation !== 'idle' ? '正在生成…' : 'Message…'"
           aria-label="Message"
           :disabled="mutation === 'aborting'"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-haspopup="listbox"
+          aria-controls="composer-command-menu"
+          :aria-expanded="commandOpen"
+          :aria-activedescendant="highlightedCommand === null ? undefined : `command-option-${highlightedCommand.name}`"
           @keydown="onTextareaKeydown"
         />
 
@@ -410,6 +501,10 @@ function onTextareaKeydown(event: KeyboardEvent): void {
 
 .composer__command-menu :deep(.menu-item) { width: 100%; }
 
+.composer__command-menu :deep(.composer__command-item--highlighted) {
+  background: var(--surface-hover);
+}
+
 .composer__textarea {
   box-sizing: border-box;
   field-sizing: content;
@@ -450,7 +545,7 @@ function onTextareaKeydown(event: KeyboardEvent): void {
   display: flex;
   flex: none;
   align-items: center;
-  align-self: end;
+  align-self: center;
   padding: var(--sp-0);
 }
 
@@ -481,7 +576,7 @@ function onTextareaKeydown(event: KeyboardEvent): void {
   color: var(--composer-accent-foreground);
 }
 
-.composer__action--send svg { transform: rotate(-45deg); }
+.composer__action--send svg { transform: rotate(0deg); }
 
 .composer__action--send:not(:disabled):hover {
   background: color-mix(in srgb, var(--composer-accent) 86%, black);

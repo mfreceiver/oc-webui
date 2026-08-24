@@ -1,8 +1,8 @@
 /** Agent catalog skeleton (§10.1 thin agent). */
 export interface AgentEntry {
   name: string
-  description: string
-  mode: string
+  description?: string
+  mode?: string
   hidden?: boolean | null
   native?: boolean | null
 }
@@ -10,7 +10,7 @@ export interface AgentEntry {
 /** Command catalog skeleton (§10.1 thin command). */
 export interface CommandEntry {
   name: string
-  description: string
+  description?: string
   agent?: string
   hints?: string[]
 }

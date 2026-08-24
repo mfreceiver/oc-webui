@@ -166,6 +166,56 @@ describe('createChatSessionController', () => {
     controller.dispose()
   })
 
+  it('routes a known slash command to executeCommand with agent preference', async () => {
+    localStorage.clear()
+    const sendPrompt = vi.fn().mockResolvedValue(undefined)
+    const executeCommand = vi.fn().mockResolvedValue(undefined)
+    const listCommands = vi.fn().mockResolvedValue([{ name: 'review', description: 'd', hints: ['$ARGUMENTS'] }])
+    const controller = createChatSessionController({ directory: '/repo', sessionID: 's1', sendPrompt, executeCommand, listCommands })
+    controller.selectAgent('build')
+    controller.draft.value = '/review branch main'
+    await expect(controller.send()).resolves.toBe(true)
+    expect(listCommands).toHaveBeenCalledTimes(1)
+    expect(executeCommand).toHaveBeenCalledWith('s1', {
+      command: 'review',
+      arguments: 'branch main',
+      agent: 'build',
+    }, { directory: '/repo' })
+    expect(sendPrompt).not.toHaveBeenCalled()
+    expect(controller.draft.value).toBe('')
+    controller.dispose()
+  })
+
+  it('falls back to a plain prompt for unknown slash text and keeps model selection', async () => {
+    localStorage.clear()
+    const sendPrompt = vi.fn().mockResolvedValue(undefined)
+    const executeCommand = vi.fn()
+    const listCommands = vi.fn().mockResolvedValue([{ name: 'review' }])
+    const controller = createChatSessionController({ directory: '/repo', sessionID: 's1', sendPrompt, executeCommand, listCommands })
+    controller.selectModel({ providerID: 'openai', modelID: 'gpt-5' })
+    controller.draft.value = '/not-a-command hello'
+    await expect(controller.send()).resolves.toBe(true)
+    expect(sendPrompt).toHaveBeenCalledWith('s1', {
+      parts: [{ type: 'text', text: '/not-a-command hello' }],
+      model: { providerID: 'openai', modelID: 'gpt-5' },
+    }, { directory: '/repo' })
+    expect(executeCommand).not.toHaveBeenCalled()
+    controller.dispose()
+  })
+
+  it('falls back to a plain prompt when the command catalog fails to load', async () => {
+    localStorage.clear()
+    const sendPrompt = vi.fn().mockResolvedValue(undefined)
+    const executeCommand = vi.fn()
+    const listCommands = vi.fn().mockRejectedValue(new Error('offline'))
+    const controller = createChatSessionController({ directory: '/repo', sessionID: 's1', sendPrompt, executeCommand, listCommands })
+    controller.draft.value = '/review'
+    await expect(controller.send()).resolves.toBe(true)
+    expect(sendPrompt).toHaveBeenCalledWith('s1', { parts: [{ type: 'text', text: '/review' }] }, { directory: '/repo' })
+    expect(executeCommand).not.toHaveBeenCalled()
+    controller.dispose()
+  })
+
   it('persists directory-scoped agent/model choices and sends them with the prompt', async () => {
     localStorage.clear()
     const sendPrompt = vi.fn().mockResolvedValue(undefined)

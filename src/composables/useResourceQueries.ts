@@ -121,9 +121,9 @@ export function useCatalogs(): UseCatalogsReturn {
         : []
       const commands = commandsResult.status === 'fulfilled' ? commandsResult.value : []
       const error = agentsResult.status === 'rejected'
-        ? errorMessage(agentsResult.reason)
+        ? (console.warn('[catalogs] 加载失败', agentsResult.reason), errorMessage(agentsResult.reason))
         : commandsResult.status === 'rejected'
-          ? errorMessage(commandsResult.reason)
+          ? (console.warn('[catalogs] 加载失败', commandsResult.reason), errorMessage(commandsResult.reason))
           : null
       return { agents, commands, complete: error === null, error }
     },

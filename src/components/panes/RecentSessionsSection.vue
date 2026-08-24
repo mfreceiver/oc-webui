@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import type { SessionSkeletonV4 } from '../../api/contracts'
 import { getChildren } from '../../api/resources/sessions'
 import { sessionKey, type CompositeStatus, type SessionKey, type SessionListStatus } from '../../features/sessions/sessionIndexStore'
@@ -134,20 +134,6 @@ function childHashStyle(root: SessionSkeletonV4): Record<string, string> | undef
   return { '--session-selected': `${hash}2E`, '--spin-tint': hash }
 }
 
-/** 分区折叠箭头跟随当前根会话的项目色；子会话由 parent 根目录提供颜色。 */
-const collapseToggleHashStyle = computed<Record<string, string> | undefined>(() => {
-  if (props.selectedId === null) return undefined
-  const root =
-    props.sessions.find((session) =>
-      session.id === props.selectedParentId || session.id === props.selectedId,
-    ) ??
-    props.sessions.find((session) =>
-      (childrenBySid.value.get(session.id) ?? []).some((child) => child.id === props.selectedId),
-    )
-  if (!root || root.directory.trim() === '') return undefined
-  return { '--recent-collapse-color': directoryColor(root.directory) }
-})
-
 /** 需求⑦：selectedId 是否命中某根会话的子会话（且不是该根自身）。
  *  优先查 selectedParentId（从 workspace skeleton 派生，覆盖从未展开
  *  也未加载 children 的父行），本地 children 缓存兜底保留。 */
@@ -191,7 +177,6 @@ function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
           type="button"
           class="collapse-toggle"
           data-testid="recent-collapse-toggle"
-          :style="collapseToggleHashStyle"
           :aria-expanded="!collapsed"
           :aria-label="collapsed ? '展开近期会话' : '折叠近期会话'"
           @click="emit('toggleCollapse')"
@@ -368,7 +353,7 @@ function compositeOf(s: SessionSkeletonV4): CompositeStatus | undefined {
 
 .collapse-toggle:hover,
 .collapse-toggle[aria-expanded='true'] {
-  color: var(--recent-collapse-color, var(--on-surface));
+  color: var(--on-surface-variant);
   background: var(--surface-c);
 }
 

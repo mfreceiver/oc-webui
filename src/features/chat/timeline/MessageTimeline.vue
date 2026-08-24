@@ -126,6 +126,7 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
             v-else-if="message.info.role === 'user'"
             class="message"
             :info="userRowInfo(message.info, messageIndex)"
+            :directory="directory"
             @revert="emit('revert', $event)"
             @fork="emit('fork', $event)"
           >
@@ -192,7 +193,7 @@ defineExpose({ atBottom: timelineScroll.atBottom, scrollToBottom: timelineScroll
 .timeline__sentinel { height: 1px; }
 .timeline__empty { color: var(--on-surface-variant); text-align: center; margin: var(--sp-8); }
 .timeline__messages { display: grid; gap: var(--sp-3); }
-.message { width: 100%; min-width: 0; max-width: var(--chat-measure, 1080px); overflow-x: hidden; margin: 0 auto; }
+.message { width: 100%; min-width: 0; overflow-x: hidden; margin: 0 auto; }
 .message--framework-notice { display: grid; gap: var(--sp-1); }
 .timeline__jump-slot {
   position: sticky;

@@ -1,17 +1,22 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { MessageInfo } from '../../../api/contracts'
+import { directoryColor } from '../../../composables/useDirectoryColor'
 import { IconCallSplit, IconUndo } from '../../../components/chat/icons'
 import { formatMessageTime } from './timelineMessageMeta'
 
 export type UserTimelineInfo = Pick<MessageInfo, 'id' | 'time' | 'agent' | 'modelID'>
 
-const props = defineProps<{ info: UserTimelineInfo }>()
+const props = withDefaults(
+  defineProps<{ info: UserTimelineInfo; directory?: string }>(),
+  { directory: '/' },
+)
 const emit = defineEmits<{
   revert: [messageID: string]
   fork: [messageID: string]
 }>()
 
+const rowStyle = computed(() => ({ '--message-directory-color': directoryColor(props.directory) }))
 const time = computed(() => formatMessageTime(props.info.time.created))
 const metadata = computed(() => [props.info.agent, props.info.modelID]
   .filter((value): value is string => typeof value === 'string' && value.trim() !== '')
@@ -45,7 +50,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
 </script>
 
 <template>
-  <article class="user-timeline-row" data-testid="user-timeline-row" tabindex="0">
+  <article class="user-timeline-row" data-testid="user-timeline-row" tabindex="0" :style="rowStyle">
     <div class="user-timeline-row__bubble">
       <div
         ref="contentEl"
@@ -97,6 +102,9 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
 
 <style scoped>
 .user-timeline-row {
+  width: 100%;
+  max-width: var(--chat-text-width, 880px);
+  margin-inline: auto;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -197,7 +205,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
   border: 0;
   border-radius: var(--r-pill);
   background: transparent;
-  color: var(--primary);
+  color: var(--message-directory-color);
   cursor: pointer;
 }
 

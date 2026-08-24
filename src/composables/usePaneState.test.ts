@@ -1,7 +1,8 @@
 /**
  * usePaneState 单元测试（B2 几何批：吃余量流体轨 + 统一 DESKTOP 求解）。
  * 覆盖：solvePaneSpace 纯函数分档矩阵（oracle A–H 分档表）+ dock 迟滞（左
- * 640/720、右 stay800 / restore 1080·pin880）+ K(V)=min(C,1080) 升窗单调扫描
+ * 640/720、右 stay800 / restore 1080 + pin 锁定：want 即 dock 永不 AUTO_HIDDEN）
+ * + K(V)=min(C,1080) 升窗单调扫描
  * + 固定 V 迭代收敛（无往复）+ 宽度分配优先级（中栏下限 > dock 最小宽 > 帽 >
  * R 生长 +80 > L 生长 +100 > gutter）+ want/pin localStorage 持久化 +
  * usePaneSpace 响应式封装（转换表 / Esc / pin 交互 / 断档 / scope 销毁）+
@@ -143,12 +144,49 @@ describe('solvePaneSpace dock 迟滞', () => {
     expect(converge(1420, 'desktop', true, true, false, false, false, FF).right.state).toBe('AUTO_HIDDEN')
   })
 
-  it('pin 把右 dock 阈从 1080 降到 880（dock@1500）', () => {
+  it('pin 锁定右轨：want 即 dock（1499/1300 亦 DOCKED，不再按 880 阈归约 AUTO_HIDDEN）；未 pin 对照', () => {
     expect(converge(1500, 'desktop', true, true, false, false, true, FF).right)
       .toEqual(solve('DOCKED', true, 320))
-    expect(converge(1499, 'desktop', true, true, false, false, true, FF).right.state).toBe('AUTO_HIDDEN')
+    expect(converge(1499, 'desktop', true, true, false, false, true, FF).right.state).toBe('DOCKED')
+    expect(converge(1300, 'desktop', true, true, false, false, true, FF).right.state).toBe('DOCKED')
     expect(converge(1699, 'desktop', true, true, false, false, true, FF).right.state).toBe('DOCKED')
     expect(converge(1699, 'desktop', true, true, false, false, false, FF).right.state).toBe('AUTO_HIDDEN')
+    expect(converge(1499, 'desktop', true, true, false, false, false, FF).right.state).toBe('AUTO_HIDDEN')
+  })
+})
+
+describe('pin 锁定右轨（缺陷2：右栏不被自动收回/自动隐藏）', () => {
+  it('锁定语义：pinned + want → 任意视口 DOCKED，AUTO_HIDDEN 不可达（hist FF/TT 均如此）', () => {
+    for (const hist of [FF, TT]) {
+      for (let v = 768; v <= 1800; v += 53) {
+        const s = converge(v, 'desktop', true, true, false, false, true, hist)
+        expect(s.right.state).toBe('DOCKED')
+        expect(s.right.occupiesRail).toBe(true)
+        expect(s.right.dockable).toBe(true)
+      }
+    }
+  })
+
+  it('锁定轨占位参与左轨 dock 判定：1339 左 AH / 1340 左 DOCKED 且 center=C_FLOOR', () => {
+    expect(converge(1339, 'desktop', true, true, false, false, true, FF).left.state).toBe('AUTO_HIDDEN')
+    const at = converge(1340, 'desktop', true, true, false, false, true, FF)
+    expect(at.left.state).toBe('DOCKED')
+    expect(at.right.state).toBe('DOCKED')
+    expect(at.center).toBe(C_FLOOR)
+  })
+
+  it('降窗（携带 hist 2560→768）：锁定右轨永不卸载（左轨正常卸载）', () => {
+    let hist: RailHist = TT
+    let leftDocked = true
+    const leftUndocks: number[] = []
+    for (let v = 2560; v >= 768; v -= 1) {
+      const s = solvePaneSpace(v, 'desktop', true, true, false, false, true, hist)
+      expect(s.right.state).toBe('DOCKED')
+      if (leftDocked && !s.left.occupiesRail) leftUndocks.push(v)
+      leftDocked = s.left.occupiesRail
+      hist = s.histNext
+    }
+    expect(leftUndocks).toEqual([(C_FLOOR - 80) + L_MIN + R_MIN - 1]) // 1259：S−620 < 640 stay
   })
 })
 
@@ -208,30 +246,29 @@ describe('K(V) 核心不变量扫描', () => {
     expect(Math.min(beforeR.center, C_CAP)).toBe(C_CAP)
   })
 
-  it('升窗（pin）：例外 = 左 dock 台阶 + 右 pin dock 台阶（显式 pin 选择），例外点精确 K 值', () => {
-    const leftDockV = C_FLOOR + L_MIN
-    const pinDockV = C_COMFORT + L_MIN + R_MIN // K_after = V−620 ≥ 880（pin restore 阈）
-    expect(pinDockV).toBe(1500)
+  it('升窗（pin 锁定）：右轨全程 DOCKED 永不卸载；例外 = 左 dock 台阶（扣除锁定右轨占位后仍落 C_FLOOR）', () => {
+    const leftDockV = C_FLOOR + L_MIN + R_MIN // 锁定右轨占位 rEff 计入左轨 dock 判定
+    expect(leftDockV).toBe(1340)
     let hist: RailHist = FF
     let prevK = Number.NEGATIVE_INFINITY
     const drops: number[] = []
     for (let v = 768; v <= 2560; v += 1) {
       const s = solvePaneSpace(v, 'desktop', true, true, false, false, true, hist)
+      expect(s.right.occupiesRail).toBe(true) // 锁定：任意视口占轨
       const k = Math.min(s.center, C_CAP)
       if (k < prevK) drops.push(v)
       prevK = k
       hist = s.histNext
     }
-    expect(drops).toEqual([leftDockV, pinDockV])
-    // pin dock 台阶精确值：dock 前 K= C_CAP（左轨已 dock，center=V−300≥1080），
-    // dock 后 K = V−620 = 880（pin 舒适阈）
+    expect(drops).toEqual([leftDockV])
+    // 台阶精确值：dock 前 K = V−320（左 AH）；dock 后 K = V−620 = 720 = C_FLOOR
     let h2: RailHist = FF
-    for (let v = 768; v < pinDockV - 1; v += 1) {
+    for (let v = 768; v < leftDockV - 1; v += 1) {
       h2 = solvePaneSpace(v, 'desktop', true, true, false, false, true, h2).histNext
     }
-    const at = solvePaneSpace(pinDockV, 'desktop', true, true, false, false, true, h2)
-    expect(at.right.occupiesRail).toBe(true)
-    expect(Math.min(at.center, C_CAP)).toBe(C_COMFORT)
+    const at = solvePaneSpace(leftDockV, 'desktop', true, true, false, false, true, h2)
+    expect(at.left.occupiesRail).toBe(true)
+    expect(at.center).toBe(C_FLOOR)
   })
 
   it('降窗 2560→768（步长 1，携带 hist）：固定 V 收敛无振荡；undock 事件恰在 stay 公式位', () => {
@@ -537,11 +574,11 @@ describe('usePaneSpace 响应式封装', () => {
     h.stop()
   })
 
-  it('pin 交互：1500 浮窗态 pin → 立即 DOCKED（880 阈，watch 收浮窗）；unpin → K_after<1080 自动回浮窗', async () => {
+  it('pin 交互：1500 浮窗态 pin → 立即 DOCKED（锁定：want 即 dock，watch 收浮窗）；unpin → K_after<1080 自动回浮窗', async () => {
     const h = createPanes(1500)
     expect(h.space.value.right.state).toBe('AUTO_HIDDEN')
     h.toggleRight() // FLOATING
-    h.togglePin() // pin：K_after=880 ≥ 880 → dockable，watch 收浮窗落轨
+    h.togglePin() // pin：锁定 → dockable，watch 收浮窗落轨
     expect(h.pinnedRight.value).toBe(true)
     await nextTick()
     expect(h.space.value.right.state).toBe('DOCKED')
@@ -560,6 +597,21 @@ describe('usePaneSpace 响应式封装', () => {
     await nextTick()
     h.togglePin()
     expect(h.space.value.right.state).toBe('DOCKED')
+    h.stop()
+  })
+
+  it('pin 锁定：1300 浮窗态 pin → 立即 DOCKED（无需 1700 自动阈）；降窗 1000 右轨不卸载（左轨正常卸载）', async () => {
+    const h = createPanes(1300)
+    expect(h.space.value.right.state).toBe('AUTO_HIDDEN')
+    h.toggleRight() // FLOATING（origin=AUTO_HIDDEN）
+    h.togglePin() // 锁定：任意宽度 dockable → watch 收浮窗
+    await nextTick()
+    expect(h.space.value.right.state).toBe('DOCKED')
+    expect(h.space.value.right.width).toBe(320)
+    setViewportWidth(1000) // 未 pin 时右轨 1419 已卸载；锁定下保持 DOCKED
+    await nextTick()
+    expect(h.space.value.right.state).toBe('DOCKED')
+    expect(h.space.value.left.state).toBe('AUTO_HIDDEN') // 1000−620=380 < 640 stay
     h.stop()
   })
 
@@ -623,9 +675,12 @@ describe('B4 拖拽宽度（solvePaneSpace userW 耦合）', () => {
     expect(convergeUW(1119, 480, null, TT).left.state).toBe('AUTO_HIDDEN')
   })
 
-  it('userRightW=640：K_after 封顶 860 < 880 → 1800 也无法 dock（几何事实：满拖须浮窗/隐藏）', () => {
+  it('userRightW=640：未 pin K_after 860<1080 → AH；pin 锁定 → DOCKED w640（center 860 ≥ 640 守卫不触发）', () => {
     expect(convergeUW(1800, null, 640).right.state).toBe('AUTO_HIDDEN')
-    expect(convergeUW(1800, null, 640, FF, true).right.state).toBe('AUTO_HIDDEN')
+    const s = convergeUW(1800, null, 640, FF, true)
+    expect(s.right.state).toBe('DOCKED')
+    expect(s.right.width).toBe(640)
+    expect(s.center).toBe(860)
   })
 
   it('pin + userRightW=480@1800：K_after=1020 ≥ 880 → DOCKED w480', () => {
@@ -689,12 +744,19 @@ describe('B4 拖拽宽度（solvePaneSpace userW 耦合）', () => {
     expect(at.center).toBe(C_FLOOR)
   })
 
-  it('C≥640 实时保护不变量：userW 网格 × vw 扫描（pin ×2），凡 DOCKED 组合 center 恒 ≥ 640', () => {
+  it('C≥640 实时保护不变量：userW 网格 × vw 扫描；pin 锁定未拖宽轨显式压缩中栏（用户选择），拖宽越线仍守卫', () => {
     for (let v = 768; v <= 1800; v += 16) {
       for (const uL of [null, 300, 480] as const) {
         for (const uR of [null, 320, 640] as const) {
           for (const pin of [false, true]) {
             const s = convergeUW(v, uL, uR, FF, pin)
+            // pin 锁定 + 未拖宽（uR=null）= 用户显式锁定选择：右轨恒 DOCKED，
+            // 中栏允许低于 640（锁定语义另见 pin 锁定用例）；其余组合守卫保证
+            // 凡 DOCKED 时 center ≥ 640（拖宽越线卸载不豁免 pin）。
+            if (pin && uR === null) {
+              expect(s.right.state).toBe('DOCKED')
+              continue
+            }
             if (s.left.occupiesRail || s.right.occupiesRail) {
               expect(s.center).toBeGreaterThanOrEqual(640)
             }

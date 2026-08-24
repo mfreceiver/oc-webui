@@ -2,7 +2,7 @@
 // tab 状态与 openFile 联动（切 files tab + 投递打开请求）。
 // 模块级单例无复位钩子：每个用例前直接写回归基准（context / null）。
 import { beforeEach, describe, expect, it } from 'vitest'
-import { useRightPane } from './useRightPane'
+import { isRightPaneTabNavigation, RIGHT_PANE_TAB_ROUTE_NAMES, useRightPane } from './useRightPane'
 
 const pane = useRightPane()
 
@@ -60,5 +60,51 @@ describe('useRightPane', () => {
     b.openFile({ directory: '/w', path: 'p' })
     expect(a.fileRequest.value).toEqual({ directory: '/w', path: 'p' })
     expect(a.tab.value).toBe('files')
+  })
+})
+
+describe('isRightPaneTabNavigation（缺陷1：识别右栏 tab 桥自发的会话内导航）', () => {
+  it('路由家族：恰好覆盖 session-chat/context/files/diff 四个右栏 tab 路由', () => {
+    expect([...RIGHT_PANE_TAB_ROUTE_NAMES].sort()).toEqual(
+      ['session-chat', 'session-context', 'session-diff', 'session-files'],
+    )
+  })
+
+  it('同会话 session-* 家族内导航 → true（tab 切换改 name；openFile 只改 query.path）', () => {
+    expect(isRightPaneTabNavigation(
+      { name: 'session-chat', sessionId: 's1' },
+      { name: 'session-diff', sessionId: 's1' },
+    )).toBe(true)
+    expect(isRightPaneTabNavigation(
+      { name: 'session-diff', sessionId: 's1' },
+      { name: 'session-files', sessionId: 's1' },
+    )).toBe(true)
+    expect(isRightPaneTabNavigation(
+      { name: 'session-files', sessionId: 's1' },
+      { name: 'session-files', sessionId: 's1' },
+    )).toBe(true)
+  })
+
+  it('换会话 / 进入或离开 session-* 家族 → false（真实导航仍应收回浮窗）', () => {
+    expect(isRightPaneTabNavigation(
+      { name: 'session-chat', sessionId: 's1' },
+      { name: 'session-chat', sessionId: 's2' },
+    )).toBe(false)
+    expect(isRightPaneTabNavigation(
+      { name: 'session-diff', sessionId: 's1' },
+      { name: 'workspace-empty', sessionId: undefined },
+    )).toBe(false)
+    expect(isRightPaneTabNavigation(
+      { name: 'workspace-empty', sessionId: undefined },
+      { name: 'session-chat', sessionId: 's1' },
+    )).toBe(false)
+  })
+
+  it('非字符串 name（symbol/null）不误判', () => {
+    expect(isRightPaneTabNavigation({ name: null }, { name: 'session-diff', sessionId: 's1' })).toBe(false)
+    expect(isRightPaneTabNavigation(
+      { name: 'session-chat', sessionId: 's1' },
+      { name: undefined, sessionId: 's1' },
+    )).toBe(false)
   })
 })

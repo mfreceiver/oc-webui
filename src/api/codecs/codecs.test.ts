@@ -3,6 +3,7 @@ import {
   decodeActionCatalog,
   decodeActionResult,
   decodeAgents,
+  decodeCommands,
   decodeDirectories,
   decodeFileEntries,
   decodeGlobalErrorProperties,
@@ -227,6 +228,43 @@ describe('current-v4 golden codecs', () => {
     expect(decodePermissions({ items: [permission], errors: [], authoritativeDirectories: null, discoveryComplete: true }, endpoint).items[0]?.sessionID)
       .toBe('ses_1')
     expectDecodeFailure(() => decodePermissions({ items: [], errors: [], authoritativeDirectories: null, discoveryComplete: true, truncated: true }, endpoint))
+  })
+
+  it('decodes commands with null-tolerant field handling', () => {
+    const commands = decodeCommands([
+      { name: 'help', description: 'Show help', agent: null, hints: ['$ARGUMENTS'] },
+      { name: 'status', description: null, hints: null },
+      { name: 'ping', description: 'Ping server' },
+    ], endpoint)
+    expect(commands).toHaveLength(3)
+    expect(commands[0]).toEqual({ name: 'help', description: 'Show help', hints: ['$ARGUMENTS'] })
+    expect(commands[1]).toEqual({ name: 'status' })
+    expect(commands[2]).toEqual({ name: 'ping', description: 'Ping server' })
+    expect(commands[0]).not.toHaveProperty('agent')
+    expect(commands[1]).not.toHaveProperty('description')
+    expect(commands[1]).not.toHaveProperty('hints')
+  })
+
+  it('rejects commands with non-null illegal types', () => {
+    expectDecodeFailure(() => decodeCommands([{ name: 'bad', description: 'ok', agent: 123 }], endpoint))
+    expectDecodeFailure(() => decodeCommands([{ name: 'bad', description: 'ok', hints: [42] }], endpoint))
+  })
+
+  it('decodes agents with null-tolerant description/mode', () => {
+    const agents = decodeAgents([
+      { name: 'build', description: 'Build agent', mode: 'primary' },
+      { name: 'helper', description: null, mode: null },
+    ], endpoint)
+    expect(agents).toHaveLength(2)
+    expect(agents[0]).toMatchObject({ name: 'build', description: 'Build agent', mode: 'primary' })
+    expect(agents[1]).toEqual({ name: 'helper' })
+    expect(agents[1]).not.toHaveProperty('description')
+    expect(agents[1]).not.toHaveProperty('mode')
+  })
+
+  it('still rejects agents with empty description/mode', () => {
+    expectDecodeFailure(() => decodeAgents([{ name: 'bad', description: '', mode: 'primary' }], endpoint))
+    expectDecodeFailure(() => decodeAgents([{ name: 'bad', description: 'ok', mode: '' }], endpoint))
   })
 
   it('decodes action catalogs and rejects unknown action kinds', () => {

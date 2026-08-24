@@ -14,7 +14,7 @@ import ToolCardShell from './ToolCardShell.vue'
 import toolCardShellSource from './ToolCardShell.vue?raw'
 
 describe('ToolCardShell', () => {
-  it('渲染 icon/title/状态映射；subtitle 落 preview 区、默认插槽仅展开态渲染（T4 等价迁移）', async () => {
+  it('渲染 icon/title/状态映射；subtitle 在 head 行内、默认插槽仅展开态渲染（T4 等价迁移）', async () => {
     const wrapper = mount(ToolCardShell, {
       props: { icon: '❯', title: 'pnpm test', subtitle: 'bash · +1 −2', status: 'success' },
       slots: { default: '<p data-testid="slot-body">正文</p>' },
@@ -123,11 +123,11 @@ describe('ToolCardShell', () => {
 })
 
 /* =========================================================================
- * T4-C1 结构：折叠态 .tool-card__preview（#preview 或 subtitle fallback
- * 二者之一）；展开态 .tool-card__detail；root data-expanded。
+ * T4-C1 结构：折叠态 subtitle/preview 并入 head 行（#preview 或 subtitle
+ * fallback 二者之一）；展开态 .tool-card__detail；root data-expanded。
  * ======================================================================= */
 describe('ToolCardShell T4-C1：#preview/#detail 结构', () => {
-  it('折叠态渲染 .tool-card__preview 且 #preview 插槽优先于 subtitle fallback', () => {
+  it('折叠态 #preview 插槽优先于 subtitle fallback，均渲染在 head 行内', () => {
     const wrapper = mount(ToolCardShell, {
       props: { icon: '❯', title: 'x', subtitle: 'fallback-subtitle' },
       slots: {
@@ -135,7 +135,7 @@ describe('ToolCardShell T4-C1：#preview/#detail 结构', () => {
         detail: '<p data-testid="dt">详情内容</p>',
       },
     })
-    const preview = wrapper.get('.tool-card__preview')
+    const preview = wrapper.get('[data-testid="tool-card-preview"]')
     expect(preview.text()).toBe('预览摘要')
     expect(wrapper.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
     // 折叠态不渲染 detail。
@@ -154,7 +154,8 @@ describe('ToolCardShell T4-C1：#preview/#detail 结构', () => {
     const detail = wrapper.get('.tool-card__detail')
     expect(detail.text()).toBe('详情插槽内容')
     expect(wrapper.find('[data-testid="fb"]').exists()).toBe(false)
-    expect(wrapper.find('.tool-card__preview').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="tool-card-preview"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
   })
 
   it('root data-expanded 随两态切换', async () => {
@@ -202,6 +203,16 @@ describe('ToolCardShell T4-C2：CSS 源码契约', () => {
     expect(toolCardShellSource).toMatch(/\.tool-card__head\s*\{[^}]*height:\s*24px/)
     expect(toolCardShellSource).toMatch(/\.tool-card__head\s*\{[^}]*align-items:\s*center/)
   })
+
+  it('折叠态 title flex-shrink:0 不截断；head-subtitle flex:1 单行截断', () => {
+    expect(toolCardShellSource).toMatch(/\.tool-card__title\s*\{[^}]*flex-shrink:\s*0/)
+    expect(toolCardShellSource).toMatch(/\.tool-card__head-subtitle\s*\{[^}]*flex:\s*1/)
+  })
+
+  it('无独立 .tool-card__preview 行；折叠预览并入 head', () => {
+    expect(toolCardShellSource).not.toContain('.tool-card__preview')
+    expect(toolCardShellSource).not.toContain('.tool-card__subtitle')
+  })
 })
 
 /* =========================================================================
@@ -209,14 +220,14 @@ describe('ToolCardShell T4-C2：CSS 源码契约', () => {
  * SubAgentCard/FrameworkNoticeCard 用法）——折叠/展开两态均保持可用。
  * ======================================================================= */
 describe('ToolCardShell T4-C3：旧 API 两态回归', () => {
-  it('仅 subtitle + 默认插槽：折叠 preview 显示 subtitle、默认插槽不渲染；点击 emit select；展开 detail 显示默认插槽', async () => {
+  it('仅 subtitle + 默认插槽：折叠态 subtitle 在 head 行内、默认插槽不渲染；点击 emit select；展开 detail 显示默认插槽', async () => {
     const wrapper = mount(ToolCardShell, {
       props: { icon: '❯', title: 'pnpm test', subtitle: 'bash · +1 −2', interactive: true },
       slots: { default: '<p data-testid="slot-body">完整正文</p>' },
     })
-    // 折叠态：subtitle fallback 渲染于 preview 区。
+    // 折叠态：subtitle fallback 渲染于 head 行内。
     expect(wrapper.attributes('data-expanded')).toBe('false')
-    expect(wrapper.get('.tool-card__preview').text()).toBe('bash · +1 −2')
+    expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe('bash · +1 −2')
     expect(wrapper.get('[data-testid="tool-card-subtitle"]').text()).toBe('bash · +1 −2')
     expect(wrapper.find('[data-testid="slot-body"]').exists()).toBe(false)
     await wrapper.trigger('click')
@@ -225,8 +236,8 @@ describe('ToolCardShell T4-C3：旧 API 两态回归', () => {
     await wrapper.setProps({ expanded: true })
     expect(wrapper.attributes('data-expanded')).toBe('true')
     expect(wrapper.get('.tool-card__detail').text()).toBe('完整正文')
-    expect(wrapper.find('.tool-card__preview').exists()).toBe(false)
     expect(wrapper.find('[data-testid="tool-card-subtitle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="tool-card-preview"]').exists()).toBe(false)
   })
 
   it('interactive + subtitle 折叠态点击仍 emit select 且 aria-expanded 跟随', async () => {

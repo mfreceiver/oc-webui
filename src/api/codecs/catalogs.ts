@@ -32,8 +32,14 @@ export const decodeAgents: Decoder<AgentEntry[]> = (value, endpoint) =>
     const item = record(raw, endpoint, 'agent 条目须为对象')
     const result: AgentEntry = {
       name: nonEmptyString(item['name'], endpoint, 'agent.name 须为非空字符串'),
-      description: nonEmptyString(item['description'], endpoint, 'agent.description 须为非空字符串'),
-      mode: nonEmptyString(item['mode'], endpoint, 'agent.mode 须为非空字符串'),
+    }
+    const description = item['description']
+    if (description !== undefined && description !== null) {
+      result.description = nonEmptyString(description, endpoint, 'agent.description 须为非空字符串')
+    }
+    const mode = item['mode']
+    if (mode !== undefined && mode !== null) {
+      result.mode = nonEmptyString(mode, endpoint, 'agent.mode 须为非空字符串')
     }
     if ('hidden' in item) result.hidden = item['hidden'] === null ? null : boolean(item['hidden'], endpoint, 'agent.hidden 须为布尔或 null')
     if ('native' in item) result.native = item['native'] === null ? null : boolean(item['native'], endpoint, 'agent.native 须为布尔或 null')
@@ -45,11 +51,16 @@ export const decodeCommands: Decoder<CommandEntry[]> = (value, endpoint) =>
     const item = record(raw, endpoint, 'command 条目须为对象')
     const result: CommandEntry = {
       name: nonEmptyString(item['name'], endpoint, 'command.name 须为非空字符串'),
-      description: nonEmptyString(item['description'], endpoint, 'command.description 须为非空字符串'),
+    }
+    const description = item['description']
+    if (description !== undefined && description !== null) {
+      result.description = nonEmptyString(description, endpoint, 'command.description 须为非空字符串')
     }
     const agent = optionalString(item, 'agent', endpoint, 'command.agent 须为字符串')
     if (agent !== undefined) result.agent = agent
-    if ('hints' in item) result.hints = stringArray(item['hints'], endpoint, 'command.hints 须为 string[]')
+    if ('hints' in item && item['hints'] !== null) {
+      result.hints = stringArray(item['hints'], endpoint, 'command.hints 须为 string[]')
+    }
     return result
   })
 

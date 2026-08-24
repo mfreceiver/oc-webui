@@ -51,14 +51,16 @@ describe('PartRenderer markdown parity', () => {
 
     expect(wrapper.get('.part-markdown').classes()).toContain('markdown-content')
     expect(wrapper.text()).toContain(url)
-    expect(partRendererSource).toMatch(/\.part-markdown\s*\{[^}]*max-width:\s*min\(100%,\s*var\(--chat-text-width,\s*880px\)\);[^}]*overflow-wrap:\s*anywhere;/s)
+    expect(partRendererSource).toMatch(/\.part-markdown\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*var\(--chat-text-width,\s*880px\);[^}]*margin-inline:\s*auto;[^}]*overflow-wrap:\s*anywhere;/s)
   })
 
   it('wraps an unbroken live string inside the prose measure', () => {
     const wrapper = mount(PartRenderer, { props: { part: part('live', 'x'.repeat(500)) } })
 
     expect(wrapper.get('.part-text').text()).toHaveLength(500)
-    expect(partRendererSource).toMatch(/\.part-text\s*\{[^}]*max-width:\s*min\(100%,\s*var\(--chat-text-width,\s*880px\)\);[^}]*overflow-wrap:\s*anywhere;/s)
+    expect(wrapper.get('.part-text-column').classes()).toContain('part-text-column')
+    expect(partRendererSource).toMatch(/\.part-text-column\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*var\(--chat-text-width,\s*880px\);[^}]*margin-inline:\s*auto;/s)
+    expect(partRendererSource).toMatch(/\.part-text\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*var\(--chat-text-width,\s*880px\);[^}]*margin-inline:\s*auto;[^}]*overflow-wrap:\s*anywhere;/s)
   })
 
   it('keeps wide markdown tables scrolling inside the prose container', () => {
@@ -114,6 +116,16 @@ describe('PartRenderer markdown parity', () => {
     expect(genericPartCardSource).toContain('IconHelpOutline')
     expect(genericPartCardSource).toContain('IconAccountTree')
     expect(genericPartCardSource).not.toContain('icon="·"')
+  })
+
+  it('constrains part cards to the same prose measure as text', () => {
+    const patch = {
+      id: 'patch-1', messageID: 'm1', phase: 'settled', kind: 'patch', files: [], filesTotal: 1, state: null,
+    } as unknown as UiPart
+    const wrapper = mount(PartRenderer, { props: { part: patch } })
+
+    expect(wrapper.get('.tool-card').classes()).toContain('part-card-column')
+    expect(partRendererSource).toMatch(/\.part-card-column\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*var\(--chat-text-width,\s*880px\);[^}]*margin-inline:\s*auto;/s)
   })
 
   it('renders subagent identity and completion summary and emits child-session navigation', async () => {

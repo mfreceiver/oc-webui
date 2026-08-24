@@ -596,6 +596,17 @@ describe('MessageTimeline', () => {
     wrapper.unmount()
   })
 
+  it('enforces timeline row width constraints: 880px centered column for both assistant and user rows', () => {
+    expect(assistantRowSource).toMatch(/max-width:\s*var\(--chat-text-width,\s*880px\)/)
+    expect(assistantRowSource).toMatch(/margin-inline:\s*auto/)
+    expect(userRowSource).toMatch(/max-width:\s*var\(--chat-text-width,\s*880px\)/)
+    expect(userRowSource).toMatch(/margin-inline:\s*auto/)
+  })
+
+  it('uses project hash color for user-timeline-row action buttons instead of --primary', () => {
+    expect(userRowSource).toMatch(/\.user-timeline-row__actions button[\s\S]*color:\s*var\(--message-directory-color\);/)
+  })
+
   it('keeps horizontal overflow inside content and uses transient platform scrollbars', () => {
     expect(timelineSource).toMatch(/\.timeline\s*\{[^}]*overflow-y:\s*auto;[^}]*overflow-x:\s*hidden;/s)
     expect(timelineSource).toMatch(/\.message\s*\{[^}]*min-width:\s*0;[^}]*overflow-x:\s*hidden;/s)

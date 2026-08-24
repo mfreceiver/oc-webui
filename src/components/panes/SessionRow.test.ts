@@ -1,8 +1,12 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
+// @ts-ignore - source-contract checks run in Vitest's Node environment.
+import { readFileSync } from 'node:fs'
 import type { SessionSkeletonV4 } from '../../api/contracts'
 import type { CompositeStatus, SessionListStatus } from '../../features/sessions/sessionIndexStore'
 import SessionRow from './SessionRow.vue'
+
+const sessionRowSource = readFileSync('src/components/panes/SessionRow.vue', 'utf8')
 
 const session: SessionSkeletonV4 = {
   id: 's1', directory: '/repo', parentID: null, projectID: null, title: '会话', agent: null,
@@ -119,5 +123,9 @@ describe('SessionRow', () => {
 
     await wrapper.setProps({ topologyIncomplete: true })
     expect(wrapper.find('[data-testid="badge-unknown"]').exists()).toBe(true)
+  })
+
+  it('deleted the redundant status dot — source must not contain session-row__status-dot', () => {
+    expect(sessionRowSource).not.toContain('session-row__status-dot')
   })
 })

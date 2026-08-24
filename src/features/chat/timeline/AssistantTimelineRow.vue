@@ -45,6 +45,9 @@ const duration = computed(() => formatMessageDuration(props.info))
 
 <style scoped>
 .assistant-timeline-row {
+  width: 100%;
+  max-width: var(--chat-text-width, 880px);
+  margin-inline: auto;
   min-width: 0;
   padding-left: var(--sp-3);
   border-left: 2px solid var(--message-directory-color);

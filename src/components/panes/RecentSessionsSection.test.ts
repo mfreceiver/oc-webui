@@ -1,9 +1,12 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+// @ts-ignore - source-contract checks run in Vitest's Node environment.
+import { readFileSync } from 'node:fs'
 import type { SessionSkeletonV4 } from '../../api/contracts'
 import RecentSessionsSection from './RecentSessionsSection.vue'
 
+const recentSessionsSectionSource = readFileSync('src/components/panes/RecentSessionsSection.vue', 'utf8')
 const { getChildrenMock } = vi.hoisted(() => ({ getChildrenMock: vi.fn() }))
 
 vi.mock('../../api/resources/sessions', () => ({ getChildren: getChildrenMock }))
@@ -104,5 +107,15 @@ describe('RecentSessionsSection loading presentation', () => {
 
     expect(wrapper.find('[data-testid="child-badge-pending"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="child-meta-busy-spinner"]').classes()).toContain('spinner')
+  })
+
+  it('keeps the collapse control neutral instead of binding it to a directory hash color', () => {
+    const collapseToggle = recentSessionsSectionSource.match(/<button[^>]*class="collapse-toggle"[\s\S]*?<\/button>/)?.[0]
+
+    expect(recentSessionsSectionSource).not.toContain('collapseToggleHashStyle')
+    expect(recentSessionsSectionSource).not.toContain('--recent-collapse-color')
+    expect(collapseToggle).toBeDefined()
+    expect(collapseToggle).not.toContain(':style=')
+    expect(recentSessionsSectionSource).toMatch(/\.collapse-toggle:hover,\s*\.collapse-toggle\[aria-expanded='true'\]\s*\{[^}]*color:\s*var\(--on-surface-variant\);/s)
   })
 })
