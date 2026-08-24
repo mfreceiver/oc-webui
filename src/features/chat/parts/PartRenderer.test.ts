@@ -1,11 +1,20 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+// @ts-ignore - source-contract checks run in Vitest's Node environment.
+import { readFileSync } from 'node:fs'
 import type { StepUiPart, TextUiPart } from '../../../state/blocks'
 import PartRenderer from './PartRenderer.vue'
+
+const partRendererSource = readFileSync('src/features/chat/parts/PartRenderer.vue', 'utf8')
+const markdownCss = readFileSync('src/styles/markdown.css', 'utf8')
 
 function part(phase: 'live' | 'settled', text: string, kind: 'text' | 'reasoning' = 'text'): TextUiPart {
   return { id: 'p1', messageID: 'm1', phase, kind, text }
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 describe('PartRenderer markdown parity', () => {
   it('renders live text without markdown HTML', () => {
@@ -20,6 +29,48 @@ describe('PartRenderer markdown parity', () => {
     })
     expect(wrapper.find('strong').text()).toBe('done')
     expect(wrapper.find('script').exists()).toBe(false)
+    expect(wrapper.get('.part-markdown').classes()).toContain('markdown-content')
+  })
+
+  it('delegates fenced-code copy clicks from settled markdown', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    const wrapper = mount(PartRenderer, { props: { part: part('settled', '```ts\nconst value = 1\n```') } })
+
+    await wrapper.get('[data-code-copy]').trigger('click')
+    await Promise.resolve()
+
+    expect(writeText).toHaveBeenCalledWith('const value = 1\n')
+  })
+
+  it('constrains long URLs to the prose measure and allows them to wrap', () => {
+    const url = `https://example.test/${'segment'.repeat(80)}`
+    const wrapper = mount(PartRenderer, { props: { part: part('settled', url) } })
+
+    expect(wrapper.get('.part-markdown').classes()).toContain('markdown-content')
+    expect(wrapper.text()).toContain(url)
+    expect(partRendererSource).toMatch(/\.part-markdown\s*\{[^}]*max-width:\s*min\(100%,\s*var\(--chat-text-width,\s*880px\)\);[^}]*overflow-wrap:\s*anywhere;/s)
+  })
+
+  it('wraps an unbroken live string inside the prose measure', () => {
+    const wrapper = mount(PartRenderer, { props: { part: part('live', 'x'.repeat(500)) } })
+
+    expect(wrapper.get('.part-text').text()).toHaveLength(500)
+    expect(partRendererSource).toMatch(/\.part-text\s*\{[^}]*max-width:\s*min\(100%,\s*var\(--chat-text-width,\s*880px\)\);[^}]*overflow-wrap:\s*anywhere;/s)
+  })
+
+  it('keeps wide markdown tables scrolling inside the prose container', () => {
+    const wrapper = mount(PartRenderer, { props: { part: part('settled', '| A | B |\n| - | - |\n| one | two |') } })
+
+    expect(wrapper.find('.markdown-content table').exists()).toBe(true)
+    expect(markdownCss).toMatch(/\.markdown-content table\s*\{[^}]*display:\s*block;[^}]*max-width:\s*100%;[^}]*overflow-x:\s*auto;/s)
+  })
+
+  it('keeps wide fenced code scrolling inside its code block', () => {
+    const wrapper = mount(PartRenderer, { props: { part: part('settled', `\`\`\`text\n${'x'.repeat(500)}\n\`\`\``) } })
+
+    expect(wrapper.find('.markdown-content pre code').exists()).toBe(true)
+    expect(markdownCss).toMatch(/\.markdown-content pre\s*\{[^}]*max-width:\s*100%;[^}]*overflow-x:\s*auto;/s)
   })
 
   it('renders settled reasoning markdown inside details', () => {

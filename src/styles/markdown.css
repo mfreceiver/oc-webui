@@ -6,6 +6,8 @@
  * ------------------------------------------------------------------------- */
 
 .markdown-content {
+  min-width: 0;
+  max-width: 100%;
   overflow-wrap: anywhere;
 }
 
@@ -50,6 +52,8 @@
 
 /* ---- Code blocks（覆盖全局 pre 部分属性；继承 font-size/padding/border-radius） ---- */
 .markdown-content pre {
+  max-width: 100%;
+  overflow-x: auto;
   line-height: var(--lh-body);
 }
 .markdown-content pre code {
@@ -58,6 +62,9 @@
   background: none;
   padding: 0;
   border-radius: 0;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 /* ---- Tables（无 wrapper，table 自身横向滚动） ---- */
